@@ -571,6 +571,24 @@ public record FeatureWorkflowConfirmedMessage(string FeatureId, string? ProjectI
     long Timestamp)
     : ServerMessage("feature_workflow_confirmed");
 
+// Живая пара карточки результата этапа (S-DL, разрез d605d245 §4): состав — ровно тот же,
+// что у StoredStageResultMessage (живая лента и перезагрузка по истории показывают одно и то
+// же). Вещается после удачной записи в историю (AppendStoredOnceAsync); дубль карточки живой
+// ленты не получает (Duplicate). Id детерминированный (stage-result:{taskId}:v{N}) — клиент
+// сверяет карточку по нему, две доставки одного Done дают одну карточку.
+public record StageResultMessage(
+    string Id,
+    string TaskId,
+    string StageId,
+    string Role,
+    int Version,
+    string State,
+    string Summary,
+    IReadOnlyList<string> MockupPaths,
+    string? DecidedBy,
+    string? Comment)
+    : ServerMessage("stage_result");
+
 // Состав контекста чата сменился (фича chat-context): полный снимок списка материалов —
 // как pending_messages, клиент может подключиться в любой момент, а список короткий
 // (потолок 50 на PUT), поэтому дельту не гоняем. SessionId — в базовом поле, рассылка

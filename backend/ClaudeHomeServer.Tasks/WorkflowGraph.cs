@@ -20,7 +20,10 @@ public static class WorkflowGraph
     public static readonly IReadOnlyList<string> Lanes = ["back", "front", "other"];
 
     // Этап шаблона после нормализации: Id и After уже подставлены, Title обрезан.
-    public sealed record Node(string Id, string Role, string? Lane, string? Title, string Presence, List<string> After);
+    // Show/Approval/Executor (разрез d605d245 §2.1) — аддитивные nullable-поля этапа:
+    // нормализация их не трогает, Resolve копирует в RouteStage рядом с Id/Role/Lane/Title.
+    public sealed record Node(string Id, string Role, string? Lane, string? Title, string Presence, List<string> After,
+        bool? Show = null, bool? Approval = null, string? Executor = null);
 
     // Состояния этапа маршрута (разрез §1.7).
     public static class StageStates
@@ -57,7 +60,7 @@ public static class WorkflowGraph
             var after = stage?.After is { } explicitAfter
                 ? explicitAfter.Select(a => a?.Trim() ?? "").ToList()
                 : i == 0 ? [] : [result[i - 1].Id];
-            result.Add(new Node(id, role, lane, title, presence, after));
+            result.Add(new Node(id, role, lane, title, presence, after, stage?.Show, stage?.Approval, stage?.Executor));
         }
         return result;
     }
@@ -94,10 +97,74 @@ public static class WorkflowGraph
                 || (node.Presence == WorkflowStagePresence.Optional && skipped.Contains(node.Id));
             if (drop) removed[node.Id] = after;
             // Заморозка имени (G7): Title копируется в момент подтверждения рядом с Id/Role/Lane —
-            // дальше маршрут от шаблона не зависит (И7).
-            else route.Add(new RouteStage { Id = node.Id, Role = node.Role, Lane = node.Lane, Title = node.Title, After = after });
+            // дальше маршрут от шаблона не зависит (И7). Тем же путём замораживаются гейты этапа
+            // (разрез d605d245 §1.7): Presence/Show/Approval/Executor — иначе правка шаблона после
+            // подтверждения меняла бы подтверждённый маршрут.
+            else route.Add(new RouteStage
+            {
+                Id = node.Id, Role = node.Role, Lane = node.Lane, Title = node.Title, After = after,
+                Presence = node.Presence, Show = node.Show, Approval = node.Approval, Executor = node.Executor,
+            });
         }
         return route;
+    }
+
+    // Источник гейтов (доработка F-A2-back, ревью 1a21a3bc): ручка confirm знает, откуда гейты.
+    // Direct — явный оверрайд запроса подтверждения: прямо противоречивое требование отклоняется
+    // (ручка отвечает 400, маршрут не записывается). Inherited — оверрайд, унаследованный с
+    // подтверждённого маршрута при обновлении шаблона: итоговая пара выравнивается (Show=true),
+    // ответ прежний — 200.
+    public enum GateApplyMode { Direct, Inherited }
+
+    // Оверрайды гейтов человека (F-A2-back, ADR-045 §2): правит КОПИИ этапов после Resolve
+    // (Resolve возвращает новый список — шаблон и стор шаблонов не трогаются) и возвращает текст
+    // отказа или null. Правила: ключ — id этапа, который есть в построенном маршруте (снятый в
+    // skipped или чужой → ошибка); роль только interview|plan|design (WorkflowRules.GatesRoles);
+    // замок S-AP: Approval=true и явный Show=false → ошибка (прямое противоречивое требование —
+    // отказ до правок, ручка отвечает 400); Approval=true без Show → пишется Show=true; значение
+    // без обоих полей — no-op. Итоговая пара после наложения валидируется: Show=false на этапе,
+    // требующем согласования (Approval=true шаблона или оверрайда), не допускается. Реакция
+    // зависит от источника гейтов: Direct (явный запрос диалога подтверждения) — отказ (ручка
+    // отвечает 400, маршрут не записывается); Inherited (унаследованный с подтверждённого
+    // маршрута при обновлении шаблона) — показ остаётся включённым (гейт согласования нельзя
+    // запечатать). gates = null — no-op. Пустой ключ и null-значение — ошибка, а не исключение:
+    // отказ ручки confirm обязан быть 400, не 500.
+    public static string? ApplyGates(IReadOnlyList<RouteStage> stages,
+        IReadOnlyDictionary<string, StageGateOverride>? gates, GateApplyMode mode = GateApplyMode.Direct)
+    {
+        if (gates is null) return null;
+        foreach (var (id, gate) in gates)
+        {
+            if (string.IsNullOrWhiteSpace(id))
+                return "id этапа не может быть пустым.";
+            var stage = stages.FirstOrDefault(s => s.Id == id);
+            if (stage is null)
+                return $"этап «{id}» не найден в маршруте.";
+            if (!WorkflowRules.GatesRoles.Contains(stage.Role))
+                return $"Show/Approval задаются только у этапов interview|plan|design: у «{id}» роль «{stage.Role}».";
+            if (gate is null)
+                return $"значение гейтов этапа «{id}» пустое.";
+            // Прямое противоречивое требование — отказ до правок (ручка confirm отвечает 400).
+            if (gate.Approval == true && gate.Show == false)
+                return $"этап «{id}»: Approval=true требует Show=true.";
+            if (gate.Approval == true) stage.Show = true;
+            stage.Show = gate.Show ?? stage.Show;
+            stage.Approval = gate.Approval ?? stage.Approval;
+            // Проверка ИТОГОВОЙ пары (доработка F-A2-back, ревью 1a21a3bc): валидируется
+            // результат наложения, а не только переданные поля. Оверрайд Show=false, легший на
+            // этап, требующий согласования (Approval=true шаблона или оверрайда), не
+            // допускается: гейт согласования нельзя запечатать. Реакция зависит от источника
+            // гейтов: Direct (явный запрос диалога подтверждения) — отказ (ручка отвечает 400,
+            // маршрут не записывается); Inherited (унаследованный с подтверждённого маршрута
+            // при обновлении шаблона) — пара выравнивается: показ остаётся включённым.
+            if (stage.Approval == true && stage.Show == false)
+            {
+                if (mode == GateApplyMode.Direct)
+                    return $"этап «{id}»: Approval=true требует Show=true.";
+                stage.Show = true;
+            }
+        }
+        return null;
     }
 
     // Не-последние этапы, на которые никто не ссылается: «висящие ветки». Пусто — единый сток.

@@ -330,6 +330,85 @@ describe('FeatureWorkflowConfirm: гонка «ручной confirm → позд
   });
 });
 
+// F-A (разрез d605d245, критерий c3): детерминированная гонка без таймеров — deferred-промисы.
+// Ключ RequestRef { featureId, generation }, гард sameRequest в applyRecommend/applyConfirmed
+// плюс genRef/invalidateRecommend: confirm и смена эпика поднимают поколение, поздний ответ
+// старого поколения = null, applied/stageReasons целы. Мутация «снять проверку поколения»
+// краснит оба теста: старый ответ лёг бы поверх маршрута и причин новой версии.
+describe('FeatureWorkflowConfirm: гонка со stageReasons (F-A, c3)', () => {
+  beforeEach(() => { installFakeDom(); });
+  afterEach(() => {
+    uninstallFakeDom();
+    catalog.listGate = null;
+    catalog.recommend = () => new Promise<never>(() => {});
+    catalog.confirm = () => Promise.resolve(null);
+  });
+
+  it('подтверждение с новыми stageReasons переживает поздний ответ подбора со старыми причинами', async () => {
+    catalog.entries = [entry(fullCycle(3))];
+    // TCS: подбор и подтверждение — отложенные промисы, тест решает порядок их ответов.
+    let resolveRecommend!: (a: RecommendAnswer) => void;
+    catalog.recommend = () => new Promise<RecommendAnswer>(r => { resolveRecommend = r; });
+    let resolveConfirm!: (r: ConfirmedRoute | null) => void;
+    catalog.confirm = () => new Promise<ConfirmedRoute | null>(r => { resolveConfirm = r; });
+    const c = await renderBlock({ routeRequired: true });
+    // Подбор запущен и «в полёте».
+    await act(async () => { (reactProps(findNodeByAttr(c, 'data-testid', 'feature-workflow-confirm-recommend')!)!.onClick as () => void)(); });
+    expect(text(c)).toContain('Подбираем маршрут');
+    // Человек не ждёт ответа модели: «Выбрать вручную» → шаблон → подтверждение
+    // с НОВЫМИ причинами (ответ confirm несёт stageReasons новой версии).
+    await act(async () => { (reactProps(findNodeByAttr(c, 'data-testid', 'feature-workflow-confirm-manual')!)!.onClick as () => void)(); });
+    await selectTemplate(c, 'global:full-cycle');
+    await act(async () => { (reactProps(findNodeByAttr(c, 'data-testid', 'feature-workflow-confirm-submit')!)!.onClick as () => void)(); });
+    await act(async () => {
+      resolveConfirm({ ...CONFIRMED, source: 'human', stageReasons: { qa: 'новая причина' } });
+      await new Promise(r => setTimeout(r, 0));
+    });
+    // Подтверждённый маршрут с причинами новой версии виден сразу (Ф-2.15).
+    expect(text(c)).toContain('подтверждено человеком');
+    expect(text(c)).toContain('новая причина');
+    // Поздний ответ подбора (запущен ДО confirm) приносит СТАРЫЕ причины предложения —
+    // он устарел по поколению: маршрут, явный выбор и причины новой версии целы.
+    await act(async () => {
+      resolveRecommend({
+        proposal: { templateId: 'full-cycle', scope: 'global', skipped: ['qa'], state: 'proposed', stageReasons: { qa: 'старая причина' } },
+        confirmed: null,
+      });
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(text(c)).toContain('подтверждено человеком');
+    expect(text(c)).toContain('новая причина');
+    expect(text(c)).not.toContain('старая причина');
+    expect(text(c)).not.toContain('Подбираем маршрут');
+  });
+
+  it('смена featureId во время подбора: поздний ответ с причинами не доезжает до новой фичи', async () => {
+    catalog.entries = [entry(fullCycle(3))];
+    type Answer = { proposal: WorkflowProposal | null; confirmed: ConfirmedRoute | null };
+    let resolveRecommend!: (a: Answer) => void;
+    catalog.recommend = () => new Promise<Answer>(r => { resolveRecommend = r; });
+    const mk = (featureId: string) => createElement(FeatureWorkflowConfirm, {
+      featureId, routeRequired: true, isMobile: false,
+    });
+    const { container, root } = mount(mk('f1'));
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    await act(async () => { (reactProps(findNodeByAttr(container, 'data-testid', 'feature-workflow-confirm-recommend')!)!.onClick as () => void)(); });
+    // Человек ушёл к другой фиче; подбор f1 всё ещё в полёте.
+    await act(async () => { root.render(mk('f2')); });
+    // Поздний ответ по f1 приходит уже в f2: предложение со старыми причинами не применяется.
+    await act(async () => {
+      resolveRecommend({
+        proposal: { templateId: 'full-cycle', scope: 'global', skipped: [], state: 'proposed', stageReasons: { qa: 'старая причина' } },
+        confirmed: null,
+      });
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(text(container)).not.toContain('старая причина');
+    expect(text(container)).not.toContain('Причины по этапам');
+    expect(text(container)).not.toContain('Маршрут предлагает модель');
+  });
+});
+
 describe('FeatureWorkflowConfirm: состояния блока (F03)', () => {
   beforeEach(() => { installFakeDom(); });
   afterEach(() => { uninstallFakeDom(); catalog.recommend = () => new Promise<never>(() => {}); });

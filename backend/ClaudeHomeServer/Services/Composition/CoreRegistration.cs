@@ -130,6 +130,11 @@ public static class CoreRegistration
             // (заглушка до C2C3, где приедет TeamFeatureEngineWake). Инвариант I9: шов
             // Composition-namespace резолвится в ЛЮБОЙ конфигурации.
             services.AddSingleton<IFeatureEngineWake, NoFeatureEngineWake>();
+            // S-IV (доработка после ревью 5a46e812): при выключенной Tasks — честный no-op
+            // (задач нет — нет ни этапа интервью, ни брифа). Образец — IFeatureChatLinks выше:
+            // при включённой Tasks швы регистрирует TasksSubsystem.
+            services.AddSingleton<IFeatureInterviewStage, NoFeatureInterviewStage>();
+            services.AddSingleton<IFeatureBriefReader, NoFeatureBriefReader>();
         }
         // Шов для вертикалей (Этап 3, волна 1): вместо прямой зависимости от ProjectManager
         // вертикали берут узкий контракт IProjectRootLookup. Реализация — тонкая обёртка

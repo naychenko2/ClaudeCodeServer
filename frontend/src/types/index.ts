@@ -696,6 +696,16 @@ export type ServerMessage = { sessionId: string } & (
   // Карточка плана командной реализации. Переиздаётся при каждой правке (смена исполнителя,
   // решение человека) с тем же planId — клиент обновляет карточку, а не плодит дубли
   | { type: 'team_plan'; planId: string; plan: TeamPlan; resolved: boolean; approved: boolean | null; supersededBy?: number | null }
+  // Карточка результата этапа (S-DL): снимок задачи-артефакта (interview/plan/design) в
+  // ключевом чате фичи. Состав ровно тот же, что у StoredStageResultMessage. Id детерминированный
+  // (stage-result:{taskId}:v{N}) — ключ upsert'а: две доставки одного Done (событие + тик
+  // будильника фичи, история + live) дают одну карточку. State — снимок TaskItem.StageDecision.State
+  // на момент публикации; пусто — решение не требуется (легаси-маршрут без поля Approval):
+  // у карточки нет кнопок (Show ≠ Approval). Снимок в истории после решения НЕ обновляется —
+  // состояние сверяется с задачей (resultVersion, stageDecision из task_changed или GET).
+  // decidedBy/comment — снимок решения (StageDecision.By/Comment); null — решение не принято.
+  | { type: 'stage_result'; id: string; taskId: string; stageId: string; role: string; version: number;
+      state: string; summary: string; mockupPaths: string[]; decidedBy: string | null; comment: string | null }
   // Карточка остановки командной реализации: причина + кнопки решения. Переиздаётся при
   // ответе человека (resolved=true) с тем же escalationId — клиент обновляет карточку.
   // Поля плоские (в истории та же карточка лежит вложенным объектом escalation)
@@ -955,6 +965,15 @@ export type ChatItem =
   // Карточка плана командной реализации: структурный план (под-задачи, исполнители,
   // волны) с кнопками «Запустить» / «Изменить план» / «Отменить». Сверяется по planId
   | { kind: 'team_plan'; planId: string; plan: TeamPlan; resolved: boolean; approved?: boolean | null; supersededBy?: number | null }
+  // Карточка результата этапа (S-DL): выжимка (summary) + ссылки на макеты + кнопки решения
+  // (Согласовать / На доработку). Сверяется по id (stage-result:{taskId}:v{N}) — две доставки
+  // одного Done дают одну карточку. state — состояние решения (pending|approved|returned|
+  // superseded; пусто — только показ без кнопок, Show ≠ Approval). Снимок state в истории
+  // после решения НЕ обновляется — карточка сверяется с задачей (resultVersion, stageDecision).
+  // supersededBy — версия, вытеснившая эту карточку (для подписи «смотрите vN ниже»)
+  | { kind: 'stage_result'; id: string; taskId: string; stageId: string; role: string; version: number;
+      state: string; summary: string; mockupPaths: string[]; decidedBy?: string | null; comment?: string | null;
+      supersededBy?: number | null }
   // Карточка остановки командной реализации: причина, суть и кнопки решения.
   // Сверяется по escalationId — ответ человека переиздаёт ту же карточку решённой
   | { kind: 'team_escalation'; escalationId: string; escalation: TeamEscalation }

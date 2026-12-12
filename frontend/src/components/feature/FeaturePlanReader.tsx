@@ -23,7 +23,7 @@
 // с веткой» (та же фраза, что во вьюере, FS-B2).
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, FileText, RotateCw, Scissors, Palette, MessageCircle, ChevronDown, type LucideIcon } from 'lucide-react';
+import { AlertTriangle, FileText, RotateCw, Scissors, Palette, MessageCircle, MessageSquare, ChevronDown, type LucideIcon } from 'lucide-react';
 import { C, R, FS, FONT, SP, TB } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { Button } from '../ui/Button';
@@ -47,12 +47,16 @@ export const PLAN_ROLE_LABEL: Record<FeaturePlan['role'], string> = {
   cut: 'разрез',
   design: 'дизайн',
   consult: 'консультация',
+  interview: 'интервью',
 };
 export const PLAN_ROLE_STYLE: Record<FeaturePlan['role'], { bg: string; fg: string; Icon: LucideIcon }> = {
   plan: { bg: C.planLight, fg: C.planText, Icon: FileText },
   cut: { bg: C.infoBg, fg: C.info, Icon: Scissors },
   design: { bg: C.accentMuted, fg: C.accent, Icon: Palette },
   consult: { bg: C.bgSelected, fg: C.textSecondary, Icon: MessageCircle },
+  // Интервью (этап маршрута «Бриф интервью»): та же info-гамма, что у разреза (макет
+  // feature-page-materials.html, .tag.interview) — обе роли «входные» документы фичи
+  interview: { bg: C.infoBg, fg: C.info, Icon: MessageSquare },
 };
 
 // Кэш текста документа на время жизни страницы: (taskId, completedAt) → состояние.

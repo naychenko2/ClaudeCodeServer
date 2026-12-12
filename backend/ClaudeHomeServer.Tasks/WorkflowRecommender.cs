@@ -40,6 +40,9 @@ public sealed class WorkflowRecommender(
     // каталог шаблонов — его хвост Ollama режет молча, и модель начинает выдумывать id
     public const int MaxDescriptionChars = 8000;
 
+    // S-RC: длина причины по optional-этапу (WorkflowProposal.StageReasons). Длиннее — режем.
+    public const int MaxStageReasonChars = 120;
+
     // Возвращает записанное предложение либо null: эпика нет/он не эпик/не принадлежит
     // владельцу, маршрут уже подтверждён, каталога нет, сбой или мусор ответа. Наружу
     // исключение модели не уходит никогда (кроме осознанной отмены вызывающим).
@@ -106,28 +109,40 @@ public sealed class WorkflowRecommender(
     }
 
     // M3 (правило Андрея: очевидный выбор модель подтверждает сама): авто-подтверждение предложения.
-    // «Очевидно» = человек не нужен, причины сомнения нет и ни один этап не снят. Шаблон берётся из
-    // каталога заново — его могли удалить, пока модель думала (тогда предложение остаётся человеку).
-    // Запись — тем же единственным писателем ConfirmWorkflow, с проверкой «маршрута нет» под его замком:
-    // маршрут, подтверждённый человеком, не затирается никогда. Возвращает эпик либо null.
+    // «Очевидно» = человек не нужен, причины сомнения нет и снят не больше чем interview-этап
+    // (S-RC, I4: снятие interview — не сомнение и авто-подтверждение не блокирует; снятие любого
+    // другого этапа блокирует, как раньше). Шаблон берётся из каталога заново — его могли удалить,
+    // пока модель думала (тогда предложение остаётся человеку). Запись — тем же единственным
+    // писателем ConfirmWorkflow, с проверкой «маршрута нет» под его замком: маршрут, подтверждённый
+    // человеком, не затирается никогда. Возвращает эпик либо null.
     //
     // Это путь ВЫКЛЮЧЕННОЙ оси feature-workflow-auto-confirm (OFF, прежнее поведение): под включённой
     // оси вызывается AutoConfirm ниже.
     public TaskItem? TryAutoConfirm(string epicId, WorkflowProposal proposal)
     {
-        if (proposal.NeedsHuman || proposal.DoubtReason is not null || proposal.Skipped.Count != 0) return null;
+        if (proposal.NeedsHuman || proposal.DoubtReason is not null) return null;
         var epic = tasks.GetById(epicId);
         if (epic is null) return null;
 
         var entry = FindProposalTemplate(epic, proposal);
         if (entry is null) return null;
 
+        // S-RC (I4): из Skipped допустим только ключ interview-этапа выбранного шаблона (ключ —
+        // его id, как в Skipped; у линейного шаблона id = роль). Снятие ЛЮБОГО другого этапа —
+        // как раньше: блокирует авто-подтверждение. Чужой ключ (этапа нет в шаблоне) тоже блокирует.
+        var interviewKeys = entry.Template.Stages
+            .Where(s => s.Role == TaskRoles.Interview)
+            .Select(StageKey)
+            .ToHashSet(StringComparer.Ordinal);
+        if (proposal.Skipped.Any(k => !interviewKeys.Contains(k))) return null;
+
         var workflow = new FeatureWorkflow
         {
             TemplateId = entry.Template.Id,
             Scope = proposal.Scope,
-            Stages = WorkflowGraph.Resolve(entry.Template, []),
-            Skipped = [],
+            // Снятие interview доезжает в маршрут: авто-подтверждение подтверждает выбор модели
+            Stages = WorkflowGraph.Resolve(entry.Template, proposal.Skipped),
+            Skipped = proposal.Skipped.ToList(),
             ConfirmedVersion = entry.Template.Version,
             ConfirmedAt = DateTime.UtcNow,
             ConfirmedByUser = false,
@@ -249,12 +264,15 @@ public sealed class WorkflowRecommender(
         sb.AppendLine("Подбери шаблон процесса (маршрут этапов) для фичи ниже по её названию и описанию.");
         sb.AppendLine("Ответь ТОЛЬКО JSON-объектом без пояснений и без markdown-обёртки:");
         sb.AppendLine("{\"templateId\":\"<id шаблона>\",\"skipped\":[\"<id этапа, который снимаем>\"],\"rationale\":\"одно предложение почему\",");
+        sb.AppendLine("\"stageReasons\":{\"<id этапа>\":\"короткая причина (до 120 знаков)\"},");
         sb.AppendLine("\"needsHuman\":true|false,\"doubtReason\":\"<одно из no-fit|ambiguous|custom-route|low-confidence>\"}");
         sb.AppendLine("templateId — строго один из id списка ниже, не выдумывай его.");
         sb.AppendLine("skipped — только id этапов, помеченные presence=optional у выбранного шаблона (id — первое поле в");
         sb.AppendLine("скобках этапов), если по описанию фичи они не нужны (маленькая правка — снять design и qa);");
         sb.AppendLine("если снимать нечего — пустой массив.");
         sb.AppendLine("этапы с presence=on снять нельзя.");
+        sb.AppendLine("stageReasons — короткая причина (до 120 знаков) по КАЖДОМУ optional-этапу выбранного шаблона:");
+        sb.AppendLine("почему этап снят или почему оставлен. Этапы с presence=on в stageReasons не включай.");
         sb.AppendLine("«после=[…]» — id предшественников этапа: несколько этапов с одним «после» идут параллельно,");
         sb.AppendLine("снять такой этап — значит убрать одну из веток, остальные останутся связны.");
         sb.AppendLine("needsHuman=false — если ровно один шаблон из списка явно подходит по описанию фичи.");
@@ -300,6 +318,7 @@ public sealed class WorkflowRecommender(
         string? rationale;
         bool? saysNoHuman; // null — поле отсутствует или не bool (M2, см. правило ниже)
         string? doubtReason;
+        Dictionary<string, string>? rawStageReasons = null; // S-RC: сырые причины до белого списка
         try
         {
             using var doc = JsonDocument.Parse(json);
@@ -325,6 +344,20 @@ public sealed class WorkflowRecommender(
             var rawDoubt = root.TryGetProperty("doubtReason", out var d) && d.ValueKind == JsonValueKind.String
                 ? d.GetString()?.Trim() : null;
             doubtReason = rawDoubt is not null && WorkflowDoubtReasons.All.Contains(rawDoubt) ? rawDoubt : null;
+            // S-RC: причины по optional-этапам (≤MaxStageReasonChars). Ключи режутся белым списком
+            // ниже — только id optional-этапов выбранного шаблона; здесь отбрасываем не-строки и пустое.
+            if (root.TryGetProperty("stageReasons", out var sr) && sr.ValueKind == JsonValueKind.Object)
+            {
+                rawStageReasons = new(StringComparer.Ordinal);
+                foreach (var prop in sr.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind != JsonValueKind.String) continue;
+                    var key = prop.Name.Trim();
+                    var value = prop.Value.GetString()?.Trim() ?? "";
+                    if (key.Length == 0 || value.Length == 0) continue;
+                    rawStageReasons[key] = value.Length > MaxStageReasonChars ? value[..MaxStageReasonChars] : value;
+                }
+            }
         }
         catch (JsonException) { return null; }
 
@@ -349,6 +382,14 @@ public sealed class WorkflowRecommender(
             .ToHashSet(StringComparer.Ordinal);
         var kept = skipped.Where(optional.Contains).Distinct(StringComparer.Ordinal).ToList();
 
+        // Белый список причин (S-RC): только optional-этапы выбранного шаблона — тот же список,
+        // что у Skipped. Причина для on-этапа или чужого id отбрасывается; все причины чужие —
+        // поле не пишем (null: аддитивное поле не появляется в JSON, старые записи не меняются).
+        var stageReasons = rawStageReasons is null ? null
+            : rawStageReasons.Where(kv => optional.Contains(kv.Key))
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+        if (stageReasons is { Count: 0 }) stageReasons = null;
+
         // M2, fail-closed: NeedsHuman=false только если модель явно ответила false И причины
         // сомнения нет; поле отсутствует, не bool или пришла допустимая причина — человек нужен.
         var needsHuman = saysNoHuman != true || doubtReason is not null;
@@ -362,6 +403,7 @@ public sealed class WorkflowRecommender(
             Rationale = string.IsNullOrWhiteSpace(rationale) ? null : rationale,
             NeedsHuman = needsHuman,
             DoubtReason = doubtReason,
+            StageReasons = stageReasons,
         };
     }
 }

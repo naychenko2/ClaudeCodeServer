@@ -11,9 +11,11 @@ public static class WorkflowRules
 {
     // Роли этапа: ключи TaskRoles без feature/rework/consult — шаблон не вводит новых видов
     // работ (разрез §0.3); rework берёт этап step, эпик и consult вне маршрута.
+    // interview (разрез d605d245 §1.1) — осознанное расширение §0.3: новый вид работы,
+    // этап «Бриф интервью»; задачу interview создаёт только сервер (P2-2).
     public static readonly IReadOnlyList<string> StageRoles =
         [TaskRoles.Cut, TaskRoles.Design, TaskRoles.Plan, TaskRoles.Step,
-         TaskRoles.Review, TaskRoles.Qa, TaskRoles.Final, TaskRoles.Merge];
+         TaskRoles.Review, TaskRoles.Qa, TaskRoles.Final, TaskRoles.Merge, TaskRoles.Interview];
 
     // Несъёмные роли (разрез §1): step — сама работа, merge — закрытие фичи, final — единственная
     // проверка решения целиком, а его скрытый пропуск — уже названный риск эпика.
@@ -23,7 +25,14 @@ public static class WorkflowRules
 
     // Роли, которых в маршруте не больше одного (разрез 2 §1.6): cut, final и merge — по одному
     // на фичу. Повторяться могут design, plan, step, review и qa — у каждого свой id.
-    public static readonly IReadOnlyList<string> SingleRoles = [TaskRoles.Cut, TaskRoles.Final, TaskRoles.Merge];
+    // interview (разрез d605d245 §1.1) — тоже не больше одного: интервью у фичи одно.
+    public static readonly IReadOnlyList<string> SingleRoles =
+        [TaskRoles.Cut, TaskRoles.Final, TaskRoles.Merge, TaskRoles.Interview];
+
+    // Роли, которым допустимы атрибуты интерактивных этапов Show/Approval/Executor
+    // (разрез d605d245 §2.1): у прочих ролей любое из трёх — ошибка валидации.
+    public static readonly IReadOnlyList<string> GatesRoles =
+        [TaskRoles.Interview, TaskRoles.Plan, TaskRoles.Design];
 
     // Лимит текста промпта этапа (разрез §1).
     public const int PromptLimit = 4000;
@@ -134,6 +143,36 @@ public static class WorkflowRules
                 // быть виден валидатору, а не исчезать тихо (риск эпика «скрытый пропуск финала»).
                 errors.Add($"{label}: роль несъёмная, Presence «{presence}» запрещён.");
             }
+
+            // Интервью (разрез d605d245 §1.1): не больше одного — держит SingleRoles выше;
+            // стоит корнем или после корня и ДО cut/design/plan. Lane у interview не задаётся —
+            // это уже держит общее правило «линия только у этапа step» выше по коду.
+            if (role == TaskRoles.Interview)
+            {
+                foreach (var parent in node.After)
+                {
+                    var parentNode = nodes.FirstOrDefault(n => n.Id == parent);
+                    if (parentNode is { } p && p.After.Count > 0)
+                        errors.Add($"{label}: interview стоит не корнем и не после корня — перенесите этап выше.");
+                }
+                var firstResultIdx = nodes.FindIndex(n =>
+                    n.Role is TaskRoles.Cut or TaskRoles.Design or TaskRoles.Plan);
+                if (firstResultIdx >= 0 && i > firstResultIdx)
+                    errors.Add($"{label}: interview должен стоять до cut/design/plan — перенесите этап выше.");
+            }
+
+            // Атрибуты интерактивных этапов (разрез d605d245 §2.1): Show/Approval/Executor
+            // допустимы только у interview|plan|design; неизвестное значение Executor — ошибка
+            // с адресной меткой этапа (400 на REST).
+            if (!GatesRoles.Contains(role) &&
+                (stage.Show is not null || stage.Approval is not null || stage.Executor is not null))
+            {
+                errors.Add($"{label}: Show/Approval/Executor задаются только у этапов interview|plan|design.");
+            }
+            if (stage.Approval == true && stage.Show == false)
+                errors.Add($"{label}: Approval=true требует Show=true («Показать» включено автоматически).");
+            if (stage.Executor is { } executor && !WorkflowStageExecutors.All.Contains(executor))
+                errors.Add($"{label}: неизвестный Executor «{executor}». Допустимы: {string.Join(", ", WorkflowStageExecutors.All)}.");
 
             // Кого звать — одно: специальность ИЛИ конкретная персона (разрез §1).
             // Specialty=None — «не задана», не выбор, с PersonaId не конфликтует.

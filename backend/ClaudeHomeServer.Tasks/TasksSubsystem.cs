@@ -72,6 +72,13 @@ public sealed class TasksSubsystem : IAppSubsystem
         services.AddSingleton<TaskManager>();
         // Шов «чат привязан к фиче?» для SessionManager (S2d-7b-2): живёт рядом с TaskManager
         services.AddSingleton<ClaudeHomeServer.Services.IFeatureChatLinks, FeatureChatLinks>();
+        // Шов «текущий этап фичи — интервью?» для контрибьютора директивы оркестратора
+        // (S-IV доработка, M1): граница Prompts→Tasks закрыта Core-шовом; при выключенной
+        // Tasks заглушку регистрирует CoreRegistration (образец — IFeatureChatLinks выше).
+        services.AddSingleton<ClaudeHomeServer.Services.Composition.IFeatureInterviewStage, FeatureInterviewStage>();
+        // Шов «бриф интервью для задачи» для TaskExecutionService (S-IV доработка, M2):
+        // бриф читается по ссылке на эпик, root-конструктор не держит FeatureStartStore.
+        services.AddSingleton<ClaudeHomeServer.Services.Composition.IFeatureBriefReader, FeatureBriefReader>();
         // ADR-043 I9 (шаг A3, дефект 01937d1e, ревью M4): шов пробуждения движка фичи —
         // no-op-заглушка («не моё» на любое пробуждение). С C2C3 боевую реализацию
         // (TeamFeatureEngineWake) регистрирует Program.cs ПОСЛЕ AddSubsystems: MS DI берёт

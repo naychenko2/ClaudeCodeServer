@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light" data-w="desk" data-st="pending">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="mockup-kind" content="card">
+<title>AI Home · Макеты · интерактивные этапы: карточка результата</title>
+<!--
+  Макет к записке feature-interactive-stages-proposal.md, экран 3.
+  Привязка: featureId 91846d4487494c4d9db4245b7691d2c3, задача 5ed9e34e (role=design), разрез d605d245 §2.
+  Пользуется шаг F-B (карточка результата и страница фичи).
+  Одна карточка на версию результата в ключевом чате: показ, ожидание решения, согласовано,
+  возврат с комментарием, устаревшая версия, только просмотр. План — привычная карточка штаба.
+  Код продукта не правится; новых токенов нет.
+-->
+<style>
+:root {
+  --c-bg-main:#F4F0E8; --c-bg-panel:#EDE7DC; --c-bg-card:#FBF8F2; --c-bg-white:#FFFFFF; --c-bg-selected:#E8E1D4; --c-bg-inset:#E7E0D2;
+  --c-text-heading:#2A251F; --c-text-primary:#39332B; --c-text-secondary:#756B5E; --c-text-muted:#9A8F7E; --c-on-accent:#FBF8F2;
+  --c-accent:#D97757; --c-accent-light:#F4ECE1; --c-accent-muted:#EAD3C5;
+  --c-border:#E0D7C8; --c-border-light:#E8E1D4; --c-divider:#DDD4C4; --c-progress-track:#D8CFBE; --c-dashed:#D0C6B4;
+  --c-success:#5E8B4E; --c-success-bg:#E9F1E8; --c-success-text:#3F7A4F;
+  --c-warning:#C9923E; --c-warning-bg:#FBEFE0; --c-warning-text:#8A6A28;
+  --c-danger:#B4452F; --c-danger-bg:#FBF1EC; --c-danger-text:#B4452F; --c-danger-border:#F5C6BF;
+  --c-info:#3E7CA6; --c-info-bg:#E7EFF5;
+  --c-plan:#6C5CB0; --c-plan-light:#EEEBF8; --c-plan-text:#4E4196; --c-plan-border:#D6CFEF;
+  --c-overlay:rgba(23,19,15,.42);
+  --shadow-focus:0 0 0 3px rgba(217,119,87,.14);
+  --shadow-card:0 2px 8px rgba(60,50,35,.05);
+  --shadow-island:0 1px 2px rgba(60,50,35,.06),0 6px 20px rgba(60,50,35,.10);
+  --shadow-modal:0 12px 40px rgba(40,30,20,.22);
+  --fs-xxs:10px; --fs-xs:11px; --fs-sm:12px; --fs-base:13px; --fs-md:14px; --fs-lg:16px; --fs-xl:18px; --fs-h2:22px;
+  --sp-xxs:2px; --sp-xs:4px; --sp-sm:8px; --sp-md:12px; --sp-lg:16px; --sp-xl:24px; --sp-xxl:32px;
+  --r-sm:6px; --r-md:8px; --r-lg:10px; --r-xl:12px; --r-max:999px;
+  --font-sans:'Hanken Grotesk',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+  --font-serif:'PT Serif',Georgia,serif;
+  --font-mono:'JetBrains Mono','Courier New',monospace;
+}
+:root[data-theme="dark"] {
+  --c-bg-main:#201C18; --c-bg-panel:#272320; --c-bg-card:#2E2A25; --c-bg-white:#2E2A25; --c-bg-selected:#38332D; --c-bg-inset:#1B1815;
+  --c-text-heading:#F2ECE1; --c-text-primary:#EDE6DB; --c-text-secondary:#B3A897; --c-text-muted:#8A8072; --c-on-accent:#201C18;
+  --c-accent:#E38A6A; --c-accent-light:#3A2E27; --c-accent-muted:#4A362C;
+  --c-border:#3D3830; --c-border-light:#34302A; --c-divider:#454037; --c-progress-track:#5C544A; --c-dashed:#4A443B;
+  --c-success:#7CB86A; --c-success-bg:#232E20; --c-success-text:#8FCB79;
+  --c-warning:#E0AC5A; --c-warning-bg:#322717; --c-warning-text:#E7B96E;
+  --c-danger:#E8785E; --c-danger-bg:#331F1B; --c-danger-text:#EE8A72; --c-danger-border:#5A302A;
+  --c-info:#5FA0CC; --c-info-bg:#1E2A33;
+  --c-plan:#9385D8; --c-plan-light:#2A2540; --c-plan-text:#B0A4E6; --c-plan-border:#45406A;
+  --c-overlay:rgba(0,0,0,.62);
+  --shadow-focus:0 0 0 3px rgba(227,138,106,.24);
+  --shadow-card:0 2px 10px rgba(0,0,0,.35);
+  --shadow-island:0 1px 2px rgba(0,0,0,.30),0 8px 24px rgba(0,0,0,.45);
+  --shadow-modal:0 16px 48px rgba(0,0,0,.6);
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--c-bg-main);color:var(--c-text-primary);font:var(--fs-base)/1.45 var(--font-sans)}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:none;box-shadow:var(--shadow-focus)}
+.mono{font-family:var(--font-mono)} .serif{font-family:var(--font-serif)}
+.muted{color:var(--c-text-muted)} .sec{color:var(--c-text-secondary)}
+.row{display:flex;align-items:center;gap:var(--sp-sm);min-width:0} .wrap{flex-wrap:wrap}
+.col{display:flex;flex-direction:column;gap:var(--sp-sm);min-width:0}
+.grow{flex:1 1 auto;min-width:0} .ell{white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .sp{flex:1 1 auto}
+.ctl{position:sticky;top:0;z-index:40;display:flex;flex-wrap:wrap;gap:var(--sp-sm) var(--sp-md);align-items:center;padding:var(--sp-sm) var(--sp-lg);background:var(--c-bg-panel);border-bottom:1px solid var(--c-border)}
+.ctl h1{font:600 var(--fs-md)/1.2 var(--font-serif);margin:0 var(--sp-sm) 0 0;color:var(--c-text-heading)}
+.ctl .lb{font-size:var(--fs-xs);color:var(--c-text-muted)}
+.pseg{display:inline-flex;flex-wrap:wrap;gap:var(--sp-xxs);align-items:center}
+.pseg button{border:1px solid var(--c-border);background:var(--c-bg-card);padding:0 var(--sp-md);border-radius:var(--r-lg);font-size:var(--fs-sm);color:var(--c-text-secondary);min-height:32px}
+.pseg button[aria-pressed="true"]{background:var(--c-text-heading);border-color:var(--c-text-heading);color:var(--c-bg-main);font-weight:600}
+.stage{padding:var(--sp-xl)}
+.cap{display:flex;flex-wrap:wrap;gap:var(--sp-xs) var(--sp-sm);align-items:center;font-size:var(--fs-xs);color:var(--c-text-muted);margin:0 auto var(--sp-sm);max-width:960px}
+.cap b{color:var(--c-text-secondary)}
+.agree{font:600 var(--fs-xxs)/1.6 var(--font-sans);text-transform:uppercase;letter-spacing:.06em;padding:0 var(--sp-xs);border-radius:var(--r-sm);background:var(--c-plan-light);color:var(--c-plan-text)}
+.why{max-width:960px;margin:0 auto var(--sp-md);font-size:var(--fs-sm);color:var(--c-text-secondary)}
+/* чат */
+.chat{width:min(820px,100%);margin:0 auto;background:var(--c-bg-main);border-radius:var(--r-xl);box-shadow:var(--shadow-island);overflow:hidden;display:flex;flex-direction:column;height:900px}
+.chat-head{display:flex;align-items:center;gap:var(--sp-sm);padding:var(--sp-sm) var(--sp-lg);background:var(--c-bg-panel);border-bottom:1px solid var(--c-border);flex:none}
+.chat-head .t{font:600 var(--fs-md)/1.2 var(--font-sans);color:var(--c-text-heading)}
+.chat-head .m{font-size:var(--fs-xs);color:var(--c-text-muted)}
+.back{display:inline-flex;align-items:center;min-height:32px;border:0;background:none;border-radius:var(--r-md);padding:0 var(--sp-xs);color:var(--c-text-secondary);font-weight:600;flex:none}
+.feed{flex:1;min-height:0;overflow:auto;padding:var(--sp-lg);display:flex;flex-direction:column;gap:var(--sp-md)}
+[data-w="mob"] .feed{padding:var(--sp-md)}
+.sysline{align-self:center;font-size:var(--fs-xs);color:var(--c-text-muted);background:var(--c-bg-panel);border-radius:var(--r-max);padding:2px var(--sp-md);max-width:100%}
+/* карточка результата */
+.sr{background:var(--c-bg-card);border:1px solid var(--c-border);border-left:3px solid var(--c-accent);border-radius:var(--r-xl);box-shadow:var(--shadow-card);padding:var(--sp-md) var(--sp-lg);max-width:100%}
+.sr.warn{border-left-color:var(--c-warning)} .sr.ok{border-left-color:var(--c-success)}
+.sr.mute{border-left-color:var(--c-text-muted);background:var(--c-bg-white)}
+.sr-h{display:flex;align-items:center;gap:var(--sp-sm);flex-wrap:wrap;min-width:0}
+.sr-title{font:600 var(--fs-md)/1.3 var(--font-sans);color:var(--c-text-heading);min-width:0}
+.sr-v{font:600 var(--fs-xs)/1 var(--font-mono);color:var(--c-text-secondary);background:var(--c-bg-inset);border-radius:var(--r-sm);padding:3px 5px;flex:none}
+.state{display:inline-flex;align-items:center;gap:var(--sp-xxs);font:600 var(--fs-xs)/16px var(--font-sans);padding:2px var(--sp-xs);border-radius:var(--r-sm);white-space:nowrap;flex:none}
+.state.pend{background:var(--c-warning-bg);color:var(--c-warning-text)}
+.state.ok{background:var(--c-success-bg);color:var(--c-success-text)}
+.state.ret{background:var(--c-warning-bg);color:var(--c-warning-text)}
+.state.info{background:var(--c-bg-inset);color:var(--c-text-secondary)}
+.tag{display:inline-flex;align-items:center;gap:var(--sp-xxs);font:600 var(--fs-xs)/16px var(--font-sans);padding:2px var(--sp-xs);border-radius:var(--r-sm);background:var(--c-bg-inset);color:var(--c-text-secondary);white-space:nowrap;flex:none}
+.tag.design{background:var(--c-accent-muted);color:var(--c-accent)}
+.tag.plan{background:var(--c-plan-light);color:var(--c-plan-text)}
+.tag.interview{background:var(--c-info-bg);color:var(--c-info)}
+.tag.acc{background:var(--c-accent-light);color:var(--c-accent)}
+.sr-meta{display:flex;align-items:center;gap:var(--sp-xs);flex-wrap:wrap;margin-top:var(--sp-xs);font-size:var(--fs-xs);color:var(--c-text-muted)}
+.av{width:20px;height:20px;border-radius:var(--r-max);background:var(--c-accent-light);color:var(--c-accent);font:700 var(--fs-xxs)/20px var(--font-sans);text-align:center;flex:none}
+.av.p{background:var(--c-plan-light);color:var(--c-plan-text)} .av.i{background:var(--c-info-bg);color:var(--c-info)}
+.sr-sum{margin:var(--sp-sm) 0 0;font-size:var(--fs-base);color:var(--c-text-secondary);line-height:1.5}
+.sr-sum b{color:var(--c-text-heading)}
+.sr-list{margin:var(--sp-sm) 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:3px}
+.sr-list li{display:flex;gap:var(--sp-sm);font-size:var(--fs-sm);color:var(--c-text-secondary)}
+.sr-list li::before{content:"·";color:var(--c-text-muted);flex:none}
+/* макеты */
+.mocks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-sm);margin-top:var(--sp-md)}
+[data-w="mob"] .mocks{grid-template-columns:1fr}
+.mock{display:flex;flex-direction:column;gap:var(--sp-xs);padding:var(--sp-sm);border:1px solid var(--c-border-light);border-radius:var(--r-lg);background:var(--c-bg-white);text-decoration:none;color:inherit;min-width:0}
+.mock:hover{border-color:var(--c-accent)}
+.thumb{height:56px;border-radius:var(--r-md);background:var(--c-bg-main);border:1px solid var(--c-border-light);position:relative;overflow:hidden;flex:none}
+.thumb::before{content:"";position:absolute;left:8px;right:8px;top:9px;height:6px;border-radius:3px;background:var(--c-accent-muted)}
+.thumb::after{content:"";position:absolute;left:8px;right:28px;top:22px;height:4px;border-radius:2px;background:var(--c-border);box-shadow:0 9px 0 var(--c-border),0 18px 0 var(--c-border)}
+.thumb.panel::before{left:8px;right:36%;top:8px;height:40px;border-radius:4px}
+.thumb.panel::after{left:66%;right:8px;top:10px;height:5px;box-shadow:0 10px 0 var(--c-border),0 20px 0 var(--c-border),0 30px 0 var(--c-border)}
+.mc-t{font-size:var(--fs-xs);font-weight:600;color:var(--c-text-heading);line-height:1.3}
+.mc-m{font:var(--fs-xxs)/1.3 var(--font-mono);color:var(--c-text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.moremock{align-self:start;justify-self:start;font-size:var(--fs-sm);font-weight:600;color:var(--c-accent);text-decoration:none;padding:var(--sp-xs) 0}
+.sr-note{margin-top:var(--sp-sm);font-size:var(--fs-xs);color:var(--c-text-muted)}
+.sr-decide{margin-top:var(--sp-md);padding-top:var(--sp-md);border-top:1px solid var(--c-border-light);display:flex;gap:var(--sp-md);align-items:center;flex-wrap:wrap}
+.sr-decide .dl{font-size:var(--fs-xs);color:var(--c-text-muted);flex:1 1 220px}
+.sr-actions{display:flex;gap:var(--sp-sm);flex-wrap:wrap}
+[data-w="mob"] .sr-actions{width:100%}
+[data-w="mob"] .sr-actions .btn{flex:1 1 100%}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--sp-xs);font-weight:600;white-space:nowrap;flex:none;border:1px solid transparent;background:transparent}
+.btn.sm{min-height:32px;padding:6px 13px;font-size:var(--fs-base);border-radius:var(--r-lg)}
+.btn.xs{height:24px;padding:0 9px;font-size:var(--fs-sm);border-radius:var(--r-md)}
+.btn.primary{background:var(--c-accent);color:var(--c-on-accent)}
+.btn.secondary{background:var(--c-bg-white);color:var(--c-text-primary);border-color:var(--c-border)}
+.btn.ghost{color:var(--c-text-secondary);border-color:var(--c-border)}
+.btn.ghostAccent{color:var(--c-accent)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+[data-w="mob"] .btn.sm,[data-w="mob"] .btn.xs{min-height:40px;height:auto}
+/* форма возврата */
+.form{margin-top:var(--sp-md);padding:var(--sp-md);border:1px solid var(--c-border);border-radius:var(--r-lg);background:var(--c-bg-white)}
+.fl{font:600 var(--fs-xs)/1.3 var(--font-sans);color:var(--c-text-secondary);text-transform:uppercase;letter-spacing:.04em;margin-bottom:var(--sp-xs);display:flex;gap:var(--sp-xs);align-items:baseline}
+.fl .h{text-transform:none;letter-spacing:0;font-weight:400;color:var(--c-text-muted)}
+.fld{width:100%;min-height:36px;padding:var(--sp-sm) var(--sp-md);border:1px solid var(--c-border);border-radius:var(--r-lg);background:var(--c-bg-white);font-size:var(--fs-base);color:var(--c-text-primary)}
+textarea.fld{min-height:76px;resize:vertical;line-height:1.45}
+[data-w="mob"] .fld{min-height:44px;font-size:var(--fs-md)}
+.form .row{margin-top:var(--sp-sm);flex-wrap:wrap}
+.form .inh{font-size:var(--fs-xs);color:var(--c-text-muted);flex:1 1 100%}
+/* решённые состояния */
+.decision{display:flex;gap:var(--sp-sm);align-items:flex-start;margin-top:var(--sp-md);padding:var(--sp-sm) var(--sp-md);border-radius:var(--r-lg);font-size:var(--fs-sm)}
+.decision.ok{background:var(--c-success-bg);color:var(--c-success-text);border:1px solid var(--c-success)}
+.decision.ret{background:var(--c-warning-bg);color:var(--c-warning-text);border:1px solid var(--c-warning)}
+.decision.info{background:var(--c-bg-inset);color:var(--c-text-secondary);border:1px solid var(--c-border-light)}
+.decision .who{font-weight:600}
+.comment{margin-top:var(--sp-sm);padding:var(--sp-sm) var(--sp-md);border-left:3px solid var(--c-warning);background:var(--c-warning-bg);border-radius:0 var(--r-lg) var(--r-lg) 0;font-size:var(--fs-sm);color:var(--c-text-primary)}
+.comment .cm{display:block;margin-top:2px;font-size:var(--fs-xxs);color:var(--c-text-muted);font-family:var(--font-mono)}
+.sr-foot{display:flex;gap:var(--sp-md);align-items:center;flex-wrap:wrap;margin-top:var(--sp-md);padding-top:var(--sp-sm);border-top:1px solid var(--c-border-light);font-size:var(--fs-xs);color:var(--c-text-muted)}
+.sr-foot a{color:var(--c-accent);text-decoration:none;font-weight:600}
+.sr-foot .sp{flex:1}
+/* устаревшая версия */
+.sr.old{padding:var(--sp-sm) var(--sp-md);border-left-color:var(--c-text-muted);background:var(--c-bg-white)}
+.sr.old .sr-h{gap:var(--sp-xs)}
+.sr.old .sr-title{font-size:var(--fs-sm);color:var(--c-text-secondary)}
+.sr.old .sr-sum{font-size:var(--fs-xs);margin-top:var(--sp-xs)}
+/* карточка плана штаба — знакомая, не перерисовываем */
+.plan{background:var(--c-bg-card);border:1px solid var(--c-accent-muted);border-left:4px solid var(--c-accent);border-radius:var(--r-xl);box-shadow:var(--shadow-card);padding:var(--sp-md) var(--sp-lg)}
+.plan-h{display:flex;align-items:flex-start;gap:var(--sp-sm)}
+.plan-h .av{width:28px;height:28px;line-height:28px;font-size:var(--fs-sm)}
+.plan-title{font:700 var(--fs-lg)/1.2 var(--font-serif);color:var(--c-text-heading)}
+.plan-sub{font-size:var(--fs-sm);color:var(--c-text-secondary);margin-top:2px}
+.plan-author{font-size:var(--fs-xs);font-weight:700;color:var(--c-text-heading)}
+.plan-sum{font-size:var(--fs-base);color:var(--c-text-secondary);line-height:1.45;margin:var(--sp-sm) 0 0}
+.intent{margin:var(--sp-md) 0 0;padding:var(--sp-sm) var(--sp-md);border:1px dashed var(--c-dashed);border-radius:var(--r-lg)}
+.intent .sect{margin:0 0 var(--sp-xs)}
+.intent p{margin:0;font-size:var(--fs-sm);color:var(--c-text-secondary)}
+.seg2{display:inline-flex;padding:2px;gap:2px;border-radius:var(--r-lg);background:var(--c-bg-inset);margin-top:var(--sp-md)}
+.seg2 span{min-height:26px;padding:0 var(--sp-md);border-radius:var(--r-md);font-size:var(--fs-xs);color:var(--c-text-secondary);display:inline-flex;align-items:center}
+.seg2 span.on{background:var(--c-bg-white);color:var(--c-text-heading);font-weight:600;box-shadow:var(--shadow-card)}
+.waves{margin-top:var(--sp-sm);display:flex;flex-direction:column;gap:var(--sp-sm)}
+.wave{border:1px solid var(--c-border-light);border-radius:var(--r-lg);background:var(--c-bg-white);overflow:hidden}
+.wave-h{display:flex;align-items:center;gap:var(--sp-sm);padding:var(--sp-xs) var(--sp-md);background:var(--c-bg-panel);font:600 var(--fs-xxs)/1.6 var(--font-sans);text-transform:uppercase;letter-spacing:.06em;color:var(--c-text-muted)}
+.sub{display:flex;gap:var(--sp-sm);align-items:flex-start;padding:var(--sp-sm) var(--sp-md);border-top:1px solid var(--c-border-light)}
+.sub .tx{min-width:0;flex:1}
+.sub .tt{font-weight:600;color:var(--c-text-heading);font-size:var(--fs-sm)}
+.sub .mm{font:var(--fs-xxs)/1.4 var(--font-mono);color:var(--c-text-muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plan-acts{display:flex;gap:var(--sp-sm);flex-wrap:wrap;margin-top:var(--sp-md)}
+[data-w="mob"] .plan-acts .btn{flex:1 1 100%}
+.plan-note{margin:var(--sp-sm) 0 0;font-size:var(--fs-xs);color:var(--c-text-muted)}
+.sect{font:600 var(--fs-xxs)/1.4 var(--font-sans);text-transform:uppercase;letter-spacing:.07em;color:var(--c-text-muted);margin:var(--sp-lg) 0 var(--sp-sm)}
+.m-only{display:none!important}
+[data-w="mob"] .m-only{display:revert!important}
+[data-w="mob"] .back{min-height:40px;min-width:40px;justify-content:center}
+[data-w="mob"] .sr-foot a,[data-w="mob"] .moremock{min-height:40px;display:inline-flex;align-items:center}
+[data-w="mob"] .chat{width:360px;height:740px;border-radius:var(--r-xl);border:1px solid var(--c-border)}
+[data-w="mob"] .chat-head{padding:var(--sp-sm)}
+@media (max-width:480px){.stage{padding:var(--sp-sm) 0}[data-w="mob"] .chat{border-radius:0;border-left:0;border-right:0}}
+</style>
+<script>
+(function(){
+  const H=document.documentElement;
+  function sync(){
+    document.querySelectorAll('.pseg[data-k]').forEach(g=>{const k=g.dataset.k;g.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(H.dataset[k]===b.dataset.v)));});
+    document.querySelectorAll('[data-show]').forEach(el=>{
+      const ok=el.dataset.show.trim().split(/\s+/).every(c=>{const [k,v]=c.split(':');const neg=k.startsWith('!');const kk=neg?k.slice(1):k;const hit=v.split('|').includes(H.dataset[kk]);return neg?!hit:hit;});
+      el.hidden=!ok;
+    });
+  }
+  function set(k,v){H.dataset[k]=v;sync();}
+  document.addEventListener('click',e=>{
+    const b=e.target.closest('.pseg[data-k] button');
+    if(b){set(b.closest('.pseg').dataset.k,b.dataset.v);return;}
+    const g=e.target.closest('[data-go]');
+    if(g){e.preventDefault();g.dataset.go.split(/\s+/).forEach(p=>{const [k,v]=p.split(':');set(k,v);});}
+  });
+  document.addEventListener('DOMContentLoaded',sync);
+})();
+</script>
+</head>
+<body>
+<div class="ctl">
+  <h1>Карточка результата этапа</h1>
+  <span class="lb">Тема</span><span class="pseg" data-k="theme"><button data-v="light">Светлая</button><button data-v="dark">Тёмная</button></span>
+  <span class="lb">Ширина</span><span class="pseg" data-k="w"><button data-v="desk">Десктоп</button><button data-v="mob">360</button></span>
+  <span class="lb">Состояние</span><span class="pseg" data-k="st">
+    <button data-v="pending">Ждёт согласования</button>
+    <button data-v="form">Возврат с комментарием</button>
+    <button data-v="approved">Согласовано</button>
+    <button data-v="returned">Возвращено</button>
+    <button data-v="superseded">Старая версия</button>
+    <button data-v="showonly">Только показ</button>
+    <button data-v="readonly">Права только на просмотр</button>
+    <button data-v="plan">План штаба</button>
+    <button data-v="interview">Бриф интервью</button>
+  </span>
+</div>
+<div class="stage">
+  <div class="cap"><span class="agree">черновик</span><b>Экран 3 · Карточка результата в ключевом чате</b> · одна версия результата, одно решение; план — привычная карточка штаба</div>
+  <p class="why">Карточка появляется в ключевом чате фичи, если у этапа включён показ. Она не копирует результат, а ссылается на ту же версию, что видна на странице фичи. Согласование — решение владельца проекта; оно не смешивается с подтверждением маршрута и техническим ревью.</p>
+
+  <div class="chat">
+    <div class="chat-head">
+      <button class="back">‹</button>
+      <div class="grow"><div class="t">Интерфейс настроек шаблона</div><div class="m">ключевой чат фичи · эпик 91846d44</div></div>
+      <span class="tag info">фича</span>
+    </div>
+    <div class="feed">
+      <div class="sysline">Результат этапа · карточка появилась в ленте</div>
+
+      <!-- Старая версия -->
+      <article class="sr old" data-show="st:superseded">
+        <div class="sr-h">
+          <span class="tag design">дизайн</span>
+          <span class="sr-title grow ell">Интерфейс настроек шаблона</span>
+          <span class="sr-v">v1</span>
+          <span class="state info">заменена</span>
+        </div>
+        <p class="sr-sum">Эта версия заменена — смотрите v2 ниже. Макетов было 7; решение по v1 не требуется.</p>
+      </article>
+
+      <!-- Основная карточка: дизайн -->
+      <article class="sr" data-show="st:pending|form|approved|returned|showonly|readonly|superseded">
+        <div class="sr-h">
+          <span class="tag design">дизайн</span>
+          <span class="sr-title grow">Интерфейс настроек шаблона</span>
+          <span class="sr-v">v2</span>
+          <span class="state pend" data-show="st:pending|form|readonly">ждёт согласования</span>
+          <span class="state ok" data-show="st:approved">✓ согласовано</span>
+          <span class="state ret" data-show="st:returned">возвращено на доработку</span>
+          <span class="state info" data-show="st:showonly">готово · только показ</span>
+        </div>
+        <div class="sr-meta"><span class="av">М</span> Майя · UI/UX-дизайнер · завершила 12:40 · 9 макетов</div>
+        <p class="sr-sum"><b>Итог.</b> Редактор шаблона: этапы слева, настройка справа; на 360 настройка — отдельный экран. Интервью — плитка этапа с тремя режимами; «Показать» и «Требовать согласования» разведены. Состояния пусто, загрузка и ошибка нарисованы; новых токенов нет.</p>
+        <div class="mocks">
+          <a class="mock" href="templates-editor-interview.html"><span class="thumb"></span><span class="mc-t">Шаблоны · 1280</span><span class="mc-m">docs/mockups/…/templates-editor-interview.html</span></a>
+          <a class="mock" href="route-confirm-reasons.html"><span class="thumb panel"></span><span class="mc-t">Маршрут · причина</span><span class="mc-m">docs/mockups/…/route-confirm-reasons.html</span></a>
+          <a class="mock" href="feature-page-materials.html"><span class="thumb"></span><span class="mc-t">Страница · материалы</span><span class="mc-m">docs/mockups/…/feature-page-materials.html</span></a>
+          <span class="moremock">+ 6 макетов на странице фичи →</span>
+        </div>
+        <div class="sr-note">Краткий итог и ссылки на макеты; полный текст и все состояния — на странице фичи в «Материалах». Карточка и страница показывают одну версию.</div>
+
+        <!-- ожидание: решение владельца -->
+        <div class="sr-decide" data-show="st:pending|form|readonly">
+          <span class="dl" data-show="st:pending|form">Ждёт решения владельца проекта · версия v2 · с 12:47</span>
+          <span class="dl" data-show="st:readonly">Согласовать может только владелец проекта. Вы видите результат и комментарии.</span>
+          <div class="sr-actions">
+            <button class="btn sm primary" data-show="st:pending" data-go="st:approved">Согласовать</button>
+            <button class="btn sm secondary" data-show="st:pending" data-go="st:form">На доработку</button>
+            <button class="btn sm primary" disabled data-show="st:form|readonly">Согласовать</button>
+            <button class="btn sm secondary" disabled data-show="st:form|readonly">На доработку</button>
+          </div>
+        </div>
+        <div class="form" data-show="st:form">
+          <div class="fl">Что вернуть на доработку <span class="h">— комментарий обязателен, 1–4000 символов</span></div>
+          <textarea class="fld">В мобильной шторке потерялся шаг «Готово»: кнопка уехала под safe-area, а состояние сохранения не показано. Верните кнопку в липкий подвал и покажите «Сохраняем → Сохранено».</textarea>
+          <div class="row">
+            <button class="btn sm primary" data-go="st:returned">Отправить возврат · v3</button>
+            <button class="btn sm ghost" data-go="st:pending">Отмена</button>
+            <span class="inh">Уйдёт Майе в её чат — контекст задачи сохранится. Следующий результат станет v3, эта карточка — «заменена».</span>
+          </div>
+        </div>
+
+        <!-- согласовано -->
+        <div class="decision ok" data-show="st:approved">
+          <span>✓</span><div><b>Согласовано владельцем проекта</b> · Андрей, 12:58. Следующие зависимые этапы могут стартовать. Отдельного согласования этой версии больше нет.</div>
+        </div>
+
+        <!-- возвращено -->
+        <div class="decision ret" data-show="st:returned">
+          <span>↩</span><div><b>Возвращено на доработку</b> · Андрей, 12:52. Майя уже работает над v3 в чате исполнителя; новый результат придёт этой же карточкой.</div>
+        </div>
+        <div class="comment" data-show="st:returned">
+          «В мобильной шторке потерялся шаг „Готово“: кнопка уехала под safe-area, а состояние сохранения не показано. Верните кнопку в липкий подвал и покажите „Сохраняем → Сохранено“.»
+          <span class="cm">комментарий возврата · Андрей · 12:52</span>
+        </div>
+        <div class="sr-actions" data-show="st:returned" style="margin-top:var(--sp-sm)">
+          <button class="btn sm secondary">Открыть чат исполнителя →</button>
+        </div>
+
+        <!-- только показ -->
+        <div class="decision info" data-show="st:showonly">
+          <span>i</span><div><b>Согласование выключено в маршруте.</b> Карточка показывает результат — решать нечего, зависимые этапы идут дальше. Результат остаётся на странице фичи.</div>
+        </div>
+
+        <div class="sr-foot">
+          <a href="feature-page-materials.html">Открыть на странице фичи →</a>
+          <span class="sp"></span>
+          <span data-show="st:pending|form">Одна карточка на версию. Устаревшие кнопки не действуют.</span>
+          <span data-show="st:readonly">Решает владелец проекта · сервер ответит 403</span>
+          <span data-show="st:superseded">Текущая версия — v2</span>
+        </div>
+      </article>
+
+      <!-- Бриф интервью -->
+      <article class="sr" data-show="st:interview" style="border-left-color:var(--c-info)">
+        <div class="sr-h">
+          <span class="tag interview">интервью</span>
+          <span class="sr-title grow">Бриф интервью</span>
+          <span class="sr-v">v1</span>
+          <span class="state pend">ждёт согласования</span>
+        </div>
+        <div class="sr-meta"><span class="av i">К</span> Координатор · ключевой чат фичи · 18 мин</div>
+        <p class="sr-sum"><b>Бриф.</b> Меняем экран настроек процесса: две колонки на десктопе, отдельный экран на 360. Новых экранов нет, кроме настроек этапа.</p>
+        <ul class="sr-list">
+          <li>Ограничение: шаблон правят только админ и владелец проекта; участник видит чтение.</li>
+          <li>Открытый вопрос: нужен ли режим «Выключено» у интервью в пресете «Фаст-трек» — решили, что да.</li>
+          <li>Вводная фичи: «интервью и согласование результатов этапов».</li>
+        </ul>
+        <p class="sr-note">Бриф читают разбор, дизайн и план — по ссылке на эпик, без копий в задачах.</p>
+        <div class="sr-decide">
+          <span class="dl">Ждёт решения владельца проекта · зависимые этапы не стартуют</span>
+          <div class="sr-actions">
+            <button class="btn sm primary">Согласовать</button>
+            <button class="btn sm secondary">На доработку</button>
+          </div>
+        </div>
+        <div class="sr-foot"><a href="feature-page-materials.html">Открыть на странице фичи →</a><span class="sp"></span><span>Интервью · v1</span></div>
+      </article>
+
+      <!-- План штаба: привычная карточка -->
+      <article class="plan" data-show="st:plan">
+        <div class="plan-h">
+          <span class="av p">Е</span>
+          <div class="grow">
+            <div class="plan-author">Егор · планировщик</div>
+            <div class="plan-title">План командной реализации</div>
+            <div class="plan-sub">План v1 · 6 под-задач · 2 волны · 3 исполнителя</div>
+          </div>
+          <span class="tag acc">ждёт согласования</span>
+        </div>
+        <p class="plan-sum">Сначала интервью и разбор, затем дизайн и план. Волна 1 — бэкенд и фронт параллельно; волна 2 — ревью, QA и финал.</p>
+        <div class="intent"><div class="sect">Замысел</div><p>Один план на версию, без параллельных генераторов. Интервью — отдельный этап, его бриф читают все следующие этапы. Согласование включаем только для плана.</p></div>
+        <div class="seg2"><span class="on">Текстом</span><span>Схемой</span></div>
+        <div class="waves">
+          <div class="wave">
+            <div class="wave-h">Волна 1 · параллельно</div>
+            <div class="sub"><span class="av">Т</span><div class="tx"><div class="tt">Бэкенд: модель этапов и решение по результату</div><div class="mm">backend/ClaudeHomeServer.Tasks/TaskManager.cs</div></div><span class="tag">Тимур</span></div>
+            <div class="sub"><span class="av">П</span><div class="tx"><div class="tt">Фронт: плитка интервью и переключатели</div><div class="mm">frontend/src/features/workflowTemplates/</div></div><span class="tag">Полина</span></div>
+          </div>
+          <div class="wave">
+            <div class="wave-h">Волна 2 · после волны 1</div>
+            <div class="sub"><span class="av i">Г</span><div class="tx"><div class="tt">Ревью контрактов и тестов</div><div class="mm">backend/ClaudeHomeServer.Tests/</div></div><span class="tag">Глеб</span></div>
+            <div class="sub"><span class="av">В</span><div class="tx"><div class="tt">Приёмка: карточки и переходы</div><div class="mm">frontend/e2e/</div></div><span class="tag">Вера</span></div>
+          </div>
+        </div>
+        <div class="plan-acts">
+          <button class="btn sm primary">Запустить</button>
+          <button class="btn sm secondary">Изменить план</button>
+          <button class="btn sm ghost">Отменить</button>
+        </div>
+        <p class="plan-note">Здесь «Запустить» = согласовать результат, «Изменить план» = вернуть с комментарием. Карточка плана осталась прежней; это согласование итога, а не ревью.</p>
+        <div class="sr-foot"><a href="feature-page-materials.html">Открыть на странице фичи →</a><span class="sp"></span><span>План v1 · ожидает решения</span></div>
+      </article>
+    </div>
+  </div>
+</div>
+</body>
+</html>

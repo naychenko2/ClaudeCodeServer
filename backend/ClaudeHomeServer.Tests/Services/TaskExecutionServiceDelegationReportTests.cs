@@ -1061,6 +1061,58 @@ public class TaskExecutionServiceDelegationReportTests : IDisposable
         }
     }
 
+    // --- S1: порядок и персист сдачи step/rework ----------------------------------------------
+
+    // Окно W1: сбой записи карточки НЕ занимает замок доставки. В старом порядке CAS занимался
+    // первым, и после сбоя записи страховка видела CompletionDelivered=true и молчала — карточки
+    // не было никогда. Теперь замок свободен, и повторная доставка даёт ровно одну карточку.
+    [Fact]
+    public async Task Доклад_СбойЗаписиКарточки_ЗамокСвободен_ПовторДаётОднуКарточку()
+    {
+        var (task, parent, _) = await ArrangeDelegatedTaskAsync();
+        var failed = false;
+        _sut.ReportCardWriteHook = _ =>
+        {
+            if (!failed) { failed = true; throw new IOException("история недоступна"); }
+            return Task.CompletedTask;
+        };
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        _tasks.GetById(task.Id)!.CompletionDelivered.Should()
+            .BeFalse("карточка не записана — замок доставки не занимается");
+        (await CountAsync(parent.Id)).Should().Be((0, 0));
+
+        // Страховка/сверка повторяет доставку — карточка записывается с этого раза.
+        await _sut.TryDeliverCompletionAsync(_tasks.GetById(task.Id)!);
+
+        _tasks.GetById(task.Id)!.CompletionDelivered.Should().BeTrue();
+        (await CountAsync(parent.Id)).Should().Be((1, 1), "ровно одна карточка и одна реакция");
+    }
+
+    // Гонка двух доставок одной задачи (R из конца хода и D из Update, плюс страховка): карточка
+    // пишется ДО замка, но дедуп AppendStoredOnceAsync оставляет одну, а CAS пропускает ровно
+    // одну реакцию. Барьер стоит между записью карточки и занятием замка.
+    [Fact]
+    public async Task Доклад_ДвеОдновременныеДоставки_ОднаКарточкаИОднаРеакция()
+    {
+        var (task, parent, _) = await ArrangeDelegatedTaskAsync();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var arrived = 0;
+        _sut.CompletionCardWrittenHook = async () =>
+        {
+            if (Interlocked.Increment(ref arrived) == 2) gate.TrySetResult();
+            await gate.Task;
+        };
+
+        await Task.WhenAll(
+            Task.Run(() => _sut.TryDeliverCompletionAsync(task)),
+            Task.Run(() => _sut.TryDeliverCompletionAsync(task)));
+
+        (await CountAsync(parent.Id)).Should().Be((1, 1),
+            "карточка дедуплицируется по циклу сдачи, реакцию держит CAS");
+    }
+
     // --- Ф1: полный путь «ход-реакция → событие шины → журнал» (критерий c3) ------------------
     //
     // TryDeliverCompletionAsync доставляет ход-реакцию (reportTaskId через очередь), симуляция

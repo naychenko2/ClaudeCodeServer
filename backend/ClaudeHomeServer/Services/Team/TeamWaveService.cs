@@ -444,6 +444,17 @@ public class TeamWaveService
             if (t.PlanVersion > 0 && plan.Version < t.PlanVersion)
                 return (false, false, null,
                     $"план версии {plan.Version} устарел: актуальна версия {t.PlanVersion}", false, 0);
+            // S-AP (отрицательный сценарий, уточнение 10.12): гард Э8 ниже держит волну, пока
+            // версия плана НЕ подтверждена человеком (ApprovedPlanVersion > 0, plan.Version
+            // старше). Факт авторизованного Run по точной версии (ApprovedPlanVersion ==
+            // plan.Version) использует и атрибуция решения ниже (автор-человек только по
+            // этому факту + UserCommand). Отдельный гард «явный Approval ⇒ версия должна быть
+            // подтверждена» здесь НЕ ставится: легаси-штаб (ApprovedPlanVersion=0, маршрут
+            // builtin-team подтверждается авто-подтверждением на первом «Запустить») доигрывает
+            // свои волны — гард по явному Approval запёр бы их (производственный баг, падало
+            // 25 тестов TeamWaveServiceTests). Сценарий «новый штаб, план в Confirming» в проде
+            // недостижим для раздачи: предикат WaveStartPendingAfterDecision ложен (шагов ещё
+            // нет), а UserCommand-кнопки мёртвой зоны к Confirming-плану не привязаны.
             if (t.ApprovedPlanVersion > 0 && plan.Version > t.ApprovedPlanVersion)
                 return (false, false, null,
                     $"версия плана {plan.Version} ещё не подтверждена человеком", false, 0);
@@ -515,6 +526,64 @@ public class TeamWaveService
         if (team.FeatureId is { } routeFeatureId)
             ConfirmTeamRouteIfNeeded(routeFeatureId);
 
+        // P2-3 (F2): артефакт согласованной версии плана пишет TaskManager.RecordStaffPlan —
+        // единственный писатель plan-артефактов штаб-фичи (идемпотентность по маркеру
+        // <!-- ccs-team-plan:{plan.Id}:v{plan.Version} --> в сторе задач, поиск и вставка под
+        // замком задач; переживает рестарт и повторную волну). Вызывается ДО step-задач
+        // (порядок контракта: план → шаги), под тем же семафором волны. План — перечитанный
+        // канонический (строка выше), а не аргумент вызова: устаревший ответ не породит
+        // артефакт чужой версии. Отказ — лог и пустой возврат волны: полураздачи (step-задачи
+        // без плана) не будет, полузаписанного артефакта нет (создание и снятие прошлых
+        // атомарны под замком), наружу исключение не уходит.
+        if (team.FeatureId is { } artifactFeatureId && session.ProjectId is { } artifactProjectId)
+        {
+            try
+            {
+                // S-AP (уточнение по блокеру + отрицательный сценарий 10.12): штабной артефакт
+                // рождается УЖЕ approved — «Запустить» на карточке есть решение человека по
+                // версии, волна зовётся после клика и пишет артефакт в той же транзакции.
+                // Автор решения — ФАКТ авторизованного Run по ТОЧНОЙ версии (Э8:
+                // ApprovedPlanVersion == plan.Version ставит RespondTeamPlanAsync(Run)), а не
+                // одно название триггера: гард выше пропустил волну только по авторизованной
+                // версии, поэтому здесь факт + UserCommand (явная кнопка человека) дают
+                // корректную атрибуцию — человек (актор чата-штаба). StateCatchUp
+                // (авто-утверждённый добавочный план старого маршрута, докрут по состоянию) →
+                // "auto". Повтор той же версии находит артефакт по маркеру и НЕ переписывает
+                // сохранённое решение (идемпотентность RecordStaffPlan). pending у штабного
+                // артефакта не ставится никогда.
+                var authorizedRun = team.ApprovedPlanVersion == plan.Version;
+                var decisionBy = authorizedRun && trigger == TeamWaveTrigger.UserCommand
+                    ? session.CreatedByUserId ?? ownerId
+                    : "auto";
+                var artifact = _tasks.RecordStaffPlan(artifactFeatureId, plan.Id, plan.Version,
+                    [.. plan.Subtasks.Select(s => new PlannedStep { StepRef = s.Id, Title = s.Title })],
+                    sourceSessionId: session.Id,
+                    createdByPersonaId: team.CoordinatorPersonaId ?? session.PersonaId,
+                    createdByActorUserId: session.CreatedByUserId ?? ownerId,
+                    // Проект и владелец записи — как у прежнего инлайн-кода (P1-2): сессия
+                    // штаба, а не эпик (в тестовом хосте эпик заводится вне проекта штаба).
+                    projectId: artifactProjectId,
+                    ownerId: ownerId,
+                    approvedBy: decisionBy);
+                if (artifact is null)
+                {
+                    _log.LogInformation("Артефакт плана {PlanId} версии {Version} не записан: фича «{FeatureId}» не найдена — волна {Wave} не раздаётся",
+                        plan.Id, plan.Version, artifactFeatureId, wave);
+                    return [];
+                }
+                // «created» для найденного артефакта — тот же приём, что у POST /api/tasks:
+                // Create идемпотентен по клиентскому id и возвращает существующую задачу,
+                // а рассылка «created» уходит на неё (TasksController.cs:194).
+                await _broadcaster.ToTaskBoard(ownerId, artifactProjectId, new TaskChangedMessage("created", artifact));
+            }
+            catch (Exception ex)
+            {
+                _log.LogError(ex, "Артефакт плана {PlanId} версии {Version} не создан — волна {Wave} не раздаётся",
+                    plan.Id, plan.Version, wave);
+                return [];
+            }
+        }
+
         var created = new List<TaskItem>();
         foreach (var subtask in subtasks)
         {
@@ -556,28 +625,6 @@ public class TeamWaveService
             });
             created.Add(task);
             await _broadcaster.ToTaskBoard(ownerId, task.ProjectId, new TaskChangedMessage("created", task));
-        }
-
-        // B1 (ADR-043 §3): plan-задача фичи закрывается ПОСЛЕ создания всех step-задач
-        // волны (порядок контракта), а эпик получает task_changed(updated): доска и
-        // проектор видят движение фичи. Легаси-штаб (FeatureId null) — как раньше.
-        if (team.FeatureId is { } featureId && session.ProjectId is { } projectId)
-        {
-            var planTask = _tasks.GetByProject(projectId).FirstOrDefault(t =>
-                t.FeatureId == featureId && t.Role == TaskRoles.Plan
-                && t.Status != TaskItemStatus.Done);
-            if (planTask is not null)
-            {
-                var closed = _tasks.Update(planTask.Id, new UpdateTaskRequest(
-                    Status: TaskItemStatus.Done,
-                    ResultMarkdown: $"План выдан: step-задачи волны {wave} созданы."));
-                if (closed is not null)
-                    await _broadcaster.ToTaskBoard(ownerId, closed.ProjectId,
-                        new TaskChangedMessage("updated", closed));
-            }
-            if (_tasks.GetById(featureId) is { } epic)
-                await _broadcaster.ToTaskBoard(ownerId, epic.ProjectId,
-                    new TaskChangedMessage("updated", epic));
         }
 
         // Состояние и бюджет уже записаны транзакцией-резервом выше (счёт ведёт бэкенд
@@ -811,12 +858,249 @@ public class TeamWaveService
 
     internal async Task OnTeamTaskDoneAsync(TaskItem task)
     {
+        // P2-6: режим «план ведёт задача» — plan-задача фичи штаба (Executor=task)
+        // превращается в карточку плана. Ветка стоит ДО ResolveContextAsync намеренно:
+        // тот отбрасывает задачи, которых нет в plan.Subtasks, а plan-задачи там нет —
+        // карточка плана ещё не опубликована.
+        if (await TryAdaptPlanTaskAsync(task)) return;
+
         var (session, team, plan) = await ResolveContextAsync(task);
         if (session is null || team is null || plan is null) return;
         // C1c (I5): активность волны не отсечается в сессии — сторож считает её из
         // UpdatedAt задач и ходов (BuildWaveSnapshot), закрывающаяся задача двигает
         // её сама.
         await CloseWaveIfDoneAsync(session, team, plan, task);
+    }
+
+    // ─── P2-6: адаптер «закрытая plan-задача → карточка плана» ─────────────────────────
+    //
+    // Режим Executor=task у этапа plan маршрута фичи штаба: план строит не встроенный
+    // планировщик (он отказывает в TeamPlanService.RunTeamPlanningAsync), а plan-задача
+    // с PlanSteps. По её завершении адаптер собирает TeamImplementPlan из шагов и
+    // публикует карточку тем же путём, что и план штаба (PublishTeamPlanAsync): карточка
+    // в чате и страница фичи рисуют один read-only вид, второго формата и второго
+    // адаптера нет.
+    //
+    // Возврат: true — задача разобрана адаптером (опубликована карточка, пропущена как
+    // повтор, проигнорирована как устаревшая или упала с карточкой отказа); false — задача
+    // не из режима (обычная задача, штаб без режима, режим выключен) — дальше идёт
+    // обычная волновая логика.
+    private async Task<bool> TryAdaptPlanTaskAsync(TaskItem task)
+    {
+        if (task.Role != TaskRoles.Plan || task.Status != TaskItemStatus.Done) return false;
+
+        // Штаб по фиче задачи: источник — чат-штаб, создавший plan-задачу (координатор
+        // заводит её из своего чата); фолбэк — обход штабов по FeatureId (plan-задачу
+        // мог завести планировщик из своего чата).
+        var stab = FindStabForFeature(task.FeatureId, task.SourceSessionId);
+        if (stab is null) return false;
+        var team = stab.TeamImplement!;
+        if (!TeamPlanService.PlanLedByTask(_tasks, task.FeatureId)) return false;
+
+        // Устаревшая задача (P2-6): plan-задача уже снята (withdrawn) — игнорируется с логом.
+        if (task.Verification?.Verdict == TaskVerdicts.Withdrawn)
+        {
+            _log.LogInformation("Plan-задача {TaskId} (фича {FeatureId}) проигнорирована: уже снята",
+                task.Id, task.FeatureId);
+            return true;
+        }
+
+        // Режим включён — задача разобрана адаптером при любом исходе дальше.
+        var steps = task.PlanSteps?.Where(s => s.IsStep).ToList();
+        if (steps is null || steps.Count == 0)
+        {
+            _log.LogInformation("Plan-задача {TaskId} (фича {FeatureId}) без исполняемых шагов — " +
+                "карточка плана не публикуется", task.Id, task.FeatureId);
+            return true;
+        }
+
+        // P2-6 (пункт 5, совместимость): у штаба уже есть карточка плана этой итерации
+        // и она подтверждена — режим task НЕ включается посреди итерации: план доигрывается
+        // как staff (P1-2). Переключение — только со следующей итерации/перепланирования.
+        if (team.PlanCardId is not null && team.ApprovedPlanVersion > 0 && !team.Replanning)
+        {
+            _log.LogInformation("Plan-задача {TaskId} (фича {FeatureId}) проигнорирована: итерация " +
+                "идёт — карточка плана {PlanCardId} подтверждена (v{Version})",
+                task.Id, task.FeatureId, team.PlanCardId, team.ApprovedPlanVersion);
+            return true;
+        }
+
+        var gate = _waveLocks.GetOrAdd(stab.Id, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync();
+        try
+        {
+            // Состояние перечитано ПОД замком: параллельное завершение той же plan-задачи
+            // (resume, повторный доклад) публикует первую карточку, второе видит маркер
+            // и версию и пропускается.
+            var current = _sessions.GetById(stab.Id)?.TeamImplement;
+            if (current is null) return true;
+            var marker = TaskManager.PlanTaskMarker(task.Id);
+            if (!current.Replanning
+                && (current.PlanVersion >= 1
+                    || _tasks.GetById(task.Id)?.Description?.Contains(marker, StringComparison.Ordinal) == true))
+            {
+                _log.LogInformation("Plan-задача {TaskId}: карточка плана уже опубликована " +
+                    "(v{Version}) — повторная доставка не публикует вторую", task.Id, current.PlanVersion);
+                return true;
+            }
+
+            var plan = BuildPlanFromPlanTask(stab, current, task, steps);
+            try
+            {
+                await _sessions.PublishTeamPlanAsync(stab.Id, stab, plan, fromHuman: false);
+            }
+            catch (Exception ex)
+            {
+                // Ошибка адаптера не теряется: карточка с причиной и советом, как у отказа
+                // планировщика — молчаливого тупика нет. Состояние полузаписанным не остаётся:
+                // публикация атомарна внутри PublishTeamPlanAsync.
+                _log.LogError(ex, "Карточка плана из plan-задачи {TaskId} (фича {FeatureId}) " +
+                    "не опубликована", task.Id, task.FeatureId);
+                await RaiseAdapterFailedAsync(stab, task, ex);
+                return true;
+            }
+
+            // Маркер «одна карточка на задачу» — ПОСЛЕ публикации: при сбое записи маркера
+            // повтор всё равно закрыт CAS по PlanVersion (публикация его двигает).
+            try
+            {
+                var updated = _tasks.GetById(task.Id);
+                if (updated is not null
+                    && updated.Description?.Contains(marker, StringComparison.Ordinal) != true)
+                    _tasks.Update(task.Id, new UpdateTaskRequest(
+                        Description: (updated.Description ?? "").TrimEnd() + "\n\n" + marker));
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "Маркер {Marker} не записан в описание plan-задачи {TaskId} — " +
+                    "повтор закрыт версией плана", marker, task.Id);
+            }
+            return true;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    // Штаб по фиче plan-задачи: сначала чат-источник задачи, затем обход штабов стора
+    // по FeatureId. null — фичи за штабом нет (задача не из режима).
+    private Session? FindStabForFeature(string? featureId, string? sourceSessionId)
+    {
+        if (featureId is null) return null;
+        if (sourceSessionId is { } stabId && _sessions.GetById(stabId) is { } stab
+            && stab.TeamImplement?.FeatureId == featureId)
+            return stab;
+        return _sessions.GetTeamImplementSessions()
+            .FirstOrDefault(s => s.TeamImplement?.FeatureId == featureId);
+    }
+
+    // TeamImplementPlan из PlanSteps plan-задачи: та же структура, что у плана штаба
+    // (карточка в чате и страница фичи рисуют один read-only вид). Идентичность под-задачи
+    // — StepRef шага (Id под-задачи становится StepRef step-задачи при раздаче волны).
+    // Исполнитель детерминирован по линии шага, без вызова модели: back → бэкенд-персона
+    // состава, front → фронтенд-персона, иначе — по кругу из состава.
+    private TeamImplementPlan BuildPlanFromPlanTask(Session session, SessionTeamImplement team,
+        TaskItem task, List<PlannedStep> steps)
+    {
+        var composition = ResolveComposition(session, team);
+        var subtasks = new List<TeamImplementSubtask>(steps.Count);
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var step = steps[i];
+            var executor = PickExecutor(composition, session, step.Lane, i);
+            subtasks.Add(new TeamImplementSubtask
+            {
+                Id = step.StepRef,
+                Title = step.Title,
+                Goal = step.Title,
+                Wave = 1,
+                ExecutorPersonaId = executor,
+                ExecutorRationale = executor is null ? "" : "подобрано по линии",
+            });
+        }
+        return new TeamImplementPlan
+        {
+            Request = string.IsNullOrWhiteSpace(task.Description) ? task.Title : task.Description.Trim(),
+            Summary = task.Title,
+            Subtasks = subtasks,
+        };
+    }
+
+    // Состав исполнителей: явный список режима, иначе вся команда проекта. Координатор
+    // ИСКЛЮЧЁН из фолбэка — как в ResolveCandidates планировщика (TeamPlanningService.cs:104-106):
+    // координатор ведёт штаб, исполнителем под-задач адаптера не назначается; явный список
+    // не фильтруется — выбор человека не переигрывается (тот же образец, что у планировщика).
+    private IReadOnlyList<string> ResolveComposition(Session session, SessionTeamImplement team)
+    {
+        if (team.ExecutorPersonaIds.Count > 0) return team.ExecutorPersonaIds;
+        var ownerId = _sessions.ResolveOwnerId(session);
+        if (ownerId is null || session.ProjectId is null) return [];
+        return [.. _personas.GetForContext(ownerId, session.ProjectId)
+            .Where(p => p.Id != team.CoordinatorPersonaId)
+            .Select(p => p.Id)];
+    }
+
+    // Исполнитель под-задачи по линии шага: back → BackendExecutor состава,
+    // front → FrontendExecutor состава, иначе — по кругу из состава (детерминированно,
+    // без вызова модели). null — состав пуст (исполнитель будет назначен до запуска).
+    private string? PickExecutor(IReadOnlyList<string> composition, Session session,
+        string? lane, int index)
+    {
+        if (composition.Count == 0) return null;
+        var ownerId = _sessions.ResolveOwnerId(session) ?? "";
+        var normalized = NormalizeLane(lane);
+        if (normalized == "back")
+        {
+            var back = composition.FirstOrDefault(id =>
+                _personas.Get(id, ownerId)?.Specialty == PersonaSpecialty.BackendExecutor);
+            if (back is not null) return back;
+        }
+        else if (normalized == "front")
+        {
+            var front = composition.FirstOrDefault(id =>
+                _personas.Get(id, ownerId)?.Specialty == PersonaSpecialty.FrontendExecutor);
+            if (front is not null) return front;
+        }
+        return composition[index % composition.Count];
+    }
+
+    // Нормализация линии шага (back/front/other). Копия FeatureProjector.NormalizeLane
+    // (internal в вертикали Tasks, из Services.Team не виден) — набор значений те же.
+    private static string NormalizeLane(string? lane)
+    {
+        var l = (lane ?? "").Trim().ToLowerInvariant();
+        if (l is "back" or "backend" or "бэк" or "бэкенд") return "back";
+        if (l is "front" or "frontend" or "фронт" or "фронтенд") return "front";
+        return "other";
+    }
+
+    // Карточка отказа адаптера: plan-задача завершена, но карточка плана не опубликована.
+    // Kind — ProductDecision (решение человека: что делать с планом), кнопки нет —
+    // повтор делается reopen'ом plan-задачи, отдельного действия у карточки нет.
+    private async Task RaiseAdapterFailedAsync(Session session, TaskItem task, Exception ex)
+    {
+        var card = new TeamEscalation
+        {
+            Kind = TeamEscalationKind.ProductDecision,
+            Title = "Карточка плана не опубликована",
+            Details = $"Plan-задача «{task.Title}» завершена, но карточка плана не опубликована: "
+                + $"{ex.Message}.\n\nПлана в ленте нет: верни plan-задачу в работу и заверши её "
+                + "заново — карточка плана публикуется по её завершении.",
+            TaskId = task.Id,
+            Actions = [],
+        };
+        try
+        {
+            if (_sessions.TeamHandlers.EscalationRaiser is { } raise) await raise(session, card);
+            else await _history.PublishTeamEscalationAsync(session.Id, card);
+        }
+        catch (Exception publishEx)
+        {
+            // Карточка — страховка, а не критичный путь: её провал не должен ронять адаптер
+            _log.LogError(publishEx, "Карточка отказа адаптера по задаче {TaskId} не опубликована",
+                task.Id);
+        }
     }
 
     // Штаб, состояние режима и план по задаче волны. null-кортеж — задача не из режима

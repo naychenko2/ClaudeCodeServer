@@ -14,7 +14,9 @@ namespace ClaudeHomeServer.Tests.Services;
 // значения — миграции и изменения формы старых записей нет; источники
 // независимы (переопределение одного не трогает другое); различитель и @handle
 // закреплены при создании и Update-правкой не пересчитываются; name в API
-// остаётся исходным («Роль (Имя)» — не подменяет его модель).
+// остаётся исходным («Роль (Имя)» — не подменяет его модель); явная смена
+// (аватар upload/генерация/перекроп, непустая роль в Create/Update) снимает
+// соответствующий источник — явное действие человека побеждает наследование.
 public class PersonaRoleAvatarInheritanceTests : IDisposable
 {
     private const string Owner = "owner-1";
@@ -50,9 +52,9 @@ public class PersonaRoleAvatarInheritanceTests : IDisposable
 
     // Позиционные аргументы как в боевом вызове (name..memoryEnabled — 13), именованными —
     // только проверяемые поля
-    private Persona Update(string id, string? name = null, PersonaScope? scope = null,
+    private Persona Update(string id, string? name = null, string? role = null, PersonaScope? scope = null,
         PersonaSpecialty? specialty = null, PersonaInheritance? inheritance = null) =>
-        _sut.Update(id, Owner, name, null, null, null, null, null, scope, null, null, null, null,
+        _sut.Update(id, Owner, name, role, null, null, null, null, scope, null, null, null, null,
             null, null, null, null, specialty, inheritance: inheritance);
 
     [Fact]
@@ -151,6 +153,77 @@ public class PersonaRoleAvatarInheritanceTests : IDisposable
         inh = Cache(p.Id).Inheritance!;
         inh.Role.Should().BeFalse();
         inh.Avatar.Should().BeFalse();
+    }
+
+    // Явное действие человека побеждает наследование (доработка по ревью c3aa96b3):
+    // upload/сгенерированный аватар и перекроп снимают источник «картинка», явная
+    // роль в Create/Update — источник «название роли». Иначе собственное значение
+    // невидимо: точка отображения при флаге=true отдаёт значение специальности
+
+    [Fact]
+    public void ЯвнаяСменаАватара_СнимаетФлагАватара_РольНеТрогает()
+    {
+        var p = CreateProject();
+
+        // Загруженный аватар — путь upload (SetAvatarUploaded)
+        _sut.SetAvatarUploaded(p.Id, Owner, "avatar-1.png", "original-1.png", null);
+        var inh = Cache(p.Id).Inheritance!;
+        inh.Avatar.Should().BeFalse("явная загрузка — действие человека, источник снят");
+        inh.Role.Should().BeTrue("независимый источник не тронут");
+
+        // Сгенерированный/выбранный кандидат — путь SetAvatarImage
+        // (через него же идёт и SelectAvatarAsync, PersonasCrudService.cs)
+        _sut.SetAvatarImage(p.Id, Owner, "avatar-2.png");
+        var afterImage = Cache(p.Id);
+        afterImage.Inheritance!.Avatar.Should().BeFalse("явная картинка — действие человека");
+        afterImage.Avatar.Kind.Should().Be(PersonaAvatarKind.Image);
+
+        // Перекроп — путь SetAvatarRecropped
+        _sut.SetAvatarRecropped(p.Id, Owner, "avatar-3.png", null);
+        Cache(p.Id).Inheritance!.Avatar.Should().BeFalse("перекроп — всё ещё явное действие");
+    }
+
+    [Fact]
+    public void ЯвныйАватар_УПерсоныБезПризнака_ЗаписьНеПоявляется()
+    {
+        var global = _sut.Create(Owner, "Личная", null, null, null, null, null, PersonaScope.Global,
+            null, null, null, true);
+
+        _sut.SetAvatarUploaded(global.Id, Owner, "avatar-1.png", "original-1.png", null);
+
+        Cache(global.Id).Inheritance.Should().BeNull(
+            "у персоны без признака нечего снимать — форма существующих записей не меняется");
+        Cache(global.Id).Avatar.Kind.Should().Be(PersonaAvatarKind.Image);
+    }
+
+    [Fact]
+    public void Create_ПроектнаяСЯвнойРолью_СнимаетФлагРоли()
+    {
+        var p = _sut.Create(Owner, "Майя", "Дизайнер", null, null, null, null, PersonaScope.Project, "p-1",
+            null, null, true);
+
+        var inh = Cache(p.Id).Inheritance!;
+        inh.Role.Should().BeFalse("явная непустая роль — значение человека, источник снят");
+        inh.Avatar.Should().BeTrue("независимый источник не тронут");
+        Cache(p.Id).Role.Should().Be("Дизайнер");
+    }
+
+    [Fact]
+    public void Update_ЯвнаяРоль_СнимаетФлагРоли_ПустаяРольНеВозвращаетНаследование()
+    {
+        var p = CreateProject();
+
+        Update(p.Id, role: "PM");
+        var roleInh = Cache(p.Id).Inheritance!;
+        roleInh.Role.Should().BeFalse("явная непустая роль — источник снят");
+        roleInh.Avatar.Should().BeTrue("независимый источник не тронут");
+
+        // Пустая роль (сброс) наследование НЕ возвращает: возврат к «как у специальности» —
+        // только через явную патч-запись флага
+        Update(p.Id, role: "");
+        var inh = Cache(p.Id).Inheritance!;
+        inh.Role.Should().BeFalse("сброс роли не переворачивает источник обратно");
+        Cache(p.Id).Role.Should().BeNull();
     }
 
     [Fact]

@@ -690,6 +690,10 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
                 ?? PersonaInheritance.DefaultFor(scope),
             Avatar = new PersonaAvatar { Kind = PersonaAvatarKind.Initials, Color = color },
         };
+        // Явная непустая роль — значение человека: источник «роль как у специальности»
+        // снят (инвариант эпик 95956633: явное действие человека побеждает наследование)
+        if (!string.IsNullOrWhiteSpace(role) && persona.Inheritance is { Role: true })
+            persona.Inheritance.Role = false;
         // Генерация handle и вставка атомарны: без лока два одновременных Create
         // с одинаковым именем вычислили бы один и тот же слаг (гонка TOCTOU)
         lock (_saveLock)
@@ -1234,6 +1238,11 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
             // пересчитываются: закреплены при создании (эпик 95956633)
             if (inheritance is not null)
                 persona.Inheritance = PersonaInheritance.Merge(persona.Inheritance, inheritance);
+            // Явная непустая роль — значение человека: источник «роль как у специальности»
+            // снят (инвариант эпик 95956633). Пустая роль (сброс) флаг НЕ снимает:
+            // возврат к «как у специальности» — только через явную патч-запись флага
+            if (!string.IsNullOrWhiteSpace(persona.Role) && persona.Inheritance is { Role: true })
+                persona.Inheritance.Role = false;
             // null — не менять; явный Unspecified — сбросить сигнал рода
             if (gender is not null) persona.Gender = gender.Value;
             // null — не менять; список — установить (полный набор нормализуется в null)
@@ -1453,6 +1462,10 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         persona.Avatar.ImageFile = imageFile;
         persona.Avatar.OriginalFile = null;
         persona.Avatar.Crop = null;
+        // Явная смена аватара — действие человека побеждает наследование: источник
+        // «картинка как у специальности» снят (инвариант эпик 95956633: наследование
+        // действует, пока человек не переопределил). У персон без признака нечего снимать
+        if (persona.Inheritance is { Avatar: true }) persona.Inheritance.Avatar = false;
         persona.UpdatedAt = DateTime.UtcNow;
         Save();
         return Hydrate(persona);
@@ -1471,6 +1484,9 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         persona.Avatar.ImageFile = imageFile;
         persona.Avatar.OriginalFile = originalFile;
         persona.Avatar.Crop = crop;
+        // Явная смена аватара — действие человека побеждает наследование: источник
+        // «картинка как у специальности» снят (см. SetAvatarImage)
+        if (persona.Inheritance is { Avatar: true }) persona.Inheritance.Avatar = false;
         persona.UpdatedAt = DateTime.UtcNow;
         Save();
         return Hydrate(persona);
@@ -1486,6 +1502,9 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         persona.Avatar.Kind = PersonaAvatarKind.Image;
         persona.Avatar.ImageFile = imageFile;
         persona.Avatar.Crop = crop;
+        // Явная смена аватара — действие человека побеждает наследование: источник
+        // «картинка как у специальности» снят (см. SetAvatarImage)
+        if (persona.Inheritance is { Avatar: true }) persona.Inheritance.Avatar = false;
         persona.UpdatedAt = DateTime.UtcNow;
         Save();
         return Hydrate(persona);

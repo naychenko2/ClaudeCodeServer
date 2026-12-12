@@ -28,7 +28,16 @@ namespace ClaudeHomeServer.Tests.Services;
 //   «TasksSubsystem_Register» (дескриптора IHostedService нет);
 // • убрать вещание ToTaskBoard в обработчике — краснеет ровно
 //   «ОтветВЧатеЗадачи_ВещаетTaskChangedОдинРаз» (отрицательные тесты «вызовов нет»
-//   остаются зелёными: без события их и так нет).
+//   остаются зелёными: без события их и так нет);
+// • убрать фолбэк FindEpicInFeatureKeyChat (возврат null из HandleHumanMessage) —
+//   краснеют «КлючевойЧатФичи_*» (ожидание эпика без привязки к сессиям ответом
+//   в ключевом чате не снимается — прод-дефект a8c8ac5d).
+//
+// Фолбэк (эпохи без привязки сессии): ответ человека в ключевом чате фичи
+// (звено FeatureKeyChain) снимает AwaitingHumanSince ЭПИКА — тот же клир
+// ClearAwaitingHuman(id, answeredAt) со сторожем Since <= answeredAt. Отрицательные
+// тесты фолбэка: чужой владелец, ожидание новее ответа, ожидание на ДРУГОЙ задаче
+// фичи (шаг), чат вне цепочки.
 public class AwaitingHumanAnswerSubscriberTests : IDisposable
 {
     private readonly string _dir;
@@ -121,6 +130,118 @@ public class AwaitingHumanAnswerSubscriberTests : IDisposable
         msg.Task.AwaitingHumanSince.Should().BeNull(
             "payload — обновлённая задача после клира, а не состояние до ответа");
         msg.Task.AwaitingHumanReason.Should().BeNull("пара снята целиком");
+    }
+
+    // ─── Фолбэк: ожидание на ЭПИКЕ фичи, эпик не привязан ни к одной сессии ─────────
+    // Прод-сценарий (дефект a8c8ac5d): tasks_update awaitingHuman поставил ожидание на
+    // эпик (LinkedSessionId == null, задач с ключевым чатом в сторе ноль). Человек
+    // отвечает в ключевой чат фичи (эпик.SourceSessionId — звено FeatureKeyChain) —
+    // GetBySession не находит задачу, фолбэк ищет эпики владельца с ожиданием, у
+    // которых sessionId входит в цепочку ключевого чата.
+
+    // Фича с ожиданием на ЭПИКЕ: ключевой чат — epic.SourceSessionId; шаг исполняется
+    // в отдельном чате "orch" (его LinkedSessionId = "orch", в цепочку не входит).
+    private (TaskItem Epic, TaskItem Step) CreateAwaitingEpic(string keySession, string owner = "u")
+    {
+        var epic = _tasks.Create(null, owner, new CreateTaskRequest("эпик",
+            Role: TaskRoles.Feature, SourceSessionId: keySession));
+        var step = _tasks.Create(null, owner, new CreateTaskRequest("шаг",
+            FeatureId: epic.Id, Role: TaskRoles.Step, StepRef: "E1", Lane: "бэк"));
+        _tasks.MarkClaudeStarted(step.Id, "orch", DateTime.UtcNow);
+        _tasks.SetAwaitingHuman(epic.Id, "ждём ответа в ключевом чате");
+        return (epic, step);
+    }
+
+    [Fact]
+    public async Task КлючевойЧатФичи_СнимаетОжиданиеЭпика()
+    {
+        var (epic, step) = CreateAwaitingEpic("key-chat");
+        // Прод-условие: ни одной задачи, привязанной к ключевому чату, нет — снятие
+        // возможно только фолбэком по цепочке FeatureKeyChain.
+        _tasks.GetBySession("key-chat").Should().BeNull("эпик без привязки к сессиям — сценарий a8c8ac5d");
+        _tasks.GetById(epic.Id)!.AwaitingHumanSince.Should().NotBeNull("исходное состояние: эпик ждёт человека");
+
+        await _bus.PublishAsync(Answer("key-chat"));
+
+        var afterEpic = _tasks.GetById(epic.Id)!;
+        afterEpic.AwaitingHumanSince.Should().BeNull("ответ в ключевой чат снимает ожидание эпика");
+        afterEpic.AwaitingHumanReason.Should().BeNull("пара снимается целиком");
+        _tasks.GetById(step.Id)!.AwaitingHumanSince.Should().BeNull("шаг и до ответа не ждал");
+        // Тот же журнал, что у основного клира: waiting_cleared на фиче эпика.
+        _journal.Read("u", epic.Id).Entries.Should().Contain(e => e.Kind == "waiting_cleared" && e.TaskId == epic.Id,
+            "снятие ответом пишет waiting_cleared, как ClearAwaitingHuman(id)");
+        // Доска: ровно одно событие «updated» владельцу с обновлённым эпиком.
+        var (ownerId, message) = _board.OwnerCalls.Single();
+        ownerId.Should().Be("u");
+        var msg = message.Should().BeAssignableTo<TaskChangedMessage>().Subject;
+        msg.Action.Should().Be("updated");
+        msg.Task.Id.Should().Be(epic.Id);
+        msg.Task.AwaitingHumanSince.Should().BeNull("payload — задача после клира");
+    }
+
+    [Fact]
+    public async Task КлючевойЧатФичи_ЗвеноЗапускающегоЧатаТожеСнимает()
+    {
+        // Первое звено цепочки — ExecutorLaunchedBySessionId дочерней задачи (most
+        // frequent): epic.SourceSessionId не задан, ключевой чат — там, откуда
+        // запускатели шагов.
+        var epic = _tasks.Create(null, "u", new CreateTaskRequest("эпик", Role: TaskRoles.Feature));
+        var step = _tasks.Create(null, "u", new CreateTaskRequest("шаг",
+            FeatureId: epic.Id, Role: TaskRoles.Step, StepRef: "E1", Lane: "бэк"));
+        _tasks.Update(step.Id, new UpdateTaskRequest(ExecutorLaunchedBySessionId: "key-chat"));
+        _tasks.SetAwaitingHuman(epic.Id, "ждём ответа");
+        _tasks.GetBySession("key-chat").Should().BeNull();
+
+        await _bus.PublishAsync(Answer("key-chat"));
+
+        _tasks.GetById(epic.Id)!.AwaitingHumanSince.Should().BeNull(
+            "чат-запускающий исполнителей — звено FeatureKeyChain, ожидание эпика снято");
+        _board.OwnerCalls.Should().HaveCount(1);
+    }
+
+    [Fact]
+    public async Task КлючевойЧатФичи_ЧужойВладелецНеТрогает()
+    {
+        var (epic, _) = CreateAwaitingEpic("key-chat");
+
+        // Тот же SessionId, но ход чужого владельца: скоуп фолбэка — OwnerId события.
+        await _bus.PublishAsync(Answer("key-chat", owner: "other"));
+
+        _tasks.GetById(epic.Id)!.AwaitingHumanSince.Should().NotBeNull(
+            "эпик чужого владельца не снимается чужим ответом");
+        _board.OwnerCalls.Should().BeEmpty("чужой владелец — события доски нет");
+    }
+
+    [Fact]
+    public async Task КлючевойЧатФичи_ОжиданиеНовееОтветанеСнимается()
+    {
+        var (epic, _) = CreateAwaitingEpic("key-chat");
+        // «Ответ» случился РАНЬШЕ, чем человек снова поставил ожидание на эпике
+        // (гонка с report_up): Since в будущем относительно момента ответа.
+        _tasks.GetById(epic.Id)!.AwaitingHumanSince = DateTime.UtcNow.AddMinutes(5);
+
+        await _bus.PublishAsync(Answer("key-chat"));
+
+        _tasks.GetById(epic.Id)!.AwaitingHumanSince.Should().NotBeNull(
+            "фолбэк держит тот же сторож Since <= answeredAt, что и основной клир");
+        _board.OwnerCalls.Should().BeEmpty("клир вернул null — «updated» без изменения не шлётся");
+    }
+
+    [Fact]
+    public async Task КлючевойЧатФичи_ОжиданиеНаШагеФичиНеСнимается()
+    {
+        var (epic, step) = CreateAwaitingEpic("key-chat");
+        // Ожидание перенесено с эпика на шаг фичи: эпик не ждёт, ждёт шаг (его чат —
+        // "orch", не ключевой). Фолбэк смотрит только на ЭПИКИ с ожиданием.
+        _tasks.ClearAwaitingHuman(epic.Id);
+        _tasks.SetAwaitingHuman(step.Id, "шаг ждёт ответа");
+
+        await _bus.PublishAsync(Answer("key-chat"));
+
+        _tasks.GetById(step.Id)!.AwaitingHumanSince.Should().NotBeNull(
+            "ожидание на другой задаче фичи ответом в ключевой чат не снимается");
+        _tasks.GetById(epic.Id)!.AwaitingHumanSince.Should().BeNull("эпик и не ждал");
+        _board.OwnerCalls.Should().BeEmpty("нет снятого ожидания — нет события доски");
     }
 
     // ─── Чат без задачи → ничего не делать ──────────────────────────────────────────

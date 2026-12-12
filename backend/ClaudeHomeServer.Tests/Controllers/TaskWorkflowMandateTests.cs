@@ -413,16 +413,33 @@ public class TaskWorkflowMandateTests : IClassFixture<TaskWorkflowMandateTests.H
         Tasks.GetById(epic.Id)!.WorkflowChangeRequest!.State
             .Should().Be(FeatureWorkflowChangeRequestStates.Rejected);
 
-        // Заявка, погашенная закрытием фичи: эпик в Done, повторный отказ по-прежнему 409
-        // и без записи (UpdatedAt не тронут повторным отказом).
-        Tasks.GetById(epic.Id)!.Status = TaskItemStatus.Done;
-        var updatedAt = Tasks.GetById(epic.Id)!.UpdatedAt;
+        // Заявка, погашенная закрытием фичи: отдельная pending-заявка, эпик проведён в Done
+        // ШТАТНЫМ путём TaskManager.Update — переход в Done обязан погасить pending-заявку
+        // (→ rejected, ExtinguishRouteChangeMechanismLocked). Мутация «не гасить заявку при
+        // закрытии» (не переводить pending → rejected) краснит этот сценарий: заявка останется
+        // Pending и повторный отказ пройдёт как успешный — упадёт проверка состояния ниже.
+        var closed = Epic();
+        await ConfirmAsync(closed.Id, FullCycle);
+        var ridClosed = SubmitRequest(closed.Id, FastTrack, []);
+        Tasks.Update(closed.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done))
+            .Should().NotBeNull("закрытие фичи штатным Update");
+        Tasks.GetById(closed.Id)!.Status.Should().Be(TaskItemStatus.Done);
+        Tasks.GetById(closed.Id)!.WorkflowChangeRequest!.State
+            .Should().Be(FeatureWorkflowChangeRequestStates.Rejected,
+                "штатное закрытие гасит pending-заявку → rejected");
+
+        // Повторный отказ по погашенной заявке: 409 not_pending, без записи и без вещания,
+        // UpdatedAt не тронут повторным отказом.
+        var updatedAt = Tasks.GetById(closed.Id)!.UpdatedAt;
         _host.Bc.Clear();
-        var afterClose = await _owner.PostAsJsonAsync($"{Base(epic.Id)}/requests/{rid}/reject",
+        var afterClose = await _owner.PostAsJsonAsync($"{Base(closed.Id)}/requests/{ridClosed}/reject",
             new { reason = "после закрытия" });
-        afterClose.StatusCode.Should().Be(HttpStatusCode.Conflict);
-        _host.Bc.Owner.Should().BeEmpty();
-        Tasks.GetById(epic.Id)!.UpdatedAt.Should().Be(updatedAt, "отказ не двигает UpdatedAt на не-pending");
+        afterClose.StatusCode.Should().Be(HttpStatusCode.Conflict,
+            await afterClose.Content.ReadAsStringAsync());
+        JsonSerializer.Deserialize<JsonElement>(await afterClose.Content.ReadAsStringAsync())
+            .GetProperty("error").GetString().Should().Be(WorkflowChangeCodes.NotPending);
+        _host.Bc.Owner.Should().BeEmpty("отказ не-pending заявки не записывает и не вещает task_changed");
+        Tasks.GetById(closed.Id)!.UpdatedAt.Should().Be(updatedAt, "отказ не двигает UpdatedAt на не-pending");
     }
 
     // ─── откат ─────────────────────────────────────────────────────────────────────────

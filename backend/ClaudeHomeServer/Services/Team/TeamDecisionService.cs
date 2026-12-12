@@ -281,9 +281,8 @@ internal sealed class TeamDecisionService
                 {
                     // Новая вводная — новая серия пробуждений без прогресса с нуля
                     // (бюджет итерации снят, фича «Снять бюджетные лимиты», 12.12.2026).
-                    t.WakeupsUsed = 0;
-                    t.WakeupGeneration++;
-                    t.WakeupProgressKey = null;
+                    // Единая точка сброса под локом (доработка B1, пункт 4).
+                    TeamWakeupService.ResetSeriesLocked(t);
                     // C1c (I5): счётчики и отсечки волны не хранятся — вычисляются из
                     // step-задач (TeamStageReader.ReadWave); новая итерация не требует обнуления.
                     // «Остановить» относилось к прошлой итерации — новая вводная её снимает
@@ -309,6 +308,12 @@ internal sealed class TeamDecisionService
                     t.IterationNumber++;
                     return true;
                 });
+                // Новая вводная из Idle гасит карточку прошлой серии «координатор крутится
+                // без прогресса» (путь погашения карточки, доработка B1, пункт 3) — тот же
+                // единый путь, что у ResetTeamIterationOnUserInput. Гашение — в фон.
+                FireAndForget(_sessions.TeamWakeups.AcknowledgeSpinningCardsAsync(sessionId,
+                        "новая вводная человека — серия пробуждений начата заново"),
+                    $"гашение карточки «координатор крутится без прогресса» ({sessionId})");
                 // План-режим — с классификации, а не с приёма сообщения: разговорный ход в
                 // ожидании идёт в режиме человека, селектор не лочится.
                 _state.EnterPlanPhaseMode(sessionId);
@@ -1335,4 +1340,11 @@ internal sealed class TeamDecisionService
             _log.LogWarning(e, "Ожидание человека: не удалось снять гашением блокера по задаче {TaskId}", taskId);
         }
     }
+
+    // Для fire-and-forget задач: ошибку логируем, а не теряем молча. Копия приватного
+    // хелпера TeamWakeupService — у вертикали свой логгер.
+    private void FireAndForget(Task task, string context) =>
+        task.ContinueWith(
+            t => _log.LogWarning(t.Exception, "{Context}", context),
+            TaskContinuationOptions.OnlyOnFaulted);
 }

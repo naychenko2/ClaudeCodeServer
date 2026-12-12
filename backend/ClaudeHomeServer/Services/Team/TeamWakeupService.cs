@@ -1,4 +1,5 @@
 ﻿using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Tasks;
 
 namespace ClaudeHomeServer.Services.Team;
@@ -63,12 +64,9 @@ internal sealed class TeamWakeupService
         if (_sessions.GetById(sessionId) is not { TeamImplement: { } team } stab)
             return (false, true, null, 0);
 
-        // Отпечаток продвижения снимается ДО транзакции: чтение стора задач под локом
-        // состояния штаба не нужно (строгой согласованности не требуем — продвижение,
-        // случившееся между снимком и транзакцией, поймается в следующий вызов).
-        var progressKey = ComputeProgressKey(sessionId, team);
-
         string? reason = null;
+        // Сброс по продвижению состоялся в ЭТОЙ транзакции — карточку гасим после коммита.
+        var progressReset = false;
         var res = _run.WithTeamState(sessionId, t =>
         {
             // Приоритет: Stopped — человек сам остановил практику, пробуждения не идут.
@@ -77,13 +75,19 @@ internal sealed class TeamWakeupService
                 reason = "практика остановлена человеком — команда не будит координатора, пока он не продолжит";
                 return (Ok: false, Gen: t.WakeupGeneration);
             }
+            // Отпечаток продвижения снимается ВНУТРИ транзакции (доработка B1, блокер 1):
+            // снимок и списание сериализованы локом штаба — устаревший снимок другого
+            // потока не может закоммитить старый ключ ПОСЛЕ нового (фантомный сброс
+            // стирал бы легитимные списания, и потолок MaxWakeups обходился бы). Чтение
+            // стора задач — чистый проход по ConcurrentDictionary (TaskManager.GetBySourceSession),
+            // чужих локов не берёт: порядок «лок штаба → стор задач» больше нигде не встречается.
+            var progressKey = ComputeProgressKey(sessionId, t);
             // Сброс до проверки порога (порядок контракта): продвижение шагов обнуляет
             // серию и поднимает поколение — поздний возврат старой серии уже не сработает.
             if (progressKey != t.WakeupProgressKey)
             {
-                t.WakeupsUsed = 0;
-                t.WakeupGeneration++;
-                t.WakeupProgressKey = progressKey;
+                ResetSeriesLocked(t, progressKey);
+                progressReset = true;
             }
             if (t.WakeupsUsed >= t.MaxWakeups)
             {
@@ -97,11 +101,20 @@ internal sealed class TeamWakeupService
         var allowed = res.Ok;
         var generation = res.Gen;
 
+        // Продвижение обнулило серию — карточка «координатор крутится без прогресса»
+        // устарела: гасим её (путь погашения карточки, доработка B1, пункт 3). Гашение
+        // асинхронное (история + рассылка); пока оно не дошло, отказы подавляет claim
+        // (SpinningCardRaised), см. RaiseCoordinatorSpinningAsync.
+        if (progressReset)
+            FireAndForget(AcknowledgeSpinningCardsAsync(stab.Id,
+                    "шаги фичи продвинулись — серия пробуждений начата заново"),
+                $"гашение карточки «координатор крутится без прогресса» ({stab.Id})");
+
         if (!allowed)
         {
             // Серия выбрана — карточка «координатор крутится без прогресса» ОДИН раз
-            // (дедуп по открытой карточке): молчаливой остановки в режиме не бывает,
-            // но и спама на каждый отказ не должно быть.
+            // (атомарный claim, RaiseCoordinatorSpinningAsync): молчаливой остановки
+            // в режиме не бывает, но и спама на каждый отказ не должно быть.
             if (reason is not null && !reason.StartsWith("практика остановлена", StringComparison.Ordinal))
                 FireAndForget(RaiseCoordinatorSpinningAsync(stab.Id),
                     $"карточка «координатор крутится без прогресса» ({stab.Id})");
@@ -139,13 +152,18 @@ internal sealed class TeamWakeupService
             $"рассылка состояния режима после возврата пробуждения ({sessionId})");
     }
 
-    // Сброс серии новой вводной итерации (ResetTeamIterationOnUserInput, ветка Idle
-    // TeamDecisionService): поколение растёт — возвраты прошлой серии отбрасываются.
-    internal void ResetSeries(SessionTeamImplement team)
+    // Единая точка сброса серии пробуждений (доработка B1, пункт 4): вызывают её
+    // ТОЛЬКО три точки внутри транзакции WithTeamState (под локом состояния штаба) —
+    // продвижение шагов в TryConsumeTeamWakeup, новая вводная в SessionManager
+    // .ResetTeamIterationOnUserInput и ветка Idle в TeamDecisionService. Инлайн-
+    // дублей сброса больше нет; метод static — у него нет состояния экземпляра,
+    // «вызвать без лока» по ссылке на экземпляр не выйдет. Поколение растёт —
+    // возвраты прошлой серии отбрасываются (RefundTeamWakeup).
+    internal static void ResetSeriesLocked(SessionTeamImplement team, string? progressKey = null)
     {
         team.WakeupsUsed = 0;
         team.WakeupGeneration++;
-        team.WakeupProgressKey = null;
+        team.WakeupProgressKey = progressKey;
     }
 
     // Отпечаток продвижения step-задач фичи штаба: «id:статус:вердикт» по каждому шагу,
@@ -166,17 +184,37 @@ internal sealed class TeamWakeupService
     }
 
     // Карточка «Координатор крутится без прогресса»: информационная (IsInformational),
-    // кнопок нет — серию обнуляет любое продвижение шагов или новая вводная. Через
-    // EscalationRaiser, когда он есть: хук вдобавок шлёт уведомление и push.
+    // кнопок нет. Путь погашения (доработка B1, пункт 3) — продвижение step-задач
+    // (сброс в TryConsumeTeamWakeup → AcknowledgeSpinningCardsAsync) либо новая вводная
+    // человека (ResetTeamIterationOnUserInput / ветка Idle → тот же вызов): серия
+    // обнулена — карточка устарела и гаснет. Через EscalationRaiser, когда он есть:
+    // хук вдобавок шлёт уведомление и push.
     private async Task RaiseCoordinatorSpinningAsync(string stabId)
     {
         if (_sessions.GetById(stabId) is not { TeamImplement: { } team } stab) return;
-        // Дедуп: одна открытая карточка — одна эскалация на серию. Карточка гаснет
-        // сама? Нет — гасить нечем (кнопок нет), но серия обнуляется продвижением, и
-        // следующий отказ не поднимет вторую карточку, пока первая открыта.
+
+        // Атомарный claim (доработка B1, блокер 2): проверка «карточка уже поднята» и
+        // метка поднятия — ОДНА транзакция под локом состояния штаба, параллельные
+        // отказы при исчерпанной серии оставляют ровно одного победителя. Прежний
+        // дедуп check-then-publish (открытые карточки → публикация) неатомарен, а
+        // raiser (TeamWaveService.RaiseEscalationAsync) дедупа не имеет вовсе —
+        // параллельные отказы давали дубль карточки и дубль push.
+        var claimed = _run.WithTeamState(stabId, t =>
+        {
+            if (t.SpinningCardRaised) return false;
+            t.SpinningCardRaised = true;
+            return true;
+        }) is true;
+        if (!claimed) return;
+
+        // Страховка от рассинхрона (легаси-состояния, незавершённое гашение): открытая
+        // карточка того же вида уже в ленте — вторую не поднимаем, claim снимаем.
         if (_history.GetOpenTeamEscalationsSync(stabId)
                 .Any(c => c.Kind == TeamEscalationKind.CoordinatorSpinning))
+        {
+            ReleaseSpinningClaim(stabId);
             return;
+        }
 
         var card = new TeamEscalation
         {
@@ -184,7 +222,8 @@ internal sealed class TeamWakeupService
             Title = TeamImplementPrompts.EscalationTitle(TeamEscalationKind.CoordinatorSpinning, ""),
             Details = "Серия пробуждений координатора исчерпана, а step-задачи фичи не двигались: "
                     + "исполнители будят штаб, но работа не продвигается. Практика НЕ остановлена — "
-                    + "двиньте шаг (смените статус, примите или верните работу), и серия начнётся заново.",
+                    + "двиньте шаг (смените статус, примите или верните работу), и серия начнётся заново; "
+                    + "карточка погасится сама — продвижением или новой вводной.",
             // Номер волны — из снимка step-задач (вычисляемое значение).
             Wave = TeamStageReader.ReadWave(stabId, team, _tasks).WaveNumber,
             Actions = [],
@@ -197,8 +236,51 @@ internal sealed class TeamWakeupService
         catch (Exception ex)
         {
             // Карточка — страховка, а не критичный путь: её провал не роняет отказ.
+            // Claim снимаем: следующий отказ имеет право карточку поднять.
             _log.LogWarning(ex, "Карточка «координатор крутится без прогресса» ({SessionId}) не опубликована", stabId);
+            ReleaseSpinningClaim(stabId);
         }
+    }
+
+    // Снятие claim'а карточки вращения (провал публикации / открытая карточка-страховка).
+    private void ReleaseSpinningClaim(string stabId) =>
+        _run.WithTeamState(stabId, t => { t.SpinningCardRaised = false; return true; });
+
+    // Погашение карточки «координатор крутится без прогресса» (доработка B1, пункт 3):
+    // серию обнулили продвижением step-задач либо новой вводной человека — карточка
+    // устарела. Гасим штатным путём ResolveEscalationAsync — тем же, каким гасится
+    // ответ человека (прецедент CloseStaleWaveGateCardsAsync) — с явной причиной;
+    // гашение рассылаем, иначе подпись «снята» не дойдёт до ленты. Гашение идемпотентно:
+    // ResolveEscalationAsync берёт неразрешённые карточки по CAS. Claim снимается
+    // ПОСЛЕ гашения: пока гашение неилось, отказы подавляет claim — новая серия не
+    // поднимет вторую карточку, пока первая не ушла.
+    internal async Task AcknowledgeSpinningCardsAsync(string stabId, string reason)
+    {
+        try
+        {
+            foreach (var card in await _history.GetOpenTeamEscalationsAsync(stabId))
+            {
+                if (card.Kind != TeamEscalationKind.CoordinatorSpinning) continue;
+                var resolved = await _sessions.ResolveEscalationAsync(
+                    stabId, card.Id, "resolvedByStaff", reason);
+                if (resolved is null) continue;
+                await _sessions.BroadcastAsync(stabId, new TeamEscalationMessage(card.Id,
+                    card.Kind.ToWireToken(), card.Title, card.Details, card.Actions,
+                    card.TaskId, card.Wave, Resolved: true, ChosenActionId: "resolvedByStaff",
+                    card.PersonaId, ResolutionNote: reason, TaskTitle: card.TaskTitle));
+                _log.LogInformation("Карточка «координатор крутится без прогресса» чата-штаба " +
+                    "{SessionId} погашена: {Reason}", stabId, reason);
+            }
+        }
+        catch (Exception ex)
+        {
+            // Гашение — страховка, не критичный путь: claim остаётся, следующий сброс
+            // повторит попытку (отказы всё это время подавлены — дублей нет).
+            _log.LogWarning(ex, "Гашение карточки «координатор крутится без прогресса» " +
+                "({SessionId}) не удалось", stabId);
+            return;
+        }
+        _run.WithTeamState(stabId, t => { t.SpinningCardRaised = false; return true; });
     }
 
     // Для fire-and-forget задач: ошибку логируем, а не теряем молча. Копия приватного

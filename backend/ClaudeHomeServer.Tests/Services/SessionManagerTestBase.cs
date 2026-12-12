@@ -236,7 +236,9 @@ public abstract class SessionManagerTestBase : IDisposable
         // каждый экземпляр фиксации он утекал. Гасится в Dispose фикстуры (хвост R-N2,
         // минор 4): using var гасил его в конструкторе, а _sut держит ссылку дольше —
         // пригодность TaskManager после Dispose не документирована.
-        _taskStore = new ClaudeHomeServer.Services.Tasks.TaskManager(config);
+        // Фабрика виртуальная (доработка B1): производные фикстуры подменяют стор
+        // subclasses-ом — гонка серии пробуждений перехватывает GetBySourceSession.
+        _taskStore = CreateTaskStore(config);
         _sut = SessionCoreTestHost.Build(_tempDir, s =>
         {
             s.AddSingleton<global::ClaudeHomeServer.Services.ProjectManager>(_projectManager);
@@ -273,6 +275,11 @@ public abstract class SessionManagerTestBase : IDisposable
     // регистрации наследника выигрывают (MS DI last-wins). Пустой по умолчанию: контейнер базы
     // прежний, поведение остальных тестов не меняется.
     protected virtual void ConfigureTestHost(IServiceCollection services) { }
+
+    // Виртуальная фабрика стора задач (доработка B1): вызывается из конструктора базы,
+    // поэтому override наследника не должен опираться на состояние своего экземпляра.
+    protected virtual ClaudeHomeServer.Services.Tasks.TaskManager CreateTaskStore(IConfiguration config) =>
+        new(config);
 
     public void Dispose()
     {

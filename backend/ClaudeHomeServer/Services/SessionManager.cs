@@ -2171,6 +2171,10 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     public (bool TeamMode, bool Allowed, string? Reason, int Generation) TryConsumeTeamWakeup(string sessionId) =>
         _teamWakeups.TryConsumeTeamWakeup(sessionId);
 
+    // Сервис пробуждений вертикали — для точки сброса серии в TeamDecisionService
+    // (ветка Idle): гашение карточки «координатор крутится» после новой вводной.
+    internal TeamWakeupService TeamWakeups => _teamWakeups;
+
     // Компенсация несостоявшегося пробуждения. generation — поколение списания.
     public void RefundTeamWakeup(string sessionId, int generation) =>
         _teamWakeups.RefundTeamWakeup(sessionId, generation);
@@ -2478,9 +2482,8 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
             if (legacyFeatureId is not null) t.FeatureId = legacyFeatureId;
             // Новая вводная — новая серия пробуждений без прогресса с нуля
             // (бюджет итерации снят, фича «Снять бюджетные лимиты», 12.12.2026).
-            t.WakeupsUsed = 0;
-            t.WakeupGeneration++;
-            t.WakeupProgressKey = null;
+            // Единая точка сброса под локом (доработка B1, пункт 4).
+            TeamWakeupService.ResetSeriesLocked(t);
             // C1c (I5): номер/закрытость/отсечки волны не хранятся — вычисляются из
             // step-задач (TeamStageReader.ReadWave). Обнулять нечего.
             // «Остановить» относилось к прошлой итерации — новая вводная человека её снимает
@@ -2506,6 +2509,12 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
             t.IterationNumber++;
             return true;
         });
+        // Новая вводная гасит карточку прошлой серии «координатор крутится без прогресса»
+        // (путь погашения карточки, доработка B1, пункт 3): человек дал новую вводную —
+        // прошлая серия мертва, карточка устарела. Гашение — в фон, приём сообщения его ждёт.
+        FireAndForget(_teamWakeups.AcknowledgeSpinningCardsAsync(sessionId,
+                "новая вводная человека — серия пробуждений начата заново"),
+            $"гашение карточки «координатор крутится без прогресса» ({sessionId})");
         // План-режим ставим ПОСЛЕ смены стадии: ход по этой самой вводной уже уйдёт в CLI
         // с --permission-mode plan, а не со следующего сообщения (ResetTeamIterationOnUserInput
         // зовётся на приёме сообщения, до очереди и до запуска процесса).

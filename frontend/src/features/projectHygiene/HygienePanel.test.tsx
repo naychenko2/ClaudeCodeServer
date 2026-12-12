@@ -99,6 +99,12 @@ const { CountBadge } = await import('../../components/ui/CountBadge');
 
 // ===== Фикстуры снимка =====
 
+// Пауза в сценариях — относительная: абсолютная дата истекает, и statusLine
+// честно перестаёт считать паузу активной, а тесты краснеют без правки кода
+// (дефект 1eb2fc6e: 6 падений после 2026-12-12T00:00:00Z). Date.now берётся
+// в момент сборки снимка — от календарной даты прогона тесты не зависят.
+const pauseUntilIn = (hours = 6) => new Date(Date.now() + hours * 3_600_000).toISOString();
+
 function snap(over: Partial<HygieneSnapshot> = {}): HygieneSnapshot {
   return {
     mode: 'On',
@@ -510,7 +516,7 @@ describe('HygienePanel: состояния', () => {
   });
 
   it('пауза: строка состояния и ссылка «Снять»', async () => {
-    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z' }));
+    m.status.mockResolvedValue(snap({ pauseUntil: pauseUntilIn() }));
     const { root, unmount } = await mountPanel();
     try {
       const status = root.querySelector('[data-testid="hygiene-status"]')!;
@@ -714,7 +720,7 @@ describe('HygienePanel: действия', () => {
   });
 
   it('смена режима и снятие паузы идут через PUT settings', async () => {
-    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z' }));
+    m.status.mockResolvedValue(snap({ pauseUntil: pauseUntilIn() }));
     const { root, unmount } = await mountPanel();
     try {
       // Сегмент «Выкл» — в скрытом теле раскрытия, но в DOM и кликабелен
@@ -865,7 +871,7 @@ describe('HygienePanel: источник режима и сброс к конф�
   });
 
   it('pauseSource=config: пауза без кнопки «Снять», подсказка «снимается правкой конфига»', async () => {
-    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z', pauseSource: 'config' }));
+    m.status.mockResolvedValue(snap({ pauseUntil: pauseUntilIn(), pauseSource: 'config' }));
     const { root, unmount } = await mountPanel();
     try {
       const status = root.querySelector('[data-testid="hygiene-status"]') as HTMLElement;
@@ -877,7 +883,7 @@ describe('HygienePanel: источник режима и сброс к конф�
   });
 
   it('pauseSource=panel: «Снять» на месте, «Как в конфиге» видна', async () => {
-    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z', pauseSource: 'panel' }));
+    m.status.mockResolvedValue(snap({ pauseUntil: pauseUntilIn(), pauseSource: 'panel' }));
     const { root, unmount } = await mountPanel();
     try {
       const status = root.querySelector('[data-testid="hygiene-status"]') as HTMLElement;
@@ -1035,7 +1041,7 @@ describe('HygienePanel: прогресс скана переживает пер�
   // Хвост R-S16-1: «Скан завершён» стоял выше паузы и порога диска и жил до
   // следующего скана — предупреждения в строке статуса не было видно
   it('завершённый скан не прячет паузу: строка «Пауза до» видна после ответа скана', async () => {
-    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z' }));
+    m.status.mockResolvedValue(snap({ pauseUntil: pauseUntilIn() }));
     let resolveScan!: (v: unknown) => void;
     m.scan.mockImplementationOnce(() => new Promise(res => { resolveScan = res; }));
     const { root, unmount } = await mountPanel();
@@ -1146,7 +1152,7 @@ describe('format.ts: границы formatElapsed и formatClock', () => {
     // Без предупреждений — строка завершения на месте
     expect(statusLine(snap({ disk: okDisk }), false, done).text).toContain('Скан завершён');
     // Пауза — видна, «Скан завершён» спрятан
-    const paused = statusLine(snap({ pauseUntil: '2026-12-12T00:00:00Z' }), false, done);
+    const paused = statusLine(snap({ pauseUntil: pauseUntilIn() }), false, done);
     expect(paused.text).toContain('Пауза до');
     // Порог диска — виден, «Скан завершён» спрятан
     const below = statusLine(snap(), false, done); // фикстура: belowThreshold

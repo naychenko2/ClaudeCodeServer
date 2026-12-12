@@ -1631,6 +1631,12 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 // пока поисковый цикл висел в пробе CheckAsync, обязан завершить ход
                 // interrupted ДО маркера и ApplyTarget — иначе прерванный ход уходил бы в
                 // failed-финал или паузу RateLimit вместо честного прерывания.
+                // B3 круги 2–3 (хвосты): если resolve успел сместить транскрипт миграцией
+                // (TryMigrateTranscript — Copy, оригинал остаётся в исходном профиле), ход
+                // завершается с осиротевшей копией в новом профиле. Безвредно: оригинал цел,
+                // roll-back копии в finally дороже и опаснее (гонка с параллельным ходом той
+                // же пары), поэтому осознанно не делаем — см. инвариант Copy в finally
+                // главного цикла.
                 if (InterruptedInAwaitWindow()) { await SettleAsync(turn); return; }
                 if (next is null)
                 {
@@ -2120,6 +2126,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
             {
                 if (attempted.Contains((model, candidate))) continue;
                 var dstRoot = ResolveRootFor(candidate);
+                // Миграция — Copy, а не move: если следом вызывающий по проверке после await
+                // resolve найдёт «Стоп» и закроет ход, копия останется в новом профиле сиротой
+                // (оригинал цел) — осознанное решение, без roll-back в finally (B3 круги 2–3).
                 if (!TryMigrateTranscript(dstRoot, currentKey, candidate)) continue;
                 // Смена подписки того же пула Claude — тихо: маркер в ленте только при
                 // переходе на ДРУГОЙ тип поставщика. Причина сохраняется в LogDetail для
@@ -2602,6 +2611,12 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         if (!turn.HasUnprovenSteers()) return;
         var lost = await RestoreUnprovenAsync(turn);
         if (lost) LogWarn($"Журнал: часть добавок потеряна к финалу хода (sid={Info.Id})");
+        // B3 круг 4 (Minor 1): «Стоп» в await-окне restore break-ит цикл restore — записи
+        // остаются Accepted без терминального учёта. У Fail*-финализатора вызывающего на
+        // interrupted-пути нет: он сам терминал хода. Обёртка закрывает учёт сама: proof-сверка
+        // может перевести часть в Durable, остальные — Cancelled; no-op, если цикл выше всё
+        // закрыл переходами Restored/Lost.
+        if (_userInterrupted) MarkUnprovenCancelled(turn);
     }
 
     // W5-BLOCKERS п.3: «Стоп» человека — терминальный учёт недоказанных добавок: состояние
@@ -2640,6 +2655,18 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         var lost = false;
         foreach (var (id, text) in targets)
         {
+            // B3 круг 4 (Minor 2): проверку ПЕРЕД колбэком не заводим — она недостижима:
+            // «Стоп», известный ДО входа в restore-цикл, перехватывают проверки главного
+            // цикла (у конца попытки, у классификации по InterruptedByUser, после await
+            // resolve подмены, у resolve стир-ротации в FinalizeWithSteersAsync), и до restore
+            // доходит только «Стоп», пришедший ВНУТРИ await-окна restore-колбэка. Его ловит
+            // break ПОСЛЕ await: цикл завершается, следующая итерация не заводит НОВОЙ
+            // доставки после известного «Стоп». In-flight колбэк (заведённый ДО «Стоп») не
+            // отзывается: текст доедет в очередь, а запись закроется Cancelled обёрткой (пока
+            // позднее доказательство не сделает её Durable) — пара «доедет + Cancelled»
+            // признана осознанно (Minor 2, альтернатива «фиксировать решение»); переход
+            // Restored/Lost in-flight записи не закрывается (круг 4, Blocker — существующий
+            // тест фиксирует SteersRestored=0).
             var ok = false;
             if (_restoreSteer is not null)
             {
@@ -2650,11 +2677,21 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     ok = false;
                 }
             }
-            // «Стоп» в await-окне restore-колбэка (B3 круг 4, Blocker): переход состояния
-            // не закрывается — Restored/Lost после остановки человека не заводятся (терминальный
-            // учёт Cancelled с proof-сверкой сделает вызывающий на interrupted-пути), и
-            // остальные записи цикла уже не ресторятся в следующий ход.
-            if (_userInterrupted) break;
+            // «Стоп» в await-окне restore-колбэка (B3 круг 4, Blocker): переход Restored/Lost
+            // после остановки человека не заводится. Терминальный учёт Cancelled с proof-сверкой
+            // делает вызывающий: главный цикл — на своих interrupted-путях
+            // (InterruptedInAwaitWindow и др.); Fail*-финализаторы — обёртка
+            // RestoreUnprovenBeforeTerminalAsync сразу после break (B3 круг 4, Minor 1: раньше
+            // комментарий обещал учёт «от вызывающего», а Fail*-пути его не имели — записи
+            // замирали в Accepted без терминального исхода). Отказ шва (ok=false) и после
+            // «Стоп» не пропускается: WARN — факт отказа шва, не зависящий от «Стоп»; переход
+            // Lost и его метрика — нет, учёт идёт Cancelled, а не Lost (B3 круг 4, Minor 4).
+            if (_userInterrupted)
+            {
+                if (!ok && _restoreSteer is not null)
+                    LogWarn($"Журнал: уточнение не возвращено в следующий ход (sid={Info.Id}, steer={id})");
+                break;
+            }
             var counted = false;
             lock (turn.Sync)
             {

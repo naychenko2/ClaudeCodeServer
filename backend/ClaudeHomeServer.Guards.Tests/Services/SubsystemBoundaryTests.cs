@@ -1996,6 +1996,12 @@ public class SubsystemBoundaryTests
         // спрашивают резолв модели/настройки/планировщик команды; без него связь
         // Llm → Main была бы прямой.
         "ClaudeHomeServer.Services.ISpecialtyRegistry",
+        // Единая точка расчёта отображаемых role/avatar (эпик 95956633, шаг 2):
+        // stateless-резолвер спинки — зовут его Main (PersonasController,
+        // NotificationService, PersonasToolset) и тесты персон, владения вертикали
+        // нет. Поимённо, как FeatureHoldException: корневой Services в allow-list
+        // не добавляется (ревью 2026-09-10).
+        "ClaudeHomeServer.Services.PersonaDisplayResolver",
         // ── Static spine primitives (stateless helpers, no vertical ownership) ──
         "ClaudeHomeServer.Services.SafePath",
         // Формула запуска строки в системном шелле (cmd /s /c сырой строкой / bash -lc):

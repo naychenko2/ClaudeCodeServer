@@ -111,7 +111,11 @@ public sealed class ModelAssignmentResolver(
                 stageMatrix, overrideOrigin: "stage", stageEfforts: stageEfforts);
             return (d.Model, d.Effort);
         }
-        if (stageMatrix is null && stageTier is null) return (null, null);
+        // Effort-only этап (ячейки effort без ячеек модели) не смолчается этим guard'ом:
+        // модель остаётся null (сессия возьмёт назначение места), усилие — по уровню места,
+        // как в ветке персоны. Иначе усилие этапа терялось бы молча (вердикт доработки Ф-1).
+        if (stageMatrix is null && stageTier is null)
+            return (null, StageEffortOf(stageEfforts, placeTier ?? ModelTier.Strong));
         var level = stageTier ?? placeTier ?? ModelTier.Strong;
         IReadOnlyList<TierMatrix> onlyStage = stageMatrix is null ? [] : [stageMatrix];
         var stageCell = userTiers?.ModelFor(level, ownerId, onlyStage) ?? appSettings.TierModel(level);

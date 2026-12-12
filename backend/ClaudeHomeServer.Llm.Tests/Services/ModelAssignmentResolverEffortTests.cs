@@ -357,6 +357,26 @@ public class ModelAssignmentResolverEffortTests
     }
 
     [Fact]
+    public void ExecutorRoute_БезПерсоны_EffortOnlyЭтапНеТеряется()
+    {
+        // Доработка Ф-1 (вердикт d7a68891): у исполнителя БЕЗ персоны и БЕЗ уровня задачи
+        // этап с effort-ячейками (без ячеек модели) не должен терять усилие — guard :114
+        // глушил его. Модель остаётся null (сессия возьмёт назначение места), усилие —
+        // по уровню места.
+        var (sut, _, _) = BuildWithSpecialty();
+        var task = new TaskItem
+        {
+            Title = "t", OwnerId = Owner,
+            Stage = new StageSnapshot { EffortStrong = "xhigh" },
+        };
+
+        var (model, effort) = sut.ExecutorRoute(task, persona: null, Owner);
+
+        model.Should().BeNull("effort-ячейки не участвуют в выборе модели — решает место");
+        effort.Should().Be("xhigh", "усилие effort-only этапа применяется на уровне места");
+    }
+
+    [Fact]
     public void ExecutorRoute_ЭтапТолькоSEffort_ВыборМоделиНеМеняется()
     {
         var (sut, specialty, _) = BuildWithSpecialty();

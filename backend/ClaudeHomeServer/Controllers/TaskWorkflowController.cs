@@ -321,16 +321,14 @@ public class TaskWorkflowController(
         if (reason is { Length: > 200 })
             return BadRequest(new { error = "reason — не длиннее 200 символов." });
 
-        var updated = tasks.RejectRequest(taskId, rid);
-        if (updated is null) return NotFound(new { error = "Фича не найдена" });
-        // Отказ «не pending» сервис не различает (пишет только pending → rejected), поэтому
-        // состояние читается после вызова: не та заявка/уже решена — 409, запись не менялась.
-        if (updated.WorkflowChangeRequest is not { State: FeatureWorkflowChangeRequestStates.Rejected } rejected
-            || rejected.Id != rid)
-            return Conflict(new { error = WorkflowChangeCodes.NotPending,
-                message = "Заявка не найдена или уже не ожидает решения." });
-        await TaskBoardAsync(updated);
-        return Ok(new { request = updated.WorkflowChangeRequest });
+        // Вердикт «применено ли» сервис принимает под своим замком и возвращает результатом:
+        // повторный отказ (в т.ч. заявка, погашенная закрытием фичи) и чужой id — 409 not_pending,
+        // без записи и без task_changed. Чтение состояния после вызова не используется —
+        // конкурентная подача новой заявки между отклонением и ответом вердикту не мешает.
+        var result = tasks.RejectRequest(taskId, rid);
+        if (!result.Applied) return Failure(result);
+        await TaskBoardAsync(result.Epic!);
+        return Ok(new { request = result.Epic!.WorkflowChangeRequest });
     }
 
     // POST /api/tasks/{id}/workflow/rollback { changeId } — откат к последнему маршруту из

@@ -1807,11 +1807,15 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     }
 
     // Отклонение заявки: pending → rejected (причина — на совести вызывающего слоя, в модели
-    // поля для неё нет: Reason заявки — текст агента, не человека).
-    public TaskItem? RejectRequest(string epicId, string requestId)
+    // поля для неё нет: Reason заявки — текст агента, не человека). Решение «применено ли»
+    // принимается ПОД замком и возвращается результатом (как у остальных методов M2): повторный
+    // отказ или не та заявка — NotPending без записи; вызывающему слою не нужно дочитывать
+    // состояние после вызова, где конкурентная подача новой заявки дала бы ложный вердикт.
+    public WorkflowChangeResult RejectRequest(string epicId, string requestId)
     {
         var epic = GetById(epicId);
-        if (epic is null || epic.Role != TaskRoles.Feature) return null;
+        if (epic is null || epic.Role != TaskRoles.Feature)
+            return new WorkflowChangeResult { Code = WorkflowChangeCodes.NotFound, Error = "Фича не найдена" };
         var changed = false;
         lock (_workflowLock)
         {
@@ -1824,7 +1828,13 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             }
         }
         if (changed) ScheduleSave();
-        return epic;
+        return changed
+            ? new WorkflowChangeResult { Applied = true, Epic = epic }
+            : new WorkflowChangeResult
+            {
+                Code = WorkflowChangeCodes.NotPending, Epic = epic,
+                Error = "Заявка не найдена или уже не ожидает решения.",
+            };
     }
 
     // Откат к прежнему маршруту (разрез §2, §5 «любая смена откатывается одним кликом»):

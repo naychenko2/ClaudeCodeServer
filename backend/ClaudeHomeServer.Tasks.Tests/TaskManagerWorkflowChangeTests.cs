@@ -479,12 +479,16 @@ public class TaskManagerWorkflowChangeTests : IDisposable
         stored.State.Should().Be(FeatureWorkflowChangeRequestStates.Pending);
         first.State.Should().Be(FeatureWorkflowChangeRequestStates.Superseded);
 
-        // Отклонение действует только на pending: чужой id и повторный отказ поле не меняют.
-        _tasks.RejectRequest(epic.Id, "чужой-id").Should().NotBeNull();
+        // Отклонение действует только на pending: чужой id и повторный отказ — NotPending,
+        // поле не меняют.
+        _tasks.RejectRequest(epic.Id, "чужой-id").Applied.Should().BeFalse();
+        _tasks.RejectRequest(epic.Id, "чужой-id").Code.Should().Be(WorkflowChangeCodes.NotPending);
         stored.State.Should().Be(FeatureWorkflowChangeRequestStates.Pending);
-        _tasks.RejectRequest(epic.Id, second.Id).Should().NotBeNull();
+        _tasks.RejectRequest(epic.Id, second.Id).Applied.Should().BeTrue();
         stored.State.Should().Be(FeatureWorkflowChangeRequestStates.Rejected);
-        _tasks.RejectRequest(epic.Id, second.Id).Should().NotBeNull();
+        var repeat = _tasks.RejectRequest(epic.Id, second.Id);
+        repeat.Applied.Should().BeFalse("повторный отказ ничего не применяет");
+        repeat.Code.Should().Be(WorkflowChangeCodes.NotPending);
         stored.State.Should().Be(FeatureWorkflowChangeRequestStates.Rejected, "повторный отказ не трогает терминальное состояние");
     }
 

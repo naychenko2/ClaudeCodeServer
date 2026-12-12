@@ -386,6 +386,45 @@ public class TaskWorkflowMandateTests : IClassFixture<TaskWorkflowMandateTests.H
             .GetProperty("error").GetString().Should().Be(WorkflowChangeCodes.NotPending);
     }
 
+    // R-M3 (Major contract): повторный отказ — 409 not_pending, без записи и без task_changed.
+    // Сценарии: двойной клик/retry и заявка, погашенная закрытием фичи (закрытие гасит
+    // pending → rejected, TaskManager.ExtinguishRouteChangeMechanismLocked). Вердикт строится
+    // по результату сервиса под его замком, поэтому конкурентная подача новой заявки между
+    // отклонением и ответом 409 при фактически применённом отказе не даёт. Мутация «вернуть
+    // чтение состояния после вызова без замка» (прежняя логика) краснит этот тест.
+    [Fact]
+    public async Task Reject_PovtorniyOtkaz_409NotPendingINichegoNeVeshhaet()
+    {
+        var epic = Epic();
+        await ConfirmAsync(epic.Id, FullCycle);
+        var rid = SubmitRequest(epic.Id, FastTrack, []);
+
+        (await _owner.PostAsJsonAsync($"{Base(epic.Id)}/requests/{rid}/reject",
+            new { reason = "первый отказ" })).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Двойной клик/retry: повторный отказ — 409, состояние и вещатель не двигаются.
+        _host.Bc.Clear();
+        var repeat = await _owner.PostAsJsonAsync($"{Base(epic.Id)}/requests/{rid}/reject",
+            new { reason = "повтор" });
+        repeat.StatusCode.Should().Be(HttpStatusCode.Conflict, await repeat.Content.ReadAsStringAsync());
+        JsonSerializer.Deserialize<JsonElement>(await repeat.Content.ReadAsStringAsync())
+            .GetProperty("error").GetString().Should().Be(WorkflowChangeCodes.NotPending);
+        _host.Bc.Owner.Should().BeEmpty("отказ не записывает и не вещает task_changed");
+        Tasks.GetById(epic.Id)!.WorkflowChangeRequest!.State
+            .Should().Be(FeatureWorkflowChangeRequestStates.Rejected);
+
+        // Заявка, погашенная закрытием фичи: эпик в Done, повторный отказ по-прежнему 409
+        // и без записи (UpdatedAt не тронут повторным отказом).
+        Tasks.GetById(epic.Id)!.Status = TaskItemStatus.Done;
+        var updatedAt = Tasks.GetById(epic.Id)!.UpdatedAt;
+        _host.Bc.Clear();
+        var afterClose = await _owner.PostAsJsonAsync($"{Base(epic.Id)}/requests/{rid}/reject",
+            new { reason = "после закрытия" });
+        afterClose.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        _host.Bc.Owner.Should().BeEmpty();
+        Tasks.GetById(epic.Id)!.UpdatedAt.Should().Be(updatedAt, "отказ не двигает UpdatedAt на не-pending");
+    }
+
     // ─── откат ─────────────────────────────────────────────────────────────────────────
 
     [Fact]
@@ -531,5 +570,29 @@ public class TaskWorkflowMandateTests : IClassFixture<TaskWorkflowMandateTests.H
             "lastChange — новая первыми, то же, что history[0]");
         body.GetProperty("pendingRequest").ValueKind.Should().Be(JsonValueKind.Null,
             "решённая заявка не висит в pendingRequest");
+    }
+
+    // R-M3 (Major quality): третья ветка WorkflowState — proposed (предложение рекомендателя без
+    // подтверждённого маршрута). M3-поля аддитивны и здесь: все четыре присутствуют и пусты,
+    // старый читатель не ломается. Мутация «убрать поля из ветки proposed» краснит этот тест.
+    [Fact]
+    public async Task GetWorkflow_VetkaProposed_M3PolyaPrisutstvuyutIPusty()
+    {
+        var epic = Epic();
+        Tasks.SetWorkflowProposal(epic.Id, new WorkflowProposal
+        {
+            TemplateId = FullCycle,
+            Scope = "global",
+            Skipped = [],
+            Rationale = "подходит под линейную фичу",
+            ProposedAt = DateTime.UtcNow,
+        });
+
+        var body = await GetWorkflowAsync(epic.Id);
+        body.GetProperty("proposal").GetProperty("state").GetString().Should().Be("proposed");
+        body.GetProperty("mandate").ValueKind.Should().Be(JsonValueKind.Null);
+        body.GetProperty("pendingRequest").ValueKind.Should().Be(JsonValueKind.Null);
+        body.GetProperty("history").GetArrayLength().Should().Be(0);
+        body.GetProperty("lastChange").ValueKind.Should().Be(JsonValueKind.Null);
     }
 }

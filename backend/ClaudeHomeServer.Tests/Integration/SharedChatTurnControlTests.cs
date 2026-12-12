@@ -88,6 +88,14 @@ public class SharedChatTurnControlTests : IDisposable
             .GetProperty("id").GetString()!;
     }
 
+    /// <summary>Сырой снимок очереди — для сверки «отказ ничего не переставил».</summary>
+    private static async Task<string> PendingJsonAsync(HttpClient client, string chatId)
+    {
+        var response = await client.GetAsync($"/api/sessions/{chatId}/pending");
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync();
+    }
+
     private static async Task Assert403WithCodeAsync(HttpResponseMessage response, string code)
     {
         ((int)response.StatusCode).Should().Be(403);
@@ -102,10 +110,16 @@ public class SharedChatTurnControlTests : IDisposable
     {
         var chatId = await SharedChatAsync();
         await SendAsync(_owner, chatId, "ход ведёт владелец");
+        await SendAsync(_owner, chatId, "ожидающее владельца");
+        var pendingId = await PendingIdAsync(_owner, chatId, "ожидающее владельца");
+        var before = await PendingJsonAsync(_owner, chatId);
 
-        var response = await _editor.PostAsync($"/api/sessions/{chatId}/pending/preempt", null);
+        var response = await _editor.PostAsync(
+            $"/api/sessions/{chatId}/pending/preempt?messageId={pendingId}", null);
 
         await Assert403WithCodeAsync(response, ChatAuthorGate.ErrorCode);
+        (await PendingJsonAsync(_owner, chatId)).Should().Be(before,
+            "отказ гейта не меняет очередь: запись не переставлена и ход не прерван");
     }
 
     // Автор своего хода и владелец чата — оба проходят гейт (это разные случаи: человек,

@@ -58,11 +58,16 @@ public record PendingMessagesMessage(IReadOnlyList<PendingMessageDto> Items)
 // SenderUserId — человек-автор пользовательского сообщения (у агентских null, в JSON не пишется).
 // WaitingForDevice — сообщение ждёт устройство локального проекта (ADR-016, план §5): лежит
 // на сессии, уйдёт в работу при выходе устройства в онлайн.
+// Preemptable — запись можно перебить по id (кнопка «Прервать и отправить»): признак приходит
+// с сервера, клиент кнопку не вычисляет сам. Источник — QueuedMessage.Preemptable, одна
+// точка правды с PreemptForPending; ждущие устройство — всегда false (у них свой исход
+// already_delivered: запись лежит вне Pending).
 public record PendingMessageDto(string Id, string Text, string? SenderPersonaId,
     string? SenderOrigin, DateTime EnqueuedAt, string? SenderChatName = null,
     string Kind = "agent", IReadOnlyList<string>? AttachedPaths = null, string? Mode = null,
     bool WaitingForDevice = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SenderUserId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SenderUserId = null,
+    bool Preemptable = false);
 
 // «Стоп» вернул текст в композер (фича «честная очередь»). Payload null — восстанавливать
 // нечего (прерван авто/агентский ход, пользовательских в очереди не было): клиент просто

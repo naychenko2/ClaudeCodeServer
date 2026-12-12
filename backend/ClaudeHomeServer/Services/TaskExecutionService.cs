@@ -916,11 +916,14 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // Предел «одно уточнение за ход» (ревью 3715a708) живёт в этой же строке — на него
         // указывают docs/architecture/features.md и mcp-servers.md, и он обязан быть в коде,
         // а не только в документах; его держит TaskExecutorRules_AutoSteer_SingleClarification.
-        sb.AppendLine("Срочную поправку работающему исполнителю через chats_send с " +
-                      "deliver=\"steer\" — не более одного уточнения в его текущий ход; " +
-                      "при включённом флаге mid-turn-steering цели дополнит обычный auto-ход, " +
-                      "при недопуске — queued: принято, не ретраить. " +
-                      "Доклады — через deliver=\"queue\"; preempt — только чтобы остановить.");
+        // B5: формулировка ужата под порог бенча промптов (PromptBenchTests); ревью 211ccea8
+        // вернуло «при недопуске — queued» (явный steer работает и при флаге OFF) и
+        // «preempt — только чтобы остановить» (зеркала Schemas.cs / index.js); дословная копия шаблона.
+        sb.AppendLine("Срочную поправку работающему исполнителю — chats_send с " +
+                      "deliver=\"steer\": не более одного уточнения в его текущий ход; " +
+                      "при флаге mid-turn-steering дополнит любой идущий ход, " +
+                      "при недопуске — queued: принято, не ретраить. Доклады — через " +
+                      "deliver=\"queue\"; preempt — только чтобы остановить.");
         if (aliases.Any)
         {
             // Когда какой уровень брать — в справочнике профилей (ссылка ниже);

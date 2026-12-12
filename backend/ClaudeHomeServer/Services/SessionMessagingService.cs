@@ -173,7 +173,9 @@ public sealed class SessionMessagingService(SessionManager sessions, ProjectMana
         // правила адресата ниже). Флаг — по владельцу ЦЕЛИ, на каждый вызов, без кэша:
         // параллельные отправки в разные чаты не делят ни решение, ни квоту.
         // R1-2: вердикт цели считается РОВНО ОДИН раз на вызов и кормит обе ветви — выбор
-        // режима и разрешение ядру на auto-steer хода исполнителя. Второго резолвера нет.
+        // режима и разрешение ядру на fenced-steer в ход без ожидателя (B2: auto-ход
+        // исполнителя, ход после доставки из очереди, интерактивный ход человека).
+        // Второго резолвера нет.
         var targetAllows = TargetAllowsMidTurnSteering(session);
         var mode = ResolveMode(deliver, preempt,
             callerSessionId is { Length: > 0 } && sessions.GetOwned(callerSessionId, ownerId) is not null,
@@ -189,7 +191,10 @@ public sealed class SessionMessagingService(SessionManager sessions, ProjectMana
                 // держит «никогда не прерывает» сам (разрез 92e77822 §2).
                 mode: mode == Mode.Steer ? DeliveryMode.Steer
                     : mode == Mode.Queue ? DeliveryMode.Queue : DeliveryMode.Preempt,
-                senderUserId: turnActor, allowTaskExecutorAutoSteer: targetAllows);
+                // B2: в ядро едет не только вердикт флага, но и актор отправителя
+                // (senderUserId = turnActor): без ожидателя именно он решает гейт актора —
+                // чужой агент в ход участника не вписывается, владелец и автор хода — вправе.
+                senderUserId: turnActor, allowFencedSteer: targetAllows);
         }
         catch (InvalidOperationException) { return new SendOutcome.NotFound(); }
 

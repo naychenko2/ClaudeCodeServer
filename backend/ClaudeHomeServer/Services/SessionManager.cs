@@ -1259,9 +1259,9 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         string? senderOrigin = null, string? senderChatName = null,
         DeliveryMode mode = DeliveryMode.Preempt,
         bool systemDirective = false, string? senderUserId = null,
-        bool allowTaskExecutorAutoSteer = false)
+        bool allowFencedSteer = false)
         => _intake.SendMessageAndWaitAsync(sessionId, text, timeout, agentDepth, senderPersonaId,
-            senderOrigin, senderChatName, mode, systemDirective, senderUserId, allowTaskExecutorAutoSteer);
+            senderOrigin, senderChatName, mode, systemDirective, senderUserId, allowFencedSteer);
 
 
 
@@ -1378,8 +1378,10 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     public bool HasPendingMessage(string sessionId) => GetPending(sessionId).Count > 0;
 
     // «Прервать ход и доставить ждущее сейчас» (S3-7): тело — в ядре приёма (прерывание
-    // принадлежит той же границе, что и очередь). Фасад — переадресация кнопки карточки.
-    public bool PreemptForPending(string sessionId) => _intake.PreemptForPending(sessionId);
+    // принадлежит той же границе, что и очередь). Фасад — переадресация кнопки карточки;
+    // messageId — перебой ради конкретной записи очереди (без него — голова очереди).
+    public PendingPreemptOutcome PreemptForPending(string sessionId, string? messageId = null)
+        => _intake.PreemptForPending(sessionId, messageId);
 
     // Отменить ожидающее сообщение (S3-7): тело — в ядре приёма (очередь — его владение).
     public Task<bool> CancelPendingAsync(string sessionId, string messageId) => _intake.CancelPendingAsync(sessionId, messageId);

@@ -2,6 +2,7 @@ using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Turn;
+using System.Text.Json.Serialization;
 
 namespace ClaudeHomeServer.Services.Sessions;
 
@@ -328,13 +329,6 @@ internal sealed class SessionEntry
     // на CLI BuildCliTurnText допишет сводку разговора (транскрипт CLI этих реплик
     // не знает). Не персистится — рестарт сервера сводку теряет (v1, редкий кейс).
     public int LocalTurnsSinceCli;
-    // R1-2: текущий ход — обычный auto-ход исполнителя задачи (причина TaskExecutor либо
-    // продолжение после паузы/рестарта), а не ручной, директивный, очередь или replay.
-    // Взводится и снимается в SendDirectAsync на каждом новом ходе ДО установки Working;
-    // awaited-ход снимает его всегда. Не персистится: после рестарта маркера нет, и допуск,
-    // который на него опирается, обязан считать это отказом (fail-closed). Отдельного
-    // глобального кэша нет — значение живёт один ход в записи сессии.
-    public volatile bool ActiveTaskExecutorAutoTurn;
 
     // Этап 4 / шаг 1в: план вызова HandleTeamTurnEndAsync на сессии с ключом по TurnSeq.
 // OnMessageAsync кладёт план при терминале (ResultMessage/ErrorMessage) хода штаба,
@@ -481,7 +475,18 @@ public record QueuedMessage(
     // метка обсуждения доезжает из очереди до точки доставки хода (SendDirectAsync):
     // на своём конце ход пройдёт разбор исхода (фича не запущена — карточка поднимется).
     // false у старых pending.json читается как раньше: поле дописано в конец формата.
-    bool DiscussionTurn = false);
+    bool DiscussionTurn = false)
+{
+    // Допуск записи к перебою по id («Прервать и отправить», B1): ровно виды Agent | User |
+    // Report и не скрытая запись. ОДНА точка правды — её читают и маппер очереди
+    // (PendingMessageDto.Preemptable для клиента), и PreemptForPending (отказ NotPreemptable):
+    // иначе кнопка появлялась бы там, где сервер откажет, и наоборот. Восстановление уточнения
+    // (SteerRestore/AgentSteerRestore) — не самостоятельный ход очереди, Silent — служебная
+    // подача без карточки; кнопки на них нет. В pending.json не пишется (JsonIgnore): это
+    // вычисляемое поле, и хранимый формат записи очереди от B3 не меняется.
+    [JsonIgnore]
+    public bool Preemptable => !Silent && Kind is PendingKind.Agent or PendingKind.User or PendingKind.Report;
+}
 
 // Вид ожидающего сообщения. Report отделён от Agent: при активном цикле «до готово» Report
 // будит ждущий цикл (как User), а обычные Agent-сообщения посторонних агентов продолжают
@@ -496,6 +501,35 @@ public record QueuedMessage(
 // человеком не продолжает (ждёт конца цикла, как Agent). Прежние значения не сдвигаются —
 // дописан в конец.
 public enum PendingKind { Agent, User, Report, SteerRestore, AgentSteerRestore }
+
+// Исход перебоя хода ради конкретной ожидающей записи (кнопка «Прервать и отправить»).
+// Не bool: контроллеру и клиенту нужно различить «прервали», «уже взведено» и честные отказы —
+// у каждого свой машинный код (already_delivered / loop_active / not_preemptable /
+// nothing_to_preempt), а не одна общая 409.
+public enum PendingPreemptOutcome
+{
+    // Ход прерван; запись стоит в голове очереди, её разберёт exited того же прогона.
+    Preempted,
+    // Запись уже в голове и разбор уже взведён на текущий прогон — повторный клик
+    // второй Interrupt не делает (он убил бы уже следующий ход).
+    AlreadyArmed,
+    // Запись переставлена в голову, но прогон между снимком и прерыванием успел смениться:
+    // Interrupt не делается, запись уйдёт следующим штатным разбором.
+    Promoted,
+    // Записи уже нет в Pending: доставлена, отменена или ждёт устройство (DeviceWaitQueue).
+    AlreadyDelivered,
+    // Активен цикл «до готово»: User/Report разбор подхватывает как следующие итерации цикла,
+    // агентские — пропускает до конца ВСЕГО цикла. Отдельным ходом «сейчас» перебой не доставил
+    // бы запись ни одного из этих видов — только убил бы итерацию. (Уже снятая запись получает
+    // AlreadyDelivered — поиск идёт раньше этой проверки.)
+    LoopActive,
+    // Запись перебивать нельзя: восстановление уточнения (SteerRestore/AgentSteerRestore)
+    // или скрытая (Silent) запись.
+    NotPreemptable,
+    // Прерывать нечего: нет живого прогона, очередь пуста, идёт компакция или очередь
+    // заморожена «Стопом».
+    NothingToPreempt,
+}
 
 // Состояние приёма одного уточнения (W2-INTAKE), живёт на SessionEntry по steerId.
 // Completed публикуется, когда приём ЗАКОНЧИЛСЯ: история записана (Recorded) и live реально

@@ -33,6 +33,9 @@ internal static class SessionCoreFacadeContracts
             + "ядро его исполняет и само не решает",
         [Ns + "SendUserOutcome"] =
             "enum исхода постановки пользовательского сообщения: результат SendMessageAsync",
+        [Ns + "PendingPreemptOutcome"] =
+            "enum исхода перебоя хода ради ожидающей записи (B1 «Прервать и отправить»): результат "
+            + "фасада PreemptForPending, по нему контроллер отличает 204 от 409 с машинным кодом",
         [Ns + "SendAndWaitResult"] =
             "иерархия результата отправки с ожиданием; вложенные Busy/Queued/QueueFull/Completed/Running относятся к корню",
         [Ns + "ReportUpResult"] = "enum исхода отчёта «наверх»: результат ReportUpAsync",

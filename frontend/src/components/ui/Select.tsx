@@ -1,8 +1,9 @@
-import { useState, type ReactNode } from 'react';
+import { useState, useContext, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { C, R, FIELD, SHADOW, FONT } from '../../lib/design';
 import { useIsMobile } from '../../lib/breakpoints';
 import { ICON_SIZE } from './icons';
+import { MenuModeContext } from './Menu';
 
 // Группа пунктов → <optgroup>. disabled гасит всю группу: так «С выбранным звуком»
 // остаётся видна, но недоступна, пока звук не выбран
@@ -41,7 +42,9 @@ interface Props<T extends string> {
 export function Select<T extends string = string>({ value, onChange, options, placeholder, disabled, title, ariaLabel, isMobile }: Props<T>) {
   const [focused, setFocused] = useState(false);
   const detected = useIsMobile();
-  const mobile = isMobile ?? detected;
+  // Приоритет: isMobile → контекст хозяина (шапка чата) → детект kit — как у Menu
+  const ctxMode = useContext(MenuModeContext);
+  const mobile = isMobile ?? ctxMode ?? detected;
   return (
     <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
       <select

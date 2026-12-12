@@ -87,6 +87,8 @@ Thumbs.db
 !docs/mockups/wave3-acceptance/*.png
 # PNG-пары «было → стало» — часть макета Р1 для согласования без запуска HTML
 !docs/mockups/chat-redesign-2026-11/*.png
+# Снимки аудита personas-canvas — доказательство прогона, нужны ревьюерам в worktree
+!docs/mockups/personas-canvas/audit/*.png
 *.jpg
 # Аватарки ролей раздела «Специальности» — комплект лежит в репозитории,
 # без него RoleAvatar уходит в фолбэк с глифом
@@ -181,7 +183,9 @@ data-qa2/
 data-qa3/
 
 # Служебные вложения чатов (скриншоты, фикстуры прогонов): не коммитим
-.cc-attachments/
+# Без завершающей косой черты: тогда `git check-ignore -v .cc-attachments` видит игнор
+# и для самого каталога, а не только для путей внутри него.
+.cc-attachments
 
 # Временное решение быстрых тестов предгейта (scripts/test-shards.py --run-fast): убитый процесс оставляет файл
 backend/ClaudeHomeServer.FastRest.slnx

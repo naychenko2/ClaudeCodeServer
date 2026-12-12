@@ -42,6 +42,7 @@ import { C, FONT, FS, R, SP, SHADOW, TB, CHAT_MAX_W, MODAL_W, GROUP_COLORS } fro
 import { useWindowWidth, MOBILE_MAX, TABLET_WIDE_MIN } from '../../lib/breakpoints';
 import { Toolbar, ToolbarIconButton } from '../Toolbar';
 import { ToolbarOverflowMenu, type OverflowItem } from '../ToolbarOverflowMenu';
+import { MenuModeContext } from '../ui/Menu';
 import { Badge, Button, CountBadge, Dot, IconButton, ChatTopicIcon, Modal, ModalActions, ConfirmDialog, TextField, Menu, MenuItem, MenuSep, Tooltip } from '../ui';
 import { PressableArea } from '../ui/PressableArea';
 import { ChatPocket } from '../ChatPocket';
@@ -1628,7 +1629,25 @@ function ChatTurnStatus({ turn, isCompact, budgetW }: {
   );
 }
 
-export function ChatHeaderBar({ session, project, hasMessages, online, cost, falCost, glifCost, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, island, compact, contextBar, feature, hideFeatureMeta, featureBarFeatureIds, scrolled, pocket, onOpenPanels, panelsBadge, onBranchChat }: ChatHeaderBarProps) {
+// Порог мобильности шапки: телефон либо узкий планшет. Один источник и для самой шапки,
+// и для провайдера режима меню (MenuModeContext) — расхождения порогов быть не может.
+function useHeaderIsCompact(isMobile: boolean | undefined): boolean {
+  const ww = useWindowWidth();
+  return !!isMobile || (ww > MOBILE_MAX && ww < TABLET_WIDE_MIN);
+}
+
+// Все Menu шапки (теги, срок, приватность, контекстное, вики…) рисуются одной веткой по
+// порогу шапки: провайдер задаёт режим тем Menu, где проп isMobile не передан.
+export function ChatHeaderBar(props: ChatHeaderBarProps) {
+  const isCompact = useHeaderIsCompact(!!props.isMobile);
+  return (
+    <MenuModeContext.Provider value={isCompact}>
+      <ChatHeaderBarInner {...props} />
+    </MenuModeContext.Provider>
+  );
+}
+
+function ChatHeaderBarInner({ session, project, hasMessages, online, cost, falCost, glifCost, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, island, compact, contextBar, feature, hideFeatureMeta, featureBarFeatureIds, scrolled, pocket, onOpenPanels, panelsBadge, onBranchChat }: ChatHeaderBarProps) {
   // Вклады слота chat-header-action: невидимый слушатель «Итог сессии в заметку»
   // и его пункт в правом клик-меню. Нет подсистемы — нет и вкладов, остальные
   // AI-действия чата к заметкам не относятся и остаются.
@@ -1649,9 +1668,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // шире — шапка вылезала за колонку сообщений на 37px с каждой стороны, и контролы
   // висели левее и правее всего остального. Hero-ветка такой ширины не имеет:
   // maxWidth: CHAT_MAX_W ставит её ровно над лентой.
-  const ww = useWindowWidth();
-  const isTablet = !isMobile && ww > MOBILE_MAX && ww < TABLET_WIDE_MIN;
-  const isCompact = isMobile || isTablet;
+  const isCompact = useHeaderIsCompact(isMobile);
   // Узкая шапка (< 340): «срок» уходит в «⋯», освобождая место пилюле Ctx
   const isNarrow = useNarrowHeader();
 
@@ -3097,9 +3114,11 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   );
   // Меню срока: на мобиле <Menu> сам рендерит боттом-шторку (useIsMobile внутри,
   // Menu.tsx), поэтому гард !isCompact запрещал открытие на телефоне вовсе —
-  // тап по «Срок хранения» из шторки «⋯» не открывал ничего (дефект 926cfaf9)
+  // тап по «Срок хранения» из шторки «⋯» не открывал ничего (дефект 926cfaf9).
+  // Мобильность — та же, что у шторки «⋯» (isCompact, ≤999): иначе на планшете
+  // 601–999 «⋯» открывалась шторкой, а срок — карточкой (порог Menu ≤600). R-МОБ-6.
   const ctxExpiryMenuEl = expiryMenu ? (
-    <Menu anchor={expiryMenu} onClose={() => setExpiryMenu(null)} minWidth={300} maxHeight={190}>
+    <Menu anchor={expiryMenu} onClose={() => setExpiryMenu(null)} minWidth={300} maxHeight={190} isMobile={isCompact}>
       <div style={{ padding: '6px 8px 8px' }}>
         <ExpiryPicker
           value={session.expiresAfterMinutes}

@@ -144,6 +144,14 @@ export interface ChatTreeRowData {
   stubAccent: boolean;
   // Сквозные вертикали предковых уровней (индекс = уровень оси)
   ancestors: { show: boolean; accent: boolean }[];
+  // Ключевой чат, оставленный видимым как ИСКЛЮЧЕНИЕ из свёртки родителя (решение
+  // владельца 12.12): ветка свёрнута (явно или по AUTO_COLLAPSE_CHILDREN), но
+  // ключевой чат фичи виден всегда. Значение — id свёрнутого родителя: строка
+  // рисует шеврон ветки и по нему разворачивается ветка целиком. null — не
+  // исключение (обычная строка). Ставится только buildChatTreeRows при переданном
+  // keyChatIds; рендер (ChatTreeBranch) монтирует такие строки вне схлопнутого
+  // контейнера.
+  pinnedParentId: string | null;
 }
 
 export interface ChatTreeResult {
@@ -298,6 +306,11 @@ export function buildChatTreeRows(
     // Чаты с живой фоновой работой (стор agentsPresence: агенты или команда в фоне) —
     // в счётчике свёрнутой ветки они живые, хотя статус сессии у них уже Active
     bgWorkIds?: ReadonlySet<string>;
+    // Ключевые чаты (feature.keySessionId из индекса фич): при свёрнутой ветке
+    // родительской они остаются видимыми как исключение (pinnedParentId на строке),
+    // решение владельца 12.12. Не передан — старое поведение: ключевой чат прячется
+    // вместе со свёрнутой веткой.
+    keyChatIds?: ReadonlySet<string>;
   },
 ): ChatTreeResult {
   const { field, dir } = sortKeyOf(opts.sortOrder ?? 'newest');
@@ -417,6 +430,9 @@ export function buildChatTreeRows(
     node: TreeNode, depth: number, isLast: boolean, segAccent: boolean,
     passBelow: { show: boolean; accent: boolean },
     ancestors: { show: boolean; accent: boolean }[],
+    // id свёрнутого родителя-исключения (ключевой чат): не null — строка рисуется
+    // при свёрнутой ветке как её исключение (см. pinnedParentId)
+    pinnedParentId: string | null,
   ) => {
     const id = node.chat.id;
     // Явное сворачивание пользователя — всегда; длинная ветка — по умолчанию, пока её
@@ -444,6 +460,7 @@ export function buildChatTreeRows(
       elbowAccent: onPath(node.chat.id),
       stubAccent: activeAncestors.has(node.chat.id),
       ancestors,
+      pinnedParentId,
     });
     // Индекс ребёнка на пути к активному чату — до него (включительно) ось accent
     const qIndex = node.children.findIndex(k => onPath(k.chat.id));
@@ -454,10 +471,14 @@ export function buildChatTreeRows(
         qIndex >= 0 && i <= qIndex,
         { show: i < node.children.length - 1, accent: qIndex >= 0 && i < qIndex },
         childAncestors,
+        // Ключевой чат свёрнутой ветки — исключение (виден всегда): цепляем к его
+        // строке id родителя, рендер монтирует строку вне схлопнутого контейнера.
+        // Остальные дети исключением не становятся — автосворачивание не меняем.
+        collapsed && opts.keyChatIds?.has(k.chat.id) === true ? id : null,
       );
     });
   };
-  roots.forEach(r => emit(r, 0, true, false, { show: false, accent: false }, []));
+  roots.forEach(r => emit(r, 0, true, false, { show: false, accent: false }, [], null));
 
   return { rows, renderedCount };
 }

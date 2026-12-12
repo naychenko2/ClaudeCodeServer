@@ -269,7 +269,7 @@ function NewButton({ creating, onNew, onNewPrivate, size, label, icon, title, ar
 
 export function ChatListToolbar({
   onNew, onNewPrivate, creating, hideNew, sessions, filters, patch, allPersonas, hiddenCount,
-  isMobile = false, groupByOptions = ['days', 'tags', 'none'], features,
+  isMobile, groupByOptions = ['days', 'tags', 'none'], features,
   searchOpen, onToggleSearch,
   hubMobile = false, unreadOnly, onUnreadOnly, showPreview, onShowPreview,
 }: ChatListToolbarProps) {

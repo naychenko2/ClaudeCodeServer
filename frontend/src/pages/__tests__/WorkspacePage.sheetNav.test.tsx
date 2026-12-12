@@ -26,6 +26,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, createElement } from 'react';
 import type { Project, Session, Task } from '../../types';
 import { setAllSubsystems, SUBSYSTEMS } from '../../lib/subsystems';
+import { REVEAL_PANEL_EVENT } from '../../lib/subsystems/registry';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../../components/chat/__tests__/fakeDom';
 import { __test as sessionsListTest } from '../../lib/sessionsList';
 import { setPanelSheet } from '../../lib/panelSheetState';
@@ -58,7 +59,7 @@ const { store, sstore } = vi.hoisted(() => {
 // ── Записывающие заглушки тел панелей шторки: рисуют кнопку, зовущую переданный
 //     обработчик (сами тела панелей — не предмет теста, важна проводка) ──
 const sheetStubs = vi.hoisted(() => ({
-  reg: { dossier: null as any, terminal: null as any, preview: null as any, terminalView: null as any, previewView: null as any },
+  reg: { dossier: null as any, terminal: null as any, preview: null as any, terminalView: null as any, previewView: null as any, hygieneCtx: null as any },
 }));
 vi.mock('../workspace/DossierHistoryPanel', async () => {
   const React = await import('react');
@@ -276,13 +277,38 @@ vi.mock('../../hooks/useProjectServices', async () => {
     },
   };
 });
-// Реестр слотов: без реального модуля «Архитектура» (не предмет теста)
+// Реестр слотов: без реального модуля «Архитектура» (не предмет теста).
+// M2-S0: вклад слота (workspace-panel-def) — из мутабельного массива: кейсы
+// пути 11 подкладывают вклад «Гигиены», по умолчанию вкладов нет (как прежде)
+const slotDefs = vi.hoisted(() => ({ value: [] as any[] }));
 vi.mock('../../lib/subsystems/registry', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../lib/subsystems/registry')>();
   return {
     ...orig,
-    useSlot: () => [],
+    useSlot: () => slotDefs.value,
     useSlotItem: () => null,
+  };
+});
+// M2-S0 (путь 13, K1): списком плагинов владеет сам тест — стор-заглушка,
+// строки plugin:* в каталоге строятся из него через deps резолвера
+const pluginsStub = vi.hoisted(() => ({ plugins: [] as any[] }));
+vi.mock('../../features/plugins', async () => {
+  const React = await import('react');
+  const { Plug } = await import('lucide-react');
+  return {
+    __esModule: true,
+    PluginFrame: () => React.createElement('div', { 'data-testid': 'plugin-frame-stub' }),
+    PluginPanelsSwitcher: () => React.createElement('div', { 'data-testid': 'plug-switcher-stub' }),
+    useHasInstalledPlugins: () => pluginsStub.plugins.length > 0,
+    useInstalledPlugins: () => ({ plugins: pluginsStub.plugins }),
+    panelDisplayName: (_pl: any, panel: any) => panel?.title ?? 'plugin',
+    pluginDisplayName: (_pl: any) => 'plugin',
+    pluginIconFor: () => Plug,
+    humanizeId: (s: string) => s,
+    PluginsProjectSection: () => null,
+    ConsentDialog: () => null,
+    isNetPermission: () => false, netHostOf: () => '', secretNameOf: () => '',
+    permissionLabel: () => '', NET_PERMISSION_WARNING: '',
   };
 });
 // DesktopWorkspace — заглушка (тест живёт на 360, десктопная ветка не монтируется;
@@ -338,7 +364,7 @@ function clickByLabel(container: any, label: string): (() => void) | null {
   return hit;
 }
 
-async function mountAdult(width = 360, leftTab: 'sessions' | 'tasks' = 'sessions') {
+async function mountAdult(width = 360, leftTab: 'sessions' | 'tasks' | 'plugins' = 'sessions') {
   const win = (globalThis as any);
   win.window.innerWidth = width;
   win.window.innerHeight = 800;
@@ -382,6 +408,22 @@ function chatBackButton(scope: any): any {
   return findNodeByAttr(scope, 'title', 'Назад к списку');
 }
 
+// Все узлы по атрибуту (счётчик слоёв шторки: «два REVEAL подряд — один слой»)
+function collectByAttr(scope: any, attr: string, value: string): any[] {
+  const out: any[] = [];
+  const walk = (x: any): void => {
+    if (x.nodeType === 1 && x.getAttribute(attr) === value) out.push(x);
+    for (const c of x.childNodes ?? []) walk(c);
+  };
+  walk(scope);
+  return out;
+}
+
+// Запрос показа панели от подсистемы (путь 9): событие несёт ключ и чат
+function revealPanel(key: string, sessionId?: string): void {
+  act(() => { (globalThis as any).window.dispatchEvent(new CustomEvent(REVEAL_PANEL_EVENT, { detail: { key, sessionId } })); });
+}
+
 describe('WorkspacePage: шторка панелей закрывается при уходе (П1д, R-П1 major 1)', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -420,8 +462,11 @@ describe('WorkspacePage: шторка панелей закрывается пр
     sheetStubs.reg.preview = null;
     sheetStubs.reg.terminalView = null;
     sheetStubs.reg.previewView = null;
+    sheetStubs.reg.hygieneCtx = null;
     svcState.services = [{ id: 'svc1', name: 'Dev-сервер', status: 'running', projectId: 'p1d' } as any];
     setAllSubsystems(SUBSET);
+    slotDefs.value = [];
+    pluginsStub.plugins = [];
   });
   afterEach(() => { vi.useRealTimers(); uninstallFakeDom(); vi.restoreAllMocks(); });
 
@@ -667,6 +712,183 @@ describe('WorkspacePage: шторка панелей закрывается пр
       expect(text.includes('Изменения'), '«Изменения» показана при выключенном git').toBe(false);
       expect(text.includes('Файлы'), '«Файлы» пропали — они вне гейта подсистем').toBe(true);
       expect(text.includes('Документы'), '«Документы» пропали — они вне гейта подсистем').toBe(true);
+    } finally { root.unmount(); }
+  });
+
+  // ═════ M2-S0 · единый допуск, шторка и события (пути 1–5, 9–14, c1/c3) ═════
+
+  // Путь 4 + c1: каталог строится резолвером (K1) — строка без тела не
+  // заканчивается заглушкой, а ключа без тела в каталоге нет вовсе. notes
+  // включён в SUBSET, но мобильного тела не имеет (придёт W1P).
+  // Мутация «вернуть default-ветку switch со заглушкой» красит кейс.
+  it('путь 4: в каталоге нет заглушки «Панель на компьютере» и ключей без тела', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      const panelsBtn = findNodeByAttr(container as any, 'aria-label', 'Панели');
+      act(() => { (reactProps(panelsBtn!) as { onClick?: () => void }).onClick!(); });
+      const all = findNodeByAttr((globalThis as any).document.body as any, 'aria-label', 'Все панели');
+      act(() => { (reactProps(all!) as { onClick?: () => void }).onClick!(); });
+      const sheet = sheetInBody();
+      expect(sheet, 'шторки нет').not.toBeNull();
+      const bodyText = textNodes((globalThis as any).document.body as never).join(' ');
+      expect(bodyText.includes('Панель на компьютере'), 'заглушка вернулась в каталог').toBe(false);
+      const sheetText = textNodes(sheet as never).join(' ');
+      expect(sheetText.includes('Заметки'), 'ключ без тела (notes) попал в каталог').toBe(false);
+      expect(sheetText.includes('Эфир'), 'ключ без тела (video) попал в каталог').toBe(false);
+      // Строки с телами на месте (K1↔K2 в живом рендере)
+      expect(sheetText.includes('Файлы')).toBe(true);
+      expect(sheetText.includes('Изменения')).toBe(true);
+      expect(sheetText.includes('Задачи')).toBe(true);
+    } finally { root.unmount(); }
+  });
+
+  // Путь 5 (K4): сохранённый ключ, которого нет в разрешённом наборе,
+  // откатывается на первый разрешённый — шторка открывается на «Файлах»,
+  // а не на пустом теле. Мутация «снять проверку набора в resolveSheetPanel»
+  // красит кейс: шторка встаёт на notes с пустым телом.
+  it('путь 5: недействительный сохранённый ключ откатывается на первый разрешённый', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      // 'notes' — ключ прежнего каталога (заглушка), в новом наборе его нет
+      setPanelSheet('p1d', { panel: 'notes', height: 'full', folder: null });
+      const panelsBtn = findNodeByAttr(container as any, 'aria-label', 'Панели');
+      act(() => { (reactProps(panelsBtn!) as { onClick?: () => void }).onClick!(); });
+      expect(sheetInBody(), 'шторка не открылась').not.toBeNull();
+      expect(findNodeByAttr((globalThis as any).document.body as any, 'data-testid', 'files-stub'),
+        'откат на первый разрешённый («Файлы») не сработал').not.toBeNull();
+      expect(textNodes((globalThis as any).document.body as never).join(' ').includes('Панель на компьютере')).toBe(false);
+    } finally { root.unmount(); }
+  });
+
+  // Пути 9/10 (K6): внешний REVEAL на мобиле ведёт шторка; ОДИН слушатель —
+  // два запроса подряд дают один слой; ContextSheet своих слёв не поднимает.
+  // Мутация «оставить слушателю ContextSheet» красит кейс на data-context-sheet.
+  it('пути 9/10: REVEAL открывает шторку; два подряд — один слой; ContextSheet уступил', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      revealPanel('files');
+      expect(sheetInBody(), 'REVEAL "files" не открыл шторку на мобиле').not.toBeNull();
+      expect(findNodeByAttr((globalThis as any).document.body as any, 'data-testid', 'files-stub'),
+        'шторка встала не на «Файлы»').not.toBeNull();
+      // Второй показ подряд — тот же слой, не второй
+      revealPanel('tasks');
+      expect(collectByAttr((globalThis as any).document.body as any, 'aria-label', 'Панели проекта').length,
+        'два REVEAL подряд дали два слоя').toBe(1);
+      // Ключ сессионной панели: свой чат — шторка на «Контексте»
+      revealPanel('chatContext', 'chatK');
+      expect(collectByAttr((globalThis as any).document.body as any, 'aria-label', 'Панели проекта').length).toBe(1);
+      // K6: узкий хост ContextSheet не поднял свой слой поверх
+      expect(findNodeByAttr((globalThis as any).document.body as any, 'data-context-sheet', ''),
+        'ContextSheet поднял свой слой — два слушателя').toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // c3 (scopeRace) на живом рендере: поздний запрос сессионной панели ЧУЖОГО
+  // чата шторку не открывает — 0 чужих тел. Свой чат — открывает.
+  // Мутация «снять сверку sessionId в ensureMobilePanel» красит первый кейс.
+  it('scopeRace: REVEAL чужой сессии шторку не открывает, свой — открывает', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      revealPanel('chatContext', 'otherChat');
+      expect(sheetInBody(), 'чужая сессионная панель открыла шторку').toBeNull();
+      revealPanel('chatContext', 'chatK');
+      expect(sheetInBody(), 'своя сессионная панель не открыла шторку').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // Путь 1 (Ч4 + K3): «Панели» шапки ЧАТА — рельса чата: «Контекст» на месте
+  // «Команды». Кнопок «Панели» две (шапка проекта и шапка чата) — чат ниже в DOM.
+  it('путь 1: «Панели» из чата — рельса чата: Контекст есть, Команды нет', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      const btns = collectByAttr(container as any, 'aria-label', 'Панели');
+      expect(btns.length, 'кнопки «Панели» чата нет').toBeGreaterThanOrEqual(1);
+      act(() => { (reactProps(btns[btns.length - 1]) as { onClick?: () => void }).onClick!(); });
+      const sheet = sheetInBody();
+      expect(sheet, 'шторка из чата не открылась').not.toBeNull();
+      expect(findNodeByAttr(sheet, 'aria-label', 'Контекст'), 'рельса чата без «Контекста»').not.toBeNull();
+      expect(findNodeByAttr(sheet, 'aria-label', 'Команда'), 'рельса чата с «Командой» — не чатная').toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // Путь 3: «Все» в карточке «Панели проекта» обзора открывает каталог
+  it('путь 3: «Все» из обзора открывает каталог «Все панели»', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      const all = clickByLabel(container as any, 'Все');
+      expect(all, 'кнопки «Все» в карточке обзора нет').not.toBeNull();
+      act(() => { all!(); });
+      const sheet = sheetInBody();
+      expect(sheet, 'каталог не открылся').not.toBeNull();
+      expect(textNodes(sheet as never).join(' ').includes('Все панели')).toBe(true);
+    } finally { root.unmount(); }
+  });
+
+  // Путь 11: строка каталога «Гигиена» ведёт В ту же модалку, что и меню
+  // «⋯ Ещё» (прежние модалки не меняются; K2 presentation: 'modal').
+  // Мутация «страница модалки → тело шторки» красит кейс.
+  it('путь 11: «Гигиена» из каталога открывает прежнюю модалку', async () => {
+    slotDefs.value = [{
+      name: 'hygiene',
+      action: { isAvailable: () => true },
+      render: (ctx: any) => {
+        sheetStubs.reg.hygieneCtx = ctx;
+        return createElement('div', { 'data-testid': 'hygiene-modal-stub' });
+      },
+    }];
+    const { root, container } = await mountAdult();
+    try {
+      openPanelViaCatalog(container, 'Гигиена');
+      const modal = findNodeByAttr(container as any, 'data-testid', 'hygiene-modal-stub');
+      expect(modal, 'модалка «Гигиены» не открылась из каталога').not.toBeNull();
+      // Тот же контекст слота, что у модалки меню «⋯»: проект, мобайл, onClose
+      expect(sheetStubs.reg.hygieneCtx.projectId).toBe('p1d');
+      expect(sheetStubs.reg.hygieneCtx.isMobile).toBe(true);
+      expect(typeof sheetStubs.reg.hygieneCtx.onClose).toBe('function');
+    } finally { root.unmount(); }
+  });
+
+  // Путь 13: каталог получает по строке на разрешённую панель плагина (K1),
+  // тап ведёт в тело шторки (PluginFrame — изолированная карточка). Вкладка
+  // «Плагины» прежних входов не тронута (её ветка — child-сайдбар/десктоп;
+  // дифф S0 её не меняет).
+  it('путь 13: строка plugin:* в каталоге открывает карточку плагина', async () => {
+    pluginsStub.plugins = [{
+      id: 'acme/x', name: 'X', enabled: true,
+      contributes: { panels: [{ id: 'main', title: 'Main' }] },
+    }];
+    const { root, container } = await mountAdult();
+    try {
+      // Строка панели плагина в каталоге: тап ведёт в тело шторки (PluginFrame)
+      openPanelViaCatalog(container, 'Main');
+      expect(findNodeByAttr((globalThis as any).document.body as any, 'data-testid', 'plugin-frame-stub'),
+        'строка плагина не открыла карточку').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // Путь 14: git-события строки контекста (cc-open-changes-tab) на мобиле
+  // открывают ШТОРКУ на «Изменениях» — тот же билет возврата (панель хранится
+  // по области). Десктопный путь (вкладка сайдбара) не тронут.
+  it('путь 14: cc-open-changes-tab открывает шторку на «Изменения»', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      act(() => {
+        (globalThis as any).window.dispatchEvent(
+          new CustomEvent('cc-open-changes-tab', { detail: { projectId: 'p1d' } }),
+        );
+      });
+      const sheet = sheetInBody();
+      expect(sheet, 'шторка на «Изменения» не открылась').not.toBeNull();
+      // Заголовок общей шапки — имя панели «Изменения»
+      const h2s = (sheet as any).querySelectorAll('h2') as any[];
+      expect(textNodes(h2s[0]).join('')).toBe('Изменения');
+      // Чужой проект событие не касается
+      act(() => {
+        (globalThis as any).window.dispatchEvent(
+          new CustomEvent('cc-open-changes-tab', { detail: { projectId: 'other' } }),
+        );
+      });
+      expect(sheetInBody(), 'шторка обязана остаться на месте').not.toBeNull();
     } finally { root.unmount(); }
   });
 });

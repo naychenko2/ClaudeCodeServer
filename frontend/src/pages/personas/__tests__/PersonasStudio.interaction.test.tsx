@@ -41,7 +41,7 @@ vi.mock('../wizard', () => ({ PersonaWizard: () => null }));
 vi.mock('../../../features/personas/TeamCommandCenter', () => ({ makeLead: () => Promise.resolve() }));
 vi.mock('../../../features/workflowTemplates/WorkflowTemplatesEditor', () => ({ WorkflowTemplatesEditor: () => null }));
 vi.mock('../../../features/tasks/NewTaskDialog', () => ({ NewTaskDialog: () => null }));
-vi.mock('../../../lib/nav', () => ({ navPush: m.navPush }));
+vi.mock('../../../lib/nav', () => ({ navPush: m.navPush, getNav: () => null }));
 vi.mock('../../../lib/api', () => ({
   api: {
     personas: {

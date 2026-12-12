@@ -24,6 +24,8 @@ vi.mock('../index', () => ({
   PersonasStudio: (props: Record<string, unknown>) => createElement('div', {
     'data-studio': 'personas',
     'data-persona': (props.initialPersonaId as string | null) ?? '',
+    'data-view': (props.initialSection as string | null) ?? '',
+    'data-stamp': String((props.selectStamp as number | undefined) ?? 0),
     'data-create': (props.initialCreate as string | null) ?? '',
     'data-embedded': props.embedded ? '1' : '0',
     'data-project': (props.project as { id?: string } | null)?.id ?? '',
@@ -86,6 +88,11 @@ describe('экран хаба «Персоны»', () => {
     expect(studioAttr(container, 'data-persona')).toBe('g1');
   });
 
+  it('диплинк #/personas/{id}/automation передаёт студии вкладку проактивности', () => {
+    const container = render({ screen: 'personas', personaId: 'g1', personaView: 'automation' });
+    expect(studioAttr(container, 'data-view'), 'вкладка студии по диплинку не передана').toBe('automation');
+  });
+
   it('событие cc-open-persona подхватывает pending-канал уже смонтированного экрана', () => {
     const container = render(null);
     expect(studioAttr(container, 'data-persona')).toBe('');
@@ -93,8 +100,23 @@ describe('экран хаба «Персоны»', () => {
     sstore.set('cc_pending_persona_view', 'automation');
     act(() => { window.dispatchEvent({ type: 'cc-open-persona' } as unknown as Event); });
     expect(studioAttr(container, 'data-persona'), 'персона из pending-канала открылась').toBe('g2');
+    expect(studioAttr(container, 'data-view'), 'вкладка канала не доехала до студии').toBe('automation');
     expect(sstore.get('cc_pending_persona_id'), 'канал потреблён').toBeUndefined();
-    expect(m.navPush).toHaveBeenCalledWith({ screen: 'personas', persona: 'g2' });
+    expect(sstore.get('cc_pending_persona_view'), 'вкладка канала потреблена').toBeUndefined();
+    // Адрес следует за каналом, включая вкладку — refresh переживёт её
+    expect(m.navPush).toHaveBeenCalledWith({ screen: 'personas', persona: 'g2', personaView: 'automation' });
+  });
+
+  it('pending с id, равным текущему, — не no-op: студия получает новую команду (штамп)', () => {
+    // Вердикт 072bcdb3 п.4: показ обязан соответствовать адресу канала.
+    // id == personaId экрана: setPersonaId — no-op, но штамп растёт, и студия
+    // перечитывает выбор (видимое применение доказано интеграционным тестом маршрутов).
+    const container = render({ screen: 'personas', personaId: 'g1' });
+    const stamp0 = studioAttr(container, 'data-stamp');
+    sstore.set('cc_pending_persona_id', 'g1');
+    act(() => { window.dispatchEvent({ type: 'cc-open-persona' } as unknown as Event); });
+    expect(studioAttr(container, 'data-stamp'), 'команда выбора не подняла штамп').not.toBe(stamp0);
+    expect(studioAttr(container, 'data-persona')).toBe('g1');
   });
 
   it('хинт «Новая персона» с дэшборда открывает мастер создания', () => {
@@ -111,5 +133,16 @@ describe('экран хаба «Персоны»', () => {
       window.dispatchEvent({ type: 'popstate', state: { screen: 'personas', persona: 'g3' } } as unknown as Event);
     });
     expect(studioAttr(container, 'data-persona'), 'выбор восстановлен из снимка').toBe('g3');
+  });
+
+  it('popstate-снимок с personaView передаёт студии вкладку проактивности', () => {
+    const container = render({ screen: 'personas', personaId: 'g1' });
+    act(() => {
+      window.dispatchEvent({
+        type: 'popstate', state: { screen: 'personas', persona: 'g2', personaView: 'automation' },
+      } as unknown as Event);
+    });
+    expect(studioAttr(container, 'data-persona'), 'персона из снимка не восстановлена').toBe('g2');
+    expect(studioAttr(container, 'data-view'), 'вкладка из снимка не передана').toBe('automation');
   });
 });

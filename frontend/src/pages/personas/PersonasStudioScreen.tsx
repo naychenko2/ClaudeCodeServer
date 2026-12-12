@@ -7,8 +7,11 @@
 // • cc_pending_persona_create — хинт «Новая персона» с дэшборда «Домой»: студия
 //   открывает мастер создания (новый мастер из pages/personas/wizard);
 // • popstate — «назад/вперёд» браузера восстанавливает выбранную персону из снимка.
-// Снимок personaView ('automation') в студии не потребляется: у визитки студии
-// отдельного вида проактивности нет, диплинк открывает саму персону.
+// Снимок personaView ('automation') потребляется на всех трёх путях: студия
+// открывает в визитке вкладку «Проактивность» (вкладки — tabs/PersonaStudioTabs).
+// Выбор из каналов (бэйдж, popstate) применяется ВСЕГДА, даже когда id персоны
+// совпадает с текущим: экран поднимает штамп selectStamp, студия перечитывает
+// выбор (вердикт 072bcdb3, п.4).
 import { useCallback, useEffect, useState } from 'react';
 import type { AuthState, Persona, Project } from '../../types';
 import type { HubTabValue } from '../../components/HubTabs';
@@ -23,11 +26,16 @@ export function PersonasStudioScreen({ auth, onLogout, onHubTab, project = null 
   onHubTab: (t: HubTabValue) => void;
   project?: Project | null;
 }) {
-  // Выбранная персона и хинт создания — только для инициализации студии:
-  // смена любого из них перемонтирует студию по key, и она поднимает состояние
-  // с нуля (данные персон кешируются в lib/personas, повторной загрузки нет).
+  // Выбранная персона и хинт создания — для инициализации студии: смена любого
+  // из них перемонтирует студию по key, и она поднимает состояние с нуля (данные
+  // персон кешируются в lib/personas, повторной загрузки нет). Смена-view при том же
+  // id не перемонтирует — её несёт штамп selectStamp (ниже).
   const [personaId, setPersonaId] = useState<string | null>(null);
+  const [personaView, setPersonaView] = useState<'automation' | null>(null);
   const [createScope, setCreateScope] = useState<Persona['scope'] | null>(null);
+  // Штамп команд выбора: растёт при каждом потреблении канала/popstate — студия
+  // применяет выбор всегда, даже когда id не сменился (вердикт 072bcdb3, п.4)
+  const [selectStamp, setSelectStamp] = useState(0);
 
   // Потребление каналов: сначала хинт создания, затем id персоны (pending-канал
   // или адрес), затем адрес при прямом заходе. Порядок как у старого раздела.
@@ -36,23 +44,32 @@ export function PersonasStudioScreen({ auth, onLogout, onHubTab, project = null 
       sessionStorage.removeItem('cc_pending_persona_create');
       setCreateScope('global');
       setPersonaId(null);
+      setPersonaView(null);
       return;
     }
     const pending = sessionStorage.getItem('cc_pending_persona_id');
     if (pending) {
       sessionStorage.removeItem('cc_pending_persona_id');
-      // Вкладка (automation) в студии не отдельным экраном — хинт гасится вместе с id
+      // Вкладка студии (automation) едет вместе с id — откроется в студией
+      const view = sessionStorage.getItem('cc_pending_persona_view');
       sessionStorage.removeItem('cc_pending_persona_view');
       setCreateScope(null);
       setPersonaId(pending);
-      // Адрес обновляется на выбранную персону — тот же шаг, что делал старый раздел
-      navPush({ screen: 'personas', persona: pending });
+      setPersonaView(view === 'automation' ? 'automation' : null);
+      // Выбор применяется всегда: id, равный текущему, не отменяет команду
+      setSelectStamp(s => s + 1);
+      // Адрес обновляется на выбранную персону (и вкладку) — тот же шаг, что делал
+      // старый раздел
+      navPush(view === 'automation'
+        ? { screen: 'personas', persona: pending, personaView: 'automation' }
+        : { screen: 'personas', persona: pending });
       return;
     }
     const t = parseHash();
     if (t?.screen === 'personas' && t.personaId) {
       setCreateScope(null);
       setPersonaId(t.personaId);
+      setPersonaView(t.personaView === 'automation' ? 'automation' : null);
     }
   }, []);
 
@@ -72,10 +89,23 @@ export function PersonasStudioScreen({ auth, onLogout, onHubTab, project = null 
       if (s?.screen !== 'personas') return;
       setCreateScope(null);
       setPersonaId(s.persona ?? null);
+      setPersonaView(s.personaView === 'automation' ? 'automation' : null);
+      // Снимок — команда выбора: применяется всегда, даже при том же id
+      setSelectStamp(x => x + 1);
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
+
+  // «Специальности» — свой раздел хаба (#/specialties): реальный переключает
+  // хост (onHubTab → switchHubTab), студия через navPush адрес бы лишь переписала
+  // (вердикт 072bcdb3, п.1). Ключ роли дописывается в адрес после переключения:
+  // первая запись уходит switchHubTab, наш push добавляет под-адрес —
+  // SpecialtiesStudioScreen читает его при монтировании (parseHash → specialty).
+  const openSpecialtiesSection = useCallback((key?: string | null) => {
+    onHubTab('specialties');
+    if (key) navPush({ screen: 'specialties', specialty: key });
+  }, [onHubTab]);
 
   return (
     <PageCanvas style={{ height: '100%' }} project={project ?? undefined}>
@@ -86,6 +116,9 @@ export function PersonasStudioScreen({ auth, onLogout, onHubTab, project = null 
         project={project}
         initialPersonaId={personaId}
         initialCreate={createScope}
+        initialSection={personaView}
+        selectStamp={selectStamp}
+        onOpenSpecialties={openSpecialtiesSection}
       />
     </PageCanvas>
   );

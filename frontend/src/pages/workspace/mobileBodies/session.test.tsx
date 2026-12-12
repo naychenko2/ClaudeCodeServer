@@ -350,6 +350,45 @@ describe('sessionRace', () => {
     expect(onSessionUpdated).not.toHaveBeenCalled();      // чат B цел
   });
 
+  // Замок per-bodyKey (вердикт 8ad121f7): слот busy был ЕДИНСТВЕННЫМ на инстанс —
+  // пока запрос в чате A в полёте, тап в чате B молча терялся
+  it('замок по ключу: висящий ключ A не запирает ключ B, повтор A — схлопнут', () => {
+    const r = S.createSessionRace();
+    expect(r.tryBegin('A|persona')).toBe(true);
+    expect(r.tryBegin('B|persona')).toBe(true);   // другой чат — проходит
+    expect(r.tryBegin('A|persona')).toBe(false);  // двойной тап в A — схлопнут
+    r.end('A|persona');
+    expect(r.tryBegin('A|persona')).toBe(true);   // после end A свободен
+  });
+
+  it('A в полёте → ушли в B → тап: в B ровно 1 запрос, не молчаливый no-op', async () => {
+    h.mode = 'pending';
+    await renderBody('context', personaCtx(personalChatWithPersona, vi.fn()));
+    await click(q('[data-persona-row="per-new"]')!);          // запрос в A в полёте
+    const chatB = { id: 'chatB' } as Session;
+    const onSessionUpdated = vi.fn();
+    await rerenderBody('context', personaCtx(chatB, onSessionUpdated));
+    await click(q('[data-persona-row="per-new"]')!);          // тап в B
+    // B отправил ровно один запрос — и ни одного молчаливого выхода
+    expect(h.calls.filter(c => c.startsWith('chat:chatB'))).toEqual(['chat:chatB:per-new']);
+    // Ответ B разрешается и применяется в B
+    await act(async () => { h.pending[1].resolve({ id: 'chatB', personaId: 'per-new' }); await flush(); });
+    expect(onSessionUpdated).toHaveBeenCalledTimes(1);
+  });
+
+  it('зависший запрос A не блокирует B: тап в B уходит и применяется', async () => {
+    h.mode = 'pending';
+    const onSessionUpdated = vi.fn();
+    await renderBody('context', personaCtx(personalChatWithPersona, vi.fn()));
+    await click(q('[data-persona-row="per-new"]')!);          // A: запрос висит (finally не наступил)
+    const chatB = { id: 'chatB' } as Session;
+    await rerenderBody('context', personaCtx(chatB, onSessionUpdated));
+    await click(q('[data-persona-row="per-new"]')!);          // B не ждёт зависший A
+    await act(async () => { h.pending[1].resolve({ id: 'chatB', personaId: 'per-new' }); await flush(); });
+    expect(h.calls).toEqual(['chat:chatA:per-new', 'chat:chatB:per-new']);
+    expect(onSessionUpdated).toHaveBeenCalledTimes(1);
+  });
+
   it('отказ сохраняет выбор и ввод, причина показана', async () => {
     h.mode = 'error';
     const onSessionUpdated = vi.fn();

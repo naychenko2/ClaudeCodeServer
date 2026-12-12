@@ -83,7 +83,9 @@ export function sessionGate(area: SessionBodyArea, session: Session | null): Ses
 
 // Замки и поколение перед показом/записью: при смене области или чата поколение
 // растёт, и поздний ответ ушедшего чата (выбор, летевший до переключения)
-// признаётся устаревшим и НЕ применяется. Двойной тап схлопывается замком busy.
+// признаётся устаревшим и НЕ применяется. Двойной тап схлопывается замком busy —
+// но замком ПО КЛЮЧУ: одно действие на чат, и зависший запрос одного чата не
+// блокирует действия в других чатах.
 export interface SessionRace {
   // Поставить текущий ключ (область+id): поколение растёт
   adopt(nextKey: string): void;
@@ -91,7 +93,8 @@ export interface SessionRace {
   generation(): number;
   // Ответ ещё текущий: совпали ли область, id и поколение
   isCurrent(gen: number, key: string): boolean;
-  // Замок действия: повторный вызов в полёте первого — false (одно действие на чат)
+  // Замок действия по ключу: повторный вызов того же ключа в полёте первого —
+  // false (одно действие на чат); другой ключ проходит, даже если первый висит
   tryBegin(key: string): boolean;
   end(key: string): void;
 }
@@ -99,13 +102,15 @@ export interface SessionRace {
 export function createSessionRace(): SessionRace {
   let gen = 0;
   let key: string | null = null;
-  let busy: string | null = null;
+  // Ключи действий в полёте: замок по ключу, а не единственный слот на инстанс —
+  // иначе тап в другом чате терялся бы, пока запрос первого чата в полёте
+  const busy = new Set<string>();
   return {
     adopt(nextKey: string) { gen += 1; key = nextKey; },
     generation() { return gen; },
     isCurrent(g, k) { return g === gen && k === key; },
-    tryBegin(k: string) { if (busy !== null) return false; busy = k; return true; },
-    end(k: string) { if (busy === k) busy = null; },
+    tryBegin(k: string) { if (busy.has(k)) return false; busy.add(k); return true; },
+    end(k: string) { busy.delete(k); },
   };
 }
 

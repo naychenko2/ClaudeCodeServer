@@ -616,6 +616,93 @@ describe('HygienePanel: действия', () => {
       await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
       expect(m.clean).toHaveBeenCalledWith('plan-1');
       expect(doc.body.textContent).toContain('Итог чистки');
+      // Дефект 05541a60, п.4: итог показывает все три числа — удалено,
+      // освобождено, пропущено (фикстура: 1 удалён, 1,2 ГБ, 0 пропущено)
+      expect(doc.body.textContent).toContain('Удалено 1');
+      expect(doc.body.textContent).toContain('освобождено 1,2 ГБ');
+      expect(doc.body.textContent).toContain('пропущено 0');
+    } finally { unmount(); }
+  });
+
+  // Дефект 05541a60 (фронт-часть): долгому /plan нужен отклик — кнопка в
+  // загрузке и подпись, объясняющая ожидание. Мутации, на которые тест
+  // краснеет: «снять loading с кнопки», «вернуть текст Почистить при busyPlan»,
+  // «убрать подсказку под кнопкой».
+  it('клик «Почистить» во время плана: кнопка в загрузке «Составляю план…», подсказка видна, диалога нет', async () => {
+    let resolvePlan!: (v: unknown) => void;
+    m.plan.mockImplementationOnce(() => new Promise(res => { resolvePlan = res; }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLButtonElement;
+      await act(async () => { btn.click(); });
+      // Кнопка в состоянии загрузки: неактивна, спиннер, текст «Составляю план…»
+      expect(btn.disabled).toBe(true);
+      expect(btn.textContent).toContain('Составляю план…');
+      // Подсказка под кнопкой — ожидание объяснено
+      expect(root.querySelector('[data-testid="hygiene-plan-busy-hint"]')!.textContent)
+        .toContain('Ищу, что можно удалить по всем проектам…');
+      // Диалог подтверждения ещё не открыт
+      expect(doc.body.textContent).not.toContain('Почистить хвосты?');
+      // Сервер ответил: диалог открылся, кнопка вернулась к «Почистить»
+      await act(async () => {
+        resolvePlan({
+          planId: 'plan-3', createdAt: '2026-12-07T12:00:00Z',
+          items: [{ projectId: 'p1', ownerId: 'u1', rootPath: '/home/an/Sources/ccs', treePath: '/home/an/Sources/ccs-curator', head: null, action: 'RemoveWorktree', reason: 'ветка влита' }],
+        });
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      });
+      expect(doc.body.textContent).toContain('Почистить хвосты?');
+      expect(btn.textContent).toContain('Почистить');
+      expect(root.querySelector('[data-testid="hygiene-plan-busy-hint"]')).toBeNull();
+    } finally { unmount(); }
+  });
+
+  // Дефект 05541a60, п.3: пустой план — не диалог с пустым списком, а честное
+  // сообщение. Мутация: «открывать диалог и при пустых items» → тест краснеет.
+  it('пустой план (0 объектов): диалог не открывается, видно «Удалять нечего»', async () => {
+    m.plan.mockResolvedValue({ planId: 'plan-empty', createdAt: '2026-12-07T12:00:00Z', items: [] });
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLButtonElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.plan).toHaveBeenCalledTimes(1);
+      expect(m.clean).not.toHaveBeenCalled();
+      // Ни диалога подтверждения, ни диалога плана
+      expect(doc.body.textContent).not.toContain('Почистить хвосты?');
+      expect(doc.body.textContent).not.toContain('Ничего не удалится');
+      // Честная строка под кнопкой
+      const line = root.querySelector('[data-testid="hygiene-empty-plan"]');
+      expect(line).toBeTruthy();
+      expect(line!.textContent).toContain('Удалять нечего: всё, что нашлось, не прошло перепроверку');
+      // Кнопка не залипла в загрузке
+      expect(btn.disabled).toBe(false);
+      expect(btn.textContent).toContain('Почистить');
+    } finally { unmount(); }
+  });
+
+  // Дефект 05541a60, п.2: во время чистки видно, что диалог подтверждён и
+  // операция идёт — confirm-кнопка в загрузке, диалог не закрывается раньше
+  // времени. Мутация: «снять loading={busyClean} с ModalActions» → краснеет.
+  it('идёт чистка: confirm-кнопка диалога в загрузке, диалог не закрывается', async () => {
+    let resolveClean!: (v: unknown) => void;
+    m.clean.mockImplementationOnce(() => new Promise(res => { resolveClean = res; }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLButtonElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(doc.body.textContent).toContain('Почистить хвосты?');
+      await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); });
+      // Операция идёт: confirm неактивна, диалог ещё открыт
+      const confirm = dialogButton('Почистить') as HTMLButtonElement;
+      expect(confirm.disabled).toBe(true);
+      expect(doc.body.textContent).toContain('Почистить хвосты?');
+      // Ответ пришёл: диалог закрыт, итог на месте
+      await act(async () => {
+        resolveClean({ removed: ['/home/an/Sources/ccs-curator'], skipped: [], aborted: null, freedBytes: Math.round(1.2 * GB), planId: 'plan-1' });
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      });
+      expect(doc.body.textContent).not.toContain('Почистить хвосты?');
+      expect(doc.body.textContent).toContain('Итог чистки');
     } finally { unmount(); }
   });
 

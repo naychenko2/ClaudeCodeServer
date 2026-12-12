@@ -148,6 +148,9 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
   const scan = useHygieneScan();
   const [busyPlan, setBusyPlan] = useState(false);
   const [busyClean, setBusyClean] = useState(false);
+  // Пустой план (0 объектов): диалог с пустым списком не открывается, вместо
+  // него честная строка под кнопкой (дефект 05541a60, фронт-часть)
+  const [emptyPlan, setEmptyPlan] = useState(false);
   // Раскрытые проекты (внутри раскрытия «Проекты и причины»)
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // Четыре раскрытия первого экрана: все свёрнуты при открытии панели
@@ -182,8 +185,13 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
   const doPlan = async (thenClean: boolean): Promise<void> => {
     setBusyPlan(true);
     setActionError(null);
+    setEmptyPlan(false);
     try {
       const p = await hygieneApi.plan();
+      // Пустой план — не диалог с пустым списком: честно говорим, что удалять
+      // нечего (дефект 05541a60). Причину сервера в ответе /plan несёт сам
+      // item.reason; у пустого плана причин нет — текст общий.
+      if (p.items.length === 0) { setEmptyPlan(true); return; }
       if (thenClean) { setAllScopeAck(false); setCleanDialog(p); } else setPlanDialog(p);
     } catch (e) {
       const err = e as { body?: { detail?: string }; message?: string } | null;
@@ -493,16 +501,31 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
               }}>
                 Опасное действие
               </span>
+              {/* Отклик на долгом /plan (дефект 05541a60): пока план составляется,
+                  кнопка в состоянии загрузки — «нажал» видно, а не «ничего не
+                  происходит»; та же загрузка на время чистки (кнопка за
+                  диалогом — там loading несёт ModalActions) */}
               <Button
                 variant="danger" size={isMobile ? 'md' : 'sm'} fullWidth
+                loading={busyPlan || busyClean}
                 disabled={busyPlan || busyClean || scanning || !cleanAllowed}
                 title={cleanAllowed ? undefined
                   : snapshot.mode === 'DryRun' ? 'В сухом прогоне удаления нет' : 'Уборка выключена'}
                 dataTestId="hygiene-clean-btn"
                 onClick={() => { if (cleanAllowed) void doPlan(true); }}
               >
-                Почистить
+                {busyClean ? 'Чищу…' : busyPlan ? 'Составляю план…' : 'Почистить'}
               </Button>
+              {busyPlan && (
+                <span data-testid="hygiene-plan-busy-hint" style={{ fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.4 }}>
+                  Ищу, что можно удалить по всем проектам…
+                </span>
+              )}
+              {emptyPlan && (
+                <span data-testid="hygiene-empty-plan" style={{ fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.4 }}>
+                  Удалять нечего: всё, что нашлось, не прошло перепроверку
+                </span>
+              )}
               <span style={{ fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.4 }}>
                 {cleanAllowed
                   ? 'Ручная чистка удалит только то, что прошло перепроверку. Ветки останутся — удаляются рабочие каталоги.'

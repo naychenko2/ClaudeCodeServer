@@ -626,7 +626,8 @@ describe('HygienePanel: действия', () => {
 
   // Дефект 05541a60 (фронт-часть): долгому /plan нужен отклик — кнопка в
   // загрузке и подпись, объясняющая ожидание. Мутации, на которые тест
-  // краснеет: «снять loading с кнопки», «вернуть текст Почистить при busyPlan»,
+  // краснеет: «снять loading с кнопки» (aria-busy — DOM-признак загрузки,
+  // ревью 8686bf6c, п.1), «вернуть текст Почистить при busyPlan»,
   // «убрать подсказку под кнопкой».
   it('клик «Почистить» во время плана: кнопка в загрузке «Составляю план…», подсказка видна, диалога нет', async () => {
     let resolvePlan!: (v: unknown) => void;
@@ -638,9 +639,15 @@ describe('HygienePanel: действия', () => {
       // Кнопка в состоянии загрузки: неактивна, спиннер, текст «Составляю план…»
       expect(btn.disabled).toBe(true);
       expect(btn.textContent).toContain('Составляю план…');
-      // Подсказка под кнопкой — ожидание объяснено
-      expect(root.querySelector('[data-testid="hygiene-plan-busy-hint"]')!.textContent)
-        .toContain('Ищу, что можно удалить по всем проектам…');
+      // Состояние загрузки видно из DOM (ревью 8686bf6c, п.1): disabled и
+      // текст заданы отдельными пропами/children — без aria-busy снятие
+      // loading этот тест не поймал бы
+      expect(btn.getAttribute('aria-busy')).toBe('true');
+      // Подсказка под кнопкой — ожидание объяснено. Мок плана (plan-1) не
+      // несёт scope: охват не называем (ревью 8686bf6c, п.3)
+      const hint = root.querySelector('[data-testid="hygiene-plan-busy-hint"]')!;
+      expect(hint.textContent).toContain('Ищу, что можно удалить…');
+      expect(hint.textContent).not.toContain('по всем проектам');
       // Диалог подтверждения ещё не открыт
       expect(doc.body.textContent).not.toContain('Почистить хвосты?');
       // Сервер ответил: диалог открылся, кнопка вернулась к «Почистить»
@@ -653,7 +660,49 @@ describe('HygienePanel: действия', () => {
       });
       expect(doc.body.textContent).toContain('Почистить хвосты?');
       expect(btn.textContent).toContain('Почистить');
+      // Загрузка снята: спиннер/признак исчезли вместе с ответом сервера
+      expect(btn.getAttribute('aria-busy')).toBeNull();
       expect(root.querySelector('[data-testid="hygiene-plan-busy-hint"]')).toBeNull();
+    } finally { unmount(); }
+  });
+
+  // Ревью 8686bf6c, п.3: подсказка ожидания берёт охват из ответа /plan.
+  // До правки текст был захардкожен («по всем проектам») и врал при
+  // OnlyProjects. Мутация: «вернуть хардкод подсказки» → краснеет.
+  it('подсказка ожидания берёт охват из ответа /plan: whitelist, затем all', async () => {
+    let resolveAll!: (v: unknown) => void;
+    m.plan
+      .mockResolvedValueOnce({
+        planId: 'plan-wl', createdAt: '2026-12-07T12:00:00Z',
+        scope: { kind: 'whitelist', projects: 2 },
+        items: [{ projectId: 'p1', ownerId: 'u1', rootPath: '/home/an/Sources/ccs', treePath: '/home/an/Sources/ccs-curator', head: null, action: 'RemoveWorktree', reason: 'ветка влита' }],
+      })
+      .mockImplementationOnce(() => new Promise(res => { resolveAll = res; }))
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const { root, unmount } = await mountPanel();
+    try {
+      // 1-й план: сервер ответил scope=whitelist; диалог закрываем
+      await act(async () => { btnByText(root, 'Показать план уборки').click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(doc.body.textContent).toContain('План уборки');
+      await act(async () => { dialogButton('Закрыть').click(); await Promise.resolve(); });
+      // 2-й план идёт: охват известен из 1-го ответа — белый список, не «все проекты»
+      await act(async () => { btnByText(root, 'Показать план уборки').click(); });
+      const hint = root.querySelector('[data-testid="hygiene-plan-busy-hint"]')!;
+      expect(hint.textContent).toContain('в белом списке проектов');
+      expect(hint.textContent).not.toContain('по всем проектам');
+      // 2-й план отвечает scope=all → следующая подсказка уже про все проекты
+      await act(async () => {
+        resolveAll({
+          planId: 'plan-all', createdAt: '2026-12-07T12:00:00Z',
+          scope: { kind: 'all', projects: 61 },
+          items: [{ projectId: 'p1', ownerId: 'u1', rootPath: '/home/an/Sources/ccs', treePath: '/home/an/Sources/ccs-curator', head: null, action: 'RemoveWorktree', reason: 'ветка влита' }],
+        });
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      });
+      await act(async () => { dialogButton('Закрыть').click(); await Promise.resolve(); });
+      await act(async () => { btnByText(root, 'Показать план уборки').click(); });
+      expect(root.querySelector('[data-testid="hygiene-plan-busy-hint"]')!.textContent)
+        .toContain('по всем проектам');
     } finally { unmount(); }
   });
 
@@ -670,13 +719,34 @@ describe('HygienePanel: действия', () => {
       // Ни диалога подтверждения, ни диалога плана
       expect(doc.body.textContent).not.toContain('Почистить хвосты?');
       expect(doc.body.textContent).not.toContain('Ничего не удалится');
-      // Честная строка под кнопкой
+      // Честная строка под кнопкой: причину пустого плана сервер не сообщает,
+      // текст её не выдумывает (ревью 8686bf6c, п.2)
       const line = root.querySelector('[data-testid="hygiene-empty-plan"]');
       expect(line).toBeTruthy();
-      expect(line!.textContent).toContain('Удалять нечего: всё, что нашлось, не прошло перепроверку');
+      expect(line!.textContent).toContain('Кандидатов нет — удалять нечего');
+      expect(line!.textContent).not.toContain('перепроверк');
       // Кнопка не залипла в загрузке
       expect(btn.disabled).toBe(false);
       expect(btn.textContent).toContain('Почистить');
+    } finally { unmount(); }
+  });
+
+  // Ревью 8686bf6c, п.4: гейт пустого плана — только у чистки. Кнопка
+  // «Показать план уборки» с 0 объектов не должна становиться мёртвой.
+  // Мутация: «гейт пустого плана на оба doPlan» → краснеет.
+  it('«Показать план уборки» при пустом плане: диалог просмотра открывается', async () => {
+    m.plan.mockResolvedValue({ planId: 'plan-empty-2', createdAt: '2026-12-07T12:00:00Z', items: [] });
+    const { root, unmount } = await mountPanel();
+    try {
+      await act(async () => { btnByText(root, 'Показать план уборки').click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.plan).toHaveBeenCalledTimes(1);
+      expect(m.clean).not.toHaveBeenCalled();
+      // Диалог плана открыт, пустой список подписан честно
+      expect(doc.body.textContent).toContain('План уборки');
+      expect(doc.body.textContent).toContain('Ничего не удалится');
+      expect(doc.body.textContent).toContain('Кандидатов нет — чистить нечего');
+      // Строка под кнопкой «Почистить» — сигнал чистки, здесь не появляется
+      expect(root.querySelector('[data-testid="hygiene-empty-plan"]')).toBeNull();
     } finally { unmount(); }
   });
 

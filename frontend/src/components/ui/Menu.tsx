@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { CSSProperties, HTMLAttributes, MouseEvent, ReactNode } from 'react';
+import { useIsMobile } from '../../lib/breakpoints';
 import { C, R, FONT, FS, SHADOW, Z } from '../../lib/design';
 import { incPopupDepth } from '../../lib/popupEscape';
 import { IconButton } from './IconButton';
@@ -105,12 +106,18 @@ export function Menu({ onClose, align = 'right', top = 30, bottom, minWidth = 20
   header?: ReactNode;
   // Тач-ветка каркаса Г (primitives.md «Селект»): меню открывается шторкой MobileSheet
   // в половину экрана, а не карточкой-попапом. position-пропы (anchor/align/top/…)
-  // при этом игнорируются. Не задан — прежняя карточка (десктоп).
+  // при этом игнорируются. Не задан — Menu решает сам через useIsMobile (тот же порог,
+  // что у Select): явный проп главнее.
   isMobile?: boolean;
   children: ReactNode;
 }) {
   // Проверка на truthy, как в Modal: header={cond && <X/>} при ложном cond даёт false
   const hasHeader = Boolean(header);
+  // Мобильная ветка по образцу Select: хук зовётся безусловно (правило hooks),
+  // явный проп главнее — без пропа берётся детект экрана (тот же хук/порог,
+  // lib/breakpoints).
+  const detected = useIsMobile();
+  const mobile = isMobile ?? detected;
   const opener = useRef<Element | null>(typeof document !== 'undefined' ? document.activeElement : null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -118,7 +125,7 @@ export function Menu({ onClose, align = 'right', top = 30, bottom, minWidth = 20
     // На мобиле меню открывается шторкой MobileSheet — слой layerStack снимает Esc сам,
     // а поднятый счётчик попапов здесь вреден: getPopupDepth() > 0 гас бы Esc-обработчик
     // шторки. Десктопное меню остаётся попапом (Modal ждёт его первым).
-    if (isMobile) return;
+    if (mobile) return;
     const release = incPopupDepth();
     const handler = (e: KeyboardEvent) => {
       handleMenuEscape(e, () => onCloseRef.current(), () => {
@@ -128,12 +135,12 @@ export function Menu({ onClose, align = 'right', top = 30, bottom, minWidth = 20
     };
     document.addEventListener('keydown', handler);
     return () => { document.removeEventListener('keydown', handler); release(); };
-  }, [isMobile]);
+  }, [mobile]);
 
   // Тач-ветка: шторка MobileSheet в половину экрана (primitives.md «Селект»: список
   // строками 48, шторка на 10+ пунктах). Закрываясь, возвращает фокус на триггер —
   // как десктопное меню (handleMenuEscape).
-  if (isMobile) {
+  if (mobile) {
     return (
       <MobileSheet
         defaultHeight="half"

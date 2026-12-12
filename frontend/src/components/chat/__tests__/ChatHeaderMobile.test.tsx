@@ -16,7 +16,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // как у соседних тестов (ComposerMobile, Composer.history): overflowY visible — прокрутки нет
 vi.stubGlobal('getComputedStyle', () => ({ overflowY: 'visible', lineHeight: '', font: '', paddingLeft: '0px', paddingRight: '0px', getPropertyValue: () => '' }));
 
-const h = vi.hoisted(() => ({ deleteChat: vi.fn(() => Promise.resolve(null)) }));
+const h = vi.hoisted(() => ({
+  deleteChat: vi.fn(() => Promise.resolve(null)),
+  updateChat: vi.fn(() => Promise.resolve(null)),
+}));
 vi.mock('../../../lib/api', () => {
   const deep = (): any => {
     const fn: any = () => Promise.resolve(null);
@@ -45,6 +48,8 @@ vi.mock('../../../lib/api', () => {
           get: (_t, prop) => {
             if (prop === 'then' || prop === Symbol.toPrimitive) return undefined;
             if (prop === 'delete') return h.deleteChat;
+            // update перехвачен spy'ом (к7: выбор срока из меню «Срок хранения»)
+            if (prop === 'update') return h.updateChat;
             const impl = deep();
             return (..._a: unknown[]) => impl(..._a);
           },
@@ -216,6 +221,8 @@ afterEach(() => {
   sig.listeners = [];
   h.deleteChat.mockReset();
   h.deleteChat.mockImplementation(() => Promise.resolve(null));
+  h.updateChat.mockReset();
+  h.updateChat.mockImplementation(() => Promise.resolve(null));
   uninstallFakeDom();
 });
 
@@ -368,6 +375,31 @@ describe('Ч1: мобильная шапка чата', () => {
     clickOn(findByAriaIncludes(m2.container, 'Контекст 42%'));
     expect(bodyText(), 'срок в шторке «Контекст и расход»').toContain('Срок чата');
     act(() => { m2.root.unmount(); });
+  });
+  // 926cfaf9: «Срок хранения» из шторки «⋯» на телефоне. Меню срока рисовалось
+  // только под !isCompact — на 360 тап по строке не открывал ничего. <Menu> на
+  // мобиле сам рендерит шторку (useIsMobile внутри), гард снят. Мутация (вывод —
+  // в отчёте задачи): вернуть !isCompact в гард ctxExpiryMenuEl → «меню срока
+  // открыто» краснеет.
+  it('к7 · «Срок хранения» из шторки «⋯»: открывает меню срока и применяет выбор', async () => {
+    const { root, container } = mountHeader({ isMobile: true, project, persona: null, pocket: pocketData });
+    const menu = findNodeByAttr(container, 'aria-label', 'Ещё действия');
+    expect(menu, 'кнопка «⋯»').toBeTruthy();
+    clickOn(menu);
+    const row = findByText((globalThis as any).document.body, 'Срок хранения');
+    expect(row, 'строка «Срок хранения» в шторке «⋯»').toBeTruthy();
+    clickOn(row);
+    // Меню срока открыто шторкой: пресеты на месте
+    const text = bodyText();
+    expect(text, 'меню срока открыто').toContain('Бессрочно');
+    expect(text, 'пресет «1 час»').toContain('1 час');
+    // Выбор «1 час» — уходит как expiresAfterMinutes (тот же путь, что на десктопе)
+    const preset = findByText((globalThis as any).document.body, '1 час', true);
+    expect(preset, 'сегмент «1 час»').toBeTruthy();
+    clickOn(preset);
+    await act(async () => { await flush(); });
+    expect(h.updateChat, 'выбор срока применён').toHaveBeenCalledWith('s-mob', { expiresAfterMinutes: 60 });
+    act(() => { root.unmount(); });
   });
   it('к5 · «Удалить чат» из шторки «⋯»: двойной тап «Удалить» в диалоге — один запрос', async () => {
     // onChatDeleted обязателен: без него гейт headerActionAvailable.delete

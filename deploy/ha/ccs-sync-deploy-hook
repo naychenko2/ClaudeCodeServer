@@ -1,0 +1,207 @@
+#!/usr/bin/python3 -I
+"""HA-хук выкатки прода на worker: begin / prepare / rollback / confirm / end (и служебный settle).
+
+Правило: право писать данные (permit, том, enrollment) проверяется строго — это защита от двух
+прод-машин сразу. А расхождение /opt/ccs/app с копией релиза для резервной машины НЕ мешает
+проду стартовать: копия догоняет прод, а не наоборот (простои 04.12, 08.12, 11.12.2026).
+Исключение — приём роли (phase=admitting): там версия задана подписанным решением, сверка строгая.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess as sp
+import sys
+import time
+
+STORE=Path("/var/lib/ccs-ha/active/.ccs-ha/releases")
+RELEASE="/usr/local/sbin/ccs-sync-release"
+SELF="/usr/local/sbin/ccs-sync-deploy-hook"
+ENROLL=Path("/etc/ccs-ha/sync-enrollment.json")
+STATE=Path("/run/ccs-sync/deploy.json")
+# ExecStartPre живёт под TimeoutStartSec=90, попыток две (сверка и публикация): обе обязаны уложиться.
+ADOPT_TIMEOUT=40
+SETTLE_TRIES,SETTLE_SLEEP=30,10
+FAILURES=(sp.SubprocessError,OSError,ValueError,RuntimeError,KeyError)
+
+
+def check(ok,message):
+    if not ok:raise ValueError(message)
+
+
+def warn(message):
+    print("ccs-sync-deploy-hook: ВНИМАНИЕ: "+message,file=sys.stderr,flush=True)
+
+
+def pair(path):
+    obj=json.loads(path.read_bytes())
+    check(obj["schema"]=="ccs-sync-release-pointer-v1" and
+          all(re.fullmatch("[a-f0-9]{64}",obj[k]) for k in ("release_sha256","receipt_sha256")),"invalid release pointer")
+    return [obj["release_sha256"],obj["receipt_sha256"]]
+
+
+def release(action,*args,timeout=None):
+    sp.run([RELEASE,action,*args],check=True,stdout=sp.DEVNULL,timeout=timeout)
+
+
+def spawn_settle():
+    # Юнит с этим именем уже есть (цикл рестартов) — он и подтвердит, повтор не нужен.
+    sp.run(["systemd-run","--quiet","--collect","--unit=ccs-sync-settle",SELF,"settle"],
+           check=False,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+
+
+def restore_broken_config(g,lib):
+    """Нечитаемый JSON сервер не поднимет: вернуть подтверждённый файл, битый сохранить рядом."""
+    receipt=json.loads((STORE/"receipts"/(pair(STORE/"last-good.json")[1]+".json")).read_bytes())
+    for key,name in lib["PRIVATE"].items():
+        live=lib["APP"]/name
+        try:
+            json.loads(live.read_bytes())
+            continue
+        except (ValueError,FileNotFoundError):
+            pass
+        good=(STORE/"objects"/receipt[key]["sha256"]).read_bytes()
+        owner=lib["APP"].stat()
+        if live.exists():
+            aside=live.with_name(name+".broken-"+time.strftime("%Y%m%d-%H%M%S"))
+            live.rename(aside)
+            warn(f"{name} не разбирается как JSON, сохранён как {aside.name}")
+        g["atomic"](live,good,0o600)
+        os.chown(live,owner.st_uid,owner.st_gid)
+        warn(f"{name} возвращён из последнего подтверждённого релиза")
+
+
+def adopt(g,lib):
+    """Опубликовать то, что реально стоит на проде; неудача копии старт не блокирует."""
+    try:
+        restore_broken_config(g,lib)
+    except FAILURES as e:
+        warn(f"проверка конфигов не удалась: {e}")
+    try:
+        release("publish-or-verify",timeout=ADOPT_TIMEOUT)
+        warn("сборка или конфиг отличались от копии для резерва — копия обновлена с прода")
+        done=True
+    except FAILURES as e:
+        warn(f"копия для резерва НЕ обновлена, прод стартует без неё: {e}")
+        done=False
+    # Роль могла уйти, пока шла публикация: писать данные без неё нельзя.
+    lib["mount_guard"]()
+    check(g["permitted"](),"Worker cannot publish releases")
+    return done
+
+
+def settle(g):
+    """Фоном дождаться здорового прода и подтвердить принятую копию (current → last-good)."""
+    for _ in range(SETTLE_TRIES):
+        if STATE.exists() or not g["permitted"]():return
+        current=pair(STORE/"current.json")
+        if current==pair(STORE/"last-good.json"):return
+        try:
+            release("confirm-good",*current)
+            print("ccs-sync-deploy-hook: копия для резерва подтверждена",flush=True)
+            return
+        except FAILURES:
+            time.sleep(SETTLE_SLEEP)
+    warn("принятая копия для резерва не подтверждена: прод не ответил здоровым вовремя")
+
+
+def main():
+    os.umask(0o077)
+    check(os.geteuid()==0 and len(sys.argv)==2,"invalid caller")
+    verb=sys.argv[1]
+    check(verb in ("begin","prepare","rollback","confirm","end","settle"),"invalid release operation")
+    g=runpy.run_path("/usr/local/sbin/ccs-ha-worker-role")
+    lib=runpy.run_path(RELEASE)
+    check(ENROLL.resolve(strict=True)==ENROLL and ENROLL.stat().st_uid==0 and
+          not ENROLL.stat().st_mode&0o022,"invalid enrollment")
+    c=json.loads(ENROLL.read_bytes())
+    check(c["resource"]=="ccs-data" and c["minor"]==180 and c["layout"]=="replicated" and
+          g["permitted"](),"Worker cannot publish releases")
+    lib["mount_guard"]()
+    run(verb,g,lib)
+
+
+def run(verb,g,lib):
+    if verb=="settle":
+        settle(g)
+        return
+    ident=dict(boot_id=g["boot"](),revision=g["state"]()["revision"])
+
+    def write(st):
+        g["atomic"](STATE,json.dumps(st,sort_keys=True).encode(),0o600)
+
+    def running():
+        return int(g["call"](*g["USERCTL"],"show",g["UNIT"],"-p","MainPID","--value") or 0)>1
+
+    if verb=="begin":
+        if STATE.exists():
+            # deploy.lock держит вызывающий, значит прежняя выкатка мертва и запись — мусор.
+            check(g["deploy"]()=="busy","previous deployment still open")
+            warn("прежняя выкатка брошена незакрытой — начинаю новую поверх")
+        old=pair(STORE/"last-good.json")
+        try:
+            check(pair(STORE/"current.json")==old,"current build has no matching last-good")
+            release("verify-source",*old)
+        except FAILURES as e:
+            warn(f"живая сборка отличается от копии для резерва, выкатка продолжается: {e}")
+        try:
+            previous=lib["worker_process"]()
+        except FAILURES as e:
+            warn(f"прод сейчас не работает, выкатка продолжается: {e}")
+            previous=(0,0)
+        write(dict(ident,old=old,mode="candidate",previous_pid=previous[0],previous_start=previous[1]))
+        return
+    if verb=="prepare" and running():
+        # Не старт, а проверка при живом процессе. Намерение старта не переписываем:
+        # иначе confirm идущей выкатки падает «old process still serving» (09.12.2026).
+        try:
+            release("verify-source",*pair(STORE/"current.json"))
+        except FAILURES as e:
+            warn(f"живая сборка отличается от копии для резерва: {e}")
+        return
+    if not STATE.exists():
+        check(verb in ("prepare","confirm"),"no pending deployment")
+        if g["state"]()["phase"]=="admitting" and g["state"]()["operation"] in ("admit-sync", "admit-zfs"):
+            handoff=json.loads(Path("/run/ccs-sync/starting-release.json").read_bytes())
+            check((handoff["boot"],handoff["revision"])==(ident["boot_id"],ident["revision"]),
+                  "different initial release decision")
+            expected=handoff["pair"]
+            check(expected==pair(STORE/"current.json"),"different signed release")
+            release("publish-or-verify" if verb=="prepare" else "confirm-good",*expected)
+        elif verb=="confirm":
+            release("confirm-good",*pair(STORE/"last-good.json"))
+        else:
+            try:
+                release("publish-or-verify",*pair(STORE/"last-good.json"),timeout=ADOPT_TIMEOUT)
+            except FAILURES:
+                if adopt(g,lib):spawn_settle()
+        return
+    st=json.loads(STATE.read_bytes())
+    check(all(st[k]==v for k,v in ident.items()),"different admission")
+    if verb=="rollback":
+        st["mode"]="rollback"
+        write(st)
+    elif verb=="prepare":
+        if st["mode"]!="rollback":
+            release("publish-or-verify")
+            return
+        try:
+            release("publish-or-verify",*st["old"],timeout=ADOPT_TIMEOUT)
+        except FAILURES:
+            st["adopted"]=adopt(g,lib)
+            write(st)
+    elif verb=="confirm":
+        desired=pair(STORE/"current.json")
+        check(st["mode"]!="rollback" or desired==st["old"] or st.get("adopted"),"wrong rollback release")
+        pid,start=lib["worker_process"]()
+        check((pid,start)!=(st["previous_pid"],st["previous_start"]),"previous process still serving")
+        release("confirm-good",*desired)
+    elif verb=="end":
+        check(pair(STORE/"current.json")==pair(STORE/"last-good.json"),"release is still unconfirmed")
+        release("verify-source",*pair(STORE/"last-good.json"))
+        STATE.unlink()
+
+
+if __name__=="__main__":
+    main()

@@ -17,7 +17,7 @@
 import { act, createElement } from 'react';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { C } from '../../lib/design';
 import { ToolbarOverflowMenu, type OverflowItem } from '../ToolbarOverflowMenu';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../chat/__tests__/fakeDom';
@@ -136,5 +136,68 @@ describe('Заголовки групп (Ш12)', () => {
   it('без section ни у одного пункта — заголовков нет вовсе (разметка прежняя)', () => {
     const body = openMenu([{ key: 'x', label: 'Пункт' }, { key: 'y', label: 'Пункт 2' }]);
     expect(seq(body).filter(x => x.kind === 'head').length, 'заголовков нет').toBe(0);
+  });
+});
+
+// === ccee2e31: мобильная шторка — тап по пункту ===
+// Мобильное меню — боттом-шит (портал в body). Глобальный document.mousedown
+// считал тап по пункту кликом «вне» (шит не входит ни в rootRef, ни в menuRef)
+// и закрывал шторку на mousedown — до click дело не доходило, действие пункта
+// не срабатывало вовсе. Гейт: на мобиле закрытие по внешнему mousedown не
+// вешается (тот же гейт, что в AvatarMenu); шит закрывается по фону механизмом
+// MobileSheet. Мутация (вывод — в отчёте задачи): снять гейт !isMobile →
+// «шторка живёт после mousedown» краснеет.
+function findByTextClickable(root: SeqNode, part: string): SeqNode | null {
+  let hit: SeqNode | null = null;
+  const walk = (x: SeqNode): void => {
+    if (hit) return;
+    if (x.nodeType === 1) {
+      const props = reactProps(x as never) as Record<string, unknown> | null;
+      const clickable = typeof props?.onClick === 'function';
+      if (clickable && textNodes(x as never).join('').includes(part)) { hit = x; return; }
+    }
+    for (const c of x.childNodes) walk(c);
+  };
+  walk(root);
+  return hit;
+}
+
+// Мобильная шторка: тот же harness, что у openMenu, но isMobile — рендер уходит
+// в портал MobileSheet в body
+function openMobileMenu(items: OverflowItem[]): SeqNode {
+  installFakeDom();
+  const win = globalThis as any;
+  if (!win.window.addEventListener) {
+    const listeners: Record<string, Set<Function>> = {};
+    win.window.addEventListener = (t: string, f: Function) => { (listeners[t] ??= new Set()).add(f); };
+    win.window.removeEventListener = (t: string, f: Function) => { listeners[t]?.delete(f); };
+    win.window.dispatchEvent = (e: { type: string }) => { listeners[e.type]?.forEach(f => f(e)); return true; };
+  }
+  if (!win.document.querySelector) win.document.querySelector = () => null;
+  if (!win.getComputedStyle) win.getComputedStyle = () => ({ overflowY: 'visible' });
+  const { container } = mount(createElement(ToolbarOverflowMenu, { items, isMobile: true }));
+  const trigger = findNodeByAttr(container, 'aria-label', 'Ещё');
+  expect(trigger, 'триггер ⋯').not.toBeNull();
+  act(() => { (reactProps(trigger!)!.onClick as () => void)(); });
+  return (globalThis as any).document.body as unknown as SeqNode;
+}
+
+describe('Мобильная шторка: тап по пункту (ccee2e31)', () => {
+  afterEach(() => { uninstallFakeDom(); });
+
+  it('тап по пункту выполняет действие; шторка не закрывается раньше по mousedown', () => {
+    const onClick = vi.fn();
+    const body = openMobileMenu([{ key: 'rename', label: 'Переименовать', onClick }]);
+    const row = findByTextClickable(body, 'Переименовать');
+    expect(row, 'строка шторки в body').not.toBeNull();
+    // Реальный тап: mousedown предшествует click. Разыгрываем его по слушателям
+    // document — именно там живёт закрытие «по клику вне»
+    const doc = (globalThis as any).document;
+    act(() => {
+      for (const fn of [...((doc.listeners['mousedown'] as Set<Function>) ?? [])]) fn({ target: row });
+    });
+    expect(findByTextClickable(body, 'Переименовать'), 'шторка живёт после mousedown по пункту').not.toBeNull();
+    act(() => { (reactProps(row as never)!.onClick as (e: unknown) => void)({}); });
+    expect(onClick, 'действие пункта сработало').toHaveBeenCalledTimes(1);
   });
 });

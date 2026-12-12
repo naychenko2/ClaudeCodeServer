@@ -539,6 +539,96 @@ describe('В5 · Пустой чат: ряд без диалога, не бол�
   });
 });
 
+// R-МОБ-1 (Андрей, 11.12): на телефоне «+» в ряду лиц открывал шторку поверх экрана,
+// хотя ожидалось прежнее поведение — ряд разворачивается на месте, появляются все лица.
+// Мобильный гейт: при раскрытии не монтируется диалог, а лица живут в DOM страницы
+// (не в портале поверх). Десктопная шторка при этом не меняется.
+describe('R-МОБ-1 · «Ещё» на мобиле раскрывает ряд на месте', () => {
+  const many = Array.from(
+    { length: 8 },
+    (_, i) => mkPersona(`p${i}`, `Персона${i}`, 'Роль', `2026-12-${String(i + 1).padStart(2, '0')}T00:00:00Z`),
+  );
+  const dialogs = () => allByAttr(body(), 'role', 'dialog');
+
+  it('тап «Ещё» — все лица в потоке экрана, шторки (диалога) нет', async () => {
+    const { container } = mount(
+      <WhoToTalkRow personas={many} selectedPersonaId="p0" onPickPersona={() => {}} isMobile />,
+    );
+    await flush();
+    // Свёрнутый ряд — не больше пяти лиц + ячейка «Ещё»
+    expect(faces(container).length).toBeLessThanOrEqual(5);
+
+    click(findNodeByAttr(container, 'data-testid', 'who-more')!);
+    await flush();
+
+    // Мутация «мобилу снова уводит в PersonaPickSheet» (убрать isMobile-ветку) красит кейс:
+    // тогда появился бы диалог-портал и лиц в контейнере осталось бы пять
+    expect(dialogs(), 'на мобиле открылась модалка поверх экрана').toHaveLength(0);
+    expect(rows(body()), 'строки шторки в портале').toHaveLength(0);
+    expect(faces(container), 'раскрылись не все лица в потоке').toHaveLength(many.length);
+    // Ячейка «Ещё» стала «Свернуть» — раскрытие обратимо
+    expect(textNodes(findNodeByAttr(container, 'data-testid', 'who-more')!).join(' ')).toContain('Свернуть');
+  });
+
+  it('раскрытое лицо выбирается тапом, выбор закрывает раскрытие', async () => {
+    const onPickPersona = vi.fn(async () => {});
+    const { container } = mount(
+      <WhoToTalkRow personas={many} selectedPersonaId="p0" onPickPersona={onPickPersona} isMobile />,
+    );
+    await flush();
+    click(findNodeByAttr(container, 'data-testid', 'who-more')!);
+    await flush();
+
+    // Последняя по свежести персона (p7) есть в раскрытом ряду и выбирается тапом
+    const face = faceBy(container, 'p7');
+    expect(face, 'раскрытое лицо отсутствует в ряду').toBeTruthy();
+    click(face!);
+    await flush();
+    expect(onPickPersona).toHaveBeenCalledWith(expect.objectContaining({ id: 'p7' }), expect.any(AbortSignal));
+
+    // c2: выбор закрыл раскрытие — в ряду снова пять лиц, диалога по-прежнему нет.
+    // Мутация «не закрывать раскрытие после выбора» (убрать setExpanded(false) в pick) красит кейс
+    expect(faces(container).length, 'раскрытие не закрылось после выбора').toBeLessThanOrEqual(5);
+    expect(dialogs()).toHaveLength(0);
+
+    // Переключатель жив: повторное «Ещё» снова разворачивает весь список
+    click(findNodeByAttr(container, 'data-testid', 'who-more')!);
+    await flush();
+    expect(faces(container)).toHaveLength(many.length);
+  });
+
+  it('мобила: в раскрытом ряду остался вход в групповой чат (шторка как раньше)', async () => {
+    const { container } = mount(
+      <WhoToTalkRow personas={many} selectedPersonaId="p0" onPickPersona={() => {}} onCreateGroup={() => {}} isMobile />,
+    );
+    await flush();
+    // До раскрытия отдельного входа нет: шторка была за «Ещё», теперь «Ещё» разворачивает ряд
+    expect(findNodeByAttr(container, 'data-testid', 'who-group'), 'вход в группу до раскрытия').toBeFalsy();
+
+    click(findNodeByAttr(container, 'data-testid', 'who-more')!);
+    await flush();
+    const groupBtn = findNodeByAttr(container, 'data-testid', 'who-group');
+    expect(groupBtn, 'в раскрытом ряду нет входа в групповой чат').toBeTruthy();
+
+    // Вход ведёт в прежнюю шторку мультивыбора — логика группового чата не менялась
+    click(groupBtn!);
+    await flush();
+    expect(dialogs().length, 'шторка группового чата не открылась').toBeGreaterThan(0);
+    expect(findNodeByAttr(body(), 'data-testid', 'group-entry'), 'в шторке нет входа в мультивыбор').toBeTruthy();
+  });
+
+  it('десктоп: «Ещё» по-прежнему открывает шторку (вид не изменился)', async () => {
+    const { container } = mount(
+      <WhoToTalkRow personas={many} selectedPersonaId="p0" onPickPersona={() => {}} />,
+    );
+    await flush();
+    click(findNodeByAttr(container, 'data-testid', 'who-more')!);
+    await flush();
+    expect(dialogs().length, 'десктопная шторка не открылась').toBeGreaterThan(0);
+    expect(rows(body()), 'строки шторки не отрисованы').toHaveLength(many.length);
+  });
+});
+
 describe('В5 · Шторка «С кем поговорим?»', () => {
   it('поиск по имени и роли сужает список', async () => {
     const gleb = mkPersona('g', 'Глеб', 'Код-ревьюер');

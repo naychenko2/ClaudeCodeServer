@@ -431,6 +431,68 @@ public sealed class ProjectAdmissionWritePathsTests : IDisposable
                 "преемник получает транскрипт источника (Blocker 1)");
     }
 
+    // Blocker 2 ревью B3, круг 3: ПЕРСОНАЛЬНАЯ ветка преемника обязана стартовать процесс
+    // парой источника. Корень профиля резолвится при старте (StartNewSessionAsync →
+    // ConfigRootFor(ownerId, session.Provider)) и потом не исправляется; §11 переписывает
+    // ТОЛЬКО поля — successor.Provider становится парой источника, поэтому пересчёт корня
+    // ИЗ этих полей скрывал бы дефект (замечание вердикта №3 к тесту круга 2). Здесь
+    // утверждается фактически замороженный корень (_profileRoot) запущенного адаптера и
+    // нахождение транскрипта ровно по нему. Источник — чат персоны (модель персоны glm-5.2
+    // → пара glm), поля перезаписаны на acme — рассинхрон пары из вердикта.
+    // Мутация «убрать model/providerKey/inheritPair из персональной ветки
+    // CreateSuccessorChatAsync» краснит тест: процесс стартует парой персоны (glm), корень
+    // ConfigRootFor(Owner,"glm") ≠ acme-корня, FindMainTranscriptExact вернёт null.
+    [Fact]
+    public async Task SuccessorBranching_ПерсональныйПреемник_СтартПроцессаСКорнемПарыИсточника()
+    {
+        var project = MkLocalProject("s3");
+        var personas = _host.Services.GetRequiredService<PersonaManager>();
+        var persona = personas.Create(Owner, "Персона-преемник", null, null, null,
+            "glm-5.2", null, PersonaScope.Project, project.Id, null, null, false);
+
+        // Источник: чат персоны с перезаписанной парой (как MkLegacyForbiddenChatAsync —
+        // старый чат пишет пару в поля в обход проверок).
+        var source = await _sut.CreatePersonaChatAsync(Owner, persona.Id, ClaudeMode.Auto,
+            name: "источник-персона");
+        source.Model = "acme-model";
+        source.Provider = "acme";
+
+        var route = _host.Services.GetRequiredService<CliRoute>();
+        var acmeRoot = route.ConfigRootFor(Owner, "acme");
+        // Транскрипт источника seed-файлом по точной конвенции в профиль пары источника
+        var flat = string.Concat(project.RootPath.Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-'));
+        var transcript = Path.Combine(acmeRoot, "projects", flat, "csid-br.jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(transcript)!);
+        File.WriteAllText(transcript, "{\"type\":\"user\"}\n");
+
+        var creation = _host.Services.GetRequiredService<ChatCreation>();
+        var method = typeof(ChatCreation).GetMethod("CreateSuccessorChatAsync",
+            BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("CreateSuccessorChatAsync не найден рефлексией");
+        var successor = await (Task<Session>)method.Invoke(creation,
+            [source, source.OwnerId, "ветка", "csid-br", null])!;
+
+        successor.Provider.Should().Be("acme", "§11 по-прежнему переписывает поля на источник");
+        successor.Model.Should().Be("acme-model");
+        successor.ClaudeSessionId.Should().Be("csid-br", "csid источника — якорь resume преемника");
+
+        // Фактический корень старта процесса: _profileRoot адаптера заморожен при старте
+        // парой, переданной в StartNewSessionAsync, и §11 на него не влияет.
+        _store.Sessions.TryGetValue(successor.Id, out var entry).Should().BeTrue(
+            "преемник зарегистрирован со стартовавшим процессом");
+        var adapter = entry!.Process as ClaudeHomeServer.Services.Llm.FallbackLlmSessionAdapter;
+        adapter.Should().NotBeNull("адаптер преемника — фолбэк-обёртка боевой фабрики");
+        var actualRoot = (string)typeof(ClaudeHomeServer.Services.Llm.FallbackLlmSessionAdapter)
+            .GetField("_profileRoot", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(adapter)!;
+        actualRoot.Should().Be(acmeRoot,
+            "процесс преемника стартует от корня профиля пары источника, а не пары персоны (glm)");
+        ClaudeHomeServer.Services.Llm.Claude.TranscriptProbe
+            .FindMainTranscriptExact(actualRoot, project.RootPath, "csid-br")
+            .Should().Be(transcript,
+                "транскрипт ветки находится по фактическому корню старта (B3 круг 3, Blocker 2)");
+    }
+
     // ── WriteRace (c4) ─────────────────────────────────────────────────────────────────
 
     [Fact]

@@ -331,9 +331,14 @@ public sealed class ChatCreation
         // остаются приватными у того же автора. Читаем один раз и синхронно — до первого await
         var privateAuthor = source.PrivateToUserId;
         var successor = !string.IsNullOrWhiteSpace(source.PersonaId)
+            // Пара источника передаётся С наследованием (круг 3, Blocker 2): без неё персональный
+            // преемник стартовал бы процессом парой ПЕРСОНЫ — корень профиля заморожен при старте,
+            // а §11 ниже переписывает только поля: при рассинхроне пары преемник терял бы
+            // транскрипт источника (тот же класс, что чинился в круге 2 для проектной ветви).
             ? await CreatePersonaChatAsync(ownerId, source.PersonaId!, source.Mode,
                 resumeSessionId: resumeSessionId, name: name, contextProjectId: source.ProjectId,
-                createdByUserId: privateAuthor, privateToUserId: privateAuthor)
+                createdByUserId: privateAuthor, privateToUserId: privateAuthor,
+                model: source.Model, providerKey: source.Provider, inheritPair: true)
             : source.ProjectId is not null
                 // Пара источника передаётся С наследованием (inheritPair, круг 2 Blocker 1):
                 // фабрика строит контекст хода от корня профиля пары источника — только так
@@ -532,10 +537,14 @@ public sealed class ChatCreation
     // недоступен) → чат вне проекта (scope = все данные владельца). Модель по умолчанию — из персоны.
     // contextProjectId — проект, ИЗ которого зовут глобальную персону («Поговорить» в проекте):
     // чат создаётся в нём, а не вне проекта (как давно позволяет смена собеседника SetPersona).
+    // inheritPair (круг 3, Blocker 2): точная пара ИСТОЧНИКА (model/providerKey) — для ветвления
+    // преемника. Корень профиля процесса резолвится при старте и позже не исправляется, поэтому
+    // персональный преемник обязан стартоваться парой источника, а не парой персоны.
     internal async Task<Session> CreatePersonaChatAsync(string ownerId, string personaId,
         ClaudeMode mode, string? resumeSessionId = null, string? name = null,
         string? contextProjectId = null, string? automationRuleId = null,
-        string? createdByUserId = null, string? privateToUserId = null)
+        string? createdByUserId = null, string? privateToUserId = null,
+        string? model = null, string? providerKey = null, bool inheritPair = false)
     {
         var persona = _personaLayer.ResolvePersona(personaId, ownerId)
             ?? throw new KeyNotFoundException($"Персона не найдена: {personaId}");
@@ -578,6 +587,14 @@ public sealed class ChatCreation
         var personaModel = _route.ResolveDefaultModel(Llm.LocalActionCatalog.ChatPersona,
             personaRoute.Model, resumeSessionId, ownerId);
 
+        // inheritPair — тот же смысл, что в CreateAsync/CreateChatAsync: пара наследована от
+        // источника, а не выбрана Explicit-гейтами; модель при пустом значении — дефолт персоны.
+        // Provider по умолчанию «claude» — как в CreateAsync (null-безопасно).
+        var successorModel = inheritPair && !string.IsNullOrWhiteSpace(model) ? model : personaModel;
+        var successorProvider = inheritPair
+            ? providerKey ?? "claude"
+            : _route.ResolveSubscriptionProvider(personaModel);
+
         if (!string.IsNullOrEmpty(targetProjectId)
             && _projects.GetById(targetProjectId) is { } project && project.OwnerId == ownerId)
         {
@@ -590,8 +607,8 @@ public sealed class ChatCreation
                 Mode = mode,
                 ClaudeSessionId = resumeSessionId,
                 Name = name,
-                Model = personaModel,
-                Provider = _route.ResolveSubscriptionProvider(personaModel),
+                Model = successorModel,
+                Provider = successorProvider,
                 Effort = personaRoute.Effort,
                 AutomationRuleId = automationRuleId,
                 // Преемник приватного чата (S2d-7b-1): автор и приватность — до регистрации сессии.
@@ -618,8 +635,8 @@ public sealed class ChatCreation
             Mode = mode,
             ClaudeSessionId = resumeSessionId,
             Name = name,
-            Model = personaModel,
-            Provider = _route.ResolveSubscriptionProvider(personaModel),
+            Model = successorModel,
+            Provider = successorProvider,
             Effort = personaRoute.Effort,
             AutomationRuleId = automationRuleId,
         };

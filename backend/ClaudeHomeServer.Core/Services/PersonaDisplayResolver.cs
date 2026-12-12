@@ -41,9 +41,11 @@ public static class PersonaDisplayResolver
 
     // Расчёт без копирования: только значения и флаги. registry/specialtyAvatar —
     // optional-шов: без реестра известны только встроенные ключи каталога; без
-    // specialtyAvatar унаследованная картинка получает штатный фолбэк.
+    // specialtyAvatar унаследованная картинка получает штатный фолбэк. Шов
+    // возвращает PersonaAvatar?: null — «источника нет» (нет записи в сторе),
+    // применяется штатный фолбэк (дефект fd0a06fb: шов стора картинок специальностей).
     public static PersonaDisplay Resolve(Persona persona, ISpecialtyRegistry? registry = null,
-        Func<string, PersonaAvatar>? specialtyAvatar = null)
+        Func<string, PersonaAvatar?>? specialtyAvatar = null)
     {
         var inheritsRole = persona.Inheritance?.InheritsRole == true;
         var inheritsAvatar = persona.Inheritance?.InheritsAvatar == true;
@@ -70,7 +72,7 @@ public static class PersonaDisplayResolver
     // Унаследованная запись — поверхностная копия с подстановленными Role/Avatar;
     // Inheritance, Name и остальные поля копия сохраняет как у оригинала.
     public static Persona ApplyToCopy(Persona persona, ISpecialtyRegistry? registry = null,
-        Func<string, PersonaAvatar>? specialtyAvatar = null)
+        Func<string, PersonaAvatar?>? specialtyAvatar = null)
     {
         if (persona.Inheritance is null) return persona;
         var display = Resolve(persona, registry, specialtyAvatar);
@@ -83,7 +85,7 @@ public static class PersonaDisplayResolver
 
     // Проекция списка для ответа (те же правила, что у одиночной записи)
     public static IReadOnlyList<Persona> ApplyToCopy(IEnumerable<Persona> personas,
-        ISpecialtyRegistry? registry = null, Func<string, PersonaAvatar>? specialtyAvatar = null) =>
+        ISpecialtyRegistry? registry = null, Func<string, PersonaAvatar?>? specialtyAvatar = null) =>
         personas.Select(p => ApplyToCopy(p, registry, specialtyAvatar)).ToList();
 
     // Ключ специальности по правилу ISpecialtyRegistry (тот же, что у

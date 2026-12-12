@@ -16,11 +16,15 @@ namespace ClaudeHomeServer.Tests.Services;
 // own-записи не меняются, name не подменяется. Унаследованные значения НЕ
 // материализуются: запись personas.json остаётся в своей форме.
 [Trait("Category", "Host")]
-public class PersonaDisplayRestTests : IDisposable
+public class PersonaDisplayRestTests : IClassFixture<PersonaDisplayRestTests.Hosts>
 {
-    private readonly TestWebApplicationFactory _factory = new();
+    // Хост на КЛАСС (храповик HostPerClassRatchetGuardTests): конфигурация одна,
+    // каждый тест заводит свои проект и персону — общего изменяемого состояния нет
+    public sealed class Hosts : TestWebApplicationFactory;
 
-    public void Dispose() => _factory.Dispose();
+    private readonly Hosts _factory;
+
+    public PersonaDisplayRestTests(Hosts hosts) => _factory = hosts;
 
     private async Task<string> CreateProjectAsync(HttpClient client, string name)
     {
@@ -79,6 +83,63 @@ public class PersonaDisplayRestTests : IDisposable
         // (путь чтения не менялся; отображаемая картинка — в поле avatar ответа)
         var avatar = await client.GetAsync($"/api/personas/{personaId}/avatar");
         avatar.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task УнаследованнаяКартинкаСпециальности_ВиднаВGetИListЧерезШов()
+    {
+        // Дефект fd0a06fb (эпик 95956633): шов specialtyAvatar подключён к боевому
+        // резолверу контроллера — унаследованная картинка специальности попадает в
+        // отображаемый аватар персоны в REST (состояние стора — как после upload в
+        // SpecialtiesController; файлы на диск не пишутся, резолвер читает ТОЛЬКО имя).
+        // Ключ tester — не designer: хост класса общий, остальные тесты класса
+        // для designer проверяют фолбэк «инициалы»
+        var client = _factory.CreateAuthenticatedClient();
+        var store = _factory.Services.GetRequiredService<ClaudeHomeServer.Services.Images.SpecialtyAvatarStore>();
+        store.Set(new ClaudeHomeServer.Services.Images.SpecialtyAvatarState
+        {
+            Key = "tester",
+            ImageFile = "avatar-specialty.png",
+        });
+
+        var projectId = await CreateProjectAsync(client, "Проект_шов_картинки");
+        // Проекционная персона specialty=tester: оба источника наследуются по умолчанию
+        var created = await client.PostAsJsonAsync("/api/personas", new
+        {
+            name = "Майя",
+            scope = "project",
+            projectId,
+            specialty = "tester",
+            autoBindings = false,
+        });
+        created.EnsureSuccessStatusCode();
+        using var createdDoc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var personaId = createdDoc.RootElement.GetProperty("id").GetString()!;
+
+        // Ответ создания: аватар — картинка специальности, не фолбэк «инициалы»
+        createdDoc.RootElement.GetProperty("avatar").GetProperty("kind").GetString()
+            .Should().Be("image", "унаследованная картинка специальности видна через шов резолвера");
+        createdDoc.RootElement.GetProperty("avatar").GetProperty("imageFile").GetString()
+            .Should().Be("avatar-specialty.png");
+        createdDoc.RootElement.GetProperty("inheritance").GetProperty("avatar").GetBoolean().Should().BeTrue();
+
+        // Одиночное чтение — та же картинка
+        var single = await client.GetAsync($"/api/personas/{personaId}");
+        single.EnsureSuccessStatusCode();
+        using var singleDoc = JsonDocument.Parse(await single.Content.ReadAsStringAsync());
+        singleDoc.RootElement.GetProperty("avatar").GetProperty("kind").GetString().Should().Be("image");
+        singleDoc.RootElement.GetProperty("avatar").GetProperty("imageFile").GetString()
+            .Should().Be("avatar-specialty.png");
+
+        // Список — те же значения
+        var list = await client.GetAsync($"/api/personas?scope=project&projectId={projectId}");
+        list.EnsureSuccessStatusCode();
+        using var listDoc = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+        var fromList = listDoc.RootElement.EnumerateArray()
+            .Single(p => p.GetProperty("id").GetString() == personaId);
+        fromList.GetProperty("avatar").GetProperty("kind").GetString().Should().Be("image");
+        fromList.GetProperty("avatar").GetProperty("imageFile").GetString()
+            .Should().Be("avatar-specialty.png");
     }
 
     [Fact]

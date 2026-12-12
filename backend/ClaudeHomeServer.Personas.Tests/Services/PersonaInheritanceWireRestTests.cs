@@ -13,11 +13,15 @@ namespace ClaudeHomeServer.Tests.Services;
 // (проектная персона наследует оба источника, личные — свои значения). PATCH-патч
 // мержится пофлагово: независимые источники не трогают друг друга.
 [Trait("Category", "Host")]
-public class PersonaInheritanceWireRestTests : IDisposable
+public class PersonaInheritanceWireRestTests : IClassFixture<PersonaInheritanceWireRestTests.Hosts>
 {
-    private readonly TestWebApplicationFactory _factory = new();
+    // Хост на КЛАСС (храповик HostPerClassRatchetGuardTests): каждый тест заводит
+    // свои проект и персону — общего изменяемого состояния нет
+    public sealed class Hosts : TestWebApplicationFactory;
 
-    public void Dispose() => _factory.Dispose();
+    private readonly Hosts _factory;
+
+    public PersonaInheritanceWireRestTests(Hosts hosts) => _factory = hosts;
 
     private async Task<string> CreateProjectAsync(HttpClient client, string name)
     {

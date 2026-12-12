@@ -71,7 +71,12 @@ public class PersonasController(
     // Реестр специальностей-данных (B1b): гейт тела «только владелец» сверяет строку specialty
     // тем же разборщиком, что запись — ключ реестра ни при каком раскладе не проходит за
     // «неизменённое поле». null (юнит-тесты без реестра) — известны только встроенные ключи.
-    ISpecialtyRegistry? specialtyRegistry = null) : ControllerBase
+    ISpecialtyRegistry? specialtyRegistry = null,
+    // Хранилище картинок специальностей (дефект fd0a06fb, эпик 95956633): шов
+    // specialtyAvatar для резолвера отображения. Зарегистрировано в вертикали
+    // images — опционально, тот же прецедент, что у ImageGenerationService (S2b-1):
+    // на выключенной подсистеме унаследованная картинка получает штатный фолбэк
+    Services.Images.SpecialtyAvatarStore? specialtyAvatars = null) : ControllerBase
 {
     private readonly PersonaManager _personas = personas;
     private readonly ProjectManager _projects = projects;
@@ -97,6 +102,8 @@ public class PersonasController(
     private readonly Services.Turn.PromptSectionsContributor _promptSections = promptSections;
     private readonly IChildModePolicy? _childPolicy = childPolicy;
     private readonly ISpecialtyRegistry? _specialtyRegistry = specialtyRegistry;
+    private readonly Func<string, PersonaAvatar?>? _specialtyAvatar =
+        SpecialtyAvatarSeam.FromStore(specialtyAvatars);
 
     private string UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub)!;
 
@@ -136,10 +143,10 @@ public class PersonasController(
     // personas.json не мутируются); name не подменяется. Запись без признака
     // наследования возвращается как есть — копия не создаётся.
     private Persona Displayed(Persona persona) =>
-        PersonaDisplayResolver.ApplyToCopy(persona, _specialtyRegistry);
+        PersonaDisplayResolver.ApplyToCopy(persona, _specialtyRegistry, _specialtyAvatar);
 
     private IReadOnlyList<Persona> Displayed(IEnumerable<Persona> personas) =>
-        PersonaDisplayResolver.ApplyToCopy(personas, _specialtyRegistry);
+        PersonaDisplayResolver.ApplyToCopy(personas, _specialtyRegistry, _specialtyAvatar);
 
     // Проекция ответа мутации (создание/правка/аватар): Ok(persona) → копия с
     // отображаемыми значениями; прочие исходы (400/404/502) не трогаются

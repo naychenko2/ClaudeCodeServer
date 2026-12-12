@@ -227,6 +227,25 @@ public class PersonaRoleAvatarInheritanceTests : IDisposable
     }
 
     [Fact]
+    public void Update_ВозвратФлагаРоли_ПриСохранённойСвоейРоли_ЯвныйПатчПобеждает()
+    {
+        // Дефект eb8856f6 (эпик 95956633): явная патч-запись флага {Role:true} —
+        // «вернуть к „Как у специальности“» — работает и при сохранённой своей роли.
+        // Снятие флага привязано к явной непустой role ЭТОГО обновления, а не к
+        // любому непустому значению в записи: иначе возврат снимался бы же правилом
+        var p = CreateProject();
+        Update(p.Id, role: "PM");
+        Cache(p.Id).Inheritance!.Role.Should().BeFalse("явная роль сняла источник");
+
+        // Возврат патчем: своя роль в записи остаётся (значение человека), но
+        // источник «название роли» снова наследуется
+        Update(p.Id, inheritance: new PersonaInheritance { Role = true });
+        var inh = Cache(p.Id).Inheritance!;
+        inh.Role.Should().BeTrue("явный патч флага — возврат к «как у специальности»");
+        Cache(p.Id).Role.Should().Be("PM", "собственная роль сохранена — флаг решает только отображение");
+    }
+
+    [Fact]
     public void ИмяИHandle_ЗакрепленыПриСоздании_ПравкойНеМеняются()
     {
         var p = _sut.Create(Owner, "Майя", "Дизайнер", null, null, null, null, PersonaScope.Project, "p-1",

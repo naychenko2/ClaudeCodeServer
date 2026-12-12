@@ -1238,10 +1238,15 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
             // пересчитываются: закреплены при создании (эпик 95956633)
             if (inheritance is not null)
                 persona.Inheritance = PersonaInheritance.Merge(persona.Inheritance, inheritance);
-            // Явная непустая роль — значение человека: источник «роль как у специальности»
-            // снят (инвариант эпик 95956633). Пустая роль (сброс) флаг НЕ снимает:
-            // возврат к «как у специальности» — только через явную патч-запись флага
-            if (!string.IsNullOrWhiteSpace(persona.Role) && persona.Inheritance is { Role: true })
+            // Явная непустая роль ЭТОГО обновления — значение человека: источник
+            // «роль как у специальности» снят (инвариант эпик 95956633). Пустая роль
+            // (сброс) флаг НЕ снимает; ПЕРЕДАННАЯ НЕПУСТАЯ роль снимает — не любое
+            // непустое значение в записи: иначе явный патч флага {Role:true} (возврат
+            // к «как у специальности», дефект eb8856f6) тут же снимался бы же правилом,
+            // и вернуть источник было бы нечем — «возврат только через явную патч-запись
+            // флага» выполнялось бы лишь при пустой роли
+            if (role is not null && !string.IsNullOrWhiteSpace(persona.Role)
+                && persona.Inheritance is { Role: true })
                 persona.Inheritance.Role = false;
             // null — не менять; явный Unspecified — сбросить сигнал рода
             if (gender is not null) persona.Gender = gender.Value;

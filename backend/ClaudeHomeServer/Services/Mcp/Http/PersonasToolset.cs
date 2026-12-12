@@ -51,12 +51,19 @@ public sealed partial class PersonasToolset(
     // Реестр специальностей-данных (эпик 95956633, шаг 2): подпись специальности для
     // отображаемой роли. Optional — как у PersonasCrudService/PersonasController: без
     // реестра известны только встроенные ключи каталога
-    ISpecialtyRegistry? specialtyRegistry = null) : IMcpParameterizedToolset
+    ISpecialtyRegistry? specialtyRegistry = null,
+    // Хранилище картинок специальностей (дефект fd0a06fb): шов specialtyAvatar для
+    // резолвера отображения. Вертикаль images — опционально (S2b-1): без подсистемы
+    // унаследованная картинка получает штатный фолбэк
+    ClaudeHomeServer.Services.Images.SpecialtyAvatarStore? specialtyAvatars = null)
+    : IMcpParameterizedToolset
 {
     // Имя сервера = первый сегмент маршрута POST /mcp/personas/{sessionId}
     public const string ServerName = McpEndpoints.PersonasName;
 
     private readonly ISpecialtyRegistry? _specialtyRegistry = specialtyRegistry;
+    private readonly Func<string, PersonaAvatar?>? _specialtyAvatar =
+        ClaudeHomeServer.Services.SpecialtyAvatarSeam.FromStore(specialtyAvatars);
 
     // Отображаемая проекция выдачи персон (эпик 95956633, шаг 2): тот же
     // PersonaDisplayResolver, что у REST — Kestrel-канал MCP и контроллер не разъезжаются.
@@ -64,10 +71,10 @@ public sealed partial class PersonasToolset(
     // мутируется. Точки ЗАПИСИ (create/update/avatar-операции) не проекцируются:
     // решение постановщика — только точки выдачи персон.
     private Persona Displayed(Persona persona) =>
-        PersonaDisplayResolver.ApplyToCopy(persona, _specialtyRegistry);
+        PersonaDisplayResolver.ApplyToCopy(persona, _specialtyRegistry, _specialtyAvatar);
 
     private IReadOnlyList<Persona> Displayed(IEnumerable<Persona> personas) =>
-        PersonaDisplayResolver.ApplyToCopy(personas, _specialtyRegistry);
+        PersonaDisplayResolver.ApplyToCopy(personas, _specialtyRegistry, _specialtyAvatar);
 
     // Ответы — как у stdio-ветки (JSON.stringify): camelCase, кириллица без экранирования
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web)
@@ -231,10 +238,14 @@ public sealed partial class PersonasToolset(
                 // personas_generate_avatar); актор неизвестен (фон, ход самого владельца) —
                 // права арендатора, он и есть актор
                 var actorId = sessions.GetTurnActor(session.Id, ownerId) ?? ownerId;
+                var createReq = BuildCreateRequest(arguments, projectId);
                 var createdResult = Unwrap(await crud.CreateAsync(ownerId,
-                    BuildCreateRequest(arguments, projectId), session.Id,
+                    createReq, session.Id,
                     onAutoVoice: r => autoVoice = r, initiator: SpendInitiators.Agent,
-                    actorUserId: actorId));
+                    actorUserId: actorId,
+                    // Источники наследования (дефект eb8856f6): как у REST-контроллера —
+                    // wire-поле запроса пробрасывается в сервис явным параметром
+                    inheritance: createReq.Inheritance));
                 if (createdResult.IsError) return createdResult;
                 // Автоподбор голоса best-effort: без голоса персона говорит голосом инстанса, и
                 // модель должна знать почему. Голос задан явно (в т.ч. пустым) — подбора не было
@@ -273,8 +284,10 @@ public sealed partial class PersonasToolset(
                 if (req is not null)
                 {
                     // С голосом событие «updated» шлёт запись голоса — одно на всю правку
+                    // Источники наследования (дефект eb8856f6): тот же проброс, что у
+                    // REST-контроллера — патч мержится пофлаговый в PersonaManager.Update
                     var result = await crud.UpdateAsync(ownerId, id, req, session.Id,
-                        broadcast: voicePatch is null);
+                        broadcast: voicePatch is null, inheritance: req.Inheritance);
                     // Строка о сбросе своих секций промпта (§2.3) уже в карточке обновлённой
                     // персоны, но в её JSON модель её пропустит — отдельной строкой, как текст
                     // о голосе в personas_create: правка, которая что-то сбросила, обязана это
@@ -966,7 +979,23 @@ public sealed partial class PersonasToolset(
             Voice: CreateVoiceArg(arguments),
             // Слой секций промпта (P1d): не передан — «всё как у специальности» (поведение
             // прежних вызовов не меняется)
-            PromptSections: PromptSectionsArg(arguments, "promptSections"));
+            PromptSections: PromptSectionsArg(arguments, "promptSections"),
+            // Источники наследования роли и аватара (дефект eb8856f6): не передан —
+            // дефолт по зоне применяет менеджер, поведение прежних вызовов не меняется
+            Inheritance: InheritanceArg(arguments));
+    }
+
+    // Признаки-источники наследования из аргументов (дефект eb8856f6, эпик 95956633):
+    // {"role": true|false, "avatar": true|false} — каждый источник либо «как у
+    // специальности», либо своё. Своей валидации нет (второй валидатор разъехался бы
+    // с REST-путём): форму и мерж пофлаговый обеспечивает PersonaManager. Отсутствует —
+    // null (на create — дефолт по зоне, на update — не менять)
+    internal static Models.PersonaInheritance? InheritanceArg(JsonObject arguments)
+    {
+        if (arguments["inheritance"] is not JsonObject obj) return null;
+        bool? Bool(string name) =>
+            obj[name] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
+        return new Models.PersonaInheritance { Role = Bool("role"), Avatar = Bool("avatar") };
     }
 
     // null — в аргументах не было ни одного изменяемого поля (только привязки)
@@ -979,7 +1008,7 @@ public sealed partial class PersonasToolset(
             "memoryEnabled", "scope", "projectId", "handle", "modelTier", "specialty", "gender",
             "character", "tone", "mustDo", "mustNot", "outputFormat", "speechExamples",
             "tierStrong", "tierMedium", "tierWeak", "effortStrong", "effortMedium", "effortWeak",
-            "promptSections"];
+            "promptSections", "inheritance"];
         if (!fields.Any(arguments.ContainsKey)) return null;
 
         PersonaScope? scope = arguments.ContainsKey("scope")
@@ -1018,7 +1047,11 @@ public sealed partial class PersonasToolset(
             // Тот же ContainsKey, что у tier-ячеек: «не менять» и «явный сброс к «всё как у
             // специальности»» (пустой массив) — разные намерения, OptionalArg слил бы их
             PromptSections: arguments.ContainsKey("promptSections")
-                ? PromptSectionsArg(arguments, "promptSections") : null);
+                ? PromptSectionsArg(arguments, "promptSections") : null,
+            // Источники наследования (дефект eb8856f6): патч мержится пофлаговый в
+            // PersonaManager.Update — независимые источники не трогают друг друга
+            Inheritance: arguments.ContainsKey("inheritance")
+                ? InheritanceArg(arguments) : null);
     }
 
     // Слой секций промпта из аргументов (P1d): [{id, enabled?, text?}] — как есть, без своей

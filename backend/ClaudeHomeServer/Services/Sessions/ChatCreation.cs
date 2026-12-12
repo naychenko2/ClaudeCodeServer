@@ -335,8 +335,11 @@ public sealed class ChatCreation
                 resumeSessionId: resumeSessionId, name: name, contextProjectId: source.ProjectId,
                 createdByUserId: privateAuthor, privateToUserId: privateAuthor)
             : source.ProjectId is not null
+                // Модель источника НЕ передаём: фабрика трактует её как явный выбор и
+                // отклонит запрещённую в проекте пару (B3) — преемник не создастся вовсе.
+                // Наследование §11 ниже перезаписывает Model/Provider/Effort на источник.
                 ? await CreateAsync(source.ProjectId, source.Mode, resumeSessionId: resumeSessionId,
-                    name: name, model: source.Model, effort: source.Effort,
+                    name: name, effort: source.Effort,
                     createdByUserId: privateAuthor, privateToUserId: privateAuthor)
                 : await CreateChatAsync(ownerId, source.Mode, resumeSessionId: resumeSessionId,
                     name: name, model: source.Model, effort: source.Effort);

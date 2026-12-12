@@ -1,3 +1,4 @@
+using System.Reflection;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
@@ -347,6 +348,44 @@ public sealed class ProjectAdmissionWritePathsTests : IDisposable
                 .Should().BeEmpty("целей нет — ни рассылки, ни пустых вариантов");
         }
         finally { Helpers.TestFs.DeleteDirectoryResilient(dir2); }
+    }
+
+    // ── SuccessorPaths (ветвление — Blocker 1 ревью B3) ────────────────────────────────
+
+    // Ветвление легитимного чата не должно ломаться флагом: преемник наследует запрещённую
+    // пару источника, а НЕ выбирает её явно. Хелпер фабрики преемника раньше передавал
+    // model: source.Model в CreateAsync — фабрика трактует унаследованное как явный выбор
+    // и отклоняет запрещённую пару, преемник не создаётся вовсе. Мутация «вернуть передачу
+    // model в CreateAsync» краснит тест.
+    //
+    // Хелпер приватный, и прод-путь BranchAsync в локальном (device-bound) проекте
+    // отклоняется РАНЬШЕ фабрики — Capability-гейтом транскрипта (ADR-016, отказ закреплён
+    // тестом Ветвление_ЯвныйОтказ_ДоДиска в SessionManagerLocalTranscriptTests), поэтому до
+    // фабрики прод-путь в локальном проекте не доходит. Хелпер зовём рефлексией (прецедент —
+    // FindResumeTranscript в SessionManagerLocalTranscriptTests): проверяется контракт самой
+    // фабрики преемника «наследование ≠ явный выбор».
+    [Fact]
+    public async Task SuccessorBranching_НаследованнаяЗапрещённаяПараНеСпрашиваетДопуск()
+    {
+        var project = MkLocalProject("s1");
+        var source = await MkLegacyForbiddenChatAsync(project, "s1");
+
+        // Хелпер фабрики преемника — приватный метод ChatCreation (единственный вызов —
+        // BranchAsync), берём роль ядра из тестового контейнера
+        var creation = _host.Services.GetRequiredService<ChatCreation>();
+        var method = typeof(ChatCreation).GetMethod("CreateSuccessorChatAsync",
+            BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("CreateSuccessorChatAsync не найден рефлексией");
+        var task = (Task<Session>)method.Invoke(creation,
+            [source, source.OwnerId, "ветка", null, null])!;
+        var successor = await task;
+
+        successor.Model.Should().Be("acme-model",
+            "унаследованная пара — не явный выбор: фабрика преемника допуск не спрашивает (c1)");
+        successor.Provider.Should().Be("acme");
+        successor.ProjectId.Should().Be(source.ProjectId, "преемник остаётся в проекте источника");
+        successor.Id.Should().NotBe(source.Id, "создан новый чат-преемник");
+        _store.Sessions.Should().ContainKey(successor.Id, "преемник зарегистрирован в сторе");
     }
 
     // ── WriteRace (c4) ─────────────────────────────────────────────────────────────────

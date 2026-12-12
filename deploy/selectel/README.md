@@ -1916,6 +1916,10 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 
 - **Отзыв** — `POST /api/admin/media-gateway/installations/{id}/revoke` на нашей стороне:
   действует сразу (хеш проверяется на каждом запросе, кеш — не дольше 30 с), дальше `401`.
+- **Чистка заглушек** — удалять отозванные инсталляции ручкой
+  `DELETE /api/admin/media-gateway/installations/{id}` (`204`; живую не тронет — `400`,
+  сначала отзыв), а не правкой файла: правка `data/media-gateway.json` на бою требует
+  рестарта `ccs.service`.
 - **Замена ключа**: выпустить новый → записать в секретный файл на площадке (шаг 4) → проверить
   → отозвать старый.
 - **Откат на площадке**: `{"mode":"off"}` или `{"mode":"comfy"}` в `local-media-provider.json` —

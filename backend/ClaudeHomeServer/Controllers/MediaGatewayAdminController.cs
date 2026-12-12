@@ -8,7 +8,7 @@ namespace ClaudeHomeServer.Controllers;
 
 /// <summary>
 /// Управление ключами инсталляции медиа-шлюза: список, выпуск (ключ возвращается ОДИН раз —
-/// на диске только SHA-256 хеш), отзыв, правка лимитов.
+/// на диске только SHA-256 хеш), отзыв, удаление отозванных записей, правка лимитов.
 ///
 /// Только JWT + роль admin: схема MediaGatewayKey в политиках этого контроллера отсутствует —
 /// ключ шлюза админ-ручки не открывает (периметр дефолтный, JwtBearer).
@@ -94,6 +94,21 @@ public class MediaGatewayAdminController(
         if (!store.Revoke(id))
             return NotFound(new { error = $"Инсталляция «{id}» не найдена" });
         return Ok(new { ok = true });
+    }
+
+    // Удаление отозванной записи (чистка временных заглушек без правки файла и рестарта
+    // стора): живую не удаляем — сначала отзыв. Изменение идёт через стор, поэтому запись
+    // исчезает из списка сразу и на диске
+    [HttpDelete("installations/{id}")]
+    public IActionResult Delete(string id)
+    {
+        var result = store.Delete(id);
+        return result switch
+        {
+            InstallationStore.InstallationDeletion.NotFound => NotFound(new { error = $"Инсталляция «{id}» не найдена" }),
+            InstallationStore.InstallationDeletion.NotRevoked => BadRequest(new { error = "Сначала отзовите ключ" }),
+            _ => NoContent(),
+        };
     }
 
     [HttpPut("installations/{id}/limits")]

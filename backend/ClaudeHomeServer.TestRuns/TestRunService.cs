@@ -656,7 +656,8 @@ public sealed partial class TestRunService
         TestRunPhase phase, RunState run, CancellationToken limit, CancellationToken callerCt)
     {
         var slot = await _pipeline.AcquireAsync(spec,
-            busy => run.Report(new TestRunProgress("queued", $"ждёт очереди сборок (занято {busy})")), limit);
+            busy => run.Report(new TestRunProgress("queued", $"ждёт очереди сборок (занято {busy})")), limit,
+            spec.FileName == "dotnet" ? "dotnet-test" : "node-test");
         if (slot is not null) return (slot, null);
         // «Погашен» здесь было бы враньём: процесса не было
         return (null, run.Result(null, phase) with

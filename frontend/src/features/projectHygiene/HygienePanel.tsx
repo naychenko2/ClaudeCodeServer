@@ -38,7 +38,7 @@ import {
 } from './format';
 import { useHygieneSnapshot } from './useHygieneSnapshot';
 import { useHygieneScan } from './useHygieneScan';
-import type { HygieneCleanResult, HygienePlan, HygienePassRecord, HygieneSnapshot, HygieneTreeEntry } from './types';
+import type { HygieneCleanResult, HygienePassRecord, HygienePlan, HygienePlanScope, HygieneSnapshot, HygieneTreeEntry } from './types';
 
 // Моноширинные числа (объёмы, счётчики)
 const mono: CSSProperties = { fontFamily: FONT.mono, fontSize: FS.sm, color: C.textSecondary };
@@ -148,6 +148,14 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
   const scan = useHygieneScan();
   const [busyPlan, setBusyPlan] = useState(false);
   const [busyClean, setBusyClean] = useState(false);
+  // Пустой план (0 объектов): диалог с пустым списком не открывается, вместо
+  // него честная строка под кнопкой (дефект 05541a60, фронт-часть)
+  const [emptyPlan, setEmptyPlan] = useState(false);
+  // Охват последнего ответа /plan (ревью 8686bf6c, п.3): сервер отдаёт scope
+  // только в ответе, до первого ответа охват неизвестен — подсказка ожидания
+  // не утверждает его зря. Хранится между вызовами: план опирается на тот же
+  // конфиг (OnlyProjects/selectedIds), что и предыдущий.
+  const [planScope, setPlanScope] = useState<HygienePlanScope | null>(null);
   // Раскрытые проекты (внутри раскрытия «Проекты и причины»)
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // Четыре раскрытия первого экрана: все свёрнуты при открытии панели
@@ -182,8 +190,15 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
   const doPlan = async (thenClean: boolean): Promise<void> => {
     setBusyPlan(true);
     setActionError(null);
+    setEmptyPlan(false);
     try {
       const p = await hygieneApi.plan();
+      setPlanScope(p.scope ?? null);
+      // Пустой план — не диалог с пустым списком: честно говорим, что удалять
+      // нечего (дефект 05541a60). Гейт — только для чистки: у «Показать план
+      // уборки» пустой список и раньше показывал диалог с честной строкой
+      // «Кандидатов нет — чистить нечего» (ревью 8686bf6c, п.4)
+      if (thenClean && p.items.length === 0) { setEmptyPlan(true); return; }
       if (thenClean) { setAllScopeAck(false); setCleanDialog(p); } else setPlanDialog(p);
     } catch (e) {
       const err = e as { body?: { detail?: string }; message?: string } | null;
@@ -493,16 +508,40 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
               }}>
                 Опасное действие
               </span>
+              {/* Отклик на долгом /plan (дефект 05541a60): пока план составляется,
+                  кнопка в состоянии загрузки — «нажал» видно, а не «ничего не
+                  происходит»; та же загрузка на время чистки (кнопка за
+                  диалогом — там loading несёт ModalActions) */}
               <Button
                 variant="danger" size={isMobile ? 'md' : 'sm'} fullWidth
+                loading={busyPlan || busyClean}
                 disabled={busyPlan || busyClean || scanning || !cleanAllowed}
                 title={cleanAllowed ? undefined
                   : snapshot.mode === 'DryRun' ? 'В сухом прогоне удаления нет' : 'Уборка выключена'}
                 dataTestId="hygiene-clean-btn"
                 onClick={() => { if (cleanAllowed) void doPlan(true); }}
               >
-                Почистить
+                {busyClean ? 'Чищу…' : busyPlan ? 'Составляю план…' : 'Почистить'}
               </Button>
+              {busyPlan && (
+                // Охват из ответа /plan (ревью 8686bf6c, п.3): «по всем
+                // проектам» — только когда сервер сказал scope.kind='all';
+                // до первого ответа охват не называем
+                <span data-testid="hygiene-plan-busy-hint" style={{ fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.4 }}>
+                  Ищу, что можно удалить
+                  {planScope?.kind === 'all' ? ' по всем проектам'
+                    : planScope?.kind === 'whitelist' ? ' в белом списке проектов'
+                    : planScope?.kind === 'selected' ? ' в выбранных проектах'
+                    : ''}…
+                </span>
+              )}
+              {emptyPlan && (
+                // Сервер причину пустого плана не сообщает (ревью 8686bf6c,
+                // п.2): текст не приписывает ему «перепроверку»
+                <span data-testid="hygiene-empty-plan" style={{ fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.4 }}>
+                  Кандидатов нет — удалять нечего
+                </span>
+              )}
               <span style={{ fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.4 }}>
                 {cleanAllowed
                   ? 'Ручная чистка удалит только то, что прошло перепроверку. Ветки останутся — удаляются рабочие каталоги.'

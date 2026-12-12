@@ -13,6 +13,8 @@ namespace ClaudeHomeServer.Services.Images.LocalMedia;
 // Available/Configured — по режиму поставщика (data/local-media-provider.json) и живости
 // шлюза; звук дополнительно требует поддержки v2 (версия из health или секция audio
 // capabilities): опрос кешируется на 30 с и обновляется в фоне, как у RemoteVideoMediaAdapter.
+// Исключение — первый вызов при пустом кеше: коротко ждёт пробу (FirstProbeWait), иначе первая
+// же проверка живости после рестарта давала ложный 409 «шлюз лежит» (ревью eb1ac391).
 //
 // Белый список v2 (MediaGatewayAudioOps): клон и смена голоса (VoiceTrain, VoiceConvert) и
 // входы вне протокола (Reference, Clips, VoiceModel, VoiceIndex — биометрия и RVC ждут
@@ -29,6 +31,11 @@ public sealed class RemoteAudioMediaAdapter(
 {
     // Живость шлюза для каталога: свежий ответ держим 30 с, опрос — не дольше 10 с
     private static readonly TimeSpan ProbeTtl = TimeSpan.FromSeconds(30);
+
+    // Потолок ожидания ПЕРВОЙ пробы после старта: успешная проба занимает ~3 с (ревью eb1ac391:
+    // повтор проходил через ~3 с), потолок — вдвое больше. Инвариант: ложный 409 не превращается
+    // в зависание запроса — таймаут короткий и ограниченный
+    private static readonly TimeSpan FirstProbeWait = TimeSpan.FromSeconds(5);
 
     private readonly Lock _probeGate = new();
     private DateTime _probedAt = DateTime.MinValue;
@@ -55,12 +62,32 @@ public sealed class RemoteAudioMediaAdapter(
         get
         {
             if (!IsGatewayMode()) return false;
+
+            // Первый запрос после старта: при пустом кеше _alive=false — не знание, а умолчание
+            // (проба лишь стартовала в фоне). Ответ по нему — ложное «шлюз лежит» (ложный 409,
+            // ревью eb1ac391), поэтому коротко ждём первую пробу. Ждём ВНЕ lock: Remember внутри
+            // пробы берёт тот же lock, и ожидание под ним затормозило бы саму пробу
+            Task? firstProbe = null;
             lock (_probeGate)
             {
-                if (DateTime.UtcNow - _probedAt >= ProbeTtl) StartProbe();
-                // Живости мало: шлюз v1 жив, но звук не умеет — кнопка не оживает
-                return _alive && AudioSupported;
+                if (_probedAt == DateTime.MinValue) firstProbe = StartProbe();
+                else if (DateTime.UtcNow - _probedAt >= ProbeTtl) StartProbe();
             }
+
+            if (firstProbe is not null)
+            {
+                try
+                {
+                    firstProbe.Wait(FirstProbeWait);
+                }
+                catch (AggregateException)
+                {
+                    // Неожиданное исключение пробы — не вердикт: читаем кеш как обычно
+                }
+            }
+
+            // Живости мало: шлюз v1 жив, но звук не умеет — кнопка не оживает
+            lock (_probeGate) return _alive && AudioSupported;
         }
     }
 
@@ -80,10 +107,11 @@ public sealed class RemoteAudioMediaAdapter(
         get { lock (_probeGate) return _probing; }
     }
 
-    // Не блокирует никогда: отдаёт последний известный ответ, устаревший освежает в фоне
-    private void StartProbe()
+    // Не блокирует никогда: отдаёт последний известный ответ, устаревший освежает в фоне.
+    // Возвращает задачу пробы, чтобы Available мог коротко подождать первую после старта
+    private Task StartProbe()
     {
-        lock (_probeGate) _probing ??= ProbeAsync();
+        lock (_probeGate) return _probing ??= ProbeAsync();
     }
 
     private async Task ProbeAsync()

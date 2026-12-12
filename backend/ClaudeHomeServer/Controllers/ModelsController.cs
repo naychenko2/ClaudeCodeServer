@@ -29,7 +29,10 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
     // null — fail-closed: чужая/несуществующая персона не резолвится (404)
     IProjectAccess? access = null,
     // B4: проектный каталог (?projectId=) — проект по id для проверки локальности
-    // (ProjectCapabilities.IsDeviceBound); null — fail-closed (404 на projectId)
+    // (ProjectCapabilities.IsDeviceBound). 404 на несуществующий/чужой projectId стоит
+    // ЗА ШВОМ access (access.Resolve выше): null шва projects означает лишь, что
+    // локальность проекта не считается и каталог отдаётся как глобальный, тихо —
+    // fail-closed на доступе держит гейт access, а не шов проектов
     ProjectManager? projects = null,
     // B1a: реестр специальностей-данных — превью принимает ключ-строку наравне с ключом
     // каталога; null (без вертикали Llm) — только встроенный каталог
@@ -115,7 +118,12 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
         if (localProject)
             foreach (var key in resolved.Keys)
                 // Запрещённое назначение — null («решает CLI»), не подбор другой модели:
-                // слот-стор не переписывается, подмена на время ответа (CatalogRace)
+                // слот-стор не переписывается, подмена на время ответа (CatalogRace).
+                // Display-ограничение: нерезолвленный id модели ProviderKey относит к fallback
+                // «claude» (LlmProviderRegistry.ProviderKey), атрибуции провайдеру у такого
+                // значения нет — флаг запрета на него не ложится и оно остаётся в ответе как
+                // есть. Боевая дорога — запуск хода (шаг B2): резолв цепочки отсекает
+                // запрещённого провайдера до старта, проекция каталога — показ, не запуск.
                 if (resolved[key] is { } assigned
                     && availability.IsHiddenInProject(providers.ProviderKey(assigned), isLocalProject: true))
                     resolved[key] = null;

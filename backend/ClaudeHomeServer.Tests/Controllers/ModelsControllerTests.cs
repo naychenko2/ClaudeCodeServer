@@ -1225,6 +1225,30 @@ public class ModelsControllerTests : IClassFixture<TestWebApplicationFactory>
         glob.GetProperty("assignments").GetProperty("chat-new").GetString().Should().Be("acme-model");
     }
 
+    // Позитивный контроль обнуления: назначение РАЗРЕШЁННОГО провайдера в локальном
+    // ответе сохраняется как есть — обнуление только по флагу запрета. Без него
+    // выживает мутация «обнулять все назначения безусловно» (условие IsHiddenInProject
+    // в ModelsController убрано): негативная и позитивная половины проверяются вместе.
+    [Fact]
+    public async Task ProjectAssignments_ЛокальныйПроект_РазрешённоеНазначениеСохраняется()
+    {
+        using var factory = HiddenProviderFactory();
+        var client = factory.CreateAuthenticatedClient();
+        var projectId = LocalProjectId(factory, "pa-ok");
+
+        // Личный слот strong владельца — модель РАЗРЕШЁННОГО провайдера
+        (await client.PutAsJsonAsync("/api/me/model-tiers",
+            new { strong = "glm-5.2", medium = "", weak = "" })).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var local = D(await client.GetAsync($"/api/models?projectId={projectId}"));
+        local.GetProperty("assignments").GetProperty("chat-new").GetString().Should().Be("glm-5.2",
+            "разрешённое назначение в локальном ответе сохраняется как есть");
+
+        // Глобальный ответ — то же значение: локальная проекция ничего не переписала
+        var glob = D(await client.GetAsync("/api/models"));
+        glob.GetProperty("assignments").GetProperty("chat-new").GetString().Should().Be("glm-5.2");
+    }
+
     // c2: запрос без параметра и доступный серверный проект — исходный контракт
     // и порядок; чужой без доступа и неизвестный projectId — 404 без каталога
     [Fact]
@@ -1239,11 +1263,13 @@ public class ModelsControllerTests : IClassFixture<TestWebApplicationFactory>
         global.GetProperty("providers").TryGetProperty("acme", out _).Should().BeTrue(
             "глобальный контракт: запрещённый провайдер виден (флаг действует только локально)");
 
-        // Серверный проект: providers и models байт-в-байт с глобальным — флаг не действует
+        // Серверный проект: providers, models и assignments байт-в-байт с глобальным —
+        // флаг не действует ни на один из трёх выходов
         var srvId = ServerProjectId(factory, "gc");
         var server = D(await admin.GetAsync($"/api/models?projectId={srvId}"));
         server.GetProperty("providers").GetRawText().Should().Be(global.GetProperty("providers").GetRawText());
         server.GetProperty("models").GetRawText().Should().Be(global.GetProperty("models").GetRawText());
+        server.GetProperty("assignments").GetRawText().Should().Be(global.GetProperty("assignments").GetRawText());
 
         // Чужой проект: 404 — «чужое» и «несуществующее» неотличимы, каталог не выдаётся
         var dir = Path.Combine(factory.TempDir, "alien_gc");

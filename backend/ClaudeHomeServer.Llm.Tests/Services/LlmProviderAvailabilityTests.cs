@@ -217,6 +217,52 @@ public class LlmProviderAvailabilityTests : IDisposable
         svc.IsAllowedInProject("no-such-provider", isLocalProject: true).Should().BeFalse();
     }
 
+    // Прямой тест предиката флага (до добора закрыт косвенно: через IsAllowedInProject
+    // и проекцию контроллера). Матрица: флаг × локальность × ключ.
+    [Fact]
+    public void IsHiddenInProject_Напрямую_МатрицаФлагаИКлюча()
+    {
+        var svc = CreateWithHiddenProvider();
+
+        // Провайдер с флагом: скрыт только в локальном проекте
+        svc.IsHiddenInProject("acme", isLocalProject: true).Should().BeTrue();
+        svc.IsHiddenInProject("acme", isLocalProject: false).Should().BeFalse("в серверном проекте флаг не действует");
+        // Провайдер без флага, незнакомый ключ и null — false в обеих половинах
+        svc.IsHiddenInProject("other", isLocalProject: true).Should().BeFalse();
+        svc.IsHiddenInProject("no-such-provider", isLocalProject: true).Should().BeFalse("незнакомый ключ не запрещён");
+        svc.IsHiddenInProject(null, isLocalProject: true).Should().BeFalse("null-ключ не запрещён");
+        // Регистр ключа не важен: OrdinalIgnoreCase-словарь реестра
+        svc.IsHiddenInProject("ACME", isLocalProject: true).Should().BeTrue();
+    }
+
+    // Ячейка матрицы Enabled=false × Hidden=true: выключенный провайдер недоступен
+    // глобально; флаг читается независимо от Enabled и не «включает» его в серверном
+    // проекте — предикат false в обеих половинах, но по разным половинам правила.
+    [Fact]
+    public void ProjectPolicyMatrix_ВыключенныйПровайдерСоФлагом_НедоступенВОбеихПоловинах()
+    {
+        // acme без ApiKey (Enabled=false) с флагом; other — включённый без флага
+        var svc = Create(new()
+        {
+            ["LlmProviders:acme:DisplayName"] = "Акм выключенный",
+            ["LlmProviders:acme:AnthropicBaseUrl"] = "https://acme.example.com/anthropic",
+            ["LlmProviders:acme:HiddenInLocalProjects"] = "true",
+            ["LlmProviders:other:DisplayName"] = "Other",
+            ["LlmProviders:other:ApiKey"] = "other-key",
+            ["LlmProviders:other:AnthropicBaseUrl"] = "https://other.example.com/anthropic",
+        });
+
+        svc.IsAvailable("acme").Should().BeFalse("без ключа провайдер недоступен глобально");
+        svc.IsHiddenInProject("acme", isLocalProject: true).Should().BeTrue("флаг читается независимо от Enabled");
+        // Обе половины предиката — false, но по разным причинам: в локальном — запрет,
+        // в серверном — отсутствие ключа (не «флаг включает его обратно»)
+        svc.IsAllowedInProject("acme", isLocalProject: true).Should().BeFalse();
+        svc.IsAllowedInProject("acme", isLocalProject: false).Should().BeFalse();
+        // Контроль: включённый other в обеих половинах доступен
+        svc.IsAvailable("other").Should().BeTrue();
+        svc.IsAllowedInProject("other", isLocalProject: true).Should().BeTrue();
+    }
+
     [Fact]
     public void ProjectPolicyMatrix_ФлагTrue_ИнойРегистрКлюча_ВсёРавноЗапрещает()
     {

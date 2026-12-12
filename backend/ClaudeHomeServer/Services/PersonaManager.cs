@@ -622,7 +622,10 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         bool? lightContext = null, PersonaGender? gender = null, string? sphereId = null,
         bool? inheritsAccess = null, List<PromptSectionOverride>? promptSections = null,
         // B1a: ключ специальности-данных из реестра; null/пусто — ключ выводится из Specialty
-        string? specialtyKey = null)
+        string? specialtyKey = null,
+        // Источники наследования роли и аватара (эпик 95956633): null — дефолт
+        // по зоне (см. PersonaInheritance.DefaultFor в теле метода)
+        PersonaInheritance? inheritance = null)
     {
         // Д1: ключ встроенной специальности в SpecialtyKey не хранится, непустой ключ
         // реестра означает Specialty = None
@@ -679,6 +682,12 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
             // pantheon/connect, ai/quick-create, ai/team, Onboarding не меняется); передан —
             // нормализованный набор по каталогу
             PromptSections = NormalizePromptSections(promptSections),
+            // Источники наследования роли и аватара (эпик 95956633): не передан —
+            // дефолт по зоне: проектная персона наследует оба источника «как у
+            // специальности», собственные и сферные остаются со своими значениями
+            // (флаг не пишется — их умолчания не меняются)
+            Inheritance = PersonaInheritance.Normalize(inheritance)
+                ?? PersonaInheritance.DefaultFor(scope),
             Avatar = new PersonaAvatar { Kind = PersonaAvatarKind.Initials, Color = color },
         };
         // Генерация handle и вставка атомарны: без лока два одновременных Create
@@ -1083,7 +1092,10 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         bool? inheritsAccess = null, List<PromptSectionOverride>? promptSections = null,
         // B1b: ключ специальности-данных из реестра (смена на «свою» специальность);
         // null — не менять, встроенная/None меняется параметром specialty
-        string? specialtyKey = null)
+        string? specialtyKey = null,
+        // Источники наследования роли и аватара (эпик 95956633): null — не менять;
+        // патч мержится пофлагово (null-слот — «не менять»)
+        PersonaInheritance? inheritance = null)
     {
         var persona = GetRaw(id, userId)
             ?? throw new KeyNotFoundException($"Персона не найдена: {id}");
@@ -1215,6 +1227,13 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
                 else if (inheritsAccess.Value) persona.AccessCopiedAt = null;
                 persona.InheritsAccess = inheritsAccess.Value;
             }
+            // Источники наследования роли и аватара (эпик 95956633): null — не менять
+            // (запись без признака остаётся с собственными значениями, частичная
+            // правка флаг не переворачивает); патч мержится пофлагово — независимые
+            // источники не трогают друг друга. Различитель и @handle при этом НЕ
+            // пересчитываются: закреплены при создании (эпик 95956633)
+            if (inheritance is not null)
+                persona.Inheritance = PersonaInheritance.Merge(persona.Inheritance, inheritance);
             // null — не менять; явный Unspecified — сбросить сигнал рода
             if (gender is not null) persona.Gender = gender.Value;
             // null — не менять; список — установить (полный набор нормализуется в null)

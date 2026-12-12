@@ -186,8 +186,10 @@ public class WorktreeBuildWarmupTests : IDisposable
     [Fact]
     public async Task ПокаЖдалСлота_ДеревоНачалиСобирать_ПрогревОтменяется()
     {
-        var gate = new BuildConcurrencyGate(1);
+        // Тот же приёмник стоит и у гейта: учёт занятий слота пишет сам гейт —
+        // уступка прогрева обязана оставить в нём запись освобождения
         var log = new RecordingLogger();
+        var gate = new BuildConcurrencyGate(1, log);
         var (warmup, launcher, _) = Create(gate: gate, log: log);
         var busy = gate.TryAcquire(WorktreeBuildWarmup.BuildSpec("/чужое/дерево"))!;
         var tree = Tree("перехваченное");
@@ -202,6 +204,29 @@ public class WorktreeBuildWarmupTests : IDisposable
         (await WaitForAsync(() => log.Contains("отменён"))).Should().BeTrue("прогрев отменён");
         launcher.Started.Should().BeEmpty("прогрев дрался бы с идущей сборкой агента за obj/bin");
         (await WaitForSlotFreeAsync(gate, 1)).Should().BeTrue("отменённый прогрев вернул слот");
+        // Уступивший прогрев освободил слот через Dispose — гейт записал это под своей меткой;
+        // процесс не запускался, поэтому в записи started=false
+        (await WaitForAsync(() => log.Any(l => l.Contains(
+            $"operation={WorktreeBuildWarmup.QueueOperation} lane=back limit=1 status=released")
+            && l.Contains("started=False"))))
+            .Should().BeTrue("учёт освобождения ведёт гейт, не вызывающий");
+    }
+
+    [Fact]
+    public async Task ПрямойЗахватСвободногоСлота_УчётReleasedСStartedTrue()
+    {
+        // Обе ветки прогрева идут под меткой warmup: прямой захват помечает старт процесса,
+        // поэтому запись освобождения несёт started=true
+        var log = new RecordingLogger();
+        var gate = new BuildConcurrencyGate(1, log);
+        var (warmup, launcher, _) = Create(gate: gate, log: log);
+        var tree = Tree("прямой");
+
+        warmup.TryStart(P, tree).Should().BeTrue("слот свободен — прогрев стартовал на месте");
+        (await WaitForAsync(() => log.Any(l => l.Contains(
+            $"operation={WorktreeBuildWarmup.QueueOperation} lane=back limit=1 status=released")
+            && l.Contains("started=True"))))
+            .Should().BeTrue("запущенный прогрев записан со started=true");
     }
 
     // Фоновый старт ловим опросом: паузой фиксированной длины CI на голодном раннере флейчит
@@ -219,6 +244,11 @@ public class WorktreeBuildWarmupTests : IDisposable
         public bool Contains(string fragment)
         {
             lock (_lines) return _lines.Any(l => l.Contains(fragment, StringComparison.Ordinal));
+        }
+
+        public bool Any(Func<string, bool> predicate)
+        {
+            lock (_lines) return _lines.Any(predicate);
         }
 
         public void Log<TState>(LogLevel level, EventId id, TState state, Exception? ex,

@@ -85,7 +85,7 @@ public class HygieneDiskPassGuardTests : IAsyncLifetime
 
     // Ночное окно 23–23 не совпадает ни с одним часом, дневной проход выключен: тик
     // занимается только проверкой диска и дисковым проходом
-    private static HygieneOptions Options(IReadOnlyList<string>? onlyProjects) => new()
+    private static HygieneOptions Options(IReadOnlyList<string>? onlyProjects, bool allowAll = false) => new()
     {
         Mode = HygieneMode.On,
         MinFreeGb = 100,
@@ -94,6 +94,7 @@ public class HygieneDiskPassGuardTests : IAsyncLifetime
         NightToHour = 23,
         DayPassEnabled = false,
         OnlyProjects = onlyProjects,
+        AllowAllProjects = allowAll,
         TmpMaxAgeHours = 2,
     };
 
@@ -130,6 +131,27 @@ public class HygieneDiskPassGuardTests : IAsyncLifetime
             "белый список есть — уборка запускается, предупреждение не нужно");
         _history.Load(PassesPath, 30).Should().ContainSingle(p => p.Trigger == "disk",
             "белый список непустой — дисковый проход стартовал");
+    }
+
+    // S26: AllowAllProjects: true + пустой список — осознанное разрешение уборки по
+    // всем серверным проектам: дисковый проход стартовал, тело тревоги больше НЕ
+    // перечисляет «не запущенные» проходы. Мутация «выключить учёт флага в
+    // BlockedByEmptyWhitelist» краснит этот тест: прохода нет в истории.
+    [Fact]
+    public async Task ТревогаДиска_OnФлагAllowAll_ДисковыйПроходЗапускается()
+    {
+        var repo = Path.Combine(_root, "repo-allow-all");
+        Directory.CreateDirectory(repo);
+        await _git.InitAsync(null, repo);
+        var svc = MakeService(repo);
+
+        await svc.TickAsync(Options(onlyProjects: null, allowAll: true), CancellationToken.None);
+
+        _sent.Should().ContainSingle(t => t.Type == "disk_low");
+        _sent[0].Body.Should().NotContain("не запускаются",
+            "AllowAllProjects: true — проход запущен, предупреждение о заблокированных не нужно");
+        _history.Load(PassesPath, 30).Should().ContainSingle(p => p.Trigger == "disk",
+            "флаг AllowAllProjects + пустой список — дисковый проход стартовал по всем проектам");
     }
 
     // S17-d (R-S17 major 1): ночной проход — тот же гейт, что у дискового. Ночное окно

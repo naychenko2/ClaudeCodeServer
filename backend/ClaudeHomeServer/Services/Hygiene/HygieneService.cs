@@ -172,8 +172,20 @@ public class HygieneService(
     // не выходит за белый список» без исключений: событийный проход чистит деревья
     // задачи, а не только артефакты, и при снятом списке риск ровно тот же, что у
     // прохода по всему парку (гейт в RunScopedPassAsync).
+    // S26: WorktreeCleanup:AllowAllProjects=true — осознанное разрешение (решение:
+    // уборка должна работать по всем проектам) уборки по ВСЕМ серверным проектам при
+    // пустом OnlyProjects: гейт не срабатывает. По умолчанию флаг false — защита S17
+    // действует; гейты на объект (влито, чисто, не занято, ignored) не снимаются.
     private static bool BlockedByEmptyWhitelist(HygieneOptions options) =>
-        options.Mode == HygieneMode.On && options.OnlyProjects is not { Count: > 0 };
+        options.Mode == HygieneMode.On
+        && !options.AllowAllProjects
+        && options.OnlyProjects is not { Count: > 0 };
+
+    // S26: общая подсказка логов/тревоги о заблокированном проходе: пустой список —
+    // блок, а не тупик: у админа два пути — белый список или явный флаг.
+    internal const string EmptyWhitelistHint =
+        "включите OnlyProjects (белый список Id проектов) или AllowAllProjects: true " +
+        "(осознанное разрешение уборки по всем серверным проектам)";
 
     // Тик: тревога о диске — всегда, независимо от Mode; инвентарь — раз в сутки в ночном
     // окне при любом Mode (он ничего не удаляет, а панели данные нужны и при выключенной
@@ -192,7 +204,7 @@ public class HygieneService(
         if (diskAlerted && options.Mode != HygieneMode.Off)
         {
             if (BlockedByEmptyWhitelist(options))
-                log.LogWarning("Гигиена: дисковый проход пропущен — Mode=On, белый список (OnlyProjects) пуст");
+                log.LogWarning("Гигиена: дисковый проход пропущен — Mode=On, белый список (OnlyProjects) пуст: " + EmptyWhitelistHint);
             else
             {
                 try { await RunPassCoreAsync(options, ct, "disk", null, null, cleanTmp: true); }
@@ -224,7 +236,7 @@ public class HygieneService(
             try
             {
                 if (BlockedByEmptyWhitelist(options))
-                    log.LogWarning("Гигиена: ночной проход пропущен — Mode=On, белый список (OnlyProjects) пуст");
+                    log.LogWarning("Гигиена: ночной проход пропущен — Mode=On, белый список (OnlyProjects) пуст: " + EmptyWhitelistHint);
                 else
                     await RunPassAsync(options, ct);
             }
@@ -243,7 +255,7 @@ public class HygieneService(
             try
             {
                 if (BlockedByEmptyWhitelist(options))
-                    log.LogWarning("Гигиена: дневной лёгкий проход пропущен — Mode=On, белый список (OnlyProjects) пуст");
+                    log.LogWarning("Гигиена: дневной лёгкий проход пропущен — Mode=On, белый список (OnlyProjects) пуст: " + EmptyWhitelistHint);
                 else
                     await RunDayPassAsync(options, ct);
             }
@@ -292,10 +304,10 @@ public class HygieneService(
     {
         if (BlockedByEmptyWhitelist(options))
         {
-            log.LogWarning("Гигиена: событийный проход по проекту {ProjectId} (триггер {Trigger}) пропущен — Mode=On, белый список (OnlyProjects) пуст",
-                req.ProjectId, req.Trigger);
+            log.LogWarning("Гигиена: событийный проход по проекту {ProjectId} (триггер {Trigger}) пропущен — Mode=On, белый список (OnlyProjects) пуст: {Hint}",
+                req.ProjectId, req.Trigger, EmptyWhitelistHint);
             return new PassReport(0, 0, 0, 0, 0, new TmpDirCleaner.Result(0, 0, 0),
-                "Mode=On, белый список (OnlyProjects) пуст", null, options.Mode);
+                "Mode=On, белый список (OnlyProjects) пуст: " + EmptyWhitelistHint, null, options.Mode);
         }
         return await RunPassCoreAsync(options, ct, req.Trigger.ToString(), req.ProjectId,
             HygieneQueue.MaxActionFor(req.Trigger), cleanTmp: false,
@@ -957,7 +969,7 @@ public class HygieneService(
                 if (BlockedByEmptyWhitelist(options))
                     body += " Ночной, дисковый и дневной лёгкий (только артефакты) проходы не " +
                             "запускаются: Mode=On при пустом белом списке (WorktreeCleanup:OnlyProjects). " +
-                            "Добавьте id проектов в белый список или почистите вручную через панель (план → clean).";
+                            EmptyWhitelistHint + " — или почистите вручную через панель (план → clean).";
                 if (AlertSender is not null)
                     await AlertSender(admin.Id, title, body, "alert", "disk_low", "", "Система", true);
                 else

@@ -198,6 +198,8 @@ public class HygieneController(
     /// память не меняется. S17: mode=on при пустом белом списке конфига — 409
     /// only_projects_required (панель не включает снос по всем проектам; S17-d:
     /// гейт не зависит от Enabled — файл settings.json переживает рестарт).
+    /// S26: WorktreeCleanup:AllowAllProjects=true — осознанное разрешение уборки по
+    /// всем серверным проектам: PUT mode=on с пустым списком разрешён (200).
     /// </summary>
     [HttpPut("settings")]
     public IActionResult Settings([FromBody] SettingsRequest? request)
@@ -226,14 +228,18 @@ public class HygieneController(
         // Enabled=true (или из конфига убирают OnlyProjects) — и эффективный режим становится
         // On с пустым белым списком. Отказ ДО TryUpdate: файл настроек не пишется, режим
         // не меняется.
+        // S26: AllowAllProjects=true в конфиге — осознанное разрешение админа на уборку
+        // по всем серверным проектам: PUT mode=on с пустым списком разрешён.
         if (mode == HygieneMode.On)
         {
             var configOptions = HygieneOptions.From(config);
-            if (configOptions.OnlyProjects is not { Count: > 0 })
+            if (configOptions.OnlyProjects is not { Count: > 0 } && !configOptions.AllowAllProjects)
                 return Conflict(new { error = "only_projects_required",
                     detail = "Mode=On без белого списка не включается: добавьте id проектов в секцию " +
-                             "WorktreeCleanup:OnlyProjects конфига (appsettings.Local.json). " +
-                             "Без белого списка уборка по всем проектам не запускается" });
+                             "WorktreeCleanup:OnlyProjects конфига (appsettings.Local.json) или включите " +
+                             "WorktreeCleanup:AllowAllProjects — осознанное разрешение уборки по всем " +
+                             "серверным проектам. Без белого списка или флага уборка по всем проектам " +
+                             "не запускается" });
         }
         // Пауза ставится/снимается только когда поле прислано: default(JsonElement) —
         // Undefined — «поле не прислано», пауза не трогается; Null — снята (файловая);

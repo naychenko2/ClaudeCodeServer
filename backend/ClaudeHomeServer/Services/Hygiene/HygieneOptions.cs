@@ -37,6 +37,11 @@ public enum HygieneMode { Off, DryRun, On }
 //                                  // и PUT /settings mode=on (409 only_projects_required в
 //                                  // HygieneController, независимо от Enabled);
 //                                  // S23: и событийные проходы (гейт в RunScopedPassAsync)
+//   "AllowAllProjects": false,     // S26: осознанное разрешение уборки по ВСЕМ серверным
+//                                  // проектам при пустом OnlyProjects: гейт белого списка
+//                                  // (ночной, дисковый, дневной, событийный) не срабатывает,
+//                                  // PUT /settings mode=on разрешён с пустым списком.
+//                                  // По умолчанию false — защита по умолчанию (S17)
 //   "ObservePaths": null           // пути наблюдения (категории 12–13 инвентаря):
 //                                  // [{"Path": "...", "Category": 12}] — только объём, без действий
 // }
@@ -73,6 +78,12 @@ public class HygieneOptions
     public int CollectParallelism { get; init; } = 4;
     public DateTime? PauseUntil { get; init; }
     public IReadOnlyList<string>? OnlyProjects { get; init; }
+    // S26: осознанное разрешение (решение Андрея: уборка должна работать по всем
+    // проектам — явный флаг в конфиге, а не снятие белого списка) уборки по ВСЕМ
+    // серверным проектам при пустом OnlyProjects. По умолчанию false: гейт S17
+    // (BlockedByEmptyWhitelist) и 409 PUT /settings mode=on продолжают работать.
+    // Гейты на объект (влито, чисто, не занято, ignored) флагом НЕ снимаются.
+    public bool AllowAllProjects { get; init; }
     public IReadOnlyList<HygieneObservePath>? ObservePaths { get; init; }
 
     public static HygieneOptions From(IConfiguration config)
@@ -116,6 +127,7 @@ public class HygieneOptions
             CollectParallelism = Math.Clamp(config.GetValue<int?>(s + "CollectParallelism") ?? 4, 1, 64),
             PauseUntil = pause,
             OnlyProjects = only is { Length: > 0 } ? only : null,
+            AllowAllProjects = config.GetValue<bool?>(s + "AllowAllProjects") ?? false,
             ObservePaths = observe is { Count: > 0 } ? observe : null,
         };
     }
@@ -178,6 +190,7 @@ public class HygieneOptions
         CollectParallelism = CollectParallelism,
         PauseUntil = PauseUntil,
         OnlyProjects = OnlyProjects,
+        AllowAllProjects = AllowAllProjects,
         ObservePaths = ObservePaths,
     };
 }
@@ -353,6 +366,9 @@ public sealed class HygieneRuntimeSettings
         CollectParallelism = options.CollectParallelism,
         PauseUntil = PauseUntilEffective(options.PauseUntil),
         OnlyProjects = options.OnlyProjects,
+        // S26: флаг копируется в каждый снимок опций — без копии гейт белого списка
+        // молча оставался бы заблокированным при включённом AllowAllProjects
+        AllowAllProjects = options.AllowAllProjects,
         ObservePaths = options.ObservePaths,
     };
 }

@@ -38,6 +38,14 @@ vi.mock('../SpecialtiesStudioPage', () => ({
         onClick: () => (props.onEditRole as (k: string) => void)('designer'),
       })
       : null,
+    // Вход в создание специальности (остаток 3e17a8a0, возврат QA-2): экран
+    // передаёт хосту onCreateSpecialty — кнопка зовёт именно его
+    props.onCreateSpecialty
+      ? createElement('button', {
+        'data-testid': 'create-specialty',
+        onClick: () => (props.onCreateSpecialty as () => void)(),
+      })
+      : null,
   ),
 }));
 vi.mock('../../../features/personas/SpecialtiesPage', () => ({
@@ -111,6 +119,18 @@ describe('экран хаба «Специальности»', () => {
       { screen: 'specialties', specialty: 'designer', specialtyEdit: true },
     );
     expect(findNodeByAttr(container, 'data-legacy', 'specialties'), 'форма не включилась').toBeTruthy();
+    expect(findNodeByAttr(container, 'data-studio', 'specialties'), 'студия не ушла').toBe(null);
+  });
+
+  // Остаток 3e17a8a0 (возврат QA-2, п.2): в студии не было входа в создание —
+  // регрессия против мастера (витрина SpecialtyListView несла кнопку onCreate).
+  // Экран зовёт хост: адрес #/specialties/new и старая форма создания
+  it('кнопка создания включает старую форму с адресом #/specialties/new', () => {
+    const container = render({ screen: 'specialties' });
+    m.navPush.mockReset();
+    click(findNodeByAttr(container, 'data-testid', 'create-specialty'));
+    expect(m.navPush).toHaveBeenCalledWith({ screen: 'specialties', specialtyCreate: true });
+    expect(findNodeByAttr(container, 'data-legacy', 'specialties'), 'форма создания не включилась').toBeTruthy();
     expect(findNodeByAttr(container, 'data-studio', 'specialties'), 'студия не ушла').toBe(null);
   });
 

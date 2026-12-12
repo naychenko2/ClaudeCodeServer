@@ -213,6 +213,22 @@ describe('SpecialtiesStudioPage · каталог', () => {
     const { container } = await mountPage();
     expect(allText(container)).toContain('Сервер недоступен');
   });
+
+  // Остаток 3e17a8a0 (возврат QA-2, п.2): кнопка создания в каталоге — только
+  // админу (тот же админ-гейт, что у «Редактировать роль»); клик отдаёт хосту
+  it('админ видит кнопку создания, не-админу — нет; клик → хост', async () => {
+    vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
+    const onCreateSpecialty = vi.fn();
+    const { container } = await mountPage({ onCreateSpecialty });
+    expect(collect('studio-create-button', container), 'кнопка создания не видна админу').toHaveLength(1);
+    expect(allText(container)).toContain('+ Новая специальность');
+    await click(collect('studio-create-button', container)[0]);
+    expect(onCreateSpecialty, 'клик не позвал хост').toHaveBeenCalledTimes(1);
+
+    uiRef.role = 'user';
+    const second = await mountPage();
+    expect(collect('studio-create-button', second.container), 'кнопка создания видна не-админу').toHaveLength(0);
+  });
 });
 
 describe('SpecialtiesStudioPage · визитка и права', () => {

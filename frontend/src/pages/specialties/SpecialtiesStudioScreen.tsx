@@ -76,6 +76,15 @@ export function SpecialtiesStudioScreen({ auth, onLogout, onHubTab }: {
     setLegacy(true);
   }, []);
 
+  // Вход в СОЗДАНИЕ специальности (#/specialties/new): в мастере кнопка жила в
+  // витрине (SpecialtyListView, onCreate) — в студии её не было вовсе
+  // (остаток 3e17a8a0, возврат QA-2). Тот же приём, что openRoleEdit:
+  // legacy включаем сразу — navPush не диспатчит hashchange
+  const openCreate = useCallback(() => {
+    navPush({ screen: 'specialties', specialtyCreate: true });
+    setLegacy(true);
+  }, []);
+
   if (legacy) {
     return <SpecialtiesPage auth={auth} onLogout={onLogout} onHubTab={onHubTab} />;
   }
@@ -87,6 +96,7 @@ export function SpecialtiesStudioScreen({ auth, onLogout, onHubTab }: {
         initialKey={selectedKey}
         onSelectKey={onSelectKey}
         onEditRole={openRoleEdit}
+        onCreateSpecialty={openCreate}
       />
     </PageCanvas>
   );

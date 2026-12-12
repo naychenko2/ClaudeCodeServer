@@ -47,13 +47,16 @@ type StudioEntry = SpecialtyCatalogEntry & { avatar?: SpecialtyAvatarStateDto | 
 // этот ключ из TryResolveAvatarKey), в витрине студии строка бесполезна.
 const HIDDEN_KEYS = new Set(['none']);
 
-export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRole }: {
+export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRole, onCreateSpecialty }: {
   /** Ключ, открываемый при монтировании: диплинк #/specialties/{key}. */
   initialKey?: string | null;
   /** Выбор строки и «Назад» на мобиле — хосту, чтобы тот обновил адрес. */
   onSelectKey?: (key: string | null) => void;
   /** Вход в общую правку роли (#/specialties/{key}/edit) — хосту (вердикт 2b2205d7, п.2). */
   onEditRole?: (key: string) => void;
+  /** Вход в создание специальности (#/specialties/new) — хосту
+      (остаток 3e17a8a0, возврат QA-2: в студии кнопки создания не было). */
+  onCreateSpecialty?: () => void;
 } = {}) {
   const isMobile = useIsMobile();
   const me = useMe();
@@ -190,6 +193,20 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
                 </button>
               ))}
             </div>
+            {/* Вход в создание специальности (админ-гейт, как «Редактировать роль»):
+                в мастере кнопка жила в витрине (SpecialtyListView, onCreate) —
+                остаток 3e17a8a0, возврат QA-2. Ведёт в старую форму #/specialties/new */}
+            {isAdmin && (
+              <Button
+                variant="primary" size="md" dataTestId="studio-create-button"
+                onClick={() => {
+                  if (onCreateSpecialty) onCreateSpecialty();
+                  else navPush({ screen: 'specialties', specialtyCreate: true });
+                }}
+              >
+                + Новая специальность
+              </Button>
+            )}
           </div>
 
           <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `${SP.xs}px 0 ${SP.md}px` }}>

@@ -186,17 +186,20 @@ public sealed class CheapTextRunner(
     }
 
     // B5 (фича «Запрещённые провайдеры в локальных проектах»): можно ли отдавать шагу
-    // цепочки модель провайдеру в контексте локального проекта. Предикат — единый из B1
+    // цепочки модель провайдера в контексте локального проекта. Предикат — единый из B1
     // (LlmProviderAvailability.IsAllowedInProject); в него передаётся КЛЮЧ ПРОВАЙДЕРА:
     // модель резолвится реестром (ResolveByModel), аккаунтные ключи («acme#2») сводятся
     // к провайдеру ProviderKeyOf — через GetByKey они не find-ятся. Родные модели
     // (ResolveByModel null — подписка claude) в реестре не значатся и запрета не имеют.
-    // Без реестра или без доступности (ручная сборка в тестах) шаг не пропускается:
-    // поведение прежнее, как до фичи.
+    // direct-модели едут с префиксом «direct:<model>» (шаг 1 и страховка движка) — резолвить
+    // надо по модели БЕЗ префикса: с ним ResolveByModel молчит и запрет не ловится
+    // (ревью B5, п.1). Без реестра или без доступности (ручная сборка в тестах) шаг не
+    // пропускается: поведение прежнее, как до фичи.
     private bool StepProviderAllowed(string? model)
     {
         if (providers is null) return true;
-        if (providers.ResolveByModel(model) is not { } provider) return true;
+        var bare = CloudCheapClient.IsDirectRoute(model) ? CloudCheapClient.StripPrefix(model!) : model;
+        if (providers.ResolveByModel(bare) is not { } provider) return true;
         return availability is null
             || availability.IsAllowedInProject(ClaudeHomeServer.Models.LlmProviderConfig.ProviderKeyOf(provider.Key),
                 isLocalProject: true);
@@ -339,15 +342,31 @@ public sealed class CheapTextRunner(
                     call?.End(EngineCallOutcome.Engine);
                     return (viaEngine, engineUsage);
                 }
-                // Страховка движка — облако: в режиме «без облака» (RunLocalOrChosen*) её нет.
+                // Страховка движка — облако (direct:<model>): в режиме «без облака»
+                // (RunLocalOrChosen*) её нет. B5 (ревью, п.2): в локальном проекте страховка
+                // на запрещённого провайдера пропускается тем же предикатом, что шаг 1 —
+                // иначе запрет обходится через страховку.
+                // Страховка движка — облако (direct:<model>): в режиме «без облака»
+                // (RunLocalOrChosen*) её нет. B5 (ревью, п.2): в локальном проекте страховка
+                // на запрещённого провайдера пропускается тем же предикатом, что шаг 1 —
+                // иначе запрет обходится через страховку.
                 if (allowCloudFallback && engine.Spec.FallbackRoute is { } insurance)
                 {
-                    call?.Step(EngineCallLink.Insurance);
-                    var insured = await TryDirectAsync(actionKey, insurance, prompt, ownerId, ct);
-                    if (insured is not null)
+                    if (localProject && !StepProviderAllowed(insurance))
                     {
-                        call?.End(EngineCallOutcome.Insurance);
-                        return (insured, null);
+                        log.LogInformation(
+                            "cheap-runner: действие {Action} — провайдер страховки движка {Model} запрещён в локальном проекте, шаг пропускаю",
+                            actionKey, insurance);
+                    }
+                    else
+                    {
+                        call?.Step(EngineCallLink.Insurance);
+                        var insured = await TryDirectAsync(actionKey, insurance, prompt, ownerId, ct);
+                        if (insured is not null)
+                        {
+                            call?.End(EngineCallOutcome.Insurance);
+                            return (insured, null);
+                        }
                     }
                 }
             }
@@ -680,14 +699,29 @@ public sealed class CheapTextRunner(
                     // локального шага — usage null (чangelog и прочие места, WC-4c).
                     return new OneShotResult(viaEngine, null, 0);
                 }
+                // B5 (ревью, п.2): страховка движка — direct-модель: в локальном проекте
+                // страховка на запрещённого провайдера пропускается тем же предикатом, что
+                // шаг 1 (раньше localProject здесь не учитывался вовсе).
+                // B5 (ревью, п.2): страховка движка — direct-модель: в локальном проекте
+                // страховка на запрещённого провайдера пропускается тем же предикатом, что
+                // шаг 1 (раньше localProject здесь не учитывался вовсе).
                 if (engine.Spec.FallbackRoute is { } insurance)
                 {
-                    call?.Step(EngineCallLink.Insurance);
-                    var insured = await TryDirectAsync(actionKey, insurance, prompt, ownerId, ct);
-                    if (insured is not null)
+                    if (localProject && !StepProviderAllowed(insurance))
                     {
-                        call?.End(EngineCallOutcome.Insurance);
-                        return new OneShotResult(insured, null, 0);
+                        log.LogInformation(
+                            "cheap-runner (detailed): действие {Action} — провайдер страховки движка {Model} запрещён в локальном проекте, шаг пропускаю",
+                            actionKey, insurance);
+                    }
+                    else
+                    {
+                        call?.Step(EngineCallLink.Insurance);
+                        var insured = await TryDirectAsync(actionKey, insurance, prompt, ownerId, ct);
+                        if (insured is not null)
+                        {
+                            call?.End(EngineCallOutcome.Insurance);
+                            return new OneShotResult(insured, null, 0);
+                        }
                     }
                 }
                 call?.Step(EngineCallLink.Claude);

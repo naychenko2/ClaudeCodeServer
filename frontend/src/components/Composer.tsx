@@ -38,14 +38,14 @@ import { middleEllipsis } from '../lib/paths';
 import { dativeName } from '../lib/russianName';
 import { showToast } from '../lib/toast';
 import { composerExecBlocked, isParticipant, isSharedProject, ownerSettingsDeniedReason, participantComposerGate, participantComposerText, participantSendTitle } from '../features/projects/members/participantGate';
-import { Button, Chip, FileTypeTile, IconButton, Menu, MenuItem, MenuSep, Modal, Notice } from './ui';
+import { Button, Chip, ConfirmDialog, FileTypeTile, IconButton, Menu, MenuItem, MenuSep, Modal, Notice } from './ui';
 import { plusButtonTitle, shortcutOverflowItems, useCreateShortcuts } from './chat/composerShortcuts';
 import { SLOT_COMPOSER_CHIP, useSlot } from '../lib/subsystems/registry';
 import type { ComposerChipCtx } from '../lib/subsystems/registry';
 import { modeDraftText, modeSubmitButton, nextModeDraft, nextPrefill, type ModeDraftState, type PrefillState } from '../lib/composerActionMemory';
 import { getGenDraftText, setGenDraftText } from '../lib/genDrafts';
 import { ComposerActionRow, ComposerBottomRow } from './chat/ComposerActionRow';
-import { ComposerPlusSheet } from './chat/ComposerPlusSheet';
+import { ComposerPlusSheet, MobileButtonsConfigSheet } from './chat/ComposerPlusSheet';
 import { GenerationSheet, type GenKind } from './generation/GenerationSheet';
 import { PermissionModeSheet } from './chat/PermissionModeSheet';
 import { AttachPicker } from './chat/AttachPicker';
@@ -823,6 +823,10 @@ function AdultComposer({
   // экран её view, источник правды — useHandsFree выше по коду
   const [mobileVoiceSheet, setMobileVoiceSheet] = useState(false);
   const [mobileHandsFree, setMobileHandsFree] = useState(false);
+  // M2-B2: шторка «Настроить кнопки» (пункт «Настроить кнопки» раздела «Действия»
+  // шторки «+») и подтверждение переключения дерева (пункт «Отдельное дерево»)
+  const [mobileButtonsOpen, setMobileButtonsOpen] = useState(false);
+  const [worktreeConfirm, setWorktreeConfirm] = useState(false);
   // Ч6: «Сгенерировать» в шторке «Генерация» — заводим черновик выбранного вида тем же
   // create-API, что и ярлыки «Картинка/Звук/Видео» (черновик становится основным объектом);
   // промпт ложится в поле — человек продолжит в панели «Контекст» или отправит репликой.
@@ -2265,6 +2269,39 @@ function AdultComposer({
     </button>
   ) : null;
 
+  // M2-B2: guard переключения дерева из мобильного «+» — конкурентность шага.
+  // Двойной тап блокируется ПО ЧАТУ (sessionId): переключение асинхронно, второй
+  // тап в полёте первого отклоняется. Занятость живёт множеством sessionId, а не
+  // одним флагом: поздний ответ старого чата не задевает новый (смена чата
+  // сверяется автоматически — рендер читает множество для текущего sessionId)
+  const [worktreeBusySessions, setWorktreeBusySessions] = useState<ReadonlySet<string>>(() => new Set());
+  const runWorktreeToggle = useCallback(() => {
+    // Двойной тап: второй вызов, пока первый в полёте, отклоняется молча
+    if (worktreeBusySessions.has(sessionId)) return;
+    setWorktreeBusySessions(prev => new Set(prev).add(sessionId));
+    void (async () => {
+      try {
+        await Promise.resolve(onToggleWorktree?.());
+      } catch {
+        // Отказ: показать (тост), ввод не трогаем (поле не касались), замок снять —
+        // необработанного reject быть не должно
+        showToast('Не удалось переключить дерево', 'Чат остался как был. Попробуйте ещё раз.', 'error');
+      } finally {
+        setWorktreeBusySessions(prev => {
+          const next = new Set(prev);
+          next.delete(sessionId);
+          return next;
+        });
+      }
+    })();
+  }, [sessionId, onToggleWorktree, worktreeBusySessions]);
+  // Строка «Отдельное дерево» мобильного «+»: во время хода — выключена с причиной.
+  // Замок в полёте строку НЕ блокирует (подпись «Переключаем…»): повторное
+  // подтверждение отклоняется guard'ом runWorktreeToggle, а не disabled-строкой
+  const worktreeSheetReason = isGenerating
+    ? 'Пока идёт ход, дерево чата переключать нельзя'
+    : null;
+
   // Режим разговора — СВОЯ ветка полосы ввода (ветку ручной записи ниже не трогаем:
   // там красная точка, таймер и подтверждение вставки, здесь — фазы петли)
   const loopArea = (
@@ -3433,7 +3470,50 @@ function AdultComposer({
         onOpenGeneration={() => { setMobilePlusOpen(false); setMobileGenOpen(true); }}
         // Ч7: «Голос» — шторка «+» уступает место шторке «Голос»
         onOpenVoice={() => { setMobilePlusOpen(false); setMobileVoiceSheet(true); }}
+        // M2-B2, раздел «Действия»: фразы (попап у позиции «+»), команды (прежний
+        // путь «/»), дерево (через подтверждение), настройка кнопок
+        onOpenPhrases={() => {
+          setMobilePlusOpen(false);
+          // Якорь попапа — позиция кнопки «+»: шторка к этому моменту закрыта,
+          // кнопка в DOM. В тестовом окружении rect может отсутствовать — фолбэк
+          // у нижней кромки экрана (Menu в anchor-режиме развернётся вверх)
+          const el = document.querySelector('[data-composer-row-plus]');
+          const rect = (el as HTMLElement | null)?.getBoundingClientRect?.();
+          const vh = window.innerHeight || 780;
+          setPhrasesAnchor(rect && typeof rect.top === 'number' ? rect : ({
+            top: vh - 96, bottom: vh - 56, left: 8, right: 48, width: 40, height: 40,
+          } as DOMRect));
+        }}
+        // Без скиллов каталог пуст — как у десктопной slashButton, входа нет
+        onOpenCommands={skills.length > 0 ? () => {
+          setMobilePlusOpen(false);
+          // Вставка «/» и каталог скиллов — тот же путь, что у десктопной slashButton;
+          // выбор скилла возвращает фокус и каретку к аргументу (handleSkillSelect)
+          handleSlashButton();
+        } : undefined}
+        worktreeBranch={worktreeBranch ?? null}
+        worktreeBlockedReason={worktreeSheetReason}
+        worktreeBusy={worktreeBusySessions.has(sessionId)}
+        onToggleWorktree={onToggleWorktree ? () => { setMobilePlusOpen(false); setWorktreeConfirm(true); } : undefined}
+        onOpenCustomize={() => { setMobilePlusOpen(false); setMobileButtonsOpen(true); }}
         onClose={() => setMobilePlusOpen(false)}
+      />
+    )}
+    {/* M2-B2: шторка «Настроить кнопки» — видимость и порядок раздела «Действия»
+        мобильного «+» (стор cc_mobile_composer_actions, десктоп не трогает) */}
+    {mobileButtonsOpen && (
+      <MobileButtonsConfigSheet onClose={() => setMobileButtonsOpen(false)} />
+    )}
+    {/* M2-B2: подтверждение переключения дерева в обе стороны — до запроса, не после */}
+    {worktreeConfirm && (
+      <ConfirmDialog
+        title={worktreeBranch ? 'Вернуть чат в проект?' : 'Перенести чат в отдельное дерево?'}
+        subtitle={worktreeBranch
+          ? `Чат работает в отдельном дереве (ветка ${worktreeBranch}). Файлы вернутся в каталог проекта.`
+          : 'Чат будет работать в изолированном git worktree на своей ветке, не трогая файлы проекта.'}
+        confirmLabel={worktreeBranch ? 'Вернуть' : 'Перенести'}
+        onConfirm={() => { setWorktreeConfirm(false); runWorktreeToggle(); }}
+        onCancel={() => setWorktreeConfirm(false)}
       />
     )}
     {/* Ч6: шторка «Генерация» — вид сегментами, промпт, «Сгенерировать» 48 */}

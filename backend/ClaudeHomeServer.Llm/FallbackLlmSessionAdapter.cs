@@ -1336,8 +1336,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                             if (steerNext.IsProviderSwitch) substitutions++;
                             continue;
                         }
-                        // «Стоп» пришёл в await-окно resolve стир-ротации (круг 3, Blocker 1):
-                        // нейтральный финал — тот же учёт, что у остальных путей interrupted
+                        // «Стоп» пришёл в await-окно стир-финализации: resolve стир-ротации
+                        // (круг 3, Blocker 1) или restore недоказанных (круг 4, Blocker).
+                        // Нейтральный финал — тот же учёт, что у остальных путей interrupted
                         // (отмена недоказанных стиров, SettleAsync выпускает задержанный терминал).
                         // Ни Completed (ложный success), ни рестор стиров в очередь.
                         if (fin == SteerFinalization.Interrupted)
@@ -2649,6 +2650,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     ok = false;
                 }
             }
+            // «Стоп» в await-окне restore-колбэка (B3 круг 4, Blocker): переход состояния
+            // не закрывается — Restored/Lost после остановки человека не заводятся (терминальный
+            // учёт Cancelled с proof-сверкой сделает вызывающий на interrupted-пути), и
+            // остальные записи цикла уже не ресторятся в следующий ход.
+            if (_userInterrupted) break;
             var counted = false;
             lock (turn.Sync)
             {
@@ -2831,6 +2837,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         // SessionManager разберёт очередь по result. После ожидания состояние журнала
         // перечитывается (оно под turn.Sync).
         var lost = unproven && await RestoreUnprovenAsync(turn);
+
+        // «Стоп» пришёл в await-окно restore (B3 круг 4, Blocker): нейтральный финал — тот же
+        // учёт, что у Interrupted-пути у вызывающего (отмена недоказанных стиров, SettleAsync
+        // выпускает задержанный терминал). Ни агрегированный result наружу, ни Completed.
+        if (_userInterrupted) return (SteerFinalization.Interrupted, chainIndex, null);
 
         List<ServerMessage> held;
         lock (turn.Sync)

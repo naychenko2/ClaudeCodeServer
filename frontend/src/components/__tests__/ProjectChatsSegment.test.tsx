@@ -76,6 +76,13 @@ const features: FeatureIndexFeature[] = [{
   keyChat: { chatId: 'a', featureId: 'f1', title: 'Мобильный UI', source: 'start' },
 } as unknown as FeatureIndexFeature];
 
+// Фича с ключевым чатом-ВЕТКОЙ (keySessionId = 'b' под корнем 'a'): для проверки
+// исключения из свёртки — сегмент обязан передавать keyChatIds в buildChatTreeRows
+const featuresKeyBranch: FeatureIndexFeature[] = [{
+  featureId: 'f2', title: 'Вторая фича', bucket: 'running', state: 'running', kind: 'running',
+  keySessionId: 'b',
+} as unknown as FeatureIndexFeature];
+
 const calls = { select: [] as string[] };
 
 // Отложенный промис — для гонок: исход приходит, когда тест сам скажет
@@ -88,14 +95,15 @@ function deferred<T>() {
 
 const mounted: { root: ReturnType<typeof createRoot>; host: HTMLElement }[] = [];
 
-async function render(createChat: () => Promise<Session>, strict = false) {
+async function render(createChat: () => Promise<Session>, strict = false,
+  feats: FeatureIndexFeature[] = features) {
   const host = doc.createElement('div');
   doc.getElementById('root')!.appendChild(host);
   const root = createRoot(host as unknown as HTMLElement);
   mounted.push({ root, host });
   const el = createElement(ProjectChatsSegment, {
     projectId: 'p-segment-test',
-    features,
+    features: feats,
     currentSessionId: 'a',
     createChat,
     onSelectChat: (c: Session) => { calls.select.push(c.id); },
@@ -251,6 +259,18 @@ describe('П2 · Сегмент «Чаты»: поиск и дерево (c2)', 
     await click(toggle());
     expect(chatRow('b')).toBeTruthy();
     expect(toggle()!.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('ключевой чат виден при свёрнутой ветке: сегмент передаёт keyChatIds', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    await render(async () => sess('n', 'Новый чат'), false, featuresKeyBranch);
+    expect(chatRow('b'), 'ветка не развёрнута по умолчанию').toBeTruthy();
+    // Сворачиваем корень 'a': ключевой чат 'b' остаётся видимым исключением,
+    // остальные дети свёрнутой ветки не монтируются
+    await click(toggle());
+    expect(chatRow('b'), 'ключевой чат спрятался вместе со свёрнутой веткой').toBeTruthy();
+    expect(chatRow('c'), 'остальные дети свёрнутой ветки примонтировались').toBeNull();
+    expect(chatRow('a'), 'свёрнутый родитель пропал').toBeTruthy();
   });
 
   it('у ключевого чата фичи метка вместо времени', async () => {

@@ -233,8 +233,9 @@ export function ChatTreeRow({ row, isMobile, onToggleCollapse, pocket, children 
           поэтому видно, что строка часть свёрнутой ветки и остальные её дети скрыты.
           Клик разворачивает ветку целиком (то же состояние, что у пилюли родителя);
           при hasChildren у самой строки свой контрол стоит правее (spineX(depth)) —
-          не конфликтует. В кармане (pocket) строки не бывают закреплёнными:
-          keyChatIds туда не передаётся. */}
+          не конфликтует. В кармане (pocket) keyChatIds тоже передаётся (8283d92f):
+          строка-исключение монтируется и там, но без шеврона — рядом виден
+          собственный контрол раскрытия родителя (pocket-branch-toggle). */}
       {pinnedParentId && (
         <button
           type="button"
@@ -384,11 +385,28 @@ interface BranchProps {
  * ВНЕ схлопывающегося контейнера: контейнер grid 0fr с overflow:hidden обрезал бы его.
  * При раскрытии контейнер монтирует всех детей как обычно — дубля нет, вне контейнера
  * при раскрытии ничего не рисуется.
+ *
+ * Глубина (дефект 8283d92f): закреплённый предок может быть сам спрятан другой
+ * свёрнутой веткой — тогда ключевой чат не монтируется вообще. Такой потомок
+ * поднимается как исключение к ЭТОМУ видимому свёрнутому узлу (hoisted), с
+ * подменой pinnedParentId на его id — шеврон исключения разворачивает ту ветку,
+ * которая чат и прячет.
  */
 export function ChatTreeBranch({ node, isMobile, onToggleCollapse, renderCard, pocket }: BranchProps) {
   const { row, children } = node;
   const collapsed = row.collapsed;
   const pinnedChildren = collapsed ? children.filter(c => c.row.pinnedParentId) : [];
+  // Ключевые чаты глубже прямых детей (внутренний рекурсивный сбор): закреплённый
+  // предок прячется в скрытом поддереве, а исключения прямого ребёнка не трогаем —
+  // свои исключения они рисуют внутри своей ветки.
+  const hoistedChildren: ChatTreeNode[] = [];
+  if (collapsed) {
+    const collect = (n: ChatTreeNode) => {
+      if (n.row.pinnedParentId) { hoistedChildren.push(n); return; }
+      n.children.forEach(collect);
+    };
+    for (const c of children) if (!c.row.pinnedParentId) collect(c);
+  }
   return (
     <>
       <ChatTreeRow row={row} isMobile={isMobile} onToggleCollapse={onToggleCollapse} pocket={pocket}>
@@ -426,8 +444,13 @@ export function ChatTreeBranch({ node, isMobile, onToggleCollapse, renderCard, p
           </div>
         </div>
       )}
-      {/* Исключения из свёртки: ключевые чаты свёрнутой ветки — видны всегда */}
-      {pinnedChildren.map(c => (
+      {/* Исключения из свёртки: ключевые чаты свёрнутой ветки — видны всегда,
+          на любой глубине. Поднятые потомки (hoisted) рисуются с шевроном,
+          разворачивающим ЭТУ ветку: закреплённый предок спрятан внутри неё */}
+      {[
+        ...pinnedChildren,
+        ...hoistedChildren.map(c => ({ ...c, row: { ...c.row, pinnedParentId: row.chat.id } })),
+      ].map(c => (
         <ChatTreeBranch
           key={c.row.chat.id}
           node={c}

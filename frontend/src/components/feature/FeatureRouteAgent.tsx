@@ -453,7 +453,9 @@ export function FeatureRouteAgent({ featureId, isMobile, entries }: FeatureRoute
               {formRemovable.map(id => (
                 <span key={id} data-testid={`feature-route-agent-skip-${id}`} style={{ display: 'inline-flex' }}>
                   <Chip
-                    variant="toggle" ariaPressed={skipSet.has(id)}
+                    // selected — визуальная метка выбора (D2, QA 43fa6c1c): без него чип
+                    // менял только aria-pressed, рамка и фон оставались неотличимы.
+                    variant="toggle" selected={skipSet.has(id)} ariaPressed={skipSet.has(id)}
                     isMobile={isMobile} minHeight={isMobile ? TB.iconHitMobile : undefined}
                     disabled={busy !== null}
                     onClick={() => setSkips(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])}

@@ -15,6 +15,7 @@
 import { act, createElement } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { FeatureRouteAgent } from './FeatureRouteAgent';
+import { C } from '../../lib/design';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../chat/__tests__/fakeDom';
 import type { ConfirmedRoute } from './FeatureWorkflowConfirmModel';
 import type {
@@ -158,6 +159,36 @@ describe('FeatureRouteAgent: заявка, журнал, гонка epicId', () 
     const { container } = await renderAgent();
     expect(text(container)).toContain('С подтверждения маршрута изменений не было.');
     expect(countByTestid(container, 'feature-route-agent-rollback')).toBe(0);
+  });
+
+  it('выбранный чип этапа в форме «Разрешить агенту…» помечен визуально и слышен скринридеру (D2)', async () => {
+    const { container } = await renderAgent();
+    // Форма закрыта — чипов нет. Открываем «Разрешить агенту…».
+    const open = findNodeByAttr(container, 'data-testid', 'feature-route-agent-issue-open');
+    expect(open).not.toBeNull();
+    await act(async () => { (reactProps(open) as { onClick: () => void }).onClick(); });
+    // Чип съёмного этапа «Проверка плана» (qa-plan) — кнопка-переключатель (десктопная
+    // toggle-ветка Chip: isMobile=false в renderAgent).
+    const wrap = findNodeByAttr(container, 'data-testid', 'feature-route-agent-skip-qa-plan');
+    expect(wrap).not.toBeNull();
+    const button = (wrap!.childNodes as Array<{ nodeName?: string; attributes?: Record<string, string>; style?: Record<string, string> }>)
+      .find(n => n.nodeName === 'BUTTON');
+    expect(button).toBeDefined();
+    const btn = button!;
+    // До выбора: состояния неотличимы от «не выбран» — без акцентных заливки и рамки,
+    // но состояние «не выбрана» слышно (aria-pressed="false", не null — QA 43fa6c1c).
+    expect(btn.attributes?.['aria-pressed']).toBe('false');
+    expect(btn.style?.background).toBe('transparent');
+    expect(btn.style?.border).not.toContain(C.accent);
+    // Клик — выбор: мандат выдаётся с allowedSkips; чип помечен И визуально, И для скринридера.
+    await act(async () => { (reactProps(btn) as { onClick: () => void }).onClick(); });
+    expect(btn.attributes?.['aria-pressed']).toBe('true');
+    expect(btn.style?.background).toBe(C.accent);
+    expect(btn.style?.border).toContain(C.accent);
+    // Повторный клик снимает выбор — и метка, и aria-pressed уходят обратно.
+    await act(async () => { (reactProps(btn) as { onClick: () => void }).onClick(); });
+    expect(btn.attributes?.['aria-pressed']).toBe('false');
+    expect(btn.style?.background).toBe('transparent');
   });
 
   it('ответ после смены epicId не применяется', async () => {

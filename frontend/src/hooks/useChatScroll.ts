@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react
 import type { ChatItem } from '../types';
 import { onChatFollow } from '../lib/chatFollow';
 import { stickAfterScroll } from '../lib/chatStick';
+import { findReturnTicket, isTicketCurrent, consumeReturnTicket, type ChatReturnTicket } from '../lib/chatReturn';
 
 // Позиция чтения живёт ровно один reload: пишется только при выгрузке страницы
 // (pagehide), в sessionStorage (умирает вместе с вкладкой) и потребляется первым же
@@ -72,6 +73,11 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
   const scrollKey = `cc-scroll-${sessionId}`;
   const pendingRestoreRef = useRef<{ top: number; h: number } | null>(null);
   const restoredRef = useRef(false);
+  // Возврат по билету (K5, lib/chatReturn): якорь и смещение, выданные уходом из чата.
+  // Отличается от pendingRestoreRef тем, что живёт в памяти SPA (не после reload) и
+  // ждёт не роста ленты до записи, а появления якоря в ленте. Чужой билет сюда не
+  // попадает: reset-эффект берёт только билет ЭТОЙ сессии
+  const returnPendingRef = useRef<ChatReturnTicket | null>(null);
   // Показывать плавающую кнопку «вниз», когда пользователь отлистал вверх
   const [showScrollDown, setShowScrollDown] = useState(false);
   // Лента сдвинута от начала — шапка приподнимается тенью над уехавшим под неё текстом.
@@ -88,6 +94,10 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
     setShowScrollDown(false);
     // Иначе тень шапки переезжает из прошлого чата в новый
     setScrolled(false);
+    // Билет возврата (K5): только для ЭТОЙ сессии. Чужой (в сторе лежит билет
+    // другого чата того же хозяина) здесь не находится — чат открывается в конце,
+    // как без билета. Погасление — однократное, в applyReturn после применения
+    returnPendingRef.current = findReturnTicket(sessionId);
     // Загружаем позицию, оставленную выгрузкой страницы (свежую — протухшую игнорируем:
     // sessionStorage переживает bfcache, а через полчаса возврата лента уже неактуальна)
     let saved: { top: number; h: number } | null = null;
@@ -115,7 +125,9 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
     window.setTimeout(() => {
       try { sessionStorage.removeItem(scrollKey); } catch { /* недоступен sessionStorage */ }
     }, 0);
-  }, [scrollKey]);
+    // sessionId в зависимостях: билет возврата ищется по нему; меняется ровно
+    // вместе со scrollKey, лишнего перезапуска эффект не получает
+  }, [scrollKey, sessionId]);
 
   // Позиция чтения сохраняется только при выгрузке страницы (reload/закрытие вкладки).
   // Уход в другой чат её не пишет — так «вернулся в чат» всегда означает конец ленты.
@@ -241,19 +253,48 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
     setShowScrollDown(!atBottom);
   }, []);
 
+  // Возврат по билету (K5): ставим ленту на якор+смещение, когда якорный элемент
+  // отрисован. Билет гасим ОДНОКРАТНО (consumeReturnTicket): повторное открытие
+  // того же чата даёт конец ленты. Поколение (isTicketCurrent) отсекает позднее
+  // применение: если пока ждали якорь, уже выписали новый билет — старое
+  // измерение молча сбрасывается, чужую позицию не восстанавливаем. Якорь не
+  // нашёлся за отведённое время (сообщение ушло из ленты) — билет гасится, чат
+  // живёт обычным образом. Сбой измерения не поднимает исключение наружу
+  const applyReturn = useCallback(() => {
+    const el = scrollRef.current;
+    const t = returnPendingRef.current;
+    if (!el || t == null) return;
+    if (!isTicketCurrent(t)) { returnPendingRef.current = null; return; }
+    if (t.anchorMessageId != null) {
+      const anchor = el.querySelector(`[data-feed-index="${t.anchorMessageId}"]`);
+      if (!anchor) return; // лента ещё не дорисовала сообщение — ждём следующий проход
+    }
+    const top = typeof t.scrollOffset === 'number' && Number.isFinite(t.scrollOffset) ? t.scrollOffset : 0;
+    el.scrollTop = Math.max(0, Math.min(Math.round(top), Math.max(0, el.scrollHeight - el.clientHeight)));
+    returnPendingRef.current = null;
+    consumeReturnTicket(t);
+    restoredRef.current = true;
+    pendingRestoreRef.current = null; // позиция reload и билет возврата не смешиваются
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_EPS;
+    atBottomRef.current = atBottom;
+    setShowScrollDown(!atBottom);
+    setScrolled(el.scrollTop > 2);
+  }, []);
+
   // Прилипание к низу при росте КОНТЕНТА (асинхронный дорендер — картинки, код, markdown)
   useEffect(() => {
     const content = contentRef.current;
     const el = scrollRef.current;
     if (!content || !el) return;
     const ro = new ResizeObserver(() => {
+      if (returnPendingRef.current != null) { applyReturn(); return; }
       if (!restoredRef.current && pendingRestoreRef.current != null) { applyRestore(); return; }
       if (atBottomRef.current && !hasSelectionIn(el)) el.scrollTop = el.scrollHeight;
       syncScrollState();
     });
     ro.observe(content);
     return () => ro.disconnect();
-  }, [syncScrollState, applyRestore]);
+  }, [syncScrollState, applyRestore, applyReturn]);
 
   // Запуск из подсистемы по действию человека (генерация картинки) — как своё сообщение:
   // прыгаем вниз и прилипаем, дальше рост ленты держит низ, пока жест не отклеит
@@ -284,6 +325,10 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
   // прилипание работает как раньше.
   useLayoutEffect(() => {
     if (earlierActive) return;
+    // Возврат по билету (K5) — раньше авто-докрутки вниз: читателя вернут на якорь,
+    // а не в конец; новый ответ при этом ленты не отматывает (atBottom после
+    // применения — по фактической позиции)
+    if (returnPendingRef.current != null) { applyReturn(); return; }
     if (!restoredRef.current && pendingRestoreRef.current != null) { applyRestore(); return; }
     if (atBottomRef.current) {
       const el = scrollRef.current;
@@ -292,12 +337,26 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
     } else {
       setShowScrollDown(true);
     }
-  }, [items, applyRestore, earlierActive]);
+  }, [items, applyRestore, applyReturn, earlierActive]);
 
   // Финал восстановления после загрузки истории: даём ленте дорасти, но не дольше 5с —
   // дальше чат живёт в обычном режиме (в конце ленты, если восстановиться не удалось).
+  // Билет возврата (K5) подчиняется тому же потолку: якорь так и не появился —
+  // билет гасится, чат остаётся в конце ленты.
   useEffect(() => {
     if (isHistoryLoading || restoredRef.current) return;
+    if (returnPendingRef.current != null) {
+      applyReturn();
+      const raf = requestAnimationFrame(applyReturn);
+      const done = window.setTimeout(() => {
+        const t = returnPendingRef.current;
+        if (t != null) { consumeReturnTicket(t); returnPendingRef.current = null; }
+        restoredRef.current = true;
+        pendingRestoreRef.current = null;
+        syncScrollState();
+      }, 5000);
+      return () => { cancelAnimationFrame(raf); clearTimeout(done); };
+    }
     if (pendingRestoreRef.current == null) { restoredRef.current = true; return; }
     applyRestore();
     const raf = requestAnimationFrame(applyRestore);
@@ -307,7 +366,7 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
       syncScrollState();
     }, 5000);
     return () => { cancelAnimationFrame(raf); clearTimeout(done); };
-  }, [isHistoryLoading, applyRestore, syncScrollState]);
+  }, [isHistoryLoading, applyRestore, applyReturn, syncScrollState]);
 
   return {
     bottomRef, scrollRef, contentRef, composerWrapRef, composerH,

@@ -61,6 +61,16 @@ describe('поля этапа', () => {
     expect(h).not.toContain('Strong · своя');
   });
 
+  it('усилие: под каждой из трёх моделей EffortPicker; пустое — «не задано», выбранное — подпись уровня', () => {
+    const h = html(base);
+    // Считаем именно контролы EffortPicker: слово «Усилие» встречается и в aria-label,
+    // поэтому считаем по aria-label триггеров, а не по всему тексту.
+    expect((h.match(/aria-label="Усилие этапа/g) ?? []).length).toBe(3);
+    expect(h).toContain('не задано');
+    const h2 = html({ ...base, effortStrong: 'xhigh' });
+    expect(h2).toContain('Очень высокий');
+  });
+
   it('уровень по умолчанию: Strong/Medium/Weak/как у спец.', () => {
     const h = html(base);
     for (const t of ['Strong', 'Medium', 'Weak', 'как у спец.']) expect(h).toContain(t);
@@ -104,6 +114,14 @@ describe('поля этапа', () => {
       id: 'g', name: 'n', version: 1, stages: [{ ...cut, defaultTier: tier }],
     });
     expect(t('strong')).not.toBe(t(null));
+  });
+
+  it('снимок dirty учитывает ячейки усилия этапа', () => {
+    const t = (effort: string | null) => templateSnapshot({
+      id: 'g', name: 'n', version: 1, stages: [{ ...cut, effortStrong: effort }],
+    });
+    expect(t('xhigh')).not.toBe(t(null));
+    expect(t(null)).toBe(t(null));
   });
 
   it('порог 300 блокирует «Сохранить», 30 — нет; defaultTier уходит в тело сохранения', () => {

@@ -117,6 +117,37 @@ function isDevTeamPlanSimHash(): boolean {
   return window.location.hash === '#/team-plan-sim';
 }
 
+// Ревью ee2959e0 (возврат QA-2): соответствует ли снимок текущему адресу. Внешняя
+// смена hash (вставка адреса в строку, кликовая ссылка) в браузере порождает
+// popstate РАНЬШЕ hashchange (порядок ["popstate","hashchange"]), но запись
+// истории при этом НЕ новая: браузер переиспользует текущую, и её снимок
+// принадлежит СТАРОМУ адресу. Настоящий обход истории («назад/вперёд») —
+// обратный случай: снимок записан в ту же запись, что и её hash (navPush/
+// navReplace пишут их вместе через toHash), поэтому поля совпадают.
+// Без этой сверки гейт обхода глушил ВНЕШНИЙ hashchange целиком: ветки
+// глубоких адресов (чат, фича, специальности) видели маркер и выходили —
+// раздел не открывался вовсе.
+function snapshotMatchesHash(s: NavSnapshot | null, hash: string): boolean {
+  const t = parseHash(hash);
+  if (!s || !t || s.screen !== t.screen) return false;
+  if (s.screen === 'project') {
+    // Адрес несёт только id проекта: полное совпадение снимка невозможно,
+    // сверяем глубокие поля, которые toHash кладёт сегментами
+    return (s.chatId ?? null) === (t.chatId ?? null)
+      && (s.task ?? null) === (t.taskId ?? null)
+      && (s.file ?? null) === (t.file ?? null)
+      && (s.board ?? false) === (t.board ?? false)
+      && (s.feature ?? null) === (t.featureId ?? null)
+      && (s.persona ?? null) === (t.personaId ?? null);
+  }
+  if (s.screen === 'specialties') {
+    return (s.specialty ?? null) === (t.specialtyKey ?? null)
+      && !!s.specialtyEdit === !!t.specialtyEdit
+      && !!s.specialtyCreate === !!t.specialtyCreate;
+  }
+  return true;
+}
+
 // Dev-only витрины служебных экранов, которые иначе видно лишь при стечении
 // обстоятельств: #/boom роняет рендер намеренно (заглушка ErrorBoundary),
 // #/boot показывает заставку старта (обычно она мелькает доли секунды и лишь
@@ -727,10 +758,14 @@ export default function App() {
   // Вложенную навигацию (sidebar/chat/file) обрабатывает WorkspacePage из того же popstate.
   useEffect(() => {
     const onPop = (e: PopStateEvent) => {
-      // QA-D2b: наш обход истории — hashchange того же цикла событий относится к нему
-      historyTraversalRef.current = true
-      setTimeout(() => { historyTraversalRef.current = false }, 0)
+      // QA-D2b: наш обход истории — hashchange того же цикла событий относится к нему.
+      // Ревью ee2959e0: маркер ставится, ТОЛЬКО когда снимок в записи соответствует
+      // текущему адресу (snapshotMatchesHash): внешний hashchange тоже приносит
+      // popstate, но снимок в переиспользованной записи — от старого адреса, и без
+      // сверки гейт глушил внешнюю смену целиком
       const s = e.state as NavSnapshot | null
+      historyTraversalRef.current = snapshotMatchesHash(s, window.location.hash)
+      setTimeout(() => { historyTraversalRef.current = false }, 0)
       // Уход из зоны проектов кнопкой «назад» — та же память режима, что при клике
       // по пилюле (switchHubTab): клик «Проекты» из другого раздела вернёт туда,
       // где были до ухода. Внутренняя навигация зоны ('project'/'projects') не считается

@@ -738,4 +738,26 @@ describe('App: внешний hashchange на #/specialties/... — под-ад�
     expect(getNav()?.specialtyCreate).toBe(true);
     expect(getNav()?.specialty ?? null).toBe(null);
   });
+
+  // Ревью ee2959e0 (возврат QA-2, п.1): три кейса выше диспатчили ТОЛЬКО hashchange —
+  // слепая зона. В реальном браузере внешняя смена hash порождает popstate РАНЬШЕ
+  // hashchange (probe: ["popstate","hashchange"]): запись истории переиспользуется,
+  // и снимок в popstate — от СТАРОГО адреса. Прежний onPop ставил маркер обхода
+  // безусловно, и hashchange того же цикла выходил по гейту — раздел не открывался
+  // ВООБЩЕ (фикс fb65565d8 ухудшил поведение против b6b695b1f).
+  it('внешний hashchange с предшествующим popstate (снимок переиспользованной записи) — раздел открывается (ee2959e0)', async () => {
+    const container = await mountLiveApp();
+    const win = globalThis as any;
+    // Порядок браузера: адрес меняется ПЕРВЫМ, затем popstate — со снимком
+    // переиспользованной записи, то есть от СТАРОГО адреса (он не соответствует
+    // новому hash), затем hashchange того же цикла
+    win.window.location.hash = '#/specialties/designer';
+    win.window.dispatchEvent({ type: 'popstate', state: getNav() });
+    win.window.dispatchEvent(new Event('hashchange'));
+    await act(async () => { vi.advanceTimersByTime(100); });
+    const text = textNodes(container).join(' ');
+    expect(text, 'профиль роли не открылся: гейт обхода глушит внешний hashchange после popstate').toContain('SpecialtiesProfile:designer');
+    expect((globalThis as any).window.location.hash).toBe('#/specialties/designer');
+    expect(getNav()?.specialty).toBe('designer');
+  });
 });

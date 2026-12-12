@@ -44,7 +44,7 @@ public sealed class ProviderHealthRegistry
     // Минимум паузы по известному сроку провайдера (инцидент 2026-12-08): мусорный/нулевой
     // Retry-After не должен давать нулевую паузу — иначе следующий ход стартовал бы на только
     // что отвергнувшем нас эндпоинте. 15 с согласованы с боевым порогом AbortRetryDelayMs
-    // (прод-конфиг): известный срок меньше порога обрыва до нас обычно не доходит — CLI
+    // (прод-конфиг, 12 с): известный срок меньше порога обрыва до нас обычно не доходит — CLI
     // переживает короткую паузу сам.
     public const int MinRateLimitCooldownSeconds = 15;
 
@@ -55,8 +55,22 @@ public sealed class ProviderHealthRegistry
 
     // Ошибка доставки (Unreachable/ProviderError) — короткий кулдаун. reason хранится для
     // стартовой подмены: фронт отличит «Эндпоинт недоступен» от «Провайдер выключен».
-    public void MarkUnavailable(string? key, FallbackErrorClass reason = FallbackErrorClass.Unreachable)
-        => MarkUntil(key, CooldownMinutes, reason);
+    // С известным сроком провайдера (Retry-After обрывка ожидания повтора, инцидент
+    // 2026-12-12): пауза = срок, клампнутый [MinRateLimitCooldownSeconds; CooldownMinutes] —
+    // 503 с просьбой «подождать 5 с» больше не выключает модель на фиксированные 5 минут
+    // (5-секундная просьба не должна превращаться в пятиминутное выключение). Без срока —
+    // прежний CooldownMinutes. Кламп общий с MarkRateLimited: у обеих ветвей одна природа
+    // срока — провайдер сам назвал, когда его отпустить.
+    public void MarkUnavailable(string? key, FallbackErrorClass reason = FallbackErrorClass.Unreachable,
+        DateTimeOffset? untilUtc = null)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+        var now = _time.GetUtcNow();
+        var until = untilUtc is not { } u
+            ? now.AddMinutes(CooldownMinutes)
+            : ClampProviderDeadline(now, u);
+        MarkEntry(key, until, reason);
+    }
 
     // Провайдер исчерпал квоту (UsageLimit) — тот же кулдаун, но с длинным TTL. Только для
     // СТОРОННИХ провайдеров: здоровье подписок пула Claude ведёт ClaudeSubscriptionPool
@@ -82,12 +96,13 @@ public sealed class ProviderHealthRegistry
         var now = _time.GetUtcNow();
         var until = untilUtc is not { } u
             ? now.AddMinutes(CooldownMinutes)
-            : ClampRateLimitUntil(now, u);
+            : ClampProviderDeadline(now, u);
         MarkEntry(key, until, FallbackErrorClass.RateLimit);
     }
 
-    // Кламп дедлайна в границы [now + Min…сек; now + CooldownMinutes].
-    private DateTimeOffset ClampRateLimitUntil(DateTimeOffset now, DateTimeOffset untilUtc)
+    // Кламп дедлайна в границы [now + Min…сек; now + CooldownMinutes] — общий для ветки
+    // RateLimit (MarkRateLimited) и ветки ошибки доставки с известным сроком (MarkUnavailable).
+    private DateTimeOffset ClampProviderDeadline(DateTimeOffset now, DateTimeOffset untilUtc)
     {
         var min = now.AddSeconds(MinRateLimitCooldownSeconds);
         var max = now.AddMinutes(CooldownMinutes);

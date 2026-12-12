@@ -1415,10 +1415,18 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 {
                     if (cls is FallbackErrorClass.Unreachable or FallbackErrorClass.ProviderError)
                     {
-                        _health?.MarkUnavailable(currentKey, cls);
+                        // Кулдаун по сроку провайдера (инцидент 2026-12-12, «ПП · Фолбэки RR»):
+                        // 503 с Retry-After 5 с обрывал попытку на джиттере порога и глушил
+                        // модель на фиксированные 5 минут — 43 % ходов за двое суток стартовали
+                        // на другой модели, хотя движок был занят секунды. Если попытка оборвана
+                        // в паузе, которую назвал сам провайдер (RateLimitResetsAt из обрывка),
+                        // пауза = срок с клампом [15 с; 5 мин]; без срока — прежние 5 минут
+                        // (фатальные 5xx без Retry-After лечатся именно минутным кулдауном).
+                        var deliveryDeadline = RateLimitResetOf(end);
+                        _health?.MarkUnavailable(currentKey, cls, deliveryDeadline);
                         if (multiAccount)
                             foreach (var a in _providers!.GetByKey(currentKey)!.EffectiveAccounts())
-                                _health?.MarkUnavailable(a.Key, cls);
+                                _health?.MarkUnavailable(a.Key, cls, deliveryDeadline);
                     }
                     // Исчерпанная квота стороннего провайдера (инцидент 2026-08-11, kimi): без отметки
                     // каждый следующий ход снова стартовал бы на нём, тратил попытку и падал до конца

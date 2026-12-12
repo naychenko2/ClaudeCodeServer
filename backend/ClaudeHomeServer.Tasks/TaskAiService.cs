@@ -20,8 +20,16 @@ public class TaskAiService(IProjectManager projects, IConfiguration config,
         sb.AppendLine();
         sb.AppendLine($"Задача: «{title}»");
         AppendProjectContext(sb, projectId);
-        return CleanupText(await RunAsync(ownerId, sb.ToString(), ct));
+        return CleanupText(await RunAsync(ownerId, sb.ToString(), ct, IsLocalProject(projectId)));
     }
+
+    // B5 (фича «Запрещённые провайдеры в локальных проектах»): локальный ли проект задачи —
+    // шаг запрещённого провайдера в цепочке раннера пропускается (тексты задач локального
+    // проекта не должны уходить к запрещённому провайдеру). Локальность — только через
+    // ProjectCapabilities (сторож G10); серверный проект → false, поведение как до фичи.
+    private bool IsLocalProject(string? projectId) =>
+        projectId is { } pid && projects.GetById(pid) is { } project
+        && ProjectCapabilities.IsDeviceBound(project);
 
     public async Task<IReadOnlyList<string>> GenerateSubtasksAsync(
         string? ownerId, string title, string description, string? projectId, CancellationToken ct)
@@ -39,7 +47,7 @@ public class TaskAiService(IProjectManager projects, IConfiguration config,
         }
         AppendProjectContext(sb, projectId);
 
-        var raw = await RunAsync(ownerId, sb.ToString(), ct);
+        var raw = await RunAsync(ownerId, sb.ToString(), ct, IsLocalProject(projectId));
         return ParseSubtasks(raw);
     }
 
@@ -65,7 +73,8 @@ public class TaskAiService(IProjectManager projects, IConfiguration config,
         AppendProjectContext(sb, projectId);
 
         var raw = await cheap.RunAsync(Llm.LocalActionCatalog.TaskClassify, sb.ToString(),
-            config["Tasks:AiModel"] ?? "haiku", ownerId, ct: ct);
+            config["Tasks:AiModel"] ?? "haiku", ownerId, jsonFormat: null,
+            localProject: IsLocalProject(projectId), ct: ct);
         return ParseClassification(raw, existingLabels);
     }
 
@@ -135,8 +144,11 @@ public class TaskAiService(IProjectManager projects, IConfiguration config,
 
     // candidates — предотобранные (по ключевым словам) существующие задачи владельца.
     // Модель решает, дублирует ли новая одну из них. Пустой список / нет дубля → Id=null.
+    // projectId (B5) — проект задачи у вызывающего есть: по нему раннер пропускает шаг
+    // запрещённого провайдера в локальном проекте. null — проектного контекста нет,
+    // поведение как до фичи.
     public async Task<TaskDuplicate> FindDuplicateAsync(string? ownerId, string title, string? description,
-        IReadOnlyList<(string Id, string Title)> candidates, CancellationToken ct)
+        IReadOnlyList<(string Id, string Title)> candidates, CancellationToken ct, string? projectId = null)
     {
         if (candidates.Count == 0) return new TaskDuplicate(null, null);
         var sb = new StringBuilder();
@@ -150,7 +162,8 @@ public class TaskAiService(IProjectManager projects, IConfiguration config,
                       "Если явного дубля нет — duplicateId: null. Не выдумывай id.");
 
         var raw = await cheap.RunAsync(Llm.LocalActionCatalog.TaskDedup, sb.ToString(),
-            config["Tasks:AiModel"] ?? "haiku", ownerId, ct: ct);
+            config["Tasks:AiModel"] ?? "haiku", ownerId, jsonFormat: null,
+            localProject: IsLocalProject(projectId), ct: ct);
         var json = ExtractJsonObject(raw);
         if (json is null) return new TaskDuplicate(null, null);
         try
@@ -210,8 +223,10 @@ public class TaskAiService(IProjectManager projects, IConfiguration config,
         catch { /* контекст опционален */ }
     }
 
-    private Task<string> RunAsync(string? ownerId, string prompt, CancellationToken ct) =>
-        cheap.RunAsync(Llm.LocalActionCatalog.TaskAi, prompt, config["Tasks:AiModel"], ownerId, ct: ct);
+    private Task<string> RunAsync(string? ownerId, string prompt, CancellationToken ct,
+        bool localProject = false) =>
+        cheap.RunAsync(Llm.LocalActionCatalog.TaskAi, prompt, config["Tasks:AiModel"], ownerId,
+            jsonFormat: null, localProject: localProject, ct: ct);
 
     // Снимаем возможную ```-обёртку вокруг ответа
     private static string CleanupText(string raw)

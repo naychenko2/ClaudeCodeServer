@@ -18,7 +18,8 @@ public sealed class CheapTextRunner(
     UserModelTierResolver? userTiers = null, ModelAssignmentResolver? assignment = null,
     EngineCallLedger? ledger = null, NamedLocalEngines? namedEngines = null,
     LocalActionExecutorsStore? executorsStore = null, LlmProviderRegistry? providers = null,
-    ClaudeHomeServer.Services.ChildMode.IChildModePolicy? childPolicy = null)
+    ClaudeHomeServer.Services.ChildMode.IChildModePolicy? childPolicy = null,
+    LlmProviderAvailability? availability = null)
     : ICheapTextRunner
 {
     // П.18 (ADR-041): фоновые действия над данными ребёнка (теги, сводки, память, вики) выключены
@@ -171,8 +172,34 @@ public sealed class CheapTextRunner(
         string? ownerId = null, object? jsonFormat = null, CancellationToken ct = default)
     {
         var (text, _) = await RunChainCoreAsync(actionKey, prompt, fallbackModel, ownerId, jsonFormat, ct,
-            allowCloudFallback: true);
+            allowCloudFallback: true, localProject: false);
         return text ?? string.Empty;
+    }
+
+    // Та же цепочка с признаком локального проекта — семантика на шве (ICheapTextRunner.RunAsync).
+    public async Task<string> RunAsync(string actionKey, string prompt, string? fallbackModel,
+        string? ownerId, object? jsonFormat, bool localProject, CancellationToken ct)
+    {
+        var (text, _) = await RunChainCoreAsync(actionKey, prompt, fallbackModel, ownerId, jsonFormat, ct,
+            allowCloudFallback: true, localProject: localProject);
+        return text ?? string.Empty;
+    }
+
+    // B5 (фича «Запрещённые провайдеры в локальных проектах»): можно ли отдавать шагу
+    // цепочки модель провайдеру в контексте локального проекта. Предикат — единый из B1
+    // (LlmProviderAvailability.IsAllowedInProject); в него передаётся КЛЮЧ ПРОВАЙДЕРА:
+    // модель резолвится реестром (ResolveByModel), аккаунтные ключи («acme#2») сводятся
+    // к провайдеру ProviderKeyOf — через GetByKey они не find-ятся. Родные модели
+    // (ResolveByModel null — подписка claude) в реестре не значатся и запрета не имеют.
+    // Без реестра или без доступности (ручная сборка в тестах) шаг не пропускается:
+    // поведение прежнее, как до фичи.
+    private bool StepProviderAllowed(string? model)
+    {
+        if (providers is null) return true;
+        if (providers.ResolveByModel(model) is not { } provider) return true;
+        return availability is null
+            || availability.IsAllowedInProject(ClaudeHomeServer.Models.LlmProviderConfig.ProviderKeyOf(provider.Key),
+                isLocalProject: true);
     }
 
     // Та же цепочка, что RunAsync, но БЕЗ финального claude-шага, когда маршрут места —
@@ -185,7 +212,16 @@ public sealed class CheapTextRunner(
         object? jsonFormat = null, CancellationToken ct = default)
     {
         var (text, _) = await RunChainCoreAsync(actionKey, prompt, fallbackModel: null, ownerId, jsonFormat, ct,
-            allowCloudFallback: false);
+            allowCloudFallback: false, localProject: false);
+        return text;
+    }
+
+    // Та же цепочка с признаком локального проекта — семантика на шве (ICheapTextRunner).
+    public async Task<string?> RunLocalOrChosenAsync(string actionKey, string prompt, string? ownerId,
+        object? jsonFormat, bool localProject, CancellationToken ct)
+    {
+        var (text, _) = await RunChainCoreAsync(actionKey, prompt, fallbackModel: null, ownerId, jsonFormat, ct,
+            allowCloudFallback: false, localProject: localProject);
         return text;
     }
 
@@ -198,7 +234,16 @@ public sealed class CheapTextRunner(
         string? ownerId = null, object? jsonFormat = null, CancellationToken ct = default)
     {
         var (text, usage) = await RunChainCoreAsync(actionKey, prompt, fallbackModel: null, ownerId,
-            jsonFormat, ct, allowCloudFallback: false);
+            jsonFormat, ct, allowCloudFallback: false, localProject: false);
+        return text is null ? null : new OneShotResult(text, usage, 0);
+    }
+
+    // Та же цепочка с признаком локального проекта — семантика на шве (ICheapTextRunner).
+    public async Task<OneShotResult?> RunLocalOrChosenDetailedAsync(string actionKey, string prompt,
+        string? ownerId, object? jsonFormat, bool localProject, CancellationToken ct)
+    {
+        var (text, usage) = await RunChainCoreAsync(actionKey, prompt, fallbackModel: null, ownerId,
+            jsonFormat, ct, allowCloudFallback: false, localProject: localProject);
         return text is null ? null : new OneShotResult(text, usage, 0);
     }
 
@@ -211,7 +256,8 @@ public sealed class CheapTextRunner(
     // маршрут места локальный (дефолт или явный выбор): тогда сбой локали не уводит данные в
     // облако молча. Для явного выбора облака/слота/модели allowCloudFallback=true (RunAsync).
     private async Task<(string? Text, OneShotUsage? Usage)> RunChainCoreAsync(string actionKey, string prompt,
-        string? fallbackModel, string? ownerId, object? jsonFormat, CancellationToken ct, bool allowCloudFallback)
+        string? fallbackModel, string? ownerId, object? jsonFormat, CancellationToken ct, bool allowCloudFallback,
+        bool localProject)
     {
         if (RefuseImageAction(actionKey))
             throw new InvalidOperationException(
@@ -228,9 +274,18 @@ public sealed class CheapTextRunner(
         // Шаг 1 — выбранная админом модель. Два транспорта: префикс "direct:" → прямой
         // HTTP-адаптер (быстро, для бесплатных моделей агрегатора), иначе → провайдер через
         // claude CLI. Оба при неудаче отдают null и уходят дальше по цепочке.
+        // B5: в локальном проекте шаг с запрещённым провайдером (модель резолвится в
+        // провайдера с HiddenInLocalProjects) пропускается так же, как недоступный —
+        // дальше по цепочке (локаль → claude). Маршрут места при этом не мутируется.
         if (route.Kind == RouteKind.Model && !string.IsNullOrWhiteSpace(route.Model))
         {
-            if (CloudCheapClient.IsDirectRoute(route.Model))
+            if (localProject && !StepProviderAllowed(route.Model))
+            {
+                log.LogInformation(
+                    "cheap-runner: действие {Action} — провайдер модели {Model} запрещён в локальном проекте, шаг пропускаю",
+                    actionKey, route.Model);
+            }
+            else if (CloudCheapClient.IsDirectRoute(route.Model))
             {
                 // Прямого адаптера метрик не несёт (CloudTextResult их не имеет) — usage null,
                 // как в RunDetailedAsync.
@@ -322,6 +377,10 @@ public sealed class CheapTextRunner(
             // (ревью Б5, п.4: раньше Step стоял до раннего выхода).
             call?.Step(EngineCallLink.Claude);
             var effFallback = EffectiveFallback(route, fallbackModel, ownerId);
+            // B5: модель слота/действия — запрещённый провайдер в локальном проекте →
+            // деградация в дефолт CLI (та же, что у выключенного провайдера в
+            // NormalizeModel): вызов не должен идти на запрещённого провайдера.
+            if (localProject && !StepProviderAllowed(effFallback)) effFallback = null;
             var cloudTimeout = CloudTimeoutFor(actionKey);
             var model = claude.NormalizeModel(effFallback);
             try
@@ -528,6 +587,22 @@ public sealed class CheapTextRunner(
     public async Task<OneShotResult> RunDetailedAsync(string actionKey, string prompt,
         string? fallbackModel = null, string? ownerId = null, TimeSpan? timeout = null,
         int? maxTokens = null, object? jsonFormat = null, CancellationToken ct = default)
+        => await RunDetailedCoreAsync(actionKey, prompt, fallbackModel, ownerId, timeout, maxTokens,
+            jsonFormat, ct, localProject: false);
+
+    // Та же цепочка с признаком локального проекта — семантика на шве (ICheapTextRunner).
+    public Task<OneShotResult> RunDetailedAsync(string actionKey, string prompt, string? fallbackModel,
+        string? ownerId, TimeSpan? timeout, int? maxTokens, object? jsonFormat, bool localProject,
+        CancellationToken ct)
+        => RunDetailedCoreAsync(actionKey, prompt, fallbackModel, ownerId, timeout, maxTokens,
+            jsonFormat, ct, localProject: localProject);
+
+    // Общее тело RunDetailedAsync с признаком локального проекта (B5): те же шаги, что и
+    // в RunChainCoreAsync, включая пропуск шага запрещённого провайдера и деградацию
+    // слот-модели шага 3 в дефолт CLI.
+    private async Task<OneShotResult> RunDetailedCoreAsync(string actionKey, string prompt,
+        string? fallbackModel, string? ownerId, TimeSpan? timeout, int? maxTokens, object? jsonFormat,
+        CancellationToken ct, bool localProject)
     {
         if (RefuseImageAction(actionKey))
             throw new InvalidOperationException(
@@ -546,10 +621,17 @@ public sealed class CheapTextRunner(
         var effMaxTokens = maxTokens ?? CloudNumPredictFor(actionKey);
 
         // Шаг 1 — выбранная модель. Direct → прямой адаптер (usage нет), иначе провайдер через
-        // claude CLI (usage есть).
+        // claude CLI (usage есть). B5: в локальном проекте шаг запрещённого провайдера
+        // пропускается так же, как недоступный (см. RunChainCoreAsync).
         if (route.Kind == RouteKind.Model && !string.IsNullOrWhiteSpace(route.Model))
         {
-            if (CloudCheapClient.IsDirectRoute(route.Model))
+            if (localProject && !StepProviderAllowed(route.Model))
+            {
+                log.LogInformation(
+                    "cheap-runner (detailed): действие {Action} — провайдер модели {Model} запрещён в локальном проекте, шаг пропускаю",
+                    actionKey, route.Model);
+            }
+            else if (CloudCheapClient.IsDirectRoute(route.Model))
             {
                 var model = CloudCheapClient.StripPrefix(route.Model!);
                 try
@@ -628,6 +710,9 @@ public sealed class CheapTextRunner(
             // тем же отказом среды (S2: без перебора CLI). Наружу — исходное исключение.
             if (sliceFrozen is not null) throw sliceFrozen;
             var effFallback = EffectiveFallback(route, fallbackModel, ownerId);
+            // B5: слот-модель — запрещённый провайдер в локальном проекте → дефолт CLI
+            // (как у выключенного провайдера в NormalizeModel), см. RunChainCoreAsync.
+            if (localProject && !StepProviderAllowed(effFallback)) effFallback = null;
             var claudeModel = claude.NormalizeModel(effFallback);
             try
             {

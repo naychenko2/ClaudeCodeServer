@@ -1048,8 +1048,10 @@ public sealed class TasksToolset(
                     .Take(20).Select(t => (t.Id, t.Title)).ToList();
                 try
                 {
+                    // projectIdForAi — проект задачи: B5, по нему раннер пропускает
+                    // запрещённого провайдера в локальном проекте
                     var r = await ai.FindDuplicateAsync(context.OwnerId, title.Trim(),
-                        OptionalArg(arguments, "description"), candidates, ct);
+                        OptionalArg(arguments, "description"), candidates, ct, projectId: projectIdForAi);
                     return Json(new { duplicateId = r.Id, reason = r.Reason });
                 }
                 catch (InvalidOperationException ex) { return Deny(ex.Message); }

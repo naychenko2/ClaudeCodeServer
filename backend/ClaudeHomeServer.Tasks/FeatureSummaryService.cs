@@ -1,4 +1,5 @@
 using System.Text;
+using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Tasks.Projector;
 
@@ -15,7 +16,12 @@ namespace ClaudeHomeServer.Services.Tasks;
 // Отказ модели (таймаут LlmTimeoutException, пустой ответ) — исключение; ручка гасит его
 // в честный 502 с причиной. Формат ответа гарантируется здесь: без трёх заголовков ответ
 // приводится к структуре (хвост W4-ANB, вердикт W4-R-ANB3).
-public sealed class FeatureSummaryService(ICheapTextRunner cheap, IConfiguration config)
+// projects (B5, фича «Запрещённые провайдеры в локальных проектах») — опциональный стор
+// проектов: по нему выставляется признак локального проекта в вызов раннера (тексты фичи
+// локального проекта не должны уходить к запрещённому провайдеру). Без него (ручная сборка
+// в тестах) поведение как до фичи.
+public sealed class FeatureSummaryService(ICheapTextRunner cheap, IConfiguration config,
+    IProjectManager? projects = null)
 {
     private const int CacheCap = 64;
 
@@ -53,7 +59,12 @@ public sealed class FeatureSummaryService(ICheapTextRunner cheap, IConfiguration
                 // Счётчик событий, на которых построено резюме: хронология run — те же события,
                 // что лента страницы фичи (BuildEvents; число не зависит от снимка сессий).
                 var eventCount = FeatureProjector.BuildEvents(run, []).Count;
-                flight = GenerateAsync(ownerId, featureId, digest, eventCount, ct);
+                // B5: проект фичи — локальный ли (ProjectCapabilities, сторож G10)
+                var localProject = projects is not null
+                    && run.Epic.ProjectId is { } pid
+                    && projects.GetById(pid) is { } project
+                    && ProjectCapabilities.IsDeviceBound(project);
+                flight = GenerateAsync(ownerId, featureId, digest, eventCount, localProject, ct);
                 _inFlight[flightKey] = flight;
                 started = true;
             }
@@ -90,7 +101,8 @@ public sealed class FeatureSummaryService(ICheapTextRunner cheap, IConfiguration
     }
 
     private async Task<FeatureSummaryResult> GenerateAsync(
-        string ownerId, string featureId, string digest, int eventCount, CancellationToken ct)
+        string ownerId, string featureId, string digest, int eventCount, bool localProject,
+        CancellationToken ct)
     {
         // Хвост W4-ANB (отчёт Майи): промпт явно требует три раздела — фронт делит ответ по
         // заголовкам «Сделано», «Где застряло», «Дальше» (parseSummary в FeatureAnalysisSummary).
@@ -99,8 +111,10 @@ public sealed class FeatureSummaryService(ICheapTextRunner cheap, IConfiguration
             "с заголовками строго «Сделано», «Где застряло», «Дальше» (каждый с новой строки), " +
             "под каждым — пункты markdown. Если в разделе нечего сказать — пункт «—». Без " +
             "выдумывания и без оценок. Ответь ТОЛЬКО этими тремя разделами.\n\n" + digest;
+        // B5: локальный проект — шаг запрещённого провайдера в цепочке пропускается
         var res = await cheap.RunDetailedAsync(LocalActionCatalog.FeatureSummary, prompt,
-            config["Tasks:AiModel"] ?? "haiku", ownerId, ct: ct);
+            config["Tasks:AiModel"] ?? "haiku", ownerId, timeout: null, maxTokens: null,
+            jsonFormat: null, localProject: localProject, ct: ct);
         if (string.IsNullOrWhiteSpace(res.Text))
             throw new InvalidOperationException("Модель вернула пустой ответ");
         // Хвост W4-ANB (вердикт W4-R-ANB3): формат ответа не проверялся на бэкенде — ответ без

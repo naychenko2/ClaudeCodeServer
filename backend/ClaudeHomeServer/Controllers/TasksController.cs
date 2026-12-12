@@ -411,7 +411,9 @@ public class TasksController(
             .Take(20).Select(t => (t.Id, t.Title)).ToList();
         try
         {
-            var r = await ai.FindDuplicateAsync(UserId, req.Title.Trim(), req.Description, candidates, ct);
+            // projectId — проект задачи: B5, по нему раннер пропускает запрещённого провайдера
+            var r = await ai.FindDuplicateAsync(UserId, req.Title.Trim(), req.Description, candidates, ct,
+                projectId: projectId);
             return Ok(new { duplicateId = r.Id, reason = r.Reason });
         }
         catch (InvalidOperationException ex) { return StatusCode(502, new { error = ex.Message }); }

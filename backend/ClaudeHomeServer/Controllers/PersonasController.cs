@@ -2330,8 +2330,15 @@ public class PersonasController(
 
         try
         {
+            // B5 (фича «Запрещённые провайдеры в локальных проектах»): контекст запроса из
+            // локального проекта — модель персоны с запрещённым провайдером деградирует
+            // в дефолт CLI (признак localProject в PersonaAskService.AskAsync).
+            var askProjectId = projectId ?? persona.ProjectId;
+            var localProject = askProjectId is { } pid && _projects.GetById(pid) is { } askProject
+                && ProjectCapabilities.IsDeviceBound(askProject);
             var answer = await _ask.AskAsync(UserId, persona, req.Question, req.Context,
-                HttpContext.RequestAborted, AskCallerIsPrivateOrUnknown(CallerSessionId()));
+                HttpContext.RequestAborted, AskCallerIsPrivateOrUnknown(CallerSessionId()),
+                localProject: localProject);
             return Ok(new { handle = persona.Handle, name = persona.Name, role = persona.Role, answer });
         }
         catch (Exception ex)

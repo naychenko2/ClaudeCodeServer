@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, CircleHelp, Clock, ListPlus, MessageCircleQuestion, Pause } from 'lucide-react';
+import { AlertTriangle, Check, CircleHelp, Clock, ListPlus, MessageCircleQuestion, Pause, RotateCw } from 'lucide-react';
 import type { ChatItem, TeamEscalationAction, TeamEscalationKind } from '../../types';
 import { C, FS, FONT, R, SHADOW, SP } from '../../lib/design';
 import {
@@ -28,6 +28,9 @@ function KindIcon({ kind, size = 14 }: { kind: TeamEscalationKind; size?: number
     case 'stopped': return <Pause size={size} strokeWidth={2.2} fill="currentColor" />;
     case 'waveGate': return <Check size={size} strokeWidth={2.4} />;
     case 'waveAdded': return <ListPlus size={size} strokeWidth={2.2} />;
+    // Координатор крутится без прогресса (12.12.2026): не проблема — «крутится»,
+    // а не «сломалось»; дефолтный треугольник здесь пугал бы без причины
+    case 'coordinatorSpinning': return <RotateCw size={size} strokeWidth={2.2} />;
     // Исход обсуждения (D1): тоже вопрос человеку («завести фичу?»), а не проблема —
     // иконка та же, что у продуктовой развилки; различие держит тон карточки (muted)
     case 'discussionOutcome': return <CircleHelp size={size} strokeWidth={2.2} />;
@@ -273,7 +276,8 @@ export function TeamEscalationView({ item, online }: {
           </div>
         </div>
         {/* Kind-иконка уходит на правый край, когда шапка занята аватаром персоны —
-            цветовая ось (borderLeft + иконка) по-прежнему различает 8 видов остановки */}
+            цветовая ось (borderLeft + иконка) по-прежнему различает виды остановки;
+            число видов живёт в объединении TeamEscalationKind и не дублируется здесь */}
         {author && (
           <span style={{ flexShrink: 0, marginTop: 1, color: accent }}>
             <KindIcon kind={esc.kind} size={16} />

@@ -378,6 +378,10 @@ export function teamEscalationTone(kind: TeamEscalationKind): TeamEscalationTone
     case 'needsClarification':
       return 'muted';
     case 'waveAdded': return 'work';
+    // Серия пробуждений без прогресса (12.12.2026) — информационная карточка:
+    // практику не останавливает, решения не требует. Спокойный тон, как у паузы:
+    // янтарный warning читался бы «команда встала и ждёт тебя»
+    case 'coordinatorSpinning': return 'muted';
     // Сторож фичи (В2-W2): фича стоит и ждёт решения человека — проблема, а не
     // плановая пауза. Явный кейс, чтобы вид не читался как «незнакомый с бэка»
     case 'feature_stalled': return 'warning';
@@ -397,7 +401,7 @@ export function teamEscalationTone(kind: TeamEscalationKind): TeamEscalationTone
 const KNOWN_TEAM_ESCALATION_KINDS: ReadonlySet<string> = new Set([
   'blocker', 'taskFailed', 'planDeviation', 'checkFailed', 'productDecision',
   'waveStalled', 'waveGate', 'stopped', 'waveAdded', 'needsClarification',
-  'feature_stalled', 'discussionOutcome',
+  'coordinatorSpinning', 'feature_stalled', 'discussionOutcome',
 ]);
 
 export function isTeamEscalationKindKnown(kind: string): boolean {
@@ -454,10 +458,11 @@ export function teamEscalationCtxMode(hasStaffMode: boolean, items: ChatItem[]):
 }
 
 // Информационная карточка: практика НЕ остановлена, работа идёт (зеркало
-// TeamEscalationKindExtensions.IsInformational на бэке). В ленте такая карточка не
-// должна читаться как «команда встала и ждёт тебя»: кнопка — не главное действие
+// TeamEscalationKindExtensions.IsInformational на бэке — WaveAdded или
+// CoordinatorSpinning). В ленте такая карточка не должна читаться как «команда
+// встала и ждёт тебя»: кнопка — не главное действие, полоса «ждёт решения» — не поднимается
 export function teamEscalationInformational(kind: TeamEscalationKind): boolean {
-  return kind === 'waveAdded';
+  return kind === 'waveAdded' || kind === 'coordinatorSpinning';
 }
 
 // Details карточки — markdown (его пишет модель), рендерится MarkdownContent. Правим
@@ -495,8 +500,8 @@ export function teamEscalationNeedsComment(kind: TeamEscalationKind): boolean {
 // стадии висит в истории, но команда ею не управляет, и полоса «ждём вашего решения»
 // была бы ложью.
 //
-// Информационные (waveAdded) уже отсеяны внутри (они не требуют решения) — отдельная
-// ветка для них не нужна. Под тестом: см. __tests__/teamImplement.test.ts
+// Информационные (waveAdded, coordinatorSpinning) уже отсеяны внутри (они не требуют
+// решения) — отдельная ветка для них не нужна. Под тестом: см. __tests__/teamImplement.test.ts
 export function isEscalationAwaitingStage(
   esc: { resolved: boolean; kind: TeamEscalationKind },
   stage: TeamImplementStage | null | undefined,

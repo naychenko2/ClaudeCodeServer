@@ -7,7 +7,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { api } from './api';
 import { getMeSnapshot } from './defaultPersona';
 import { getProjectCapabilities } from './projectCapabilities';
-import { PROJECT_CATALOG_LOADING, type ModelCatalog } from './modelCatalog';
+import { PROJECT_CATALOG_LOADING, providerKeyOf, type ModelCatalog } from './modelCatalog';
 import type { Project } from '../types';
 
 export interface ModelOption {
@@ -370,11 +370,10 @@ const VIRTUAL_PROVIDER_LABELS: Record<string, string> = {
   'openrouter-direct': 'OpenRouter · прямой вызов',
 };
 
-// Ключ провайдера из ключа аккаунта («opencode-go#2» → «opencode-go»); прочее — как есть
-export function providerKeyOf(key: string): string {
-  const i = key.indexOf('#');
-  return i < 0 ? key : key.slice(0, i);
-}
+// Ключ провайдера из ключа аккаунта («opencode-go#2» → «opencode-go»); прочее — как есть.
+// Реализация переехала в чистый модуль modelCatalog (хелперы providerLimit не тянут
+// тяжёлые зависимости этого файла); здесь — реэкспорт для существующих потребителей
+export { providerKeyOf };
 
 // Ключи, по которым запрашиваются лимиты провайдера: по ключу на аккаунт, если подписок
 // несколько, иначе сам провайдер

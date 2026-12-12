@@ -3,9 +3,10 @@
 // затем сторонние провайдеры), подписи кнопок и доступность провайдеров. Чистые
 // функции — под vitest, рендер в chat/ChatItemView.tsx (ProviderLimitCard).
 import type { ProviderBalanceInfo, ProviderFallbackOption, ProviderQuotaWindow } from '../types';
-// Ключ провайдера из ключа аккаунта пула («claude#2» → «claude») — та же функция,
-// что у стора каталога; фильтр целей (filterFallbackOptions) сверяет по ней
-import { providerKeyOf } from './models';
+// Ключ провайдера из ключа аккаунта пула («claude#2» → «claude») — чистый хелпер из
+// modelCatalog (без рантайм-зависимостей; lib/models реэкспортит его для стора):
+// фильтр целей (filterFallbackOptions) сверяет по ней, не тяня api/signalr
+import { providerKeyOf } from './modelCatalog';
 
 export interface FallbackSections {
   // Аккаунты того же пула подписок Claude (kind='subscription')

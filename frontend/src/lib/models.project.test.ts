@@ -10,8 +10,12 @@
 // Мутация-сторож (c3): убрать в loadProjectCatalog проверку `_catalogVersions.get(key)
 // !== version` — describe «ProjectCatalogRace» краснеет (поздний ответ v1 затирает
 // проекцию v2), после отката — зелёный.
+//
+// Мутация-сторож хука: убрать владельца из projectCatalogKey — тест «реактивность
+// на смену владельца» краснеет (хук остаётся на ready-слоте прежнего владельца).
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseHTML } from 'linkedom';
 
 // Запросы копятся в net.gates: тест решает, каким и когда резолвнуть
 const net = vi.hoisted(() => ({
@@ -39,9 +43,24 @@ vi.mock('./signalr', () => ({
   onReconnected: () => () => {},
 }));
 
-const { loadModels, loadProjectCatalog, getProjectCatalog, projectCatalogKey, localProjectCatalogId, getModels } =
+// Окружение для хука useProjectCatalog (рендер через react-dom): node + linkedom,
+// тот же приём, что у AnswerBySheet.test.tsx. Заглушки — ДО импорта react (он живёт
+// внутри ./models); рендеру нужен document/window
+const env = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+vi.stubGlobal('window', env.window);
+vi.stubGlobal('document', env.document);
+vi.stubGlobal('navigator', { language: 'ru-RU', onLine: true, userAgent: 'node' });
+vi.stubGlobal('HTMLElement', env.window.HTMLElement);
+vi.stubGlobal('Node', env.window.Node);
+vi.stubGlobal('Event', env.window.Event);
+vi.stubGlobal('CustomEvent', env.window.CustomEvent);
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const { loadModels, loadProjectCatalog, getProjectCatalog, projectCatalogKey, localProjectCatalogId, getModels, useProjectCatalog } =
   await import('./models');
 const { setMeFromServer } = await import('./defaultPersona');
+const { act, createElement } = await import('react');
+const { createRoot } = await import('react-dom/client');
 import type { Me, Project } from '../types';
 import type { ProviderCapabilities } from './models';
 
@@ -144,6 +163,62 @@ describe('ключ каталога', () => {
     expect(getProjectCatalog('p1')).toBeUndefined();
   });
 });
+
+// — реактивность хука на смену снимка владельца (хвост F1, п.3 вердикта) —
+// Чистый ключ «владелец входит в ключ» проверяется выше; здесь — то же самое через
+// useProjectCatalog: смена владельца переводит хук в слот нового ключа.
+
+describe('useProjectCatalog: реактивность на смену владельца', () => {
+  it('смена снимка: хук показывает новый пустой слот, данные прежнего владельца не просачиваются; возврат — кэш цел', async () => {
+    const root = createRoot(env.document.getElementById('root')!);
+    // Тик в пропсах — принудительный ререндер после смены владельца: стор каталогов
+    // про смену /me не оповещает, хук перечитывает слот при рендере
+    const render = () => act(async () => {
+      root.render(createElement(Probe, { pid: 'pR', tick: renderTick++ }));
+    });
+    await render();
+    // монтаж: хук сам запускает запрос проекции и до ответа — loading
+    expect(net.calls).toEqual(['pR']);
+    expect(status()).toBe('loading');
+    await act(async () => { net.gates[0].resolve(respFor('glm', ['g1'])); });
+    expect(status()).toBe('ready');
+    expect(modelsShown()).toContain('g1');
+
+    // смена владельца: ключ «u2#pR» — пустой слот, готовая проекция прежнего
+    // владельца хуку не видна (мутация-сторож: убрать владельца из projectCatalogKey —
+    // хук останется на чужом ready-слоте с g1)
+    setMeFromServer({ userId: 'u2' } as Me);
+    await render();
+    expect(status()).toBe('loading');
+    expect(modelsShown()).not.toContain('g1');
+
+    // возврат к u1: слот u1#pR жив в кэше стора — ready-проекция видна снова,
+    // новый сетевой запрос не ушёл (эффект хука — один на projectId)
+    setMeFromServer({ userId: 'u1' } as Me);
+    await render();
+    expect(status()).toBe('ready');
+    expect(modelsShown()).toContain('g1');
+    expect(net.calls).toEqual(['pR']);
+
+    act(() => root.unmount());
+  });
+});
+
+let renderTick = 0;
+function status(): string {
+  return env.document.querySelector('[data-status]')!.getAttribute('data-status')!;
+}
+function modelsShown(): string {
+  return env.document.querySelector('[data-testid]')!.textContent ?? '';
+}
+function Probe({ pid, tick }: { pid: string; tick: number }) {
+  const catalog = useProjectCatalog(pid);
+  return createElement(
+    'div',
+    { 'data-testid': 'slot', 'data-status': catalog?.status ?? 'none' },
+    JSON.stringify(catalog?.models.map(m => m.value) ?? null),
+  );
+}
 
 // — локальность и личный чат (c1) —
 

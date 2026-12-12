@@ -30,6 +30,15 @@ export const PROJECT_CATALOG_LOADING: ModelCatalog = {
   models: [], providers: {}, assignments: {}, status: 'loading',
 };
 
+// Ключ провайдера из ключа аккаунта («opencode-go#2» → «opencode-go»); прочее — как есть.
+// Живёт здесь (чистый модуль без рантайм-зависимостей), чтобы импортёры вроде
+// providerLimit не тянули в каждый свой бандл тяжёлый lib/models (api, defaultPersona,
+// signalr); стор-каталог в lib/models реэкспортит её для существующих потребителей
+export function providerKeyOf(key: string): string {
+  const i = key.indexOf('#');
+  return i < 0 ? key : key.slice(0, i);
+}
+
 // Провайдер проекции доступен (available=false с бэка — нет; флага нет — да, как
 // у providerAvailable глобального каталога)
 export function catalogProviderAvailable(catalog: ModelCatalog, key: string): boolean {
@@ -83,9 +92,11 @@ export function catalogDefaultOption(
 }
 
 // «Старый выбор» (F1/OldSelection): сохранённая модель чата не встречается в каталоге
-// (запрещена в этом проекте или проекция ещё грузится) — её имя больше нигде не
-// показывается: чип и кнопка несут нейтральное «Модель». Сам сохранённый выбор не
-// меняется — только показ. Пустое значение (модель не выбрана) «старым» не считается.
+// (запрещена в этом проекте или проекция ещё грузится) — нейтральное «Модель» показывают
+// ТОЛЬКО места выбора модели чата: меню пикера, шторка/список «Чем отвечает», мобильный
+// чип. Шапка чата и лента сообщений берут имена из глобального каталога — это вне
+// инварианта F1 и остаётся так по решению. Сам сохранённый выбор не меняется — только
+// показ. Пустое значение (модель не выбрана) «старым» не считается.
 export function staleCatalogSelection(
   catalog: ModelCatalog | null | undefined,
   model: string | null | undefined,

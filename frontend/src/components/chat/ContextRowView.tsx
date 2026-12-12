@@ -26,6 +26,7 @@ import { groupExecutorRows, rowPriceShort, EXECUTOR_GROUP_LABEL, type ExecutorRo
 import { AnswerBySheet, type AnswerBySheetProps } from './AnswerBySheet';
 import { ModelIcon } from '../ComposerModelPicker';
 import { modelNameFor, useModels } from '../../lib/models';
+import { staleCatalogSelection } from '../../lib/modelCatalog';
 
 export const ROW_H = 30;
 export const ROW_H_MOBILE = 32;
@@ -834,7 +835,8 @@ export function MobileModelChip({ model, answerBy }: MobileModelChipProps) {
   const models = useModels();
   const catalog = answerBy.catalog ?? null;
   const rows = catalog ? catalog.models : models;
-  const shortName = catalog && model && !rows.some(m => m.value === model)
+  // «Старый выбор» — общий хелпер modelCatalog (тот же, что у меню пикера), не инлайн-копия
+  const shortName = staleCatalogSelection(catalog, model)
     ? 'Модель'
     : modelNameFor(model, rows);
 

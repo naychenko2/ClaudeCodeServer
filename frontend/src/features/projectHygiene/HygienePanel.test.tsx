@@ -643,12 +643,32 @@ describe('HygienePanel: действия', () => {
       expect(doc.body.textContent).toContain('Почистить хвосты?');
       const vol = doc.body.querySelector('[data-testid="hygiene-clean-volume"]');
       expect(vol).toBeTruthy();
-      // Объём — из снимка (категории 1, 2 фикстуры: 2,3 ГБ)
-      expect(vol!.textContent).toContain('1 деревьев');
+      // Объём — из снимка (категории 1, 2 фикстуры: 2,3 ГБ); число объектов — из плана
+      expect(vol!.textContent).toContain('1 дерево');
       expect(vol!.textContent).toContain('≈ 2,3 ГБ');
       // Кнопка вернулась в исходное состояние
       expect(btn.textContent).toContain('Почистить');
       expect(btn.disabled).toBe(false);
+    } finally { unmount(); }
+  });
+
+  // Ревью 05541a60 минор 4: план полным обходом (source='collect') — оценка «≈» из
+  // панельного снимка этому плану не принадлежит и при пустом снимке врала бы «≈ 0 Б».
+  // В диалоге остаётся число объектов из самого плана. Мутация «всегда показывать ≈» →
+  // красный; мутация «убрать число» → красный.
+  it('«Почистить» с планом source=collect: число объектов без оценки «≈»', async () => {
+    m.plan.mockResolvedValueOnce({
+      planId: 'plan-2', createdAt: '2026-12-07T12:00:00Z', source: 'collect',
+      items: [{ projectId: 'p1', ownerId: 'u1', rootPath: '/home/an/Sources/ccs', treePath: '/home/an/Sources/ccs-curator', head: null, action: 'CleanArtifacts', reason: 'простаивает' }],
+    });
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      const vol = doc.body.querySelector('[data-testid="hygiene-clean-volume"]');
+      expect(vol).toBeTruthy();
+      expect(vol!.textContent).toContain('1 дерево');
+      expect(vol!.textContent).not.toContain('≈');
     } finally { unmount(); }
   });
 

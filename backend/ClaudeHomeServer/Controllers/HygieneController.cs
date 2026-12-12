@@ -101,8 +101,10 @@ public class HygieneController(
     /// отклика»: полный обход парка ~2000 объектов на каждый клик шёл десятками секунд).
     /// Снимок собирается сканами (ночь/кнопка/старт) и лежит в data/hygiene/inventory.json;
     /// решения снимка перепроверяются свежо на clean (RecheckCandidateAsync) — тяжёлый git-
-    /// этап в план не входит. Снимка нет (инвентарь никогда не собирался) — откат к полному
-    /// сбору. Опциональное сужение projectIds — поверх белого списка OnlyProjects конфига.
+    /// этап в план не входит. Снимка нет (инвентарь никогда не собирался) ИЛИ он старше
+    /// HygieneService.SnapshotMaxAge (ревью 05541a60 major 2: решения и HEAD заморожены
+    /// на момент скана) — откат к полному сбору. Опциональное сужение projectIds —
+    /// поверх белого списка OnlyProjects конфига.
     /// Ответ несёт scope (охват: «все проекты» / «белый список» / «выбранные») —
     /// панель показывает его в подтверждении чистки; при охвате «все проекты»
     /// подтверждение явное (хвост R-S17-д, п.1: ручная чистка — осознанное
@@ -113,12 +115,14 @@ public class HygieneController(
     public async Task<IActionResult> Plan([FromBody] PlanRequest? request, CancellationToken ct)
     {
         var options = CurrentOptions();
-        // Быстрый путь: план строится по снимку инвентаря — без повторного обхода проектов
+        // Быстрый путь: план строится по снимку инвентаря — без повторного обхода проектов.
+        // Гейт свежести (ревью 05541a60 major 2): решения и HEAD снимка заморожены на момент
+        // скана — протухший снимок (старше SnapshotMaxAge) плану не доверяем.
         var snapshot = inventoryStore.Load(hygiene.InventoryPath());
         IReadOnlyList<HygieneCandidate> candidates;
         var source = "collect";
         DateTime? scannedAt = null;
-        if (snapshot is not null)
+        if (snapshot is not null && HygieneService.IsSnapshotFresh(snapshot, DateTime.UtcNow))
         {
             candidates = hygiene.CandidatesFromSnapshot(snapshot, options, request?.ProjectIds);
             source = "snapshot";
@@ -126,7 +130,7 @@ public class HygieneController(
         }
         else
         {
-            // Снимка ещё нет (инвентарь не собирался) — прежний полный сбор
+            // Снимка нет (инвентарь не собирался) либо он старше порога — прежний полный сбор
             candidates = await hygiene.CollectCandidatesAsync(options, request?.ProjectIds, ct);
         }
         var items = candidates.Select(c => new HygienePlanItem(

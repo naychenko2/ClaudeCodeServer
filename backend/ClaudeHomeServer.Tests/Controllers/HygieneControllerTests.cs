@@ -578,6 +578,46 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
             .Should().Contain(tree, "решение снимка — дерево-кандидат — попало в план");
     }
 
+    // Ревью 05541a60 major 2: свежесть снимка. Снимок старше HygieneService.SnapshotMaxAge
+    // не доверяется: решения и HEAD заморожены на момент скана, днём в «влитое» дерево
+    // мог закоммититься невлитый коммит — план по протухшему снимку привёл бы к сносу.
+    // POST /plan откатывается к полному сбору (source=collect). Снимок старится правкой
+    // файла inventory.json (ScannedAt — единственная отметка возраста); исходные байты
+    // восстанавливаются. Мутация «убрать гейт свежести» → source=snapshot, красный.
+    [Fact]
+    public async Task Plan_СнимокСтаршеПорогаСвежести_ОткатКПолномуСборуCollect()
+    {
+        var tree = await AddMergedTreeAsync("stalesnap");
+        MakeIdle(tree, _factory.RepoRoot);
+        var client = _factory.CreateAuthenticatedClient();
+        var scan = await PostJsonAsync(client, "/api/admin/hygiene/scan", new { });
+        scan.EnsureSuccessStatusCode();
+
+        var path = _factory.Services.GetRequiredService<HygieneService>().InventoryPath();
+        var original = File.ReadAllText(path);
+        try
+        {
+            var snapshot = JsonSerializer.Deserialize<InventorySnapshot>(original)!;
+            var stale = snapshot with
+            {
+                ScannedAt = DateTime.UtcNow - HygieneService.SnapshotMaxAge - TimeSpan.FromMinutes(1),
+            };
+            File.WriteAllText(path, JsonSerializer.Serialize(stale));
+
+            var plan = await PostJsonAsync(client, "/api/admin/hygiene/plan", new { });
+            plan.StatusCode.Should().Be(HttpStatusCode.OK);
+            var body = JsonDocument.Parse(await plan.Content.ReadAsStringAsync()).RootElement;
+            body.GetProperty("source").GetString().Should().Be("collect",
+                "снимок старше порога свежести — план строится полным обходом");
+            body.GetProperty("scannedAt").ValueKind.Should().Be(JsonValueKind.Null,
+                "plan не построен по снимку — возраста снимка в ответе нет");
+        }
+        finally
+        {
+            File.WriteAllText(path, original);
+        }
+    }
+
     // S9: GET /api/admin/hygiene отдаёт рядом с freeBytes полный объём диска totalBytes
     // (тот же DriveInfo, что у тревоги — второй расчёт не заводим). freeBytes и
     // belowThreshold не меняются. Мутация «убрать totalBytes из ответа» → краснеет.

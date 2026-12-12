@@ -670,12 +670,35 @@ public class HygieneService(
             {
                 if (!Enum.TryParse<HygieneAction>(t.Decision, out var action)
                     || action is not (HygieneAction.RemoveWorktree or HygieneAction.CleanArtifacts)) continue;
+                // Конфиг-гейт (ревью 05541a60 major 1): решение снимка принято на момент скана.
+                // Если текущий конфиг выключил снос влитых, RemoveWorktree снимка не действует —
+                // понижение тем же контрактом, что HygienePlanner.Decide(removeMerged:false).
+                // Снимок не несёт признак артефактов, поэтому допустимое действие —
+                // CleanArtifacts: дерево без артефактов для clean — no-op (исполнитель снимает
+                // только воспроизводимые артефакты), понижение никогда не удаляет.
+                var reason = t.Reason;
+                if (action == HygieneAction.RemoveWorktree && !options.RemoveMergedWorktrees)
+                {
+                    action = HygieneAction.CleanArtifacts;
+                    reason = "снос влитых выключен конфигом (RemoveMergedWorktrees=false)";
+                }
                 result.Add(new HygieneCandidate(project.Id, project.OwnerId, project.RootPath,
-                    t.Path, t.Head, action, t.Reason));
+                    t.Path, t.Head, action, reason));
             }
         }
         return result;
     }
+
+    // Потолок свежести снимка (ревью 05541a60 major 2): решения снимка и HEAD замерли на
+    // момент скана, гейт простоя по снимку не пересчитывается. Ночной снимок мог отметить
+    // дерево влитым/чистым, днём в него закоммитили невлитое — план по протухшему снимку
+    // привёл бы к сносу. Снимок старше порога план не строит: откат к полному сбору
+    // (source=collect в HygieneController.Plan). Порог 12 ч: скан идёт ночью и по кнопке,
+    // так что для живого парка снимок свеж; протухший — уже не про текущее состояние дисков.
+    public static readonly TimeSpan SnapshotMaxAge = TimeSpan.FromHours(12);
+
+    public static bool IsSnapshotFresh(InventorySnapshot snapshot, DateTime nowUtc) =>
+        nowUtc - snapshot.ScannedAt <= SnapshotMaxAge;
 
     // Охват ручного плана (хвост R-S17-д, п.1): что именно покрывает план.
     // «all» — весь парк (OnlyProjects пуст): панель требует явного подтверждения

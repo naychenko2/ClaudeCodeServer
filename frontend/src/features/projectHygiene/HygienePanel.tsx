@@ -479,7 +479,9 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
               variant="ghost" size={isMobile ? 'md' : 'sm'} loading={busyPlan}
               onClick={() => { void doPlan(false); }}
             >
-              <FlaskConical size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
+              {/* Иконку на время loading не рисуем: кнопка со спиннером (Button loading)
+                  показывала бы сразу спиннер и иконку — ревью 05541a60 минор 5 */}
+              {!busyPlan && <FlaskConical size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
               {busyPlan ? 'Составляю план…' : 'Показать план уборки'}
             </Button>
             {/* Опасное действие — отдельный блок через воздух. Подпись подчиняется
@@ -876,12 +878,21 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
             />
           }
         >
-          {/* Объём — из снимка инвентаря (категории 1, 2: те же числа, что плитка
-              «Освободить»): план «Почистить» строится по этому же снимку, «≈» —
-              оценка обхода диска (бюджет скана мог истечь) */}
+          {/* Объём (ревью 05541a60 минор 4): оценка «≈» показывается только когда план
+              построен по снимку инвентаря (source ≠ 'collect') — панельный снимок при этом
+              есть; при плане полным обходом оценка из снимка была бы «≈ 0 Б» при непустом
+              плане. Число объектов — из самого плана */}
           <div data-testid="hygiene-clean-volume" style={{ fontSize: FS.sm, color: C.textSecondary }}>
-            {cleanDialog.items.length} деревьев · ≈ {formatBytes(plan.bytes)}
+            {cleanDialog.items.length} {cleanDialog.items.length === 1 ? 'дерево' : 'деревьев'}
+            {cleanDialog.source !== 'collect' && snapshot ? ` · ≈ ${formatBytes(plan.bytes)}` : ''}
           </div>
+          {/* Возраст снимка (ревью 05541a60 минор 6): человек видит, по какому снимку
+              построен план — решения на нём заморожены на момент скана */}
+          {cleanDialog.source === 'snapshot' && cleanDialog.scannedAt && (
+            <div data-testid="hygiene-clean-snapshot-age" style={{ fontSize: FS.xs, color: C.textMuted, marginTop: SP.xs }}>
+              План по снимку инвентаря от {formatWhen(cleanDialog.scannedAt)}
+            </div>
+          )}
           {/* Охват плана (хвост R-S17-д, п.1): план может идти по всему парку —
               человек видит это до чистки, а не после */}
           {cleanDialog.scope && (

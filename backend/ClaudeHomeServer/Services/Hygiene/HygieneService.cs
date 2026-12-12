@@ -780,7 +780,8 @@ public class HygieneService(
     }
 
     // Перепроверка гейтов перед удалением: с момента планирования дерево могло занять,
-    // привязать чат/задачу, погрязнуть, перестать быть влитым или обрасти ignored-файлами.
+    // привязать чат/задачу, погрязнуть, перестать быть влитым, сдвинуть HEAD или обрасти
+    // ignored-файлами.
     // Кончик ветки берётся
     // лениво: нет в словаре — считается свежо (ночному проходу словарь уже заполнен при
     // сборе, ручному clean из REST факты считаются на каждый объект).
@@ -791,6 +792,27 @@ public class HygieneService(
         if (probe.IsBusy(c.TreePath)) return "занят процессом";
         if (claims.ReasonFor(c.ProjectId, c.TreePath) is { } claim) return claim;
         if (c.Action != HygieneAction.RemoveWorktree) return null;
+
+        // Идентичность дерева (дельта fd321d19, major): решение принималось по c.Head из
+        // снимка/сбора, а в дерево после планирования мог закоммитить не-влитый коммит Y —
+        // влитость и чистота старого X ничего не говорят про Y. Текущий HEAD сверяется по
+        // СВЕЖЕМУ списку worktree: коммит не инвалидирует кэш списка (WorktreeCacheTtl в
+        // GitService), кэшированный HEAD — не свежая сверка. При расхождении снос
+        // запрещён: дерево сдвинулось — решение устарело.
+        IReadOnlyList<GitWorktreeInfo> trees;
+        try
+        {
+            trees = await git.WorktreeListAsync(c.OwnerId, c.RootPath, ct);
+        }
+        catch (GitCommandException)
+        {
+            return "HEAD не сверен"; // fail-closed: не подтвердили идентичность — не сносим
+        }
+        var wanted = PathNormalizer.NormalizePath(c.TreePath);
+        var info = trees.FirstOrDefault(w => PathNormalizer.NormalizePath(w.Path) == wanted);
+        if (info is null) return "нет в списке worktree";
+        if (!string.Equals(info.Head, c.Head, StringComparison.OrdinalIgnoreCase))
+            return "дерево сдвинулось";
 
         if (!branchTips.TryGetValue(c.ProjectId, out var tip))
             tip = await ResolveBranchTipForProjectAsync(c.ProjectId, ct);

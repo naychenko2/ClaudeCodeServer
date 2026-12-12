@@ -521,6 +521,49 @@ public class HygienePlannerTests
         reason.Should().Be("есть ignored: secret.local.json");
     }
 
+    // Дельта fd321d19 (major): перепроверка сверяет не только влитость старого c.Head, но и
+    // ТЕКУЩИЙ HEAD дерева. Сценарий из ревью: 08:00 скан — дерево влито/чисто →
+    // RemoveWorktree, Head=X. 09:00 в дерево закоммитили Y (не влит). 12:00 recheck по X:
+    // «влито» (X рефлексивно предок кончика main), status чист — снос унёс бы дерево,
+    // которого уже не решали. Сдвинушееся после скана дерево не сносится.
+    [Fact]
+    public async Task ДеревоСдвинушеесяПослеСкана_НеСносится()
+    {
+        using var repo = new TempRepo();
+        var git = new GitService(new LocalOnlyFactory());
+        await git.InitAsync(null, repo.Path);
+        Commit(repo.Path, "base.txt", "a");
+        var wt = Path.Combine(repo.Root, "wt-shifted");
+        await git.WorktreeAddAsync(null, repo.Path, wt, "feat/shifted");
+        Commit(wt, "feature.txt", "b");
+        // Fast-forward: на момент планирования кончик X влит в main, дерево чисто
+        Git(repo.Path, "merge", "feat/shifted");
+        var headAtPlan = await git.LocalTipAsync(null, wt, "HEAD");
+
+        // Настоящий ProjectManager: recheck лениво разрешает кончик ветки по id проекта
+        var config = new ConfigurationBuilder().AddInMemoryCollection([
+            new KeyValuePair<string, string?>("DataPath", Path.Combine(repo.Root, "data", "projects.json"))]).Build();
+        var users = new UserStore(config, new Helpers.FakeHostEnvironment(), NullLogger<UserStore>.Instance);
+        var owner = users.Add("hyg-shifted", "pw-123456", "admin");
+        var projects = new ProjectManager(config, users, new AppSettingsService(config));
+        var project = projects.Create("Гигиена-сдвиг", repo.Path, owner.Id, owner.Username);
+        var svc = MakeService(git, projects);
+        svc.ProcessProbeFactory = () => new FakeProc();
+        svc.DockerProbeFactory = () => new FakeDocker();
+
+        var cand = new HygieneCandidate(project.Id, null, repo.Path, wt, headAtPlan,
+            HygieneAction.RemoveWorktree, "тест сдвига HEAD");
+
+        // HEAD совпадает — решение всё ещё про это дерево, гейты открыты (снос разрешён)
+        (await svc.RecheckCandidateAsync(cand, CancellationToken.None)).Should().BeNull();
+
+        // После планирования в дерево закоммитили (не влит): текущий HEAD ≠ c.Head
+        Commit(wt, "later.txt", "c");
+        var reason = await svc.RecheckCandidateAsync(cand, CancellationToken.None);
+        reason.Should().Be("дерево сдвинулось",
+            "текущий HEAD дерева не тот, по которому решали — снос запрещён (дельта fd321d19)");
+    }
+
     // Временный репозиторий с удалением
     private sealed class TempRepo : IDisposable
     {

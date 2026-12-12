@@ -418,6 +418,20 @@ describe('Ч1: мобильная шапка чата', () => {
     expect(dialogs(), 'меню срока — шторка (role=dialog), а не карточка у строки').toBeGreaterThan(0);
     act(() => { root.unmount(); });
   });
+  // R-МОБ-6-д: «Приватный чат» на планшете — третий Menu того же шаблона; без isMobile
+  // он рисовался карточкой по порогу Menu ≤600, рядом со шторками «⋯» и срока.
+  // Мутация: убрать isMobile={isMobile} у Menu в PrivateChatToggle → тест краснеет.
+  it('к9 · планшет 768: «Приватный чат» открывается шторкой (role=dialog)', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 768;
+    const sharedProject = { id: 'p-turn', name: 'Проект-Тест', myRole: 'owner' } as Project;
+    const { root, container } = mountHeader({ isMobile: false, project: sharedProject, persona: null, pocket: pocketData });
+    const btn = findNodeByAttr(container, 'title', 'Сделать этот чат видимым только вам');
+    expect(btn, 'кнопка «Приватный чат» в ряду планшета').toBeTruthy();
+    clickOn(btn, { currentTarget: { getBoundingClientRect: () => ({ left: 600, right: 640, top: 10, bottom: 50, width: 40, height: 40, x: 600, y: 10 }) } });
+    let n = 0; const w = (x: any): void => { if (x.nodeType === 1 && x.attributes?.role === 'dialog') n++; for (const c of x.childNodes) w(c); }; w((globalThis as any).document.body);
+    expect(n, 'шторка (role=dialog), а не карточка у кнопки').toBeGreaterThan(0);
+    act(() => { root.unmount(); });
+  });
   it('к5 · «Удалить чат» из шторки «⋯»: двойной тап «Удалить» в диалоге — один запрос', async () => {
     // onChatDeleted обязателен: без него гейт headerActionAvailable.delete
     // выкидывает действие из шторки ещё до рендера

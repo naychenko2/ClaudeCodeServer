@@ -136,7 +136,7 @@ export function PrivateChatToggle({ session, project, hasMessages, online, isMob
         {privateOn && !isMobile && <span style={{ color: C.textMuted }}>Приватный</span>}
       </button>
       {menu && (
-        <Menu onClose={() => setMenu(null)} anchor={menu} minWidth={isMobile ? 260 : 300} maxHeight={240}>
+        <Menu onClose={() => setMenu(null)} anchor={menu} minWidth={isMobile ? 260 : 300} maxHeight={240} isMobile={isMobile}>
           {/* Меню не закрываем по переключению: сноска про необратимость должна
               прочитаться ДО решения, а не после */}
           <div style={{ padding: '8px 10px 10px' }}>

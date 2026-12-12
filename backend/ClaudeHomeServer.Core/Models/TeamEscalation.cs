@@ -19,7 +19,13 @@ public enum TeamEscalationKind
     // фолбэк); карточки этого вида публикуют сторожи вне хода координатора (молчаливый тупик,
     // прерванный ход) — у них остаётся поле свободного ответа.
     ProductDecision,
-    // Исчерпан бюджет итерации: следующая волна не стартует
+    // Исчерпан бюджет итерации: следующая волна не стартует.
+    // [Obsolete] (фича «Снять бюджетные лимиты», решение Андрея 12.12.2026): вид снят,
+    // НОВЫХ таких карточек не создаётся. Оставлен в enum ради ЧТЕНИЯ старых данных —
+    // строка "budgetExhausted" в history.json при JsonStringEnumConverter уронила бы
+    // загрузку истории, если значения в enum не будет. Открытые карточки этого вида
+    // закрываются как снятые при загрузке истории (ChatHistoryService.NormalizeColdCards).
+    [Obsolete("Вид снят вместе с бюджетом итерации (12.12.2026): только чтение старых данных.")]
     BudgetExhausted,
     // Волна не двигается дольше таймаута — страховка от молчаливого зависания
     WaveStalled,
@@ -35,6 +41,12 @@ public enum TeamEscalationKind
     // Волны встают на паузу, практика уходит в интервью, а после ответов человек получает
     // план vN на подтверждение. Кнопок нет: ответы идут ASK-карточками интервью.
     NeedsClarification,
+    // Координатор крутится без прогресса (фича «Снять бюджетные лимиты», 12.12.2026):
+    // серия платных пробуждений штаба агентом (доклад-блокер, chats_send) довела до
+    // потолка серии, а step-задачи фичи всё это время не двигались. Карточка
+    // ИНФОРМАЦИОННАЯ: практику не останавливает, стадию не двигает, кнопок нет —
+    // серия обнулится любым продвижением шагов (смена статуса, принятие, возврат).
+    CoordinatorSpinning,
     // Сторож фичи (В2-W2, orchestrator-guard): оркестратор фичи не отвечает на напоминания —
     // счётчик безрезультатных дошёл до порога. Карточка живёт в ключевом чате фичи, чат не
     // штаб (TeamImplement не задан): координатора нет, ход-реакция не публикуется — действие
@@ -66,13 +78,16 @@ public static class TeamEscalationKindExtensions
         TeamEscalationKind.NeedsClarification => "needsClarification",
         TeamEscalationKind.FeatureStalled => "feature_stalled",
         TeamEscalationKind.DiscussionOutcome => "discussionOutcome",
+        TeamEscalationKind.CoordinatorSpinning => "coordinatorSpinning",
         _ => "blocker",
     };
 
     // Информационная карточка (Э5): практика не остановлена, работа идёт — такая карточка
     // не переводит режим в «ждёт решения» и не гасит отсечку таймаута волны.
+    // CoordinatorSpinning (12.12.2026) — тоже информационная: серия пробуждений без
+    // прогресса поднимает карточку, но практику не останавливает и конвейер не держит.
     public static bool IsInformational(this TeamEscalationKind kind) =>
-        kind == TeamEscalationKind.WaveAdded;
+        kind is TeamEscalationKind.WaveAdded or TeamEscalationKind.CoordinatorSpinning;
 }
 
 // Кнопка карточки эскалации. Id — стабильный wire-токен (по нему бэкенд узнаёт решение),
@@ -157,11 +172,9 @@ public static class TeamEscalationActions
             new("keepFixing", "Чинить дальше"),
             new("finishWithIssues", "Завершить с замечаниями"),
         ],
-        TeamEscalationKind.BudgetExhausted =>
-        [
-            new("addBudget", "Добавить бюджет"),
-            new("finish", "Завершить итерацию"),
-        ],
+        // BudgetExhausted (снятый вид, 12.12.2026): кнопок нет — карточки этого вида не
+        // создаются, а старые закрываются нормализацией при загрузке истории. Ветки нет
+        // намеренно: дефолт (_ => []) и даёт пустой список.
         TeamEscalationKind.WaveStalled =>
         [
             new("restart", "Перезапустить"),

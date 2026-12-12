@@ -1666,8 +1666,8 @@ public abstract class SessionManagerTestBase : IDisposable
         return path;
     }
 
-    // Штаб-сессия в форме главного сценария: режим включён, стадия «волна» с расходом
-    // бюджета и версией плана, чат «занят» (Working) без живого прогона — зависший ход
+    // Штаб-сессия в форме главного сценария: режим включён, стадия «волна» с версией
+    // плана, чат «занят» (Working) без живого прогона — зависший ход
     protected async Task<Session> MkStuckTeamSessionAsync(string suffix, string? claudeSessionId = null)
     {
         var (session, _, _) = await MakeTeamStabAsync(suffix);
@@ -1679,9 +1679,6 @@ public abstract class SessionManagerTestBase : IDisposable
         ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
         {
             t.Phase = TeamImplementPhase.None;
-            t.Budget.TasksUsed = 2;
-            t.Budget.RunsUsed = 2;
-            t.Budget.WavesUsed = 1;
             t.PlanVersion = 2;
             t.ApprovedPlanVersion = 2;
             return true;

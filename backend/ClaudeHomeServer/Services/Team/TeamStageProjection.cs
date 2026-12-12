@@ -59,8 +59,10 @@ internal static class TeamStageProjection
     // и кроме NeedsClarification: тупик в волне ведёт не в «ждёт решения», а в интервью
     // (TeamDecisionService.cs:484-487 — ни информационная карточка, ни тупик стадию в
     // AwaitingDecision не переводят). «Не только блокер» — состав не сводится к Blocker:
-    // TaskFailed, PlanDeviation, CheckFailed, ProductDecision, BudgetExhausted, WaveStalled,
-    // WaveGate, Stopped, FeatureStalled — тоже решающие.
+    // TaskFailed, PlanDeviation, CheckFailed, ProductDecision, WaveStalled,
+    // WaveGate, Stopped, FeatureStalled — тоже решающие. (BudgetExhausted — легаси-вид
+    // 12.12.2026, снят вместе с бюджетом; открытые карточки закрывает нормализация
+    // истории, в проекцию не попадают.)
     internal static bool RequiresDecision(TeamEscalation card) =>
         !card.Kind.IsInformational() && card.Kind != TeamEscalationKind.NeedsClarification;
 

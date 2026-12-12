@@ -1512,10 +1512,10 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
 
     // Э7-фикс (находка Веры Major №2): координатор до публикации плана вызывал
     // tasks_run_executor напрямую — стадия оставалась planning, карточки плана не было,
-    // а единственное согласование (карточка плана) обходилось целиком. Бюджет честно
-    // считал расход, но самого гейта по стадии не было — квота разрешала запуск.
+    // а единственное согласование (карточка плана) обходилось целиком. Гейт по стадии
+    // (он же сейчас и единственный не-Stopped отказ) этот запуск отбивает.
     [Fact]
-    public async Task КвотаЗапуска_ДоПубликацииПлана_Отказ()
+    public async Task ГейтЗапуска_ДоПубликацииПлана_Отказ()
     {
         var (session, _, _) = await MakeTeamStabAsync("ti-quota-before-plan");
         // MakeTeamStabAsync только включает режим — фаза по умолчанию interview,
@@ -1527,7 +1527,7 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
         verdict.Should().Be(SessionManager.TeamRunQuota.Exhausted,
             "план не подтверждён — единственное согласование ещё не пройдено");
         reason.Should().Contain("не подтверждён");
-        _sut.GetById(session.Id)!.TeamImplement!.Budget.RunsUsed.Should().Be(0, "отказ ничего не расходует");
+        _sut.GetById(session.Id)!.TeamImplement!.WakeupsUsed.Should().Be(0, "гейт запусков серию не тратит");
     }
 
     [Fact]
@@ -1565,46 +1565,10 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
         reason.Should().Contain("остановлена");
     }
 
-    [Fact]
-    public async Task Бюджет_РасширяетсяТолькоОтветомЧеловекаПоКарточке()
-    {
-        var (session, _, _) = await MakeTeamStabAsync("ti-budget-add");
-        var budget = _sut.GetById(session.Id)!.TeamImplement!.Budget;
-        var maxTasksBefore = budget.MaxTasks;
-        budget.RunsUsed = budget.MaxRuns;
-        // Исчерпание бюджета случается на ходу итерации — волна уже стартовала.
-        // C1c (I5): хранимой волны нет — факт «волна стартовала» это розданная step-задача
-        // фичи; фаза вне разговора, иначе правило 2 (Interview) перебьёт правило 5 (Wave).
-        var featureId = _sut.GetById(session.Id)!.TeamImplement!.FeatureId!;
-        ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
-        {
-            t.Phase = TeamImplementPhase.None;
-            return true;
-        });
-        CreateStep(session.ProjectId!, featureId, session.Id, "шаг волны");
-
-        // Действие агента (гейт запуска) потолки не двигает — оно их только читает.
-        // Отказ по бюджету поднимает карточку исчерпания сам гейт
-        // (RaiseTeamBudgetExhaustedAsync, TeamBudgetService) — это и есть «карточка
-        // из хаба»: ждём её рассылку и отвечаем на неё же, без второй самодельной.
-        _sut.TryConsumeTeamImplementRun(session.Id, TestUserId);
-        budget.MaxRuns.Should().Be(budget.RunsUsed, "агент не может добавить себе бюджет");
-
-        // Путь человека: карточка исчерпания от гейта + кнопка «Добавить бюджет» из хаба
-        var cards = await WaitForEscalationCardsAsync(session.Id, 1);
-        var gate = cards.Where(c => c.Kind == "budgetExhausted").Should()
-            .ContainSingle("гейт поднимает ровно одну карточку исчерпания бюджета").Subject;
-        var ok = await _sut.RespondTeamEscalationAsync(session.Id, gate.EscalationId, "addBudget",
-            userId: TestUserId);
-
-        ok.Should().BeTrue();
-        var after = _sut.GetById(session.Id)!.TeamImplement!;
-        after.Budget.MaxTasks.Should().BeGreaterThan(maxTasksBefore);
-        after.Budget.MaxRuns.Should().BeGreaterThan(after.Budget.RunsUsed, "работа может продолжиться");
-        // C1c (I5): стадия вычисляется — «addBudget» вернул практику в работу: фаза None,
-        // step-задача волны не Done (правило 5 проекции).
-        ReadStage(session.Id).Should().Be(TeamImplementStage.Wave, "практика вернулась в работу");
-    }
+    // Карточка «Бюджет исчерпан» с кнопкой «Добавить бюджет» снята вместе с бюджетом
+    // (фича «Снять бюджетные лимиты», 12.12.2026): отказов гейта «по бюджету» больше нет,
+    // расширение потолков — тоже. Покрытие c1/c4: легаси-фикстуры и unknown-action в
+    // Team.Tests (LegacyTeamFixtures, TeamWaveServiceTests).
 
     [Fact]
     public async Task КарточкаОстановки_ПубликуетсяВЛентуИСтавитСтадиюОжидания()
@@ -1764,7 +1728,6 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
     }
 
     [Theory]
-    [InlineData(TeamEscalationKind.BudgetExhausted, "addBudget")]
     [InlineData(TeamEscalationKind.Stopped, "resume")]
     [InlineData(TeamEscalationKind.WaveGate, "runNext")]
     public async Task КарточкаОстановки_РешениеВозвращающееВРаботу_РаздаётВолну(
@@ -1795,11 +1758,13 @@ public class SessionManagerWorkLoopTests : SessionManagerTestBase
     public async Task КарточкаОстановки_ЗавершитьИтерацию_ВолнуНеРаздаёт()
     {
         var (session, _, handed) = await MakeStabWithPlanAndStarterAsync("ti-finish-nowave");
+        // Карточка BudgetExhausted снята вместе с бюджетом (12.12.2026) — «finish»
+        // проверяем на карточке, где эта кнопка живёт штатно (WaveGate)
         var escalation = new TeamEscalation
         {
-            Kind = TeamEscalationKind.BudgetExhausted,
-            Title = "Бюджет израсходован",
-            Actions = TeamEscalationActions.For(TeamEscalationKind.BudgetExhausted),
+            Kind = TeamEscalationKind.WaveGate,
+            Title = "Запустить следующую волну?",
+            Actions = TeamEscalationActions.For(TeamEscalationKind.WaveGate),
         };
         await ((ITeamHistoryStore)_sut).PublishTeamEscalationAsync(session.Id, escalation);
 

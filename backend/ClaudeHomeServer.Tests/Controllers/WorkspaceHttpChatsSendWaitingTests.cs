@@ -118,7 +118,7 @@ public class WorkspaceHttpChatsSendWaitingTests : IClassFixture<WorkspaceHttpCha
         return adapter;
     }
 
-    // Чат-штаб: единственный вид цели, который расходует квоту пробуждения агентом (Э4).
+    // Чат-штаб: единственный вид цели, который тратит пробуждение серии агентом (Э4).
     // Форма — как в ChatsSendAwaitingHumanClearTests.MakeStabChatAsync.
     private async Task<string> MakeStabChatAsync(string projectId, string tag)
     {
@@ -135,7 +135,7 @@ public class WorkspaceHttpChatsSendWaitingTests : IClassFixture<WorkspaceHttpCha
     {
         var used = 0;
         ((ClaudeHomeServer.Services.Team.ITeamRunState)Sessions)
-            .WithTeamState(sessionId, t => { used = t.Budget.WakeupsUsed; return true; });
+            .WithTeamState(sessionId, t => { used = t.WakeupsUsed; return true; });
         return used;
     }
 

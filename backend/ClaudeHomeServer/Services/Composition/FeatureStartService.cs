@@ -311,7 +311,6 @@ public sealed partial class FeatureStartService(
             sessions, tenantOwnerId, callerSession.Id,
             "Запуск фичи",
             alsoWhenExecutorSuppressed: false,
-            allowInTeamImplement: false,
             failOpenWhenUnknown: false,
             allowedDepth: 0);
         if (!gate.Allowed) return Deny(gate.DenyText!);

@@ -1504,18 +1504,16 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
     }
 
     [Fact]
-    public async Task ВводнаяЧеловека_ВОжидании_СбрасываетБюджетИтерацииИСнимаетОстановку()
+    public async Task ВводнаяЧеловека_ВОжидании_СбрасываетСериюПробужденийИСнимаетОстановку()
     {
         // C1b2 (решение б, I6): сброс делает приём новой вводной человека — остановленная
-        // практика с сообщением человека есть новая итерация: бюджет обнуляется и «Остановить»
-        // снимается сразу на приёме, не дожидаясь классификации координатора.
+        // практика с сообщением человека есть новая итерация: серия пробуждений обнуляется
+        // и «Остановить» снимается сразу на приёме, не дожидаясь классификации координатора.
         var (session, backend, _) = await MakeIdleStabAsync("ti-reset");
         SetAdditionalPlannerAnswer(backend);
         var team = _sut.GetById(session.Id)!.TeamImplement!;
-        team.Budget.TasksUsed = 7;
-        team.Budget.WavesUsed = 3;
-        team.Budget.RunsUsed = 11;
-        team.Budget.WakeupsUsed = 4;
+        team.WakeupsUsed = 4;
+        team.WakeupProgressKey = "ключ-прошлой-итерации";
         // C1c (I5): хранимой закрытой волны (ClosedWave) больше нет — счёт волн вычисляется
         // из step-задач (ReadWave), обнулять при сбросе итерации нечего.
         await _sut.StopTeamImplementAsync(session.Id, TestUserId);
@@ -1525,8 +1523,8 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         await _sut.SendMessageAsync(session.Id, "теперь добавь экспорт в XLSX", []);
 
         var mid = _sut.GetById(session.Id)!.TeamImplement!;
-        mid.Budget.TasksUsed.Should().Be(0,
-            "сброс на приёме новой вводной: «Остановить» относилось к прошлой итерации");
+        mid.WakeupsUsed.Should().Be(0,
+            "сброс на приёме новой вводной: серия относилась к прошлой итерации");
         mid.Stopped.Should().BeFalse("«Остановить» относилось к прошлой итерации — новая вводная его снимает");
 
         // Координатор классифицировал вводную как работу — план пересобирается заново
@@ -1534,10 +1532,8 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         await _sut.HandleTeamTurnEndAsync(session.Id, "<team:work>добавить экспорт в XLSX</team>", failed: false);
 
         var after = _sut.GetById(session.Id)!.TeamImplement!;
-        after.Budget.TasksUsed.Should().Be(0);
-        after.Budget.WavesUsed.Should().Be(0);
-        after.Budget.RunsUsed.Should().Be(0);
-        after.Budget.WakeupsUsed.Should().Be(0);
+        after.WakeupsUsed.Should().Be(0);
+        after.WakeupProgressKey.Should().BeNull("отпечаток новой серии ещё не снят");
         // C1c (I5): счёт волн вычисляется из step-задач — новый план (волна не роздана,
         // step-задач нет) начинает счёт с нуля: ReadWave даёт WaveNumber=0.
         ReadWaveSnapshot(session.Id).WaveNumber.Should().Be(0,
@@ -1546,52 +1542,54 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
     }
 
     [Fact]
-    public async Task ВводнаяЧеловека_ПосредиВолны_БюджетНеСбрасывает()
+    public async Task ВводнаяЧеловека_ПосредиВолны_СериюНеСбрасывает()
     {
-        // Иначе потолок обходится тривиально: пиши в чат почаще, и работающая практика
-        // получает бесконечный бюджет
+        // Иначе ограничение обходится тривиально: пиши в чат почаще, и вращающийся
+        // координатор никогда не упрётся в порог серии
         var (session, _, _) = await MakeTeamStabAsync("ti-reset-wave");
         // C1c (I5): «посреди волны» — ФАКТ: открытая step-задача (правило 5 → Wave), фаза вне
-        // разговора (иначе правило 2 дало бы Interview — и гейт сброса бюджета пропустил бы
-        // вводную как «интервью», бюджет обнулился бы). Стадия Wave → гейт
-        // ResetTeamIterationOnUserInput выходит рано, бюджет не сбрасывается.
+        // разговора (иначе правило 2 дало бы Interview — и гейт сброса пропустил бы
+        // вводную как «интервью», серия обнулилась бы). Стадия Wave → гейт
+        // ResetTeamIterationOnUserInput выходит рано, серия не сбрасывается.
         var featureId = _sut.GetById(session.Id)!.TeamImplement!.FeatureId!;
         ((ITeamRunState)_sut).WithTeamState(session.Id, t => { t.Phase = TeamImplementPhase.None; return true; });
         CreateStep(session.ProjectId!, featureId, session.Id, "шаг волны");
         var team = _sut.GetById(session.Id)!.TeamImplement!;
-        team.Budget.RunsUsed = 9;
+        team.WakeupsUsed = 5;
         session.Status = SessionStatus.Working;
 
         await _sut.SendMessageAsync(session.Id, "как там дела?", []);
 
-        _sut.GetById(session.Id)!.TeamImplement!.Budget.RunsUsed.Should().Be(9);
+        _sut.GetById(session.Id)!.TeamImplement!.WakeupsUsed.Should().Be(5);
     }
 
     [Fact]
-    public async Task СбросБюджета_ДействиямиАгента_Недостижим()
+    public async Task СбросСерииИОстановки_ДействиямиАгента_Недостижимы()
     {
-        // Главный риск непрерывного контура: сброс бюджета — вечный двигатель, если до него
-        // дотягивается агент. Путь к сбросу ровно один — сообщение человека через хаб.
+        // Главный риск непрерывного контура: сброс серии/остановки — вечный двигатель, если
+        // до него дотягивается агент. Путь к сбросу ровно один — сообщение человека через хаб.
         var (session, _, _) = await MakeIdleStabAsync("ti-reset-agent");
         var child = await _sut.CreateAsync(session.ProjectId!, ClaudeMode.Auto, name: "Задача: экспорт");
         _sut.SetParent(child.Id, session.Id, TestUserId);
         session.ClaudeSessionId ??= "cli-" + Guid.NewGuid().ToString("N");
         var team = _sut.GetById(session.Id)!.TeamImplement!;
-        team.Budget.TasksUsed = 7;
-        team.Budget.RunsUsed = 11;
+        team.Stopped = true;
+        team.WakeupsUsed = 4;
+        team.WakeupProgressKey = "ключ-прошлой-итерации";
         session.Status = SessionStatus.Working;
 
         // 1. chats_send из чужого чата (агентский REST-канал)
         await _sut.SendMessageAndWaitAsync(session.Id, "продолжай работу", TimeSpan.Zero, agentDepth: 1);
         // 2. служебный ход-реакция (доклад исполнителя, сводка волны)
         await _sut.SendOrEnqueueAsync(session.Id, "отреагируй на доклад", silent: true, suppressTasksExecute: true);
-        // 3. доклад-блокер снизу — единственное, что он двигает, это счётчик пробуждений
+        // 3. доклад-блокер снизу
         await _sut.ReportBlockerAsync(child.Id, "застрял без доступа", TestUserId);
 
-        var after = _sut.GetById(session.Id)!.TeamImplement!.Budget;
-        after.TasksUsed.Should().Be(7, "агент не открывает новую итерацию");
-        after.RunsUsed.Should().Be(11);
-        after.WakeupsUsed.Should().BeGreaterThan(0, "пробуждение штаба агентом, наоборот, расходует квоту");
+        var after = _sut.GetById(session.Id)!.TeamImplement!;
+        after.Stopped.Should().BeTrue("агент не снимает остановку человека");
+        after.WakeupsUsed.Should().Be(4, "Stopped — приоритет серии: агент серию ни не обнуляет, ни не тратит");
+        after.WakeupProgressKey.Should().Be("ключ-прошлой-итерации",
+            "отпечаток продвигается только списанием, а списания при Stopped нет");
     }
 
     [Fact]
@@ -1853,20 +1851,20 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
     }
 
     [Fact]
-    public async Task ОтветНаИнтервью_НеВводная_БюджетНеСбрасывает()
+    public async Task ОтветНаИнтервью_НеВводная_СериюНеСбрасывает()
     {
-        // Иначе цикл «вопрос — ответ» обнулял бы потолки: каждый ответ человека открывал бы
-        // новую итерацию, и бюджет перестал бы что-либо ограничивать
+        // Иначе цикл «вопрос — ответ» обнулял бы серию: каждый ответ человека открывал бы
+        // новую итерацию, и порог вращения координатора перестал бы что-либо ограничивать
         var (session, _, _) = await MakeInterviewStabAsync("ti-interview-budget");
         var team = _sut.GetById(session.Id)!.TeamImplement!;
-        team.Budget.TasksUsed = 5;
-        team.Budget.RunsUsed = 8;
+        team.WakeupsUsed = 5;
+        team.WakeupProgressKey = "ключ-текущей-серии";
 
         await _sut.SendMessageAsync(session.Id, "давай второй вариант", []);
 
         var after = _sut.GetById(session.Id)!.TeamImplement!;
-        after.Budget.TasksUsed.Should().Be(5);
-        after.Budget.RunsUsed.Should().Be(8);
+        after.WakeupsUsed.Should().Be(5, "ответ в интервью не открывает новую итерацию");
+        after.WakeupProgressKey.Should().Be("ключ-текущей-серии");
         // C1c (I5): ответ в интервью не вводная — фаза не меняется, проекция остаётся Interview.
         ReadStage(session.Id).Should().Be(TeamImplementStage.Interview, "ответ не двигает стадию");
     }
@@ -2314,8 +2312,8 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         var (session, plan, _) = await MakeStabWithPlanAndStarterAsync("ti-decision-text");
         await _sut.RespondTeamPlanAsync(session.Id, plan.Id, TeamPlanDecision.Run, userId: TestUserId);
         // C1c (I5): волна 1 — факт из хука раздачи (открытая step-задача); хранимого
-        // WaveNumber больше нет. Бюджет итерации — хранимый счётчик (оставлен как был).
-        ((ITeamRunState)_sut).WithTeamState(session.Id, t => { t.Budget.TasksUsed = 3; return true; });
+        // WaveNumber больше нет. Серию пробуждений заводим как хранимый счётчик.
+        ((ITeamRunState)_sut).WithTeamState(session.Id, t => { t.WakeupsUsed = 3; return true; });
         await ((ITeamHistoryStore)_sut).PublishTeamEscalationAsync(session.Id, new TeamEscalation
         {
             Kind = TeamEscalationKind.Blocker,
@@ -2335,7 +2333,7 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         // restored=Wave → Phase=None; открытая step-задача → проекция Wave. StageBeforeDecision
         // и отсечки сторожа (WaveStartedAt) удалены в C1c — вычисляемых полей нет.
         ReadStage(session.Id).Should().Be(TeamImplementStage.Wave, "практика пошла дальше с того же места");
-        team.Budget.TasksUsed.Should().Be(3, "итерация та же — бюджет не сбрасывается");
+        team.WakeupsUsed.Should().Be(3, "итерация та же — серия не сбрасывается");
     }
 
     [Fact]
@@ -2579,8 +2577,8 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         team.PlanCardId = "plan-card-1";
         team.PlanVersion = 1;
         team.SavedMode = ClaudeMode.Default;
-        team.Budget.TasksUsed = 5;
-        team.Budget.RunsUsed = 9;
+        team.WakeupsUsed = 5;
+        team.WakeupGeneration = 2;
 
         var updated = await _sut.SetTeamImplementAsync(session.Id, enabled: true,
             autoWaves: false, userId: TestUserId);
@@ -2594,8 +2592,8 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         ti.PlanCardId.Should().Be("plan-card-1", "иначе закрытие волны не нашло бы план");
         ti.PlanVersion.Should().Be(1);
         ti.SavedMode.Should().Be(ClaudeMode.Default);
-        ti.Budget.TasksUsed.Should().Be(5, "бюджет итерации не обнуляется");
-        ti.Budget.RunsUsed.Should().Be(9);
+        ti.WakeupsUsed.Should().Be(5, "состояние итерации не обнуляется");
+        ti.WakeupGeneration.Should().Be(2);
     }
 
     // M5: хабовый «Стоп» — второй путь прерывания, буфер маркеров чистится так же,
@@ -2623,19 +2621,19 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
     // M6: разговорный вопрос в ожидании — не вводная: потолки, стадия и режим человека
     // не трогаются, а ответ координатора без маркера — легальный, без ложной эскалации
     [Fact]
-    public async Task РазговорныйВопрос_ВОжидании_НеТрогаетБюджетСтадиюИРежим()
+    public async Task РазговорныйВопрос_ВОжидании_НеТрогаетСериюСтадиюИРежим()
     {
         var (session, _, _) = await MakeIdleStabAsync("ti-talk-idle");
         var team = _sut.GetById(session.Id)!.TeamImplement!;
-        team.Budget.TasksUsed = 7;
-        team.Budget.RunsUsed = 11;
+        team.WakeupsUsed = 7;
+        team.WakeupProgressKey = "ключ-текущей-серии";
         session.Status = SessionStatus.Working; // ход не запускаем — сообщение встаёт в очередь
 
         await _sut.SendMessageAsync(session.Id, "что вы сделали?", []);
 
         var after = _sut.GetById(session.Id)!;
-        after.TeamImplement!.Budget.TasksUsed.Should().Be(7, "разговор бюджет не обнуляет");
-        after.TeamImplement!.Budget.RunsUsed.Should().Be(11);
+        after.TeamImplement!.WakeupsUsed.Should().Be(7, "разговор серию не обнуляет");
+        after.TeamImplement!.WakeupProgressKey.Should().Be("ключ-текущей-серии");
         // C1c (I5): стадия не хранится — читается проекцией (Phase=None, фактов нет → Idle).
         ReadStage(session.Id).Should().Be(TeamImplementStage.Idle,
             "стадия не двигается до классификации вводной");
@@ -2739,19 +2737,52 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         ReadStage(session.Id).Should().Be(TeamImplementStage.Confirming);
     }
 
-    // Рефанд квоты пробуждений: списанная авансом единица возвращается при недоставке
+    // Рефанд серии пробуждений: списанная авансом единица возвращается при недоставке.
+    // Возврат принимает ПОКОЛЕНИЕ списания (критерий c5).
     [Fact]
-    public async Task РефандПробуждения_ВозвращаетСписаннуюКвоту()
+    public async Task РефандПробуждения_ВозвращаетСписаннуюЕдиницуСерии()
     {
         var (stab, _, _) = await MakeTeamStabAsync("ti-wakeup-refund");
 
         var wake = _sut.TryConsumeTeamWakeup(stab.Id);
         wake.Allowed.Should().BeTrue();
-        _sut.GetById(stab.Id)!.TeamImplement!.Budget.WakeupsUsed.Should().Be(1);
+        _sut.GetById(stab.Id)!.TeamImplement!.WakeupsUsed.Should().Be(1);
 
-        _sut.RefundTeamWakeup(stab.Id);
+        _sut.RefundTeamWakeup(stab.Id, wake.Generation);
 
-        _sut.GetById(stab.Id)!.TeamImplement!.Budget.WakeupsUsed.Should().Be(0,
+        _sut.GetById(stab.Id)!.TeamImplement!.WakeupsUsed.Should().Be(0,
             "несостоявшееся пробуждение команде ничего не стоит");
+    }
+
+    // Гонка возврата и прогресса (критерий c5): между списанием и возвратом продвижение
+    // шагов обнулило серию (новое поколение) — поздний возврат отбрасывается, счётчик
+    // НОВОЙ серии не уменьшается.
+    [Fact]
+    public async Task РефандПробуждения_СтароеПоколениеПослеПрогресса_НеТрогаетНовуюСерию()
+    {
+        var (stab, _, _) = await MakeTeamStabAsync("ti-wakeup-refund-race");
+        var fid = _sut.GetById(stab.Id)!.TeamImplement!.FeatureId!;
+        var step = CreateStep(stab.ProjectId!, fid, stab.Id, "шаг для продвижения");
+
+        var oldWake = _sut.TryConsumeTeamWakeup(stab.Id);
+        oldWake.Allowed.Should().BeTrue();
+
+        // Продвижение: статус шага сменился — отпечаток серии другой
+        _taskStore.Update(step.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+
+        var newWake = _sut.TryConsumeTeamWakeup(stab.Id);
+        newWake.Allowed.Should().BeTrue("продвижение обнулило серию — списание новой серии прошло");
+        newWake.Generation.Should().BeGreaterThan(oldWake.Generation,
+            "сброс серии поднимает поколение");
+        _sut.GetById(stab.Id)!.TeamImplement!.WakeupsUsed.Should().Be(1);
+
+        // Поздний возврат СТАРОЙ серии — отбрасывается
+        _sut.RefundTeamWakeup(stab.Id, oldWake.Generation);
+        _sut.GetById(stab.Id)!.TeamImplement!.WakeupsUsed.Should().Be(1,
+            "возврат чужого поколения не уменьшает счётчик новой серии");
+
+        // Возврат СВОЕГО поколения — считается
+        _sut.RefundTeamWakeup(stab.Id, newWake.Generation);
+        _sut.GetById(stab.Id)!.TeamImplement!.WakeupsUsed.Should().Be(0);
     }
 }

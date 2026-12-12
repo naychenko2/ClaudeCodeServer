@@ -3168,7 +3168,9 @@ public class TasksControllerTests : IClassFixture<TasksControllerTests.Host>
             typeof(ClaudeHomeServer.Filters.DenyOnDelegatedTurnAttribute));
 
         attr.Should().NotBeNull("мерж фичи — действие человека: делегированному ходу отказ");
-        attr!.AllowInTeamImplement.Should().BeTrue("штаб волен влить фичу в пределах квоты");
+        // Квота AllowInTeamImplement снята вместе с бюджетом итерации (12.12.2026) —
+        // остался ЧИСТЫЙ гейт состояний штаба, без списаний.
+        attr!.GateTeamRun.Should().BeTrue("штаб мержит в пределах гейта состояний");
         attr.AllowedDepth.Should().Be(McpEndpoints.RunExecutorAllowedDepth,
             "тот же порог глубины, что у запуска исполнителя");
     }

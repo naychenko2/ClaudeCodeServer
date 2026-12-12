@@ -40,18 +40,6 @@ public sealed class DenyOnDelegatedTurnAttribute(string action) : Attribute, IAc
     public bool AlsoWhenExecutorSuppressed { get; init; }
 
     /// <summary>
-    /// Режим «Командная реализация» (Э4): на ходу координатора запрет заменяется КВОТОЙ —
-    /// пока цел бюджет итерации, штаб волен запускать исполнителей сам (иначе автономный
-    /// цикл волн невозможен), а исчерпание бюджета возвращает прежний 403.
-    /// Квота расходуется на ЛЮБОМ неделегированном ходу штаба, включая обычный человеческий:
-    /// иначе координатор спокойно спамит «создать задачу + запустить» мимо бюджета — дыра
-    /// ровно в той защите, ради которой запрет и меняли на квоту.
-    /// Делегированного хода (agentDepth ≥ 1) исключение не касается: цепочка делегирования
-    /// дальше не идёт независимо от режима.
-    /// </summary>
-    public bool AllowInTeamImplement { get; init; }
-
-    /// <summary>
     /// Допустимая глубина хода: ход «делегированный» (и запрет действует) только когда
     /// глубина её ПРЕВЫШАЕТ. По умолчанию 0 — прежнее поведение (любой делегированный ход,
     /// depth >= 1, запрещён). Запуск исполнителя задачи ставит
@@ -66,19 +54,20 @@ public sealed class DenyOnDelegatedTurnAttribute(string action) : Attribute, IAc
     /// </summary>
     public bool AllowOnStickyRun { get; init; }
 
+    /// <summary>
+    /// Гейт состояний «Командной реализации» (TryConsumeTeamImplementRun) для действий
+    /// запуска: Stopped, неподтверждённый план, ожидание решающей карточки. Квота запусков
+    /// снята вместе с бюджетом итерации (фича «Снять бюджетные лимиты», 12.12.2026) —
+    /// гейт теперь ЧИСТЫЙ: проверок состояний нет списаний, возвратов и квоты.
+    /// </summary>
+    public bool GateTeamRun { get; init; }
+
     // Цикл «До готово» (work-loop) больше НЕ имеет квоты запусков: квота дырявилась вместе
     // с двумя лимитами по 20 и заменена инкрементом Iteration на возврате waiting→working в
     // ContinueWorkLoopAsync (SessionManager.cs). Запуск из обычного чата с включённым циклом
     // по-прежнему запрещён на делегированном ходу (анти-рекурсия) — это держит
     // [DenyOnDelegatedTurn] без отдельного флага: чистый рабочий ход координатора и ход-реакция
     // на доклад запускают, ничего не сжигая.
-
-    // Ключ HttpContext.Items: квота расходуется в OnActionExecuting, ДО того как действие
-    // реально что-то сделало — флаг «списана» даёт OnActionExecuted вернуть единицу, если
-    // действие не состоялось (m3, второй проход Глеба: 404/400 не должны жечь бюджет
-    // команды быстрее, чем идёт реальная работа). Сессия и владелец не меняются между
-    // executing/executed — их refund берёт из того же запроса.
-    private const string ConsumedRunKey = "TeamImplementRunConsumed";
 
     public void OnActionExecuting(ActionExecutingContext context)
     {
@@ -89,43 +78,18 @@ public sealed class DenyOnDelegatedTurnAttribute(string action) : Attribute, IAc
             http.RequestServices.GetService<SessionManager>(),
             http.User.FindFirstValue(JwtRegisteredClaimNames.Sub),
             http.Request.Headers[CallerHeader].FirstOrDefault(),
-            action, AlsoWhenExecutorSuppressed, AllowInTeamImplement,
-            allowedDepth: AllowedDepth, allowOnStickyRun: AllowOnStickyRun);
-        if (decision.Allowed)
-        {
-            // Списанную квоту запоминаем для возврата в OnActionExecuted при неудаче
-            if (decision.TeamQuotaConsumed) http.Items[ConsumedRunKey] = true;
-            return;
-        }
+            action, AlsoWhenExecutorSuppressed,
+            allowedDepth: AllowedDepth, allowOnStickyRun: AllowOnStickyRun,
+            gateTeamRun: GateTeamRun);
+        if (decision.Allowed) return;
 
         context.Result = new ObjectResult(new { error = decision.DenyText })
             { StatusCode = StatusCodes.Status403Forbidden };
     }
 
-    public void OnActionExecuted(ActionExecutedContext context)
-    {
-        // Возврат списанной единицы гарантирован при ЛЮБОМ исходе, кроме чистого успеха
-        // (2xx — запуск состоялся, платить честно). Условие смотрит на Exception, Canceled
-        // и статус результата: иначе единица «зависала» бы между TryConsume и Refund на
-        // обрыве/замыкании (ревью Глеба).
-        var failed = context.Exception is not null
-            || context.Canceled
-            || context.Result switch
-            {
-                ObjectResult obj => obj.StatusCode >= 400,
-                StatusCodeResult sc => sc.StatusCode >= 400,
-                _ => false,
-            };
-        if (!failed) return;
-        var http = context.HttpContext;
-        if (http.RequestServices.GetService<SessionManager>() is not { } sessions) return;
-        var callerSessionId = http.Request.Headers[CallerHeader].FirstOrDefault();
-        if (string.IsNullOrEmpty(callerSessionId)) return;
-        if (http.User.FindFirstValue(JwtRegisteredClaimNames.Sub) is not { Length: > 0 } userId) return;
-
-        if (http.Items[ConsumedRunKey] is true)
-            sessions.RefundTeamImplementRun(callerSessionId, userId);
-    }
+    // Возвратов квот больше нет (квота запуска «Командной реализации» снята вместе
+    // с бюджетом итерации, 12.12.2026): после действия нечего компенсировать.
+    public void OnActionExecuted(ActionExecutedContext context) { }
 
     // Решение вынесено из фильтра, чтобы проверяться таблицей без HttpContext и DI
     internal static bool IsDelegated(TurnDelegationState turn) => turn.AgentDepth >= 1;
@@ -138,16 +102,13 @@ public sealed class DenyOnDelegatedTurnAttribute(string action) : Attribute, IAc
         IsDelegated(turn) || IsSuppressedExecutorTurn(turn, alsoWhenExecutorSuppressed);
 }
 
-/// <summary>Решение гейта по одному действию: разрешено (возможно, со списанной квотой) либо отказ с текстом.</summary>
+/// <summary>Решение гейта по одному действию: разрешено либо отказ с текстом.</summary>
 internal sealed record DelegatedTurnGateDecision
 {
     public required bool Allowed { get; init; }
 
     /// <summary>Текст отказа (тело 403 у REST / content-ошибка у http-тулсета); null при Allowed.</summary>
     public required string? DenyText { get; init; }
-
-    /// <summary>Разрешение оплачено квотой «Командной реализации» — вернуть её при неудачном действии.</summary>
-    public bool TeamQuotaConsumed { get; init; }
 
     public static DelegatedTurnGateDecision Pass { get; } = new() { Allowed = true, DenyText = null };
 }
@@ -169,10 +130,10 @@ internal static class DelegatedTurnGate
     public static DelegatedTurnGateDecision Decide(
         SessionManager? sessions, string? ownerId, string? callerSessionId,
         string action, bool alsoWhenExecutorSuppressed,
-        bool allowInTeamImplement,
         bool failOpenWhenUnknown = true,
         int allowedDepth = 0,
-        bool allowOnStickyRun = false)
+        bool allowOnStickyRun = false,
+        bool gateTeamRun = false)
     {
         if (string.IsNullOrEmpty(callerSessionId) || sessions is null || string.IsNullOrEmpty(ownerId))
             return failOpenWhenUnknown
@@ -195,20 +156,17 @@ internal static class DelegatedTurnGate
         // ходу — запрет, как раньше.
         var delegated = turn.AgentDepth > allowedDepth && !(allowOnStickyRun && turn.RunOnly);
 
-        // Квота вместо запрета — на ЛЮБОМ неделегированном ходу штаба, а не только на
-        // реакционном: обычный ход координатора запускает исполнителей той же кнопкой, и
-        // мимо бюджета он не должен идти. Разрешение сразу расходует единицу — счёт ведёт
-        // бэкенд в точке запуска. Вердикт NotTeamMode = чат не штаб: решает прежний запрет.
-        if (!delegated && allowInTeamImplement)
+        // Гейт состояний «Командной реализации» (TryConsumeTeamImplementRun) — ЧИСТЫЙ,
+        // без квоты запусков (снимена вместе с бюджетом итерации, фича «Снять бюджетные
+        // лимиты», 12.12.2026): на неделегированном ходу штаба проверка состояний
+        // (Stopped, неподтверждённый план, ожидающее решение) обязательна для действий
+        // запуска — иначе Э7-фикс (запуск до публикации плана) снова стал бы дырой.
+        // Вердикт NotTeamMode = чат не штаб: решает прежний запрет.
+        if (!delegated && gateTeamRun)
         {
             var (verdict, reason) = sessions.TryConsumeTeamImplementRun(callerSessionId, ownerId);
-            if (verdict == SessionManager.TeamRunQuota.Allowed)
-                return new DelegatedTurnGateDecision
-                    { Allowed = true, DenyText = null, TeamQuotaConsumed = true };
             if (verdict == SessionManager.TeamRunQuota.Exhausted)
-                return Deny(QuotaExhaustedText(action, reason,
-                    "Доложи человеку сводку и дождись его решения "
-                    + "(подтвердить план, добавить бюджет или завершить итерацию)."));
+                return Deny($"{action} недоступно: {reason}");
         }
 
         // Цикл «до готово» больше не имеет отдельной квоты: чистый рабочий ход координатора
@@ -240,19 +198,6 @@ internal static class DelegatedTurnGate
                 + "Если запустить действительно нужно — попроси пользователя.");
     }
 
-    /// <summary>
-    /// Возврат списанных квот при неудачном действии — симметрия OnActionExecuted фильтра:
-    /// отказ/исключение после TryConsume не должен жечь бюджет (404/400 запуска не сделали).
-    /// </summary>
-    public static void Refund(SessionManager sessions, string callerSessionId, string ownerId,
-        DelegatedTurnGateDecision decision)
-    {
-        if (decision.TeamQuotaConsumed) sessions.RefundTeamImplementRun(callerSessionId, ownerId);
-    }
-
     private static DelegatedTurnGateDecision Deny(string text) =>
         new() { Allowed = false, DenyText = text };
-
-    private static string QuotaExhaustedText(string action, string? reason, string advice) =>
-        $"{action} недоступно: {reason}. {advice}";
 }

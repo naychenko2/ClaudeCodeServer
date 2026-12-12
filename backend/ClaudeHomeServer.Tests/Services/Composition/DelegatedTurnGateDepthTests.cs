@@ -104,7 +104,7 @@ public class DelegatedTurnGateDepthTests : IDisposable
         var sessions = _factory.Services.GetRequiredService<SessionManager>();
         return ClaudeHomeServer.Filters.DelegatedTurnGate.Decide(
             sessions, ownerId, sessionId, Action,
-            alsoWhenExecutorSuppressed: false, allowInTeamImplement: false,
+            alsoWhenExecutorSuppressed: false,
             failOpenWhenUnknown: false, allowedDepth: allowedDepth);
     }
 

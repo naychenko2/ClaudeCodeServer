@@ -843,48 +843,37 @@ public sealed class TasksToolset(
             case "tasks_run_executor":
             {
                 // Анти-рекурсия — тот же гейт, что [DenyOnDelegatedTurn] на TasksController.
-                // Execute: fail-closed без вызывателя, запрет на делегированном ходу, квота
-                // team-implement вместо запрета. Ход-реакция на доклад исполнителя запускать
-                // может — запрет снят решением владельца. Сессия — из хвоста (уже изолирована
-                // по владельцу), заголовку от клиента доверять нельзя. failOpenWhenUnknown: false формально
-                // недостижим (сессию резолвит TryResolve выше, пустого id сюда не доезжает)
-                // — fail-closed защита на будущее
+                // Execute: fail-closed без вызывателя, запрет на делегированном ходу. Ход-реакция
+                // на доклад исполнителя запускать может — запрет снят решением владельца.
+                // Сессия — из хвоста (уже изолирована по владельцу), заголовку от клиента
+                // доверять нельзя. failOpenWhenUnknown: false формально недостижим (сессию
+                // резолвит TryResolve выше, пустого id сюда не доезжает) — fail-closed
+                // защита на будущее. Квота team-implement снята вместе с бюджетом итерации
+                // (фича «Снять бюджетные лимиты», 12.12.2026) — остался ЧИСТЫЙ гейт
+                // состояний (gateTeamRun), возвратов квот при отказах больше нет.
                 var gate = DelegatedTurnGate.Decide(
                     sessions, context.OwnerId, session.Id,
                     "Запуск задачи на исполнение",
                     alsoWhenExecutorSuppressed: false,
-                    allowInTeamImplement: true,
                     failOpenWhenUnknown: false,
-                    allowedDepth: McpEndpoints.RunExecutorAllowedDepth);
+                    allowedDepth: McpEndpoints.RunExecutorAllowedDepth,
+                    gateTeamRun: true);
                 if (!gate.Allowed) return Deny(gate.DenyText!);
 
                 var taskId = StringArg(arguments, "taskId");
                 if (tasks.GetById(taskId) is not { OwnerId: var owner } task || owner != context.OwnerId)
-                {
-                    DelegatedTurnGate.Refund(sessions, session.Id, context.OwnerId, gate);
                     return Deny($"Задача {taskId} не найдена.");
-                }
                 // Скоуп задачи: исполнитель стартует в рабочем каталоге её проекта — задача
                 // чужого (непривязанного) проекта запускаться не должна, как её не пустил бы
                 // tasks_update (усилитель блокера 2.1: у stdio этой проверки не было вовсе)
                 var scopeDenied = TaskDenied(projectId, allowed, task, narrow);
-                if (scopeDenied is not null)
-                {
-                    DelegatedTurnGate.Refund(sessions, session.Id, context.OwnerId, gate);
-                    return Deny(scopeDenied);
-                }
+                if (scopeDenied is not null) return Deny(scopeDenied);
                 if (FeatureChatDoor.DenyPrivate(session, FeatureChatDoor.TargetFeature(task)) is { } privateChat)
-                {
-                    DelegatedTurnGate.Refund(sessions, session.Id, context.OwnerId, gate);
                     return Deny(privateChat);
-                }
                 // Чат, ведущий фичу, не запускает исполнителя задачи чужой фичи
                 if (FeatureChatDoor.DenyReason(tasks, FeatureChatDoor.Snapshot(sessions, context.OwnerId),
                         context.OwnerId, session.Id, FeatureChatDoor.TargetFeature(task)) is { } chatBound)
-                {
-                    DelegatedTurnGate.Refund(sessions, session.Id, context.OwnerId, gate);
                     return Deny(chatBound);
-                }
                 try
                 {
                     // Доклад о завершении пойдёт в чат ЗАПУСТИВШЕГО (он ждёт результат), а не только
@@ -918,14 +907,8 @@ public sealed class TasksToolset(
                 }
                 catch (InvalidOperationException ex)
                 {
-                    // 400-семантика контроллера: запуск не состоялся — квоту вернуть
-                    DelegatedTurnGate.Refund(sessions, session.Id, context.OwnerId, gate);
+                    // 400-семантика контроллера: запуск не состоялся
                     return Deny(ex.Message);
-                }
-                catch
-                {
-                    DelegatedTurnGate.Refund(sessions, session.Id, context.OwnerId, gate);
-                    throw;
                 }
             }
 
@@ -1426,7 +1409,7 @@ public sealed class TasksToolset(
     private bool DenyFeatureClose(Session session, string ownerId) =>
         FeatureTurnGate.DenyFeature(true, session, session.Id,
             () => !DelegatedTurnGate.Decide(sessions, ownerId, session.Id, "Закрытие/возобновление фичи",
-                alsoWhenExecutorSuppressed: false, allowInTeamImplement: false,
+                alsoWhenExecutorSuppressed: false,
                 failOpenWhenUnknown: false).Allowed);
 
     private static McpToolCallResult Deny(string text) => new(text, IsError: true);

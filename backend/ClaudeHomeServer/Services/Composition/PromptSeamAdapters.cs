@@ -162,7 +162,7 @@ public sealed class DelegatedTurnGateAdapter(SessionManager sessions) : IDelegat
     public string? Deny(string ownerId, string callerSessionId, string action)
     {
         var decision = ClaudeHomeServer.Filters.DelegatedTurnGate.Decide(sessions, ownerId, callerSessionId, action,
-            alsoWhenExecutorSuppressed: true, allowInTeamImplement: false, failOpenWhenUnknown: false);
+            alsoWhenExecutorSuppressed: true, failOpenWhenUnknown: false);
         return decision.Allowed ? null : decision.DenyText;
     }
 }

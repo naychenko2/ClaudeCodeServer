@@ -1,5 +1,6 @@
 ﻿using System.Diagnostics;
 using System.Text.Json;
+using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
 using FluentAssertions;
@@ -176,6 +177,74 @@ public class ChatHistoryServiceTests : IDisposable
             .Which.Text.Should().Be("hello");
         loaded[1].Should().BeOfType<StoredTextMessage>()
             .Which.Text.Should().Be("world");
+    }
+
+    // Легаси-карточка «Бюджет итерации израсходован» (вид BudgetExhausted снят из выдачи
+    // фичей «Снять бюджетные лимиты», 12.12.2026; в enum остался пометой [Obsolete] —
+    // только для чтения старых записей). Открытая карточка закрывается как снятая ПРИ
+    // ЗАГРУЗКЕ — оба пути истории видят её погашенной (критерий c3): LoadAsync (им читает
+    // и гидратирует аккумулятор живой чат) и LoadSync (синхронные читатели ядра,
+    // GetOpenTeamEscalationsSync). Погашенная и чужая карточка (Stopped) не меняются.
+    [Fact]
+    public async Task LegacyBudgetExhausted_ОткрытаяКарточкаСнимаетсяПриЗагрузке_ОбаПути()
+    {
+        var sessionId = Guid.NewGuid().ToString();
+#pragma warning disable CS0618 // легаси-вид в фикстуре — это и есть предмет теста
+        var openCard = new TeamEscalation { Kind = TeamEscalationKind.BudgetExhausted, Title = "Бюджет исчерпан" };
+        var resolvedCard = new TeamEscalation
+        {
+            Kind = TeamEscalationKind.BudgetExhausted, Title = "Бюджет исчерпан",
+            Resolved = true, ChosenActionId = "finish",
+        };
+#pragma warning restore CS0618
+        var stoppedCard = new TeamEscalation
+        {
+            Kind = TeamEscalationKind.Stopped, Title = "Практика остановлена", Resolved = false,
+        };
+        await _sut.SaveAsync(sessionId, [
+            new StoredTeamEscalationMessage { EscalationId = "open-budget", Escalation = openCard },
+            new StoredTeamEscalationMessage { EscalationId = "resolved-budget", Escalation = resolvedCard },
+            new StoredTeamEscalationMessage { EscalationId = "stopped", Escalation = stoppedCard },
+        ]);
+
+        // Путь 1: LoadAsync — холодное чтение с диска
+        var viaAsync = (await _sut.LoadAsync(sessionId)).OfType<StoredTeamEscalationMessage>()
+            .ToDictionary(m => m.EscalationId);
+        viaAsync["open-budget"].Escalation.Resolved.Should().BeTrue(
+            "открытая карточка бюджета снята при загрузке — проекция стадии её не ждёт");
+        viaAsync["open-budget"].Escalation.ResolutionNote.Should().Contain("бюджет");
+        viaAsync["resolved-budget"].Escalation.ChosenActionId.Should().Be("finish",
+            "чужое решение не перезаписано");
+        viaAsync["stopped"].Escalation.Resolved.Should().BeFalse("Stopped не трогаем");
+
+        // Путь 2: LoadSync — тот же разбор и та же нормализация
+        var viaSync = _sut.LoadSync(sessionId).OfType<StoredTeamEscalationMessage>()
+            .ToDictionary(m => m.EscalationId);
+        viaSync["open-budget"].Escalation.Resolved.Should().BeTrue("оба пути истории согласованы");
+        viaSync["stopped"].Escalation.Resolved.Should().BeFalse();
+
+        // Чтение второй раз — идемпотентно, без исключений
+        var again = (await _sut.LoadAsync(sessionId)).OfType<StoredTeamEscalationMessage>()
+            .ToDictionary(m => m.EscalationId);
+        again["open-budget"].Escalation.Resolved.Should().BeTrue();
+        again.Count.Should().Be(3, "фикстура цел — записи не потеряны");
+    }
+
+    // Вид enum BudgetExhausted помечен [Obsolete] и ЧИТАЕТСЯ: старая история и старое
+    // wire-значение «budgetExhausted» десериализуются (критерий c3).
+    [Fact]
+    public void LegacyBudgetExhausted_ВидObsolete_ИЧитаетсяИзСтроки()
+    {
+        var field = typeof(TeamEscalationKind).GetMember(nameof(TeamEscalationKind.BudgetExhausted)).Single();
+        field.GetCustomAttributes(typeof(ObsoleteAttribute), inherit: false)
+            .Should().ContainSingle("вид помечен как устаревший — выдача снята, чтение сохранено");
+
+        var opts = new JsonSerializerOptions
+        {
+            Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
+        };
+        JsonSerializer.Deserialize<TeamEscalationKind>("\"budgetExhausted\"", opts)
+            .Should().Be(TeamEscalationKind.BudgetExhausted, "старые записи десериализуются обратно");
     }
 
     [Fact]

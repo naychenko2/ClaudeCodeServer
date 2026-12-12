@@ -37,7 +37,7 @@ namespace ClaudeHomeServer.Services.Team;
 // с долгим следом (карточка-след в ленту + рассылка + персист), но без транзакций: write-
 // then-publish допустим, потому что это единичная кнопка человека, не цикл.
 //
-// Owning-паттерн (как TeamCoordinator/TeamStateService/TeamBudgetService): экземпляр
+// Owning-паттерн (как TeamCoordinator/TeamStateService/TeamWakeupService): экземпляр
 // создаётся в конструкторе SessionManager, а не через DI. Так разорван цикл
 // «SessionManager хочет TeamEnableService, TeamEnableService хочет SessionManager» без
 // Lazy<T> и без новых Func-каналов. Когда придёт шаг 2г-4, регистрация переедет в
@@ -78,8 +78,8 @@ internal sealed class TeamEnableService
     }
 
     // Режим «Командная реализация»: вкл/выкл режима чата-штаба. При включении задаётся
-    // начальный состав (пустой список исполнителей = вся команда проекта) и стартовый
-    // бюджет итерации из дефолтов/конфига. Выкл обнуляет поле — как work-loop.
+    // начальный состав (пустой список исполнителей = вся команда проекта) и потолок серии
+    // пробуждений без прогресса из дефолтов/конфига. Выкл обнуляет поле — как work-loop.
     public async Task<Session?> SetTeamImplementAsync(string sessionId, bool enabled,
         bool autoWaves = true, string? coordinatorPersonaId = null, string? plannerPersonaId = null,
         IReadOnlyCollection<string>? executorPersonaIds = null, string? userId = null,
@@ -177,7 +177,7 @@ internal sealed class TeamEnableService
             if (enabled && session.TeamImplement is { } active)
             {
                 // M4: повторное включение поверх активного режима — правка настроек, а не рестарт.
-                // Пересоздание объекта стирало SavedMode, бюджет, стадию, PlanCardId и счёт волн:
+                // Пересоздание объекта стирало SavedMode, стадию, PlanCardId и счёт волн:
                 // волна сиротела — задачи доисполнялись, а закрытия, сводки и проверки не было
                 // никогда (план по пустому PlanCardId не находился). Меняем только настраиваемое.
                 active.AutoWaves = autoWaves;
@@ -209,7 +209,7 @@ internal sealed class TeamEnableService
                         CoordinatorPersonaId = coordinatorPersonaId,
                         PlannerPersonaId = plannerPersonaId,
                         ExecutorPersonaIds = executorPersonaIds?.ToList() ?? [],
-                        Budget = _state.NewTeamImplementBudget(),
+                        MaxWakeups = _state.NewMaxWakeups(),
                         CoordinatorNoCode = coordinatorNoCode,
                         // B1 (ADR-043 §3): штаб привязан к фиче — эпик, стартованный в этом чате
                         // (null — подсистема задач выключена или старт не требовался: легаси).

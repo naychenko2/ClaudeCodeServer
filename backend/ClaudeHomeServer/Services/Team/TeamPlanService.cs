@@ -130,10 +130,7 @@ internal sealed class TeamPlanService
         await _coordinator.BroadcastTeamPlanningStartedAsync(sessionId, empty, plannerPersonaId);
 
         var planning = await _planning.CreatePlanAsync(session, ownerId, request, projectHint, ct,
-            previous, feedback,
-            // Остаток бюджета итерации в промпт планировщика (волна 4 team-blocker-honest):
-            // без этого планировщик режет работу на 9 волн при потолке 4 (прод 2026-09-09).
-            budget: session.TeamImplement?.Budget);
+            previous, feedback);
         if (planning.Plan is null)
         {
             // Событие «планировщик закончил» с отказом — фронт снимет спиннер и покажет

@@ -37,7 +37,10 @@ namespace ClaudeHomeServer.Tests.Services;
 // - NePlanZadacha/BezShtaba: none/not_plan и none/no_staff;
 // - LegasiBezSviazi_* (доработка 0662ef4e, ревью b6b43d8a): легаси-карточка без
 //   SourceTaskId — хаб и REST работают только при ОДНОЗНАЧНОЙ связи: две plan-задачи
-//   одной версии → отказ (решение и волна не трогаются), единственная задача → как прежде.
+//   одной версии → отказ (решение и волна не трогаются), единственная задача → как прежде;
+// - LegasiBezSviazi_ChuzhayaVersioniPlanZadachi_HabOtkazyvaetsya (доработка SA1,
+//   ревью d30629ce): план-задача ДРУГОЙ версии (NotFound) — явный отказ хаба, общий
+//   путь («первая pending plan-задача») больше не источник адресации.
 //
 // REST-дверь дёргается НАСТОЯЩИМ TasksController.DecideStage (ручная сборка — образец
 // TasksControllerTests: ai/executor/bindings/spheres в этом пути не нужны, право
@@ -828,6 +831,49 @@ public class StageApproveContinuationTests : IDisposable
             "карточка погашена");
         _sessions.GetById(session.Id)!.TeamImplement!.ApprovedPlanVersion.Should().Be(version,
             "версия подтверждена");
+    }
+
+    // === доработка SA1/c1: легаси-карточка без SourceTaskId, у фичи plan-задача
+    // ДРУГОЙ версии — хаб отказывает явно, общий путь не источник адресации ===
+    //
+    // Ревью d30629ce: до доработки NotFound (задач версии карточки нет) падал общим
+    // путём: карточка гасла, волна раздавалась, а решение адресовалось ПЕРВОЙ pending
+    // plan-задаче (FindTaskModePlan — без сверки версии) — чужой задаче другой
+    // итерации. В режиме «план ведёт задача» отсутствие связи — явный отказ, как
+    // у Ambiguous: карточка, решение и волна не трогаются.
+    [Fact]
+    public async Task LegasiBezSviazi_ChuzhayaVersioniPlanZadachi_HabOtkazyvaetsya()
+    {
+        var (session, epic, planTaskA, _, cardIdA) = await PublishedPlanAsync("legacy-mismatch-version");
+        InstallCountingWaveStarter();
+
+        // Итерация 2 (перепланирование): plan-задача B с ТЕМ ЖЕ StepRef снимает A
+        // (InsertWithPlanReplacement); новая карточка — версия 2 (перепланирование:
+        // PlanVersion+1), а у свежей задачи B ResultVersion 1 — версия ДРУГАЯ,
+        // чем у карточки. Живых кандидатов по версии карточки нет.
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.Replanning = true; return true; });
+        var planTaskB = MakePlanTask(session, epic, Step("S1", "Шаг итерации 2", "back"));
+        _tasks.Update(planTaskB.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _fx.Sut.OnTeamTaskDoneAsync(_tasks.GetById(planTaskB.Id)!);
+        var cardB = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        var planTaskBItem = _tasks.GetById(planTaskB.Id)!;
+        cardB.PlanId.Should().NotBe(cardIdA, "arrange: итерация 2 — новая карточка");
+        cardB.Plan.Version.Should().Be(2, "arrange: перепланирование — версия 2");
+        planTaskBItem.ResultVersion!.Value.Should().Be(1, "arrange: у свежей задачи версия 1");
+        _tasks.GetById(planTaskA.Id)!.Verification?.Verdict.Should().Be(TaskVerdicts.Withdrawn,
+            "arrange: A снята заменой B (тот же StepRef)");
+        await MakeLegacyCardAsync(session, cardB.PlanId);
+
+        await _sessions.RespondTeamPlanAsync(session.Id, cardB.PlanId,
+            TeamPlanDecision.Run, userId: UserId);
+
+        _waveCalls.Should().Be(0, "plan-задачи версии карточки нет — волна не раздаётся");
+        planTaskBItem.StageDecision!.State.Should().Be(StageDecisionStates.Pending,
+            "решение plan-задачи другой версии не записано");
+        Sent<TeamPlanMessage>().Last(m => m.PlanId == cardB.PlanId).Resolved.Should().BeFalse(
+            "карточка не погашена: запуск отклонён");
+        _sessions.GetById(session.Id)!.TeamImplement!.ApprovedPlanVersion.Should().Be(0,
+            "версия не подтверждена");
     }
 
     // === c5: wire-контракт продолжения не содержит route_gate ===

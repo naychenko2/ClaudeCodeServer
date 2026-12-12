@@ -597,8 +597,10 @@ internal sealed class TeamDecisionService
         // SourceTaskId — прямая связь, легаси-карточка без связи — однозначное
         // сопоставление по версии. Неоднозначность (несколько задач одной версии) —
         // отказ: карточка, решение и волна не трогаются. Plan-задача не найдена
-        // (патология — маркер адаптера не записан) — падением ниже по общему пути:
-        // поведение прежнее.
+        // (NotFound: задач версии карточки нет — например, задача принадлежит другой
+        // итерации) — явный отказ, как у Ambiguous (доработка SA1): общий путь хаба
+        // НЕ источник адресации — FindTaskModePlan берёт ПЕРВУЮ pending plan-задачу
+        // без сверки версии и мог записать решение нажатой карточки чужой задаче.
         if (decision == TeamPlanDecision.Run
             && _tasks is not null
             && session.TeamImplement?.FeatureId is { } saFeatureId
@@ -617,11 +619,22 @@ internal sealed class TeamDecisionService
                     plan.Id, saFeatureId, sessionId, plan.Version);
                 return null;
             }
-            if (saPlanTask is { } && saPlanTask.ResultVersion is int saVersion)
+            // Доработка SA1: NotFound (и Found без ResultVersion — версия карточки
+            // не определяема) — явный отказ, как у Ambiguous: карточка не гаснет,
+            // решение никуда не пишется, волна не раздаётся. Раньше такие случаи
+            // падали общим путём: карточка гасла, волна раздавалась, а решение
+            // адресовалось ПЕРВОЙ pending plan-задаче (FindTaskModePlan — без
+            // сверки версии). В режиме «план ведёт задача» отсутствие связи не
+            // может быть источником адресации.
+            if (saPlanTask is null || saPlanTask.ResultVersion is not int saVersion)
             {
-                await ContinueAfterPlanApprovedAsync(sessionId, saPlanTask.Id, saVersion, userId);
-                return plan;
+                plan.Approved = null;
+                _log.LogWarning("Запуск по карточке плана {PlanId} (фича {FeatureId}, чат {SessionId}) отклонён: plan-задача карточки не найдена (связь: {Link}) — режим «план ведёт задача» требует plan-задачу, связанную с карточкой",
+                    plan.Id, saFeatureId, sessionId, link);
+                return null;
             }
+            await ContinueAfterPlanApprovedAsync(sessionId, saPlanTask.Id, saVersion, userId);
+            return plan;
         }
 
         var resolved = decision != TeamPlanDecision.Reassign;
@@ -707,30 +720,13 @@ internal sealed class TeamDecisionService
         // артефакта ещё нет до волны, поэтому решение пишет волна — RecordStaffPlan
         // создаёт plan-артефакт уже approved, автор выводится по поводу UserCommand →
         // человек (актор чата-штаба).
-        // P2-6 (S-AP, режим task): «Запустить» = approved plan-задачи. Решение пишется
-        // на саму plan-задачу (DecideStageResult approved): карточка и plan-задача — один
-        // артефакт этапа, второго механизма подтверждения нет. Пишется ДО волны: провал
-        // раздачи не теряет решение человека.
-        if (decision == TeamPlanDecision.Run && _tasks is not null
-            && session.TeamImplement?.FeatureId is { } runFeatureId
-            && TeamPlanService.PlanLedByTask(_tasks, runFeatureId))
-        {
-            var runPlanTask = _tasks.FindTaskModePlan(runFeatureId);
-            if (runPlanTask?.ResultVersion is int taskVersion
-                && runPlanTask.StageDecision?.State == StageDecisionStates.Pending)
-            {
-                try
-                {
-                    _tasks.DecideStageResult(runPlanTask.Id, taskVersion,
-                        StageDecisionStates.Approved, null, userId ?? "staff");
-                }
-                catch (Exception ex)
-                {
-                    _log.LogWarning(ex, "Утверждение plan-задачи {TaskId} (фича {FeatureId}) не записано",
-                        runPlanTask.Id, runFeatureId);
-                }
-            }
-        }
+        // Доработка SA1: здесь раньше стоял фолбэк режима «план ведёт задача» (P2-6) —
+        // утверждение ПЕРВОЙ pending plan-задачи (FindTaskModePlan, без сверки версии).
+        // Ветка Run режима task выше возвращает всегда: решение пишет
+        // ContinueAfterPlanApprovedAsync plan-задаче, СВЯЗАННОЙ с нажатой карточкой,
+        // а без связи запуск отклоняется. Блок стал недостижимым и был источником
+        // неверной адресации — удалён. Штатный путь плана штаба (PlanLedByTask=false)
+        // и REST-поведение не изменились.
 
         // Повод UserCommand: явная кнопка человека, гейт авто-волн не нужен.
         if (decision == TeamPlanDecision.Run && _sessions.TeamHandlers.WaveStarter is { } starter)
@@ -785,8 +781,9 @@ internal sealed class TeamDecisionService
     private enum PlanTaskLink
     {
         // Кандидатов нет: у карточки нет связи и по её версии нет plan-задачи фичи
-        // (патология — маркер адаптера не записан) либо SourceTaskId указывает на задачу,
-        // которой больше нет в роли plan. Вызывающий падает дальше по общему пути.
+        // (патология — маркер адаптера не записан, либо задача принадлежит другой
+        // итерации) либо SourceTaskId указывает на задачу, которой больше нет в роли
+        // plan. Хаб запуск отклоняет (доработка SA1), REST отвечает none/not_plan.
         NotFound,
         // Связь однозначна: прямая (SourceTaskId) или единственное сопоставление по
         // версии (легаси-карточка).

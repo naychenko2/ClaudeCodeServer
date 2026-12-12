@@ -28,7 +28,7 @@ import { personaLabel } from '../../lib/personaDisplay';
 import { useAllProjects } from '../../features/projects/useAllProjects';
 import { canPersona } from '../../features/personas/personaRights';
 import { PersonaActivityFeed } from '../../features/personas/PersonaActivityFeed';
-import { PersonaWizard } from '../../features/personas/PersonaWizard';
+import { PersonaWizard } from './wizard';
 import { makeLead } from '../../features/personas/TeamCommandCenter';
 import { usePersonasActivity } from '../../features/personas/personasActivity';
 import { WorkflowTemplatesEditor } from '../../features/workflowTemplates/WorkflowTemplatesEditor';
@@ -60,6 +60,9 @@ export interface PersonasStudioProps {
   project?: Project | null;
   initialArea?: StudioArea;
   initialPersonaId?: string | null;
+  // Хинт «Новая персона» (дэшборд «Домой»): сразу открыть мастер создания
+  // в заданной зоне. Хост-экран гасит хинт при потреблении.
+  initialCreate?: Persona['scope'] | null;
   // Интеграция в рабочей области: открыть созданную/выбранную сессию сама.
   onOpenSession?: (session: Session) => void;
   // ИИ-подбор команды — действующий механизм командного центра. Без обработчика
@@ -67,11 +70,14 @@ export interface PersonasStudioProps {
   onAssembleTeam?: () => void;
   isMobile?: boolean;
   onClose?: () => void;
+  // Холст (PageCanvas с дудл-фоном) рисует хост: экран хаба ставит студдию
+  // под свою шапку. По умолчанию студия — самостоятельная страница.
+  embedded?: boolean;
 }
 
 export function PersonasStudio({
-  project = null, initialArea, initialPersonaId = null, onOpenSession,
-  onAssembleTeam, isMobile: isMobileProp, onClose,
+  project = null, initialArea, initialPersonaId = null, initialCreate = null,
+  onOpenSession, onAssembleTeam, isMobile: isMobileProp, onClose, embedded = false,
 }: PersonasStudioProps) {
   const isMobileDetected = useIsMobile();
   const isMobile = isMobileProp ?? isMobileDetected;
@@ -93,7 +99,7 @@ export function PersonasStudio({
   const [teamTab, setTeamTab] = useState<TeamTab>('overview');
   const [ready, setReady] = useState(false);
   const [relatedOpen, setRelatedOpen] = useState(false);
-  const [newScope, setNewScope] = useState<Persona['scope'] | null>(null);
+  const [newScope, setNewScope] = useState<Persona['scope'] | null>(initialCreate);
   const [processesOpen, setProcessesOpen] = useState(false);
   const [taskOpen, setTaskOpen] = useState(false);
   const [groupChatOpen, setGroupChatOpen] = useState(false);
@@ -346,8 +352,8 @@ export function PersonasStudio({
     );
   };
 
-  return (
-    <PageCanvas project={project ?? undefined}>
+  const shell = (
+    <>
       <header style={{
         height: 56, flexShrink: 0, display: 'flex', alignItems: 'center', gap: SP.md,
         padding: `0 ${SP.lg}px`,
@@ -424,15 +430,20 @@ export function PersonasStudio({
 
       {newScope && (
         <Modal width={920} title="Новая персона" onClose={() => setNewScope(null)}>
-          <PersonaWizard
-            scope={newScope}
-            projectId={newScope === 'project' ? project?.id : undefined}
-            projects={projects}
-            onOpenStudio={p => { setNewScope(null); openPersona(p); }}
-            onStartChat={p => { setNewScope(null); talk(p); }}
-            onCancel={() => setNewScope(null)}
-            isMobile={isMobile}
-          />
+          {/* Мастер студийный — девять шагов со своей прокруткой внутри: хост
+              обязан дать ему высоту, иначе шаг-контент сожмётся в ноль */}
+          <div style={{ height: isMobile ? '65dvh' : '70vh' }}>
+            <PersonaWizard
+              scope={newScope}
+              projectId={newScope === 'project' ? project?.id : undefined}
+              projects={projects}
+              onOpenStudio={p => { setNewScope(null); openPersona(p); }}
+              onStartChat={p => { setNewScope(null); talk(p); }}
+              onDone={p => { setNewScope(null); openPersona(p); }}
+              onExit={() => setNewScope(null)}
+              isMobile={isMobile}
+            />
+          </div>
         </Modal>
       )}
 
@@ -474,8 +485,20 @@ export function PersonasStudio({
           onClose={() => setDefaultPickerOpen(false)}
         />
       )}
-    </PageCanvas>
+    </>
   );
+
+  if (embedded) {
+    return (
+      <div style={{
+        flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
+        fontFamily: FONT.sans, color: C.textPrimary,
+      }}>
+        {shell}
+      </div>
+    );
+  }
+  return <PageCanvas project={project ?? undefined}>{shell}</PageCanvas>;
 }
 
 // ——— Диалоги действий (не редакторы: маленькие шаги поверх студии) ———

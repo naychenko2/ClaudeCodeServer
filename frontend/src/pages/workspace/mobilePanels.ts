@@ -159,25 +159,50 @@ function projectEntries(scope: Extract<MobilePanelScope, { kind: 'project' }>, d
     presentation: presentationOf(k),
     ...(offlineReason && FILE_GROUP_KEYS.includes(k) ? { unavailableReason: offlineReason } : {}),
   }));
-  // По строке на каждую установленную и разрешённую панель плагина
-  for (const p of deps.pluginPanels ?? []) {
-    out.push({ key: p.key, group: 'tools', onRail: false, presentation: 'sheet', title: p.title });
+  // Детский снимок (ADR-041, ред. 8): строки plugin:* и псевдоключ «Инструменты»
+  // добавляются ПОСЛЕ childWorkspaceKeys, поэтому без проверки снимка обходили бы
+  // его: снимок фильтрует только ключи реестра, а маркер pluginPanels в детский
+  // снимок не заводится. Десктопный допуск ребёнка устроен так же: keyAllowed
+  // требует маркер pluginPanels в наборе (panelCatalog.ts:514-520), а у ребёнка
+  // его в снимке нет. Default-deny: непустой childSurface даёт plugin:*/__tools__
+  // только если снимок ЯВНО содержит маркер pluginPanels (решение владельца).
+  if (!scope.childSurface || scope.childSurface.panels.includes('pluginPanels')) {
+    // По строке на каждую установленную и разрешённую панель плагина
+    for (const p of deps.pluginPanels ?? []) {
+      out.push({ key: p.key, group: 'tools', onRail: false, presentation: 'sheet', title: p.title });
+    }
+    // Псевдоключ «Инструменты» (MCP-серверы) — экран из каталога, как раньше
+    out.push({ key: PROJECT_SHEET_TOOLS, group: 'tools', onRail: false, presentation: 'sheet' });
   }
-  // Псевдоключ «Инструменты» (MCP-серверы) — экран из каталога, как раньше
-  out.push({ key: PROJECT_SHEET_TOOLS, group: 'tools', onRail: false, presentation: 'sheet' });
   return out;
 }
 
+// Панели ЧАТА в личном наборе (не вклады слота workspace-panel-def): chatContext
+// рисует оболочка (ContextPanelHost, ChatsPage.tsx:784-790 — вклад у него нет и
+// из перечня вкладов он исключён намеренно), plan/agents/context — сессионные
+// панели. Вклада у них нет, defAvailable для них false — доступность личной
+// области у них берётся НЕ из вклада, а из реестра тел (тело личных панелей
+// придёт в W1): нет тела — нет строки.
+const PERSONAL_CHAT_PANEL_KEYS: readonly string[] = ['chatContext', ...SESSION_KEYS];
+
 // Личная область: CHAT_RIGHT_KEYS с chatPanelDefAllowed, «Файлы» — личная папка
-// (доступна без вклада слота), остальное — по isAvailable вклада (projectId null:
-// это сервер, не проект). Проектных ключей нет по построению.
+// (доступна без вклада слота), вклады (localModel, personal-sound) — по isAvailable
+// (projectId null: это сервер, не проект), панели чата (PERSONAL_CHAT_PANEL_KEYS) —
+// по реестру тел. Проверка тела общая с проектной веткой: в набор попадает только
+// РАЗРЕШЁННОЕ И ИМЕЮЩЕЕ ТЕЛО — строка без тела даёт пустую шторку. Проектных
+// ключей нет по построению.
 function personalEntries(scope: Extract<MobilePanelScope, { kind: 'personal' }>, deps: MobilePanelDeps): MobilePanelEntry[] {
   const allowed = new Set<string>(CHAT_RIGHT_KEYS.filter(k => chatPanelDefAllowed(k as PanelKey, scope.isAdmin)));
   const out: MobilePanelEntry[] = [];
   for (const k of PERSONAL_ORDER) {
     if (!allowed.has(k)) continue;
-    // «Файлы» личного чата — папка «Личного» пользователя, вклад слота не нужен
-    if (k !== 'files' && !deps.defAvailable(k, null)) continue;
+    // Вклад слота проверяется на isAvailable; «Файлы» личного чата — папка
+    // «Личного» пользователя, вклад слота не нужен; панели чата вклада не имеют
+    if (k !== 'files' && !PERSONAL_CHAT_PANEL_KEYS.includes(k) && !deps.defAvailable(k, null)) continue;
+    // Тело обязательно: та же проверка, что в проектной ветке (вердикт 2e375b98).
+    // personal-sound — вклад (audioEditor manifest, isAvailable: projectId === null)
+    // есть, а мобильного тела ещё нет — строка без тела была бы пустой шторкой.
+    if (!hasMobileBody(k, deps, null)) continue;
     out.push({
       key: k,
       group: SESSION_KEYS.includes(k as PanelKey) || k === 'chatContext' ? 'session' : k === 'files' ? 'project' : 'tools',

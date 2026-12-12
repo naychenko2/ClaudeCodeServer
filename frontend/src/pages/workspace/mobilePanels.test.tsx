@@ -7,6 +7,9 @@
 //  • Матрица (c2): личные файлы не проектные; у ребёнка 0 ключей вне снимка;
 //    у пользователя нет hygiene и личной фермы; на устройстве нет запрещённых
 //    серверных функций; у офлайн-файлов есть причина.
+//  • Доработка вердикта 2e375b98: детский снимок обходит plugin:*/__tools__
+//    (сторож pluginPanels-маркера) и личная ветка не проверяла тело — обе
+//    пробы с РЕАЛЬНЫМИ deps, без заглушки defAvailable: () => true.
 //  • Конкурентность (c3, scopeRace): поздняя загрузка вкладов A после перехода
 //    в B даёт 0 чужих тел — сессионная панель чужого чата не восстанавливается.
 //    Мутация: убрать проверку savedSessionId === currentSessionId в
@@ -110,6 +113,35 @@ describe('M2-S0 K1: матрица мобильного допуска', () => {
     expect(keysOf(resolveMobilePanels({ kind: 'personal', session: chatA, isAdmin: true }, depsAll))).toContain('localModel');
   });
 
+  it('личная область при РЕАЛЬНЫХ deps: «Контекст» остаётся, personal-sound без тела отваливается', () => {
+    // Реальный состав вкладов, НЕ заглушка () => true (вердикт 2e375b98, Major 2):
+    // вклад (workspace-panel-def) есть только у localModel (фича локальных моделей)
+    // и personal-sound (audioEditor manifest: isAvailable projectId === null).
+    // chatContext/plan/agents/context — панели чата, вкладов не имеют.
+    const realDeps: MobilePanelDeps = {
+      isSubsystemEnabled: () => true,
+      defAvailable: (key: string) => key === 'localModel' || key === 'personal-sound',
+      pluginPanels: [],
+    };
+    const keys = keysOf(resolveMobilePanels({ kind: 'personal', session: chatA, isAdmin: true }, realDeps));
+    // Проба вердикта: вклад personal-sound доступен, но мобильного тела нет —
+    // строка без тела дала бы пустую шторку
+    expect(keys, 'personal-sound без тела не должен попадать в набор').not.toContain('personal-sound');
+    // «Контекст» — панель чата (defAvailable для неё false, вклад не существует),
+    // тело в реестре есть — строка обязана остаться (раньше терялась при реальных deps)
+    expect(keys, '«Контекст» личного чата пропал — панель чата решалась по вкладу').toContain('chatContext');
+    expect(keys).toContain('files');
+    // Вклад-модалка с доступным вкладом — на месте
+    expect(keys).toContain('localModel');
+    // Сессионные plan/agents/context: тел мобильных панелей нет — строк нет
+    // (тела придут в W1 строкой реестра, резолвер не переделывать)
+    for (const k of ['plan', 'agents', 'context']) expect(keys, `сессионный ${k} без тела попал в набор`).not.toContain(k);
+    // У не-админа нет личной фермы даже с доступным вкладом (chatPanelDefAllowed)
+    const user = keysOf(resolveMobilePanels({ kind: 'personal', session: chatA, isAdmin: false }, realDeps));
+    expect(user).not.toContain('localModel');
+    expect(user).toContain('chatContext');
+  });
+
   it('ребёнок: 0 ключей вне снимка поверхности (сторож в)', () => {
     const entries = resolveMobilePanels(projScope(serverProject, chatA, true, childSurface), depsAll);
     const keys = keysOf(entries);
@@ -170,6 +202,24 @@ describe('M2-S0 K1: матрица мобильного допуска', () => {
       expect(MOBILE_BODIES[k], `у ${k} появилось тело — обнови сторож и реестр`).toBeUndefined();
     }
     for (const k of [...SESSION_PANEL_KEYS]) expect(projKeys).not.toContain(k);
+  });
+
+  it('ребёнок: без маркера pluginPanels в снимке нет plugin:* и «Инструменты» (ADR-041)', () => {
+    // Проба вердикта 2e375b98 (Major 1): снимок files/tasks + плагин в deps —
+    // строки плагина и псевдоключ «Инструменты» в набор ребёнка не попадают
+    const deps: MobilePanelDeps = { ...depsAll, pluginPanels: [{ key: 'plugin:acme/x:main', title: 'Main' }] };
+    const keys = keysOf(resolveMobilePanels(projScope(serverProject, chatA, true, childSurface), deps));
+    expect(keys, 'строка плагина прорвалась через детский снимок').not.toContain('plugin:acme/x:main');
+    expect(keys, '«Инструменты» прорвались через детский снимок').not.toContain('__tools__');
+    // Маркер в снимке — семья разрешена явно (решение владельца): строки есть
+    const withMarker: ChildSurface = { panels: ['files', 'tasks', 'pluginPanels'], composerFeatures: [], feedKinds: [] };
+    const keysWith = keysOf(resolveMobilePanels(projScope(serverProject, chatA, true, withMarker), deps));
+    expect(keysWith).toContain('plugin:acme/x:main');
+    expect(keysWith).toContain('__tools__');
+    // Взрослый (снимок null) — как раньше: плагин и «Инструменты» на месте
+    const adult = keysOf(resolveMobilePanels(projScope(serverProject, chatA, true, null), deps));
+    expect(adult).toContain('plugin:acme/x:main');
+    expect(adult).toContain('__tools__');
   });
 
   it('по строке на каждую разрешённую панель плагина (plugin:*)', () => {
@@ -240,8 +290,10 @@ describe('M2-S0 K3/K4: рельса и актуальность сохранён
     expect(mobileRailKeys(projScope(serverProject, chatA, true), entries)).toEqual(['files', 'tasks', 'changes', 'chatContext']);
     const projEntries = resolveMobilePanels(projScope(serverProject, chatA, false), depsAll);
     expect(mobileRailKeys(projScope(serverProject, chatA, false), projEntries)).toEqual(['files', 'tasks', 'changes', 'team']);
+    // Личная рельса: фиксированные места ∩ набор. plan/agents без мобильных тел
+    // (придут W1) в набор не входят — и на рельсе их нет (пересечение, не фиксация)
     const personal = resolveMobilePanels({ kind: 'personal', session: chatA, isAdmin: true }, depsAll);
-    expect(mobileRailKeys({ kind: 'personal', session: chatA, isAdmin: true }, personal)).toEqual(['files', 'chatContext', 'plan', 'agents']);
+    expect(mobileRailKeys({ kind: 'personal', session: chatA, isAdmin: true }, personal)).toEqual(['files', 'chatContext']);
     // Выключенная подсистема: задач нет — и на рельсе их нет (пересечение, не фиксация)
     const noTasks: MobilePanelDeps = { ...depsAll, isSubsystemEnabled: k => k !== 'tasks' };
     const entriesNoTasks = resolveMobilePanels(projScope(serverProject, chatA, true), noTasks);

@@ -34,7 +34,10 @@ namespace ClaudeHomeServer.Tests.Services;
 //   continuation=refused/failed, решение сохранено; повтор (Unchanged) раздаёт волну;
 // - Ostanovka/StarayaVersioni/NeVladelts: отказы — refused/stopped при 0 вызовов раздачи
 //   и записанном решении; 409 stale_version; 403 без записи решения;
-// - NePlanZadacha/BezShtaba: none/not_plan и none/no_staff.
+// - NePlanZadacha/BezShtaba: none/not_plan и none/no_staff;
+// - LegasiBezSviazi_* (доработка 0662ef4e, ревью b6b43d8a): легаси-карточка без
+//   SourceTaskId — хаб и REST работают только при ОДНОЗНАЧНОЙ связи: две plan-задачи
+//   одной версии → отказ (решение и волна не трогаются), единственная задача → как прежде.
 //
 // REST-дверь дёргается НАСТОЯЩИМ TasksController.DecideStage (ручная сборка — образец
 // TasksControllerTests: ai/executor/bindings/spheres в этом пути не нужны, право
@@ -147,6 +150,34 @@ public class StageApproveContinuationTests : IDisposable
         task.ResultVersion!.Value.Should().Be(card.Plan.Version,
             "arrange: ResultVersion plan-задачи == версия карточки");
         return (session, epic, task, task.ResultVersion.Value, card.PlanId);
+    }
+
+    // Легаси-карточка (доработка 0662ef4e): пересохранить опубликованную карточку БЕЗ
+    // SourceTaskId — данные до ввода связи (адаптер пишет связь при публикации,
+    // TeamWaveService.BuildPlanFromPlanTask). Тот же путь записи, что и гашения
+    // (ApplyPlanDecisionAsync), — карточка остаётся живой и читаемой продолжением.
+    private async Task MakeLegacyCardAsync(Session session, string cardId)
+    {
+        var plan = Sent<TeamPlanMessage>()
+            .Last(m => m.PlanId == cardId && !m.Resolved).Plan;
+        var legacy = new TeamImplementPlan
+        {
+            Id = plan.Id,
+            // SourceTaskId намеренно не задан — легаси-карточка без связи.
+            Request = plan.Request,
+            Summary = plan.Summary,
+            Subtasks = [.. plan.Subtasks],
+            PlannerPersonaId = plan.PlannerPersonaId,
+            Version = plan.Version,
+            Assumptions = [.. plan.Assumptions],
+            Changes = [.. plan.Changes],
+            Intent = plan.Intent,
+            PlanFilePath = plan.PlanFilePath,
+            Approved = plan.Approved,
+            CreatedAt = plan.CreatedAt,
+        };
+        (await _sessions.ApplyPlanDecisionAsync(session.Id, legacy.Id, legacy, resolved: false))
+            .Should().BeTrue("arrange: карточка должна пересохраниться без связи");
     }
 
     // REST-дверь ручями (образец — TasksControllerTests.BuildController): DecideStage не
@@ -690,6 +721,113 @@ public class StageApproveContinuationTests : IDisposable
         cont.Reason.Should().Be("not_plan", "задача не привязана к нажатой карточке");
         _waveCalls.Should().Be(0);
         _tasks.GetById(other.Id)!.StageDecision.Should().BeNull("решение чужой задачи не записано");
+    }
+
+    // Итерация 2 (M6-сброс состояния): plan-задача B → карточка B v1 (НОВЫЙ plan.Id) —
+    // та же версия, что у plan-задачи A. Возвращает задачу B и её карточку.
+    // Шаг итерации 2 — ДРУГОЙ StepRef («S9», а не «S1»): создание plan-задачи снимает
+    // замещающую прежнюю plan-задачу (TaskManager.InsertWithPlanReplacement — пересечение
+    // ключей шагов), а сценарию нужны ДВЕ ЖИВЫЕ задачи одной версии.
+    private async Task<(TaskItem TaskB, TeamPlanMessage CardB)> PublishSecondPlanTaskAsync(
+        Session session, TaskItem epic)
+    {
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t =>
+        {
+            t.PlanVersion = 0;
+            t.ApprovedPlanVersion = 0;
+            return true;
+        });
+        var planTaskB = MakePlanTask(session, epic, Step("S9", "Шаг итерации 2", "back"));
+        _tasks.Update(planTaskB.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _fx.Sut.OnTeamTaskDoneAsync(_tasks.GetById(planTaskB.Id)!);
+        var cardB = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        return (_tasks.GetById(planTaskB.Id)!, cardB);
+    }
+
+    // === доработка 0662ef4e/c1: легаси-карточка без SourceTaskId, ДВЕ plan-задачи
+    // одной версии — хаб отказывает ===
+    //
+    // Ревью b6b43d8a: прежний fallback (FindTaskModePlanAny) брал ПЕРВУЮ plan-задачу
+    // фичи без сверки версии с карточкой — хаб мог записать решение чужой задаче.
+    // При неоднозначном сопоставлении карточка, решение на ЛЮБОЙ из двух задач и волна
+    // не трогаются: связь карточки с задачей не подтверждена.
+    [Fact]
+    public async Task LegasiBezSviazi_DvePlanZadachiOdnoyVersioni_HabOtkazyvaetsya()
+    {
+        var (session, epic, planTaskA, _, cardA) = await PublishedPlanAsync("legacy-hub-ambig");
+        InstallCountingWaveStarter();
+        var (planTaskB, cardB) = await PublishSecondPlanTaskAsync(session, epic);
+        cardB.PlanId.Should().NotBe(cardA, "arrange: итерация 2 — новая карточка");
+        planTaskB.ResultVersion!.Value.Should().Be(planTaskA.ResultVersion!.Value,
+            "arrange: обе задачи одной версии — сопоставление по версии неоднозначно");
+        await MakeLegacyCardAsync(session, cardB.PlanId);
+        _tasks.GetById(planTaskA.Id)!.Verification.Should().BeNull(
+            "arrange: обе задачи живы — иначе сценарий неоднозначности не воспроизводится");
+
+        await _sessions.RespondTeamPlanAsync(session.Id, cardB.PlanId,
+            TeamPlanDecision.Run, userId: UserId);
+
+        _waveCalls.Should().Be(0, "связь неоднозначна — волна не раздаётся");
+        _tasks.GetById(planTaskA.Id)!.StageDecision!.State.Should().Be(StageDecisionStates.Pending,
+            "решение чужой задачи не записано");
+        _tasks.GetById(planTaskB.Id)!.StageDecision!.State.Should().Be(StageDecisionStates.Pending,
+            "решение и на второй задачи не записано: связь не подтверждена");
+        Sent<TeamPlanMessage>().Last(m => m.PlanId == cardB.PlanId).Resolved.Should().BeFalse(
+            "карточка не погашена: запуск отклонён");
+        _sessions.GetById(session.Id)!.TeamImplement!.ApprovedPlanVersion.Should().Be(0,
+            "версия не подтверждена");
+    }
+
+    // === доработка 0662ef4e/c1: легаси-карточка без SourceTaskId, ДВЕ plan-задачи
+    // одной версии — REST не продолжает ===
+    //
+    // Ревью b6b43d8a: прежний гард проверял связь карточки с задачей только при
+    // непустом SourceTaskId; REST-вызов с ID старой задачи проходил сверку версии и
+    // продолжал ТЕКУЩУЮ карточку. Теперь: однозначного кандидата нет — none/not_plan,
+    // волны нет, вторая задача не тронута. Решение самой двери по СВОЕЙ задаче (applied)
+    // — отдельный факт, остаётся.
+    [Fact]
+    public async Task LegasiBezSviazi_DvePlanZadachiOdnoyVersioni_RestNeProdolzhaet()
+    {
+        var (session, epic, planTaskA, versionA, _) = await PublishedPlanAsync("legacy-rest-ambig");
+        InstallCountingWaveStarter();
+        var (planTaskB, cardB) = await PublishSecondPlanTaskAsync(session, epic);
+        await MakeLegacyCardAsync(session, cardB.PlanId);
+
+        var resp = await BuildController(UserId).DecideStage(planTaskA.Id,
+            new TasksController.StageDecisionRequest(versionA, "approved", null));
+        var (outcome, continuation, reason) = ReadDecision(resp);
+        outcome.Should().Be("applied", "решение двери по своей задаче пишется раньше и остаётся");
+        continuation.Should().Be("none");
+        reason.Should().Be("not_plan", "сопоставление неоднозначно — продолжение отклонено");
+        _waveCalls.Should().Be(0, "чужая (неоднозначная) задача не раздаёт волну текущей карточки");
+        _tasks.GetById(planTaskB.Id)!.StageDecision!.State.Should().Be(StageDecisionStates.Pending,
+            "вторая задача не тронута");
+        Sent<TeamPlanMessage>().Last(m => m.PlanId == cardB.PlanId).Resolved.Should().BeFalse(
+            "текущая карточка не погашена");
+    }
+
+    // === доработка 0662ef4e/c1: легаси-карточка, ЕДИНСТВЕННАЯ plan-задача — работает ===
+    //
+    // Однозначное сопоставление по версии: хаб «Запустить» пишет решение этой задаче и
+    // раздаёт волну, карточку гасит. Легаси-путь не отказывает единственному кандидату.
+    [Fact]
+    public async Task LegasiBezSviazi_odinnazadacha_RabotaetKakPrezhde()
+    {
+        var (session, _, planTask, version, cardId) = await PublishedPlanAsync("legacy-single");
+        InstallCountingWaveStarter();
+        await MakeLegacyCardAsync(session, cardId);
+
+        await _sessions.RespondTeamPlanAsync(session.Id, cardId,
+            TeamPlanDecision.Run, userId: UserId);
+
+        _waveCalls.Should().Be(1, "единственный кандидат — волна раздаётся");
+        _tasks.GetById(planTask.Id)!.StageDecision!.State.Should().Be(StageDecisionStates.Approved,
+            "решение записано однозначно сопоставленной задаче");
+        Sent<TeamPlanMessage>().Last(m => m.PlanId == cardId).Resolved.Should().BeTrue(
+            "карточка погашена");
+        _sessions.GetById(session.Id)!.TeamImplement!.ApprovedPlanVersion.Should().Be(version,
+            "версия подтверждена");
     }
 
     // === c5: wire-контракт продолжения не содержит route_gate ===

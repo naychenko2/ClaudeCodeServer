@@ -592,20 +592,36 @@ internal sealed class TeamDecisionService
         // функция переводит внутрь себя (логи); ответ штаба — прежняя карточка. Plan-задача
         // ищется в ЛЮБОМ состоянии решения: кнопка обязана работать и после записанного
         // REST-решения — повторный клик после сбоя раздачи штатный путь восстановления.
-        // R-SA1 (M3): адресат — plan-задача НАЖАТОЙ карточки (связь plan.SourceTaskId,
-        // адаптер пишет её при публикации), а не первая plan-задача фичи: в фиче могут
-        // остаться plan-задачи прошлых итераций, и решение текущей карточки не должно
-        // писаться старой. Plan-задача не найдена (патология — маркер адаптера не
-        // записан) — падением ниже по общему пути: поведение прежнее.
+        // R-SA1 (M3, доработка 0662ef4e): адресат — plan-задача НАЖАТОЙ карточки, связь
+        // подтверждает ЕДИНАЯ проверка (LinkPlanTaskToCard — она же у REST-двери):
+        // SourceTaskId — прямая связь, легаси-карточка без связи — однозначное
+        // сопоставление по версии. Неоднозначность (несколько задач одной версии) —
+        // отказ: карточка, решение и волна не трогаются. Plan-задача не найдена
+        // (патология — маркер адаптера не записан) — падением ниже по общему пути:
+        // поведение прежнее.
         if (decision == TeamPlanDecision.Run
             && _tasks is not null
             && session.TeamImplement?.FeatureId is { } saFeatureId
-            && TeamPlanService.PlanLedByTask(_tasks, saFeatureId)
-            && FindPlanTaskOfCard(saFeatureId, plan) is { } saPlanTask
-            && saPlanTask.ResultVersion is int saVersion)
+            && TeamPlanService.PlanLedByTask(_tasks, saFeatureId))
         {
-            await ContinueAfterPlanApprovedAsync(sessionId, saPlanTask.Id, saVersion, userId);
-            return plan;
+            var (link, saPlanTask) = LinkPlanTaskToCard(saFeatureId, plan);
+            if (link == PlanTaskLink.Ambiguous)
+            {
+                // Легаси-карточка, у фичи несколько plan-задач той же версии: какой задаче
+                // принадлежит карточка — неизвестно, запуск отклонён. Правка памяти выше
+                // откатывается: карточка не гаснет (FindActivePlanAsync отдаёт живой
+                // объект аккумулятора — без откатов бродкаст показал бы approved без
+                // записи на диске).
+                plan.Approved = null;
+                _log.LogWarning("Запуск по легаси-карточке плана {PlanId} (фича {FeatureId}, чат {SessionId}) отклонён: у фичи несколько plan-задач версии {Version} — связь карточки с задачей неоднозначна",
+                    plan.Id, saFeatureId, sessionId, plan.Version);
+                return null;
+            }
+            if (saPlanTask is { } && saPlanTask.ResultVersion is int saVersion)
+            {
+                await ContinueAfterPlanApprovedAsync(sessionId, saPlanTask.Id, saVersion, userId);
+                return plan;
+            }
         }
 
         var resolved = decision != TeamPlanDecision.Reassign;
@@ -765,24 +781,64 @@ internal sealed class TeamDecisionService
     // снимает (finally) — решение человека сохранено, следующий клик раздачу дожимает
     // (I2: решение пишется ДО раздачи, сбой раздачи его не откатывает и не превращает
     // ответ в 500).
-    // R-SA1 (M3): plan-задача НАЖАТОЙ карточки. Источник — связь карточки
-    // (plan.SourceTaskId, адаптер пишет её при публикации), проверенная так же, как
-    // plan-задача (роль, не снята, маркер адаптера). У легаси-карточки без связи —
-    // FindTaskModePlanAny, как прежде. null — адресовать нечего (патология — вызывающий
-    // падает дальше по общему пути, поведение прежнее).
-    private TaskItem? FindPlanTaskOfCard(string featureId, TeamImplementPlan plan)
+    // Исход единой проверки связи карточки ↔ plan-задача (R-SA1 M3, доработка 0662ef4e).
+    private enum PlanTaskLink
     {
-        if (_tasks is null) return null;
+        // Кандидатов нет: у карточки нет связи и по её версии нет plan-задачи фичи
+        // (патология — маркер адаптера не записан) либо SourceTaskId указывает на задачу,
+        // которой больше нет в роли plan. Вызывающий падает дальше по общему пути.
+        NotFound,
+        // Связь однозначна: прямая (SourceTaskId) или единственное сопоставление по
+        // версии (легаси-карточка).
+        Found,
+        // Легаси-карточка, у фичи несколько plan-задач одной версии: связь не
+        // подтверждается — вызывающий обязан отказать (совпадение номера версии само по
+        // себе связь не доказывает, ревью b6b43d8a).
+        Ambiguous,
+    }
+
+    // R-SA1 (M3, доработка 0662ef4e): ЕДИНАЯ проверка связи карточки с plan-задачей —
+    // через неё ходят ОБА входа: хаб «Запустить» (RespondTeamPlanAsync, Run-ветка) и
+    // продолжение после согласования (ContinueAfterPlanApprovedCoreAsync).
+    // SourceTaskId (адаптер пишет его при публикации карточки, TeamWaveService) — прямая
+    // связь: адресация по ИДЕНТИЧНОСТИ задачи (роль + маркер адаптера), снятость НЕ
+    // исключается — волна сама снимает plan-задачу при раздаче, и повтор после частичного
+    // сбоя обязан находить свою задачу (см. комментарий в теле).
+    // Легаси-карточка без связи — только ОДНОЗНАЧНОЕ сопоставление: ровно одна plan-задача
+    // фичи с ResultVersion, равным версии карточки. Несколько задач одной версии
+    // (прошлая итерация и текущая) неразличимы — Ambiguous, а не выбор «первой»:
+    // прежний fallback брал первую plan-задачу фичи без сверки версии и мог записать
+    // решение текущей карточки чужой задаче (ревью b6b43d8a).
+    private (PlanTaskLink Link, TaskItem? Task) LinkPlanTaskToCard(string featureId, TeamImplementPlan plan)
+    {
+        if (_tasks is null) return (PlanTaskLink.NotFound, null);
         if (plan.SourceTaskId is { } sourceTaskId)
         {
+            // Прямая связь — адресация по ИДЕНТИЧНОСТИ, не по живости: снятие (withdrawn)
+            // здесь НЕ исключается, потому что волна сама снимает plan-задачу при раздаче —
+            // RecordStaffPlan снимает замещённые планы (TaskManager.InsertWithPlanReplacement)
+            // — и повтор раздачи после частичного сбоя обязан находить СВОЮ задачу
+            // (SboidRazdachi/PovtorRazdannoyPosleRestarta: повтор — штатный путь
+            // восстановления, отказ по снятости сломал бы его).
             var linked = _tasks.GetById(sourceTaskId);
             return linked is { Role: TaskRoles.Plan } t
-                && t.Verification?.Verdict != TaskVerdicts.Withdrawn
                 && t.Description?.Contains(TaskManager.PlanTaskMarkerPrefix, StringComparison.Ordinal) == true
-                ? linked
-                : null;
+                ? (PlanTaskLink.Found, t)
+                : (PlanTaskLink.NotFound, null);
         }
-        return _tasks.FindTaskModePlanAny(featureId);
+        // Легаси-карточка: снятые (withdrawn) задачи КАНДИДАТАМИ не являются — снятая
+        // plan-задача заменена (её снимают и замена новым планом, и раздача волны через
+        // RecordStaffPlan), живой задачей карточки она быть не может.
+        var candidates = _tasks.GetPlanTasksByResultVersion(featureId, plan.Version)
+            .Where(t => t.Verification?.Verdict != TaskVerdicts.Withdrawn
+                && t.Description?.Contains(TaskManager.PlanTaskMarkerPrefix, StringComparison.Ordinal) == true)
+            .ToList();
+        return candidates.Count switch
+        {
+            1 => (PlanTaskLink.Found, candidates[0]),
+            > 1 => (PlanTaskLink.Ambiguous, null),
+            _ => (PlanTaskLink.NotFound, null),
+        };
     }
 
     public async Task<PlanContinuation> ContinueAfterPlanApprovedAsync(
@@ -859,13 +915,18 @@ internal sealed class TeamDecisionService
             return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
         }
 
-        // R-SA1 (M3): plan-задача обязана быть plan-задачей НАЖАТОЙ карточки (связь
-        // карточки — адаптер пишет её при публикации). У легаси-карточки без связи
-        // гард пропускается (поведение прежнее).
-        if (plan.SourceTaskId is { } sourceTaskId && sourceTaskId != planTaskId)
+        // R-SA1 (M3, доработка 0662ef4e): plan-задача обязана быть plan-задачей НАЖАТОЙ
+        // карточки, и связь подтверждается ЕДИНОЙ проверкой с хабом (LinkPlanTaskToCard):
+        // SourceTaskId — прямая связь, легаси-карточка без связи — однозначное
+        // сопоставление по версии. Задача вызывающего отличается от единственного
+        // кандидата либо сопоставление неоднозначно (несколько задач одной версии) —
+        // none/not_plan: чужую волну не продолжаем, решение и бюджет не трогаем
+        // (совпадение номера версии само по себе связь не доказывает, ревью b6b43d8a).
+        var (link, linkedTask) = LinkPlanTaskToCard(featureId, plan);
+        if (linkedTask is null || linkedTask.Id != planTaskId)
         {
-            _log.LogInformation("Продолжение после согласования плана (чат {SessionId}, plan-задача {TaskId}, v{Version}) пропущено: карточка {PlanId} связана с другой plan-задачей {SourceTaskId}",
-                sessionId, planTaskId, version, planCardId, sourceTaskId);
+            _log.LogInformation("Продолжение после согласования плана (чат {SessionId}, plan-задача {TaskId}, v{Version}) пропущено: карточка {PlanId} — связь с plan-задачей не однозначна ({Link})",
+                sessionId, planTaskId, version, planCardId, link);
             return new PlanContinuation(PlanContinuationOutcomes.None, PlanContinuationReasons.NotPlan);
         }
 
@@ -887,7 +948,7 @@ internal sealed class TeamDecisionService
         {
             // 1. Гасим карточку тем же ApplyPlanDecisionAsync, что и хаб. Идемпотентно:
             // false — карточку уже погасил первый вызов, продолжаем (повторный клик после
-            // сбоя — штатный путь, см. FindTaskModePlanAny).
+            // сбоя — штатный путь восстановления).
             plan.Approved = true;
             await _sessions.ApplyPlanDecisionAsync(sessionId, planCardId, plan, resolved: true);
 

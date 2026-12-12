@@ -1077,17 +1077,15 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             && t.Description?.Contains(PlanTaskMarkerPrefix, StringComparison.Ordinal) == true
             && t.StageDecision?.State == StageDecisionStates.Pending);
 
-    // SA1: plan-задача режима task в ЛЮБОМ состоянии решения (FindTaskModePlan фильтрует
-    // по pending). Нужна хаб-ветке «Запустить» (TeamDecisionService): кнопка обязана
-    // раздавать волну и после того, как решение по plan-задаче уже записано — REST-дверь
-    // «Согласовать» могла записать его, а раздача волны при этом упала (повторный клик —
-    // штатный путь восстановления). Снятые (withdrawn) plan-задачи игнорируются: замена
-    // решением новой plan-задачей не возвращает волну по старой.
-    public TaskItem? FindTaskModePlanAny(string featureId) =>
-        _tasks.Values.FirstOrDefault(t => t.FeatureId == featureId
+    // Доработка 0662ef4e (взамен снятого FindTaskModePlanAny): plan-задачи фичи с
+    // заданной версией результата — набор кандидатов на ОДНОЗНАЧНОЕ сопоставление
+    // легаси-карточки с plan-задачей (TeamDecisionService.LinkPlanTaskToCard). Роль
+    // отфильтрована здесь по смыслу имени; маркер адаптера и снятие (withdrawn)
+    // проверяет вызывающий — единая проверка связи живёт у него.
+    public IReadOnlyCollection<TaskItem> GetPlanTasksByResultVersion(string featureId, int resultVersion) =>
+        _tasks.Values.Where(t => t.FeatureId == featureId
             && t.Role == TaskRoles.Plan
-            && t.Verification?.Verdict != TaskVerdicts.Withdrawn
-            && t.Description?.Contains(PlanTaskMarkerPrefix, StringComparison.Ordinal) == true);
+            && t.ResultVersion == resultVersion).ToList();
 
     // R-SA1 (M2): step-задача волны по идентичности «план+шаг» — пара (FeatureId, StepRef).
     // StepRef = id под-задачи плана: стабилен и уникален между перепланированиями (на нём

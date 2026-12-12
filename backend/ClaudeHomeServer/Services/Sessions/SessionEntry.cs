@@ -115,6 +115,12 @@ internal sealed class SessionEntry
     // RollbackTeamWaveClaim при любом исходе КРОМЕ успешной раздачи (сбой/пауза/бюджет —
     // повторный клик раздачи допустим, решение человека сохранено).
     public HashSet<(string PlanId, int Version)> TeamWaveDispatchClaimed = new();
+    // Стадия, в которой координатору УЖЕ уходит видимый отказ маркера работы (AR1, пункт б):
+    // защита от петли — не больше одного служебного хода на подряд идущие отказы одной
+    // стадии (SessionStore.TryNotifyMarkerRejection, под локом WithTeamState). Смена стадии
+    // сбрасывает право на ход сама собой: хранится именно стадия, а не флаг. Память, а не
+    // стор: рестарт убивает и сам отказ (маркер придёт заново — уведомится снова).
+    public string? MarkerRejectionNotifiedStage;
     // Момент, когда гард молчаливого тупика (TeamTurnCompletionService) ВПЕРВЫЕ увидел
     // подавление из-за живого async-субагента для текущего захода в stalledStage
     // (Interview или Planning && волна == 0). Задача b63fd8ea: без потолка длительности

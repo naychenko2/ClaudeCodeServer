@@ -2740,6 +2740,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     bool ITeamRunState.TryClaimTeamPlanning(string sessionId) =>
         _teamRunState.TryClaimTeamPlanning(sessionId);
 
+    // AR1 (пункт б): метка видимого отказа маркера работы по ключу чат+стадия —
+    // реализация в SessionStore (образец — TryClaimTeamPlanning выше), фасад делегирует.
+    bool ITeamRunState.TryNotifyMarkerRejection(string sessionId, TeamImplementStage stage) =>
+        _teamRunState.TryNotifyMarkerRejection(sessionId, stage);
+
     bool ITeamRunState.RollbackTeamPlanningClaim(string sessionId) =>
         _teamRunState.RollbackTeamPlanningClaim(sessionId);
 

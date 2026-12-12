@@ -144,6 +144,18 @@ internal sealed class TeamDecisionService
             {
                 _log.LogInformation("Маркер работы в чате-штабе {SessionId} пропущен: стадия {Stage}, остановка {Stopped}",
                     sessionId, stage, team.Stopped);
+                // AR1 (пункт б): отказ гарда — не только лог. Один служебный ход координатору
+                // на подряд идущие отказы одной стадии (метка чат+стадия в рантайме штаба,
+                // сбрасывается сменой стадии): человек обязан увидеть, почему перепланирование
+                // не началось, — молчаливый пропуск маркера и был вариантом (б) инцидента
+                // (чат фичи 95956633). Отказ по занятому входу (TryClaimTeamPlanning выше)
+                // остаётся тихим: планирование уже идёт.
+                if (_run.TryNotifyMarkerRejection(sessionId, stage))
+                {
+                    await _intake.SendOrEnqueueAsync(sessionId,
+                        TeamImplementPrompts.WorkMarkerRejectedTurn(stage, team.Stopped),
+                        senderPersonaId: null, silent: true, suppressTasksExecute: true);
+                }
                 return;
             }
 
@@ -1387,6 +1399,75 @@ internal sealed class TeamDecisionService
             {
                 _log.LogError(ex, "Снятие под-задачи {TaskId} по решению человека (чат {SessionId}) не удалось",
                     droppedTaskId, sessionId);
+            }
+        }
+
+        // AR1 (пункт а): кнопка «Разрешить» по карточке PlanDeviation не должна зависеть
+        // от маркера <team:work> координатора. Факт инцидента (чат фичи 95956633): после
+        // «Разрешить» координатор доложил «перепланирование запущено», а плана не было до
+        // ручного «Продолжай». Что оборвало цепочку, НЕ установлено — варианта два:
+        // (а) маркера не было; (б) маркер был, и гард стадии молча его отклонил.
+        // Гарантия ниже не зависит от того, какой из вариантов имел место: она закрывает
+        // оба — серверный вход не ждёт маркера, а отказ гарда стал видимым
+        // (WorkMarkerRejectedTurn). Без активной волны
+        // (розданных незакрытых step-задач текущей итерации — 0, единый читатель
+        // TeamStageReader) и без нерозданного остатка (форму «закрытая волна + остаток»
+        // выше по потоку обслуживают раздача и гейт — это не мёртвая зона, а конец
+        // итерации) «Разрешить» входит в перепланирование на сервере тем же путём, что
+        // editRest. Если активная волна ЕСТЬ, allow ведёт себя как раньше (текстовый ход
+        // в общем хвосте): исполнителю разрешено выйти за план внутри волны. Двойной клик
+        // закрыт CAS ResolveEscalationAsync выше; вход в уже идущее планирование не
+        // дублируется (IsPlanningInFlight), а повторный вход в интервью идемпотентен сам
+        // (alreadyInterview в EnterInterviewAsync).
+        if (kind == TeamEscalationKind.PlanDeviation && actionId == "allow"
+            && session.TeamImplement is not null && !_run.IsPlanningInFlight(sessionId))
+        {
+            var waveNow = TeamStageReader.ReadWave(sessionId, session.TeamImplement, _tasks);
+            TeamImplementPlan? planNow = null;
+            if (session.TeamImplement.PlanCardId is { } allowPlanId)
+                planNow = await _history.GetTeamPlanAsync(sessionId, allowPlanId);
+            // Нерозданный остаток плана — не «конец итерации»: эту форму (закрытая волна +
+            // остаток) обслуживают раздача и гейт, предикат тот же, что у них.
+            var restPending = planNow is not null
+                && WaveStartPendingAfterDecision(planNow, waveNow);
+            var stageNow = TeamStageReader.Read(sessionId, session.TeamImplement,
+                _history, _run, _tasks, _log);
+            // Проверка (final-задача) — итерация ещё жива: «Разрешить» в проверке ведёт
+            // себя как раньше (общий хвост), перепланирование оборвало бы итоговую
+            // проверку (TeamWaveServiceTests.RespondEscalation_ВсеПлановыеВолныЗакрыты).
+            if (!waveNow.HasOpenWave && !restPending
+                && stageNow != TeamImplementStage.Checking)
+            {
+                if (session.TeamImplement.Stopped)
+                {
+                    // Остановленный штаб в перепланирование не входим (гард StartTeamWorkAsync
+                    // маркер всё равно не принял бы) — но и тишина недопустима: человек ждал
+                    // движения и обязан увидеть причину.
+                    await _intake.SendOrEnqueueAsync(sessionId,
+                        TeamImplementPrompts.WorkMarkerRejectedTurn(stageNow, stopped: true),
+                        senderPersonaId: null, silent: true, suppressTasksExecute: true);
+                    return true;
+                }
+                try
+                {
+                    await _sessions.EnterInterviewAsync(sessionId, "человек разрешил выход за план",
+                        withTurn: true);
+                }
+                catch (Exception ex)
+                {
+                    // Сбой входа: решение по карточке уже записано (CAS выше) и остаётся,
+                    // исключения наружу нет — но человек видит причину: перепланирование
+                    // не началось, а не висит в тишине.
+                    _log.LogError(ex, "Вход в перепланирование по кнопке «Разрешить» " +
+                        "(карточка {EscalationId}, чат {SessionId}) не удалась", escalationId, sessionId);
+                    await _intake.SendOrEnqueueAsync(sessionId,
+                        TeamImplementPrompts.WorkMarkerRejectedTurn(stageNow, stopped: false),
+                        senderPersonaId: null, silent: true, suppressTasksExecute: true);
+                }
+                // Как у editRest: фаза уже Interview — закрытие волны карточку больше не
+                // поднимет, а уже висящую устаревшую снимаем штатным путём.
+                await CloseStaleWaveGatesAsync(sessionId, actionId);
+                return true;
             }
         }
 

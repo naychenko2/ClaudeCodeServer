@@ -170,6 +170,9 @@ public class StageDecisionRestDoorTests : IClassFixture<TestWebApplicationFactor
     // Мутации: «убрать ветку без штаба» (stab == null → прежний none/no_staff) красит
     // РовноОдинХод; «отправлять ход без проверки результата AppendStoredOnceAsync» —
     // ДваОдновременныхЗапроса (ходов ≥2).
+    // R-SA2 (доработка): «already по одной отметке» (Duplicate-ветка без сверки факта
+    // отправки) красит SboyOtpravkiHoda; «снять ожидание гейта» (повтор отвечает сразу) —
+    // PovtorVHodeOtpravki.
 
     private SessionManager Sessions => _factory.Services.GetRequiredService<SessionManager>();
 
@@ -291,12 +294,57 @@ public class StageDecisionRestDoorTests : IClassFixture<TestWebApplicationFactor
         body.GetProperty("continuation").GetString().Should().Be("refused");
         body.GetProperty("continuationReason").GetString().Should().Be("failed");
         Tasks.GetById(planId)!.StageDecision!.State.Should().Be(StageDecisionStates.Approved);
-        // Отметка записана: повторный ход в этом шаге не делается — повтор получает already.
+        // Отметка записана и НЕ снимается (исключение недоставку не доказывает — снятие дало
+        // бы второй ход). Повтор (R-SA2): уже не получает — отправка не подтверждена,
+        // ответ тот же refused/failed, ходов по-прежнему 0, решение сохранено.
+        // Мутация «already по одной отметке» (убрать сверку факта отправки в Duplicate-ветке)
+        // красит этот тест.
         (await MarkerCountAsync(chatId, planId)).Should().Be(1);
         var repeat = await _client.PostAsJsonAsync($"/api/tasks/{planId}/stage-decision",
             new { version = 1, decision = "approved" });
+        repeat.StatusCode.Should().Be(HttpStatusCode.OK, "решение записано — 500 нет");
         var repeatBody = await repeat.Content.ReadFromJsonAsync<JsonElement>();
-        repeatBody.GetProperty("continuation").GetString().Should().Be("already");
+        repeatBody.GetProperty("continuation").GetString().Should().Be("refused");
+        repeatBody.GetProperty("continuationReason").GetString().Should().Be("failed");
         ContinuationTurnCount(chatId).Should().Be(0, "после сбоя повторного хода нет");
+        Tasks.GetById(planId)!.StageDecision!.State.Should().Be(StageDecisionStates.Approved,
+            "повтор не снимает записанное решение");
+    }
+
+    // R-SA2 (c2, конкурентный путь): повтор, когда ПЕРВАЯ отправка ещё идёт, не получает
+    // ответ по одной отметке — ждёт конца отправки и отвечает по факту. Гейт
+    // ContinuePlanApprovedNoStaffAsync держит повтор до конца первой отправки; мутация
+    // «снять ожидание (ответ по Duplicate сразу)» красит этот тест.
+    [Fact]
+    public async Task PovtorVHodeOtpravki_NeAlreadyPoOdnoyOtmetke_HodOdin()
+    {
+        var (_, planId, chatId) = await NoStaffFeatureAsync();
+        var adapter = _factory.LlmAdapters.Adapters[chatId];
+        // Отправка «висит» до release теста: доставка дошла до адаптера (FirstMessageTcs
+        // разбужен), ход при этом НЕ записан — отправка идёт.
+        adapter.FirstMessageTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        adapter.SendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var first = _client.PostAsJsonAsync($"/api/tasks/{planId}/stage-decision",
+            new { version = 1, decision = "approved" });
+        // Ждём сигнал доставки, не время: сторожевой таймаут — падение с сообщением, не висение.
+        var delivered = await Task.WhenAny(adapter.FirstMessageTcs.Task, Task.Delay(15_000));
+        delivered.Should().Be(adapter.FirstMessageTcs.Task, "первый запрос должен дойти до отправки");
+
+        // Повтор при идущей первой отправке: НЕ отвечает сразу — уже по отметке не даёт.
+        var second = _client.PostAsJsonAsync($"/api/tasks/{planId}/stage-decision",
+            new { version = 1, decision = "approved" });
+        var answered = await Task.WhenAny(second, Task.Delay(1_500));
+        answered.Should().NotBeSameAs(second,
+            "пока первая отправка идёт, повтор не получает ответ по одной отметке");
+
+        adapter.SendGate.TrySetResult();
+        var firstBody = await (await first).Content.ReadFromJsonAsync<JsonElement>();
+        var secondBody = await (await second).Content.ReadFromJsonAsync<JsonElement>();
+        firstBody.GetProperty("continuation").GetString().Should().Be("started");
+        secondBody.GetProperty("continuation").GetString().Should().Be("already",
+            "already — только по состоявшейся отправке");
+        (await MarkerCountAsync(chatId, planId)).Should().Be(1);
+        ContinuationTurnCount(chatId).Should().Be(1, "на версию — один ход");
     }
 }

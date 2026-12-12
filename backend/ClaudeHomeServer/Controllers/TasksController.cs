@@ -1,3 +1,5 @@
+// SA2-доработка (R-SA2): реестр гейтов «один ход на версию» (ConcurrentDictionary + SemaphoreSlim).
+using System.Collections.Concurrent;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text.Json;
@@ -2451,6 +2453,21 @@ public class TasksController(
     internal static string NoStaffPlanApprovedTurnText(TaskItem task, int version) =>
         $"План «{task.Title}» версии {version} согласован владельцем — раздавай шаги по плану";
 
+    // SA2-доработка (R-SA2): запись гейта «один ход на версию» — см. ContinuePlanApprovedNoStaffAsync.
+    // Гейт не удаляется из реестра: записей не больше, чем «чат × plan-задача × версия»,
+    // а снимание SemaphoreSlim под ожидающим повтором — гонка; экономия не оправдана.
+    private sealed class NoStaffSendGate
+    {
+        public readonly SemaphoreSlim Gate = new(1, 1);
+        // Факт отправки хода ЭТИМ ключом. Читается после взятия гейта — Release/WaitAsync
+        // упорядочивают память; volatile — страховка от переупорядочивания компилятором.
+        public volatile bool Sent;
+    }
+
+    // Ключ записи — «чат|plan-задача|версия»: идентификаторы уникальны, коллизий между
+    // чатами и тестами нет.
+    private static readonly ConcurrentDictionary<string, NoStaffSendGate> NoStaffSendGates = new();
+
     // SA2 (фича без штаба): «Согласовать» plan-задачу — решение записано, а раздачи волны
     // (WaveStarter) у такой фичи нет: ключевой чат должен узнать и раздать шаги. Ветка
     // входу только когда штаба нет (FindStaffSessionForTask == null — нигде нет чата с
@@ -2460,12 +2477,20 @@ public class TasksController(
     // контракт двери — чат-источник.
     //
     // «На версию — один ход»: дедуп держит СЛУЖЕБНАЯ ОТМЕТКА в истории ключевого чата —
-    // AppendStoredOnceAsync под локом истории чата (ключ stage-approved:{taskId}:v{N}):
-    // два одновременных запроса и повторы той же версии отправляют ход ровно один раз.
+    // AppendStoredOnceAsync под локом истории чата (ключ stage-approved:{taskId}:v{N}).
     // Отметка — StoredUserMessage со staffNote (в ленте — компактная плашка; новый вид
     // StoredMessage не заводим — белый список PERSISTED_KINDS на фронте). Сбой отправки
     // записанного решения в 500 не превращает: лог, refused/failed — повторного хода
     // нет (человек видит причину — SA3 — и пишет в чат сам).
+    //
+    // SA2-доработка (R-SA2): отметка доказывает лишь «решение записано», НЕ «ход отправлен».
+    // Гейт на ключ ставит одновременные запросы в очередь: повтор ждёт конца ПЕРВОЙ отправки
+    // и на Duplicate отвечает по факту отправки (Sent), а не по одной отметке: отправлен —
+    // already, не отправлен (сбой, первая отправка ещё шла до гейта, перезапуск процесса
+    // между отметкой и отправкой) — refused/failed. Отметка при сбое НЕ снимается:
+    // исключение не доказывает недоставку (могло встать в очередь), снятие дало бы второй
+    // ход. Состояние Sent — в памяти: после перезапуска отправка не подтверждена, повтор
+    // получает отказ и не заявляет «работа идёт».
     private async Task<PlanContinuation> ContinuePlanApprovedNoStaffAsync(
         TaskItem task, int version, string userId)
     {
@@ -2484,53 +2509,71 @@ public class TasksController(
             || !string.Equals(chat.ProjectId ?? "", epic.ProjectId ?? "", StringComparison.Ordinal))
             return new PlanContinuation(PlanContinuationOutcomes.None, PlanContinuationReasons.NoChat);
 
-        // Ключ дедупа: taskId+версия. Разделители HTML-комментария — чтобы «v1»
-        // (Contains — подстрока) не матчил «v10».
-        var marker = $"<!-- stage-approved:{task.Id}:v{version} -->";
-        var stored = new StoredUserMessage(
-            $"План «{task.Title}» версии {version} согласован владельцем — продолжение без штаба: {marker}",
-            auto: true,
-            timestamp: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            delegationTaskId: task.Id,
-            staffNote: NoStaffPlanApprovedStaffNote);
-        var live = new UserMessageMessage(stored.Text, null, null, true,
-            Timestamp: stored.Timestamp, DelegationTaskId: task.Id, StaffNote: stored.StaffNote);
-        AppendStoredOnceResult written;
+        // Гейт на ключ «чат|plan-задача|версия» (R-SA2): повтор не отвечает по одной
+        // отметке, пока первая отправка не закончилась.
+        var sendGate = NoStaffSendGates.GetOrAdd($"{chat.Id}|{task.Id}|{version}", _ => new NoStaffSendGate());
+        await sendGate.Gate.WaitAsync();
         try
         {
-            written = await sessions.AppendStoredOnceAsync(chat.Id, stored, live,
-                m => m is StoredUserMessage u && u.DelegationTaskId == task.Id
-                    && u.Text.Contains(marker, StringComparison.Ordinal));
-        }
-        catch (Exception ex)
-        {
-            log?.LogError(ex, "Продолжение без штаба (plan-задача {TaskId}, v{Version}): "
-                + "запись отметки в чат {Chat} не удалась", task.Id, version, chat.Id);
-            return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
-        }
-        // Отметка уже в истории (повторный клик/доставка или параллельный запрос) —
-        // ход ушёл им.
-        if (written == AppendStoredOnceResult.Duplicate)
-            return new PlanContinuation(PlanContinuationOutcomes.Already, null);
-        // Чат исчез между проверкой и записью — продолжать некуда.
-        if (written == AppendStoredOnceResult.NotFound)
-            return new PlanContinuation(PlanContinuationOutcomes.None, PlanContinuationReasons.NoChat);
+            // Ключ дедупа: taskId+версия. Разделители HTML-комментария — чтобы «v1»
+            // (Contains — подстрока) не матчил «v10».
+            var marker = $"<!-- stage-approved:{task.Id}:v{version} -->";
+            var stored = new StoredUserMessage(
+                $"План «{task.Title}» версии {version} согласован владельцем — продолжение без штаба: {marker}",
+                auto: true,
+                timestamp: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                delegationTaskId: task.Id,
+                staffNote: NoStaffPlanApprovedStaffNote);
+            var live = new UserMessageMessage(stored.Text, null, null, true,
+                Timestamp: stored.Timestamp, DelegationTaskId: task.Id, StaffNote: stored.StaffNote);
+            AppendStoredOnceResult written;
+            try
+            {
+                written = await sessions.AppendStoredOnceAsync(chat.Id, stored, live,
+                    m => m is StoredUserMessage u && u.DelegationTaskId == task.Id
+                        && u.Text.Contains(marker, StringComparison.Ordinal));
+            }
+            catch (Exception ex)
+            {
+                log?.LogError(ex, "Продолжение без штаба (plan-задача {TaskId}, v{Version}): "
+                    + "запись отметки в чат {Chat} не удалась", task.Id, version, chat.Id);
+                return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+            }
+            // Отметка уже в истории (проигравшая гонка, повторный клик/доставка или прежний
+            // экземпляр процесса до перезапуска). Отметка доказывает лишь «решение записано» —
+            // already даём только по факту отправки (R-SA2): отправлен → already; не
+            // отправлен (сбой, перезапуск между отметкой и отправкой) → refused/failed, без
+            // повторной отправки: исключение недоставку не доказывает.
+            if (written == AppendStoredOnceResult.Duplicate)
+                return sendGate.Sent
+                    ? new PlanContinuation(PlanContinuationOutcomes.Already, null)
+                    : new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+            // Чат исчез между проверкой и записью — продолжать некуда.
+            if (written == AppendStoredOnceResult.NotFound)
+                return new PlanContinuation(PlanContinuationOutcomes.None, PlanContinuationReasons.NoChat);
 
-        // Отметку добавили ЭТЫМ вызовом — только он и шлёт ход (как ветка «returned»,
-        // senderUserId: человек-владелец).
-        try
-        {
-            await sessions.SendOrEnqueueAsync(chat.Id, NoStaffPlanApprovedTurnText(task, version),
-                senderUserId: userId);
+            // Отметку добавили ЭТЫМ вызовом — только он и шлёт ход (как ветка «returned»,
+            // senderUserId: человек-владелец).
+            try
+            {
+                await sessions.SendOrEnqueueAsync(chat.Id, NoStaffPlanApprovedTurnText(task, version),
+                    senderUserId: userId);
+            }
+            catch (Exception ex)
+            {
+                // Решение и отметка остаются: крах после отметки не даёт второго хода.
+                // Ответ честный: отправка не состоялась — ни already, ни повтора (R-SA2).
+                log?.LogError(ex, "Продолжение без штаба (plan-задача {TaskId}, v{Version}): "
+                    + "ход в чат {Chat} не отправлен — отметка осталась, повтора нет", task.Id, version, chat.Id);
+                return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+            }
+            sendGate.Sent = true;
+            return new PlanContinuation(PlanContinuationOutcomes.Started, null);
         }
-        catch (Exception ex)
+        finally
         {
-            // Решение и отметка остаются: крах после отметки не даёт второго хода.
-            log?.LogError(ex, "Продолжение без штаба (plan-задача {TaskId}, v{Version}): "
-                + "ход в чат {Chat} не отправлен — отметка осталась, повтора нет", task.Id, version, chat.Id);
-            return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+            sendGate.Gate.Release();
         }
-        return new PlanContinuation(PlanContinuationOutcomes.Started, null);
     }
 
     // Б20d (разрез §14.4): ребёнку — только его задачи (созданные им); чужая — 403. Порядок тот же,

@@ -113,6 +113,32 @@ describe('Menu: автодетект мобильного экрана', () => {
   });
 });
 
+// R-МОБ-5 (дефект 48f310bf): решение Menu доходит до MenuItem контекстом, а не пропом
+describe('MenuItem: контекст мобильности от Menu', () => {
+  const rowMinHeight = (root: ParentNode): string => {
+    const btn = Array.from(root.querySelectorAll('button')).find(b => (b.textContent ?? '').includes('Пункт меню'));
+    return styleValue(styleOf(btn ?? null), 'min-height');
+  };
+
+  it('шторка по автодетекту: пункт без пропа ≥44 px', async () => {
+    mobileState.mobile = true;
+    await renderMenu();
+    expect(rowMinHeight(doc.body)).toBe('44px');
+  });
+
+  it('явный isMobile={false} у MenuItem внутри шторки пункт не уменьшает', async () => {
+    mobileState.mobile = true;
+    await renderMenu({ children: createElement(MenuItem, { label: 'Пункт меню', isMobile: false, onClick: () => {} }) });
+    expect(rowMinHeight(doc.body)).toBe('44px');
+  });
+
+  it('десктопный поповер: пункт без minHeight (не изменился)', async () => {
+    mobileState.mobile = false;
+    const { host } = await renderMenu();
+    expect(rowMinHeight(host)).toBe('');
+  });
+});
+
 describe('Menu внутри MobileSheet: вложенная шторка', () => {
   it('Esc снимает слои по одному сверху: сначала меню, потом штору', async () => {
     mobileState.mobile = true;

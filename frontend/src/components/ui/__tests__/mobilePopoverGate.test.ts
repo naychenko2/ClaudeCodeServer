@@ -10,6 +10,10 @@
 //   Правило A — `<Menu … isMobile={false}>` в любом .tsx: ручное отключение мобильного
 //     вида. После R-МОБ-3 Menu сам детектит через useIsMobile (Menu.tsx:119), проп не
 //     нужен; явный false — регрессия.
+//   Правило C (R-МОБ-5) — проп isMobile, который файл ПРОБРАСЫВАЕТ в `<Menu isMobile={x}>`,
+//     не имеет явного `false` по умолчанию (`isMobile = false` в деструктуризации,
+//     `x = isMobile ?? false`): для Menu undefined — автодетект, а подставленный false
+//     превращал его в «десктоп» (дефект 48f310bf).
 //   Правило B — кастомный поповер ВНЕ components/ui/: файл содержит createPortal( или
 //     position:'fixed', либо position:'absolute' с поповер-подобным именем файла
 //     (Popover|Popup|HoverCard|Palette|Picker|Menu), и при этом в файле НЕТ мобильной
@@ -143,6 +147,26 @@ function popoverMarkers(src: string, baseName: string): string[] {
 
 const hasMobileBranch = (src: string): boolean => /useIsMobile|\bisMobile\b/.test(src);
 
+// — правило C: false по умолчанию в пробросе в Menu —
+
+// Идентификаторы, переданные в Menu как isMobile={ident}
+function menuForwardedIdents(src: string): string[] {
+  const out: string[] = [];
+  for (const tag of menuTags(src)) {
+    const m = /\bisMobile=\{\s*([A-Za-z_$][\w$]*)\s*\}/.exec(tag);
+    if (m && m[1] !== 'true' && m[1] !== 'false') out.push(m[1]);
+  }
+  return out;
+}
+
+// Явный false по умолчанию у проброшенного идентификатора: `ident = false` (параметр
+// или деструктуризация) либо `ident = … isMobile ?? false`
+export function hasFalseDefault(src: string, ident: string): boolean {
+  const esc = ident.replace(/\$/g, '\\$');
+  return new RegExp(`\\b${esc}\\s*=\\s*false\\b(?!\\s*[=;])`).test(src)
+    || new RegExp(`\\b${esc}\\s*=\\s*[\\w.]*isMobile\\s*\\?\\?\\s*false\\b`).test(src);
+}
+
 // — тест —
 
 describe('R-МОБ-4 гейт: мобильный путь не подменяется десктопным поп-апом', () => {
@@ -175,6 +199,26 @@ describe('R-МОБ-4 гейт: мобильный путь не подменяе
     expect(violations,
       'Menu с явным isMobile={false}: после R-МОБ-3 меню само детектит (Menu.tsx:119). ' +
       'Убери проп или добавь файл в ALLOW с причиной').toEqual([]);
+  });
+
+  it('правило C: проп isMobile, проброшенный в <Menu>, не получает false по умолчанию', () => {
+    const violations = files.flatMap(f => {
+      const src = stripComments(readFileSync(f, 'utf8'));
+      return menuForwardedIdents(src).filter(id => hasFalseDefault(src, id)).map(id => `${rel(f)} [${id}]`);
+    }).filter(v => !(v.split(' [')[0] in ALLOW));
+    expect(violations,
+      'isMobile уходит в <Menu>, но по умолчанию равен false: для Menu undefined = автодетект, ' +
+      'а false делает шторку десктопной. Убери `= false` / `?? false` и пробрасывай как есть').toEqual([]);
+  });
+
+  it('правило C ловит: самотест распознавателя на синтетических исходниках', () => {
+    const bad1 = 'function X({ a, isMobile = false }) { return <Menu onClose={f} isMobile={isMobile}><MenuItem/></Menu>; }';
+    const bad2 = 'function X({ isMobile }) { const mobile = isMobile ?? false; return <Menu isMobile={mobile}/>; }';
+    const ok = 'function X({ isMobile }) { return <Menu isMobile={isMobile}/>; }';
+    for (const [src, hit] of [[bad1, true], [bad2, true], [ok, false]] as const) {
+      const hits = menuForwardedIdents(src).filter(id => hasFalseDefault(src, id));
+      expect(hits.length > 0, src).toBe(hit);
+    }
   });
 
   it('правило B: кастомные поповеры вне components/ui/ — только с мобильной веткой или в ALLOW', () => {

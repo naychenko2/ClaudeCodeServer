@@ -427,7 +427,12 @@ backend/ClaudeHomeServer/Hubs/TerminalHub.cs|1
 # ChatAudience.Viewer для маски чужих приватных чатов в ответе MCP (ForActorMasked → ChatRefs.For →
 # SessionAccess.CanSee). Ключом хранилищ он не служит: записей по нему нет, задача лежит у арендатора
 # (context.OwnerId из токена), тот же класс мест, что S2d-4b в TasksController.
-backend/ClaudeHomeServer/Services/Mcp/Http/TasksToolset.cs|1
+# M4 (084c24ffd, tasks_change_route): TasksToolset 1→2 — «FeatureOwnerGate.IsOwnerOf(access, actor,
+# epic)» (:981): id актора входит только в предикат права «только владелец» (тот же предикат, что
+# у REST-двери TaskWorkflowController из вердикта b078fa12 выше и у FeatureOwnerGate.Denied на
+# MCP-двери, F2-M2). Ключом хранилищ не стал: запись (ApplyWorkflowChange / заявка) адресуется
+# epic.Id, арендатор — context.OwnerId из токена, actor — только автор решения в контексте записи.
+backend/ClaudeHomeServer/Services/Mcp/Http/TasksToolset.cs|2
 backend/ClaudeHomeServer/Services/Mcp/Http/WorkspaceToolset.cs|1
 # R-F2-D1 (возврат ревью R-F2, мост «чекбокс → задача»): NotesToolset 0→1 — id актора хода (`actor`)
 # входит только в IProjectAccess.Resolve (запрошенное право Write на мост «чекбокс → задача»), тот же

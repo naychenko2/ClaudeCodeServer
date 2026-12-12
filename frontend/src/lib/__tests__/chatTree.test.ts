@@ -25,14 +25,18 @@ const none = new Set<string>();
 function build(chats: Session[], opts: {
   isVisible?: (c: Session) => boolean;
   collapsedIds?: Set<string>;
+  expandedIds?: Set<string>;
   activeId?: string | null;
   bgWorkIds?: ReadonlySet<string>;
+  keyChatIds?: ReadonlySet<string>;
 } = {}) {
   return buildChatTreeRows(chats, {
     isVisible: opts.isVisible ?? all,
     collapsedIds: opts.collapsedIds ?? none,
+    expandedIds: opts.expandedIds,
     activeId: opts.activeId ?? null,
     bgWorkIds: opts.bgWorkIds,
+    keyChatIds: opts.keyChatIds,
   });
 }
 
@@ -293,6 +297,66 @@ describe('buildChatTreeRows', () => {
     it('считаются видимые дети: фильтр сократил ветку — она не свёрнута', () => {
       const chats = branch(8).map((c, i) => (i > 3 ? { ...c, origin: 'task' as const } : c));
       expect(build(chats, { isVisible: c => c.origin === 'manual' }).rows[0].collapsed).toBe(false);
+    });
+  });
+
+  // Ключевой чат — исключение из свёртки (решение владельца 12.12): виден всегда,
+  // остальные дети ветки скрыты как раньше. Опознаватель — ТОЛЬКО keyChatIds
+  // (feature.keySessionId индекса), не имя, не порядок, не закрепление.
+  describe('ключевой чат при свёрнутой ветке', () => {
+    // Ветка p с 6 прямыми детьми: больше AUTO_COLLAPSE_CHILDREN — свёрнута сама
+    const branch6 = () => [
+      mk('p'),
+      ...Array.from({ length: 6 }, (_, i) => mk(`c${i}`, { parentSessionId: 'p' })),
+    ];
+
+    it('ветка с 6 детьми, один ключевой: свёрнута, из детей exception — только ключевой', () => {
+      const r = build(branch6(), { keyChatIds: new Set(['c2']) });
+      expect(r.rows[0].collapsed).toBe(true);
+      const by = new Map(r.rows.map(x => [x.chat.id, x]));
+      // Ключевой остаётся видимым исключением: на строке — id свёрнутого родителя
+      expect(by.get('c2')!.pinnedParentId).toBe('p');
+      // Остальные дети исключением не стали — автосворачивание не тронуто
+      for (const id of ['c0', 'c1', 'c3', 'c4', 'c5']) {
+        expect(by.get(id)!.pinnedParentId).toBeNull();
+      }
+    });
+
+    it('без keyChatIds поведение как раньше: ключевым чатом не считается никто', () => {
+      const r = build(branch6());
+      expect(r.rows[0].collapsed).toBe(true);
+      expect(r.rows.every(x => x.pinnedParentId === null)).toBe(true);
+    });
+
+    it('явное сворачивание короткой ветки: ключевой тоже исключение', () => {
+      // 4 ребёнка — авто-свёртки нет, сворачивание явное; исключение работает в обоих случаях
+      const chats = [mk('p'), ...Array.from({ length: 4 }, (_, i) => mk(`c${i}`, { parentSessionId: 'p' }))];
+      const r = buildChatTreeRows(chats, {
+        isVisible: all, collapsedIds: new Set(['p']), activeId: null, keyChatIds: new Set(['c1']),
+      });
+      expect(r.rows[0].collapsed).toBe(true);
+      const by = new Map(r.rows.map(x => [x.chat.id, x]));
+      expect(by.get('c1')!.pinnedParentId).toBe('p');
+      expect(by.get('c0')!.pinnedParentId).toBeNull();
+    });
+
+    it('раскрытая ветка: исключений нет — ключевой виден и так', () => {
+      const r = build(branch6(), { keyChatIds: new Set(['c2']), expandedIds: new Set(['p']) });
+      expect(r.rows[0].collapsed).toBe(false);
+      expect(r.rows.every(x => x.pinnedParentId === null)).toBe(true);
+    });
+
+    it('ключевой, скрытый фильтром, исключением не становится (в дереве его нет)', () => {
+      const r = build(branch6(), { keyChatIds: new Set(['c2']), isVisible: c => c.id !== 'c2' });
+      expect(r.rows.find(x => x.chat.id === 'c2')).toBeUndefined();
+      expect(r.rows.every(x => x.pinnedParentId === null)).toBe(true);
+    });
+
+    it('ключевой корень (depth 0) — не исключение: пинятся только дети свёрнутой ветки', () => {
+      const chats = [mk('keyRoot'), ...branch6().map(c => c.id === 'p' ? { ...c, parentSessionId: 'keyRoot' } : c)];
+      const r = build(chats, { keyChatIds: new Set(['keyRoot']) });
+      expect(r.rows[0].chat.id).toBe('keyRoot');
+      expect(r.rows[0].pinnedParentId).toBeNull();
     });
   });
 

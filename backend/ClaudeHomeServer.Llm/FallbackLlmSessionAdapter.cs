@@ -1336,6 +1336,17 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                             if (steerNext.IsProviderSwitch) substitutions++;
                             continue;
                         }
+                        // «Стоп» пришёл в await-окно resolve стир-ротации (круг 3, Blocker 1):
+                        // нейтральный финал — тот же учёт, что у остальных путей interrupted
+                        // (отмена недоказанных стиров, SettleAsync выпускает задержанный терминал).
+                        // Ни Completed (ложный success), ни рестор стиров в очередь.
+                        if (fin == SteerFinalization.Interrupted)
+                        {
+                            turnOutcome = "interrupted";
+                            MarkUnprovenCancelled(turn);
+                            await SettleAsync(turn);
+                            return;
+                        }
                         turnOutcome = fin == SteerFinalization.Completed ? "success" : "failed";
                         return;
                     }
@@ -2532,7 +2543,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
 
     // ── Журнал добавок: хелперы и стир-финализатор (W3-JOURNAL) ─────────────────────────
 
-    private enum SteerFinalization { Completed, Failed, Rotated }
+    private enum SteerFinalization { Completed, Failed, Rotated, Interrupted }
 
     // Точный путь транскрипта ТЕКУЩЕЙ пары: {profileRoot}/projects/<flat-cwd>/<csid>.jsonl —
     // TranscriptProbe.FindMainTranscriptExact. Никакого обхода AllowedRoots/чужих cwd: копия
@@ -2794,6 +2805,12 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
             var ci = chainIndex;
             (var next, ci) = await ResolveNextTargetAsync(FallbackErrorClass.None, end, attempted, currentModel,
                 currentKey, chain, ci, ContextEstimate());
+            // Проверка ПОСЛЕ await-окна resolve (круг 3, Blocker 1): «Стоп», пришедший пока
+            // поисковый цикл висел в пробе StepLocalDownAsync, возвращает resolve (null, chainIndex) —
+            // это НЕ «кандидатов нет»: без проверки ход ушёл бы в ветку (в) — рестор недоказанных
+            // добавок в очередь и Completed → success. Честное прерывание: учёт отмены и терминал
+            // выпускает вызывающая сторона (аналог проверки после resolve в цикле подмены).
+            if (_userInterrupted) return (SteerFinalization.Interrupted, ci, null);
             if (next is not null)
             {
                 // Расход этой попытки не будет выпущен (следующий BeginAttempt обнуляет

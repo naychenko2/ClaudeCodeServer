@@ -122,8 +122,31 @@ public class FallbackSteerJournalTests
             ["LlmProviders:deepseek:ApiKey"] = "sk-test",
             ["LlmProviders:deepseek:AnthropicBaseUrl"] = "https://api.example.com",
             ["LlmProviders:deepseek:Models:0:Id"] = "deepseek-chat",
+            // local-qwen — ЛОКАЛЬНЫЙ провайдер шага цепочки (IsLocal) для pre-flight пробы
+            // StepLocalDownAsync (окно стир-ротации, круг 3 Blocker 1)
+            ["LlmProviders:local-qwen:AnthropicBaseUrl"] = "http://127.0.0.1:8080",
+            ["LlmProviders:local-qwen:IsLocal"] = "true",
+            ["LlmProviders:local-qwen:Models:0:Id"] = "qwen38-27b",
         };
         return new LlmProviderRegistry(new ConfigurationBuilder().AddInMemoryCollection(dict).Build());
+    }
+
+    // Проба с управляемым окном: CheckAsync по gated-ключу ставит флаг входа и висит до
+    // результата из TCS — реальное await-окно для «Стопа». Не-gated ключи отдают
+    // NotApplicable, чтобы StepLocalDownAsync не завис на gate (не-локальные шаги живы).
+    // Образец — GatedLocalProbe в FallbackProjectPolicyTests.
+    private sealed class GatedLocalProbe(string gatedKey,
+        TaskCompletionSource<LocalProbeOutcome> gate) : ILocalEndpointProbe
+    {
+        public volatile bool Entered;
+        public Task<LocalProbeOutcome> CheckAsync(LlmProviderConfig provider, CancellationToken ct = default)
+        {
+            if (provider.Key != gatedKey) return Task.FromResult(LocalProbeOutcome.NotApplicable);
+            Entered = true;
+            return gate.Task;
+        }
+        public bool TryGetKnownContextWindow(string providerKey, out int window) { window = 0; return false; }
+        public void Invalidate(string providerKey) { }
     }
 
     private static string NewTempDir()
@@ -136,7 +159,8 @@ public class FallbackSteerJournalTests
     private static string Flatten(string cwd) =>
         string.Concat(cwd.Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-'));
 
-    private Harness BuildSut(ClaudeSubscriptionPool pool, bool transcriptOnServer = true)
+    private Harness BuildSut(ClaudeSubscriptionPool pool, bool transcriptOnServer = true,
+        IReadOnlyList<string>? chain = null, ILocalEndpointProbe? localProbe = null)
     {
         var h = new Harness();
         // Профиль прогона и cwd — временные: точный путь транскрипта резолвится по ним
@@ -158,6 +182,8 @@ public class FallbackSteerJournalTests
             msg => { lock (downstream) downstream.Add(msg); return Task.CompletedTask; },
             pool, BuildProviders(), h.Cwd, launcher: null, initialProfileRoot: h.ProfileRoot,
             isChildTurn: () => false,
+            effectiveChain: chain is null ? null : () => chain,
+            localProbe: localProbe,
             transcriptOnServer: transcriptOnServer,
             events: bus,
             egressRetryDelay: TimeSpan.FromMilliseconds(10),
@@ -1338,5 +1364,60 @@ public class FallbackSteerJournalTests
         h.Inner.Steers.Should().BeEmpty("старый двухаргументный путь не зовётся");
         h.Inner.Attempts.Should().ContainSingle("нового хода не начато");
         Downstream().OfType<ResultMessage>().Should().BeEmpty("ход не завершён и не перезапущен");
+    }
+
+    // ── R3-B1. «Стоп» в await-окне пробы StepLocalDownAsync стир-ротации ───────────────────
+
+    // Ревью B3 круг 3, Blocker 1: внутренняя проверка resolve при «Стоп» возвращает
+    // (null, chainIndex) — а вызывающий FinalizeWithSteersAsync трактует этот null как
+    // «кандидатов нет»: недоказанные стир ресторятся в очередь (RestoreUnprovenAsync) и ход
+    // закрывается SteerFinalization.Completed → success. Честный interrupted: внешний тест
+    // на РЕАЛЬНОМ await-моменте пробы внутри ротации (probe-гейт на локальном шаге цепочки,
+    // пул из одного аккаунта — пул-уровень ротации исключён). Ассерты: Outcome=interrupted
+    // (не success), учёт отмены (SteersCancelled=1), рестор ноль, маркера и второй попытки нет.
+    // Мутация «убрать внешнюю проверку после resolve на пути ротации» краснит этот тест:
+    // Outcome=success, SteersRestored=1, вызовы RestoreSteer есть.
+    [Fact]
+    public async Task Journal_SteerRotationStopInProbeWindow_InterruptedWithoutRestore()
+    {
+        var gate = new TaskCompletionSource<LocalProbeOutcome>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var probe = new GatedLocalProbe("local-qwen", gate);
+        var h = BuildSut(BuildPool("acc-a"), chain: ["sonnet", "qwen38-27b"], localProbe: probe);
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка без доказательства", id)).Should().Be(SteerOutcome.Accepted);
+
+        // Попытка 1 успешна; под живым журналом терминал держится и ждёт вердикт.
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        Events().Should().BeEmpty("терминал держится под живым журналом");
+        Restores().Should().BeEmpty();
+
+        // Вердикт недоказан → FinalizeWithSteersAsync → стир-ротация: проба висит на gate.
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+        await WaitForAsync(() => probe.Entered,
+            "проба StepLocalDownAsync висит в окне стир-ротации");
+
+        // «Стоп» приходит ВНУТРИ await-окна — resolve вернёт (null, chainIndex).
+        h.Sut.Interrupt();
+        gate.TrySetResult(LocalProbeOutcome.Alive);
+
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+
+        Events().Should().ContainSingle();
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("interrupted",
+            "честное прерывание вместо success-финала после «Стоп» в окне ротации");
+        p.SteersCancelled.Should().Be(1, "терминальный исход недоказанного — отдельно от Lost");
+        p.SteersRestored.Should().Be(0, "после «Стоп» рестор не начинается сам");
+        p.SteersLost.Should().Be(0, "отказа восстановления не было");
+        Restores().Should().BeEmpty("недоказанные стир не ресторятся в очередь");
+        h.Inner.Attempts.Should().ContainSingle("ротация не выполнена: второй попытки нет");
+        Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty(
+            "прерванный ход не оставляет маркер provider_switched");
+        Downstream().OfType<ResultMessage>().Should().ContainSingle(
+            "единственный внешний result — задержанный терминал выпущен SettleAsync");
+        SingleResult().Subtype.Should().Be("success", "исход задержанного result не маскируется");
     }
 }

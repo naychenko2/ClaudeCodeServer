@@ -4678,6 +4678,43 @@ public class FallbackLlmSessionAdapterTests
         health.IsUnavailable("deepseek").Should().BeFalse("503 не смертен — кулдауна нет вовсе");
     }
 
+    // Фолбэки-д2 (major ревью R-ПП, 2b5eea28): срок провайдера записывался только на ветке
+    // обрыва, и при «повторился и снова 503» кулдаун снова становился 5 минут. CLI пережил
+    // паузу 5153 мс (под порогом 12 с), повтор вернул финальный 503: до правки срок
+    // пережившего api_retry отбрасывался, health-блок не получал срока и глушил модель на
+    // фиксированные 5 минут, хотя движок был занят секунды. Мутация «не писать срок без
+    // обрыва» краснит строку про кламп.
+    [Fact]
+    public async Task КороткийRetryAfter503_CLIПережилСам_Финальный503_КулдаунПоСрокуПровайдера()
+    {
+        var pool = BuildPool("acc-a");
+        var health = new ProviderHealthRegistry();
+        var (sut, inner) = BuildSut(pool, BuildProviders(), model: "deepseek-chat", provider: "deepseek",
+            chain: ["deepseek-chat", "sonnet"], health: health);
+        // Инцидент 2026-12-12: CLI запланировал паузу 5153 мс (Retry-After 5 с + джиттер) —
+        // под порогом, не обрываем. Затем провайдер на повторе вернул финальный 503
+        // (ErrorMessage, не api_retry) — провайдер должен получить кулдаун по его сроку
+        // (5153 мс, кламп 15 с), а не фиксированные 5 минут. Оба события — одна попытка,
+        // поэтому один скрипт; второй скрипт — успешный ответ шага цепочки-замены.
+        inner.Scripts.Enqueue(() =>
+        {
+            inner.Emit(new ApiRetryMessage(1, 5_153, "503", "service unavailable"));
+            inner.Emit(new ErrorMessage("API Error: 503"));
+        });
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал хода");
+
+        health.IsUnavailable("deepseek").Should().BeTrue("финальный 5xx стороннего провайдера — кулдаун");
+        var now = DateTimeOffset.UtcNow;
+        var until = health.UnavailableUntil("deepseek");
+        (until!.Value - now).Should().BeCloseTo(TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(5),
+            "кулдаун = срок провайдера (5153 мс с клампом до 15 с), не CooldownMinutes");
+        (until.Value - now).Should().BeLessThan(TimeSpan.FromMinutes(1),
+            "пауза по сроку заметно короче прежних 5 минут");
+    }
+
     // Цепочка исчерпана: ход завершается честной ошибкой с текстом «просит подождать», а
     // процесс в паузе повтора гасится ДО финала — запоздалого result и exited в ленте нет.
     [Fact]

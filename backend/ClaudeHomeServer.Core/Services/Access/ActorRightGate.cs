@@ -92,6 +92,10 @@ public static class ActorToolRights
         // ProjectRight.Write на целевой проект. WriteContent-редактор не получает (фичевые
         // поля — только владелец), платный ход из чужого вызова не запускает.
         Add(Tasks, ActorToolRule.Needs(ProjectRight.Write), "tasks_start_feature");
+        // Агентская смена маршрута фичи (M4, разрез 6fa30f10 §3): применение возможно только по
+        // активному мандату человека, решение о смене — ведение фичи, то есть только владельца
+        // (тот же круг, что у FeatureOwnerGate.IsOwnerOf внутри тулсета) — OwnerOnly: Configure.
+        Add(Tasks, ActorToolRule.OwnerOnly, "tasks_change_route");
 
         // --- notes ---
         Add(Notes, ActorToolRule.Read,

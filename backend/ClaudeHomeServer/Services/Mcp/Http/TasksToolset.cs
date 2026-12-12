@@ -63,6 +63,11 @@ public sealed class TasksToolset(
     // Старт фичи (B1 разреза «Персоны заводят фичи сами»): единственный серверный вход —
     // контракт, гейты допуска и persisted-операция. Сагу (чат → эпик → инициатор) дописывает B2.
     FeatureStartService featureStarts,
+    // M4 (разрез 6fa30f10 §3, tasks_change_route): каталог шаблонов для построения целевого
+    // маршрута — тот же WorkflowRouteBuilder, что ручка confirm (Г1: Resolve в одной функции),
+    // и уведомление владельцу о поданной заявке (kind claude, диплинк на страницу фичи)
+    WorkflowTemplateStore templates,
+    NotificationService notifications,
     INoteTaskSync? noteSync = null,
     // B4c: подбор маршрута при агентском создании эпика — тот же фоновый запуск, что у REST-дверей
     WorkflowRecommender? workflowRecommender = null,
@@ -141,7 +146,7 @@ public sealed class TasksToolset(
             ? ToolsFor(session.ProjectId is not null)
             : [];
 
-    // Состав фиксированный (13 инструментов всегда, включая tasks_run_executor — инвариант
+    // Состав фиксированный (инструменты всегда, включая tasks_run_executor — инвариант
     // стабильности состава), различаются только описания контекста: проект чата или личные дела
     private static IReadOnlyList<McpToolSchema> ToolsFor(bool inProject) => inProject ? ProjectChatTools : PersonalTools;
 
@@ -948,6 +953,161 @@ public sealed class TasksToolset(
                 // до материализации идентификаторов нет); недоставленный инициатор — partial
                 // с теми же ID и полями stage/code/retryable.
                 return Json(FeatureStartService.ResponseBody(outcome)!);
+            }
+
+            case "tasks_change_route":
+            {
+                // Агентская смена маршрута фичи (M4, разрез 6fa30f10 §3). Порядок проверок 1–6 —
+                // всё ДО записи, частичной записи нет; каждый отказ — текст инструмента (Deny),
+                // без исключений наружу. Проверка покрытия до записи не доверяется: ApplyWorkflowChange
+                // (M2) перепроверяет мандат и правила под замком (CAS, WorkflowChangeContext).
+                var featureId = StringArg(arguments, "featureId");
+                var reason = StringArg(arguments, "reason");
+                if (featureId.Length == 0) return Deny("Нужен featureId эпика фичи");
+                if (reason.Length == 0 || reason.Length > 500)
+                    return Deny("reason — текст 1..500 символов: зачем агент просит смену маршрута");
+                // skipped: ключа нет — null (построение наследует прежние пропуски того же шаблона,
+                // семантика Build/B03); прислан — список id снимаемых optional-этапов
+                var skippedArg = LabelsArg(arguments, "skipped");
+
+                // 1. Эпик: виден в контексте вызова (владелец токена + скоуп; узкая рамка
+                // обработана выше — NarrowDenied отрезает вызовы без заголовка вызывающего,
+                // fail-closed). Чужая/не-эпик/не-владелец — один отказ: существование чужой
+                // фичи не раскрываем (тот же смысл, что 404 REST).
+                if (GetAccessible(context.OwnerId, projectId, allowed, featureId, narrow) is not { } epic
+                    || epic.Role != TaskRoles.Feature)
+                    return Deny($"Фича {featureId} не найдена");
+                var actor = TurnActorId(session.Id, context.OwnerId);
+                if (!FeatureOwnerGate.IsOwnerOf(access, actor, epic))
+                    return Deny("Фича не найдена");
+
+                // 2. Закрытая фича и неподтверждённый маршрут — отказ до построения
+                if (epic.Status == TaskItemStatus.Done)
+                    return Deny("Фича закрыта: смена маршрута невозможна");
+                if (epic.Workflow is not { } current)
+                    return Deny("Маршрут фичи ещё не подтверждён: агентская смена невозможна");
+
+                // 3. Построение цели — общий билдер (Г1), тот же, что ручка confirm; templateId не
+                // прислан — текущий шаблон (тогда разрешены только пропуски), gates: null — гейты
+                // наследуются билдером, агент их не присылает в принципе
+                var templateId = OptionalArg(arguments, "templateId") ?? current.TemplateId;
+                var built = WorkflowRouteBuilder.Build(templates, epic, templateId, skippedArg, gates: null);
+                if (built is WorkflowRouteBuilder.Result.Fail fail) return Deny(fail.Error);
+                var done = (WorkflowRouteBuilder.Result.Done)built;
+                var target = new FeatureWorkflow
+                {
+                    TemplateId = done.Entry.Template.Id,
+                    Scope = done.Entry.Scope == WorkflowTemplateScope.Project ? "project" : "global",
+                    Stages = done.Stages,
+                    Skipped = done.Skipped,
+                    Gates = done.AppliedGates,
+                    ConfirmedVersion = done.Entry.Template.Version,
+                    ConfirmedAt = DateTime.UtcNow,
+                };
+
+                // 4. Запреты §4 (WorkflowChangeRules.Check) — до всякой записи; те же правила
+                // повторит ConfirmCore под замком для агентского источника
+                var ruleErrors = WorkflowChangeRules.Check(current, target,
+                    tasks.GetByOwner(context.OwnerId).Where(t => t.FeatureId == epic.Id).ToList());
+                if (ruleErrors.Count > 0) return Deny(string.Join(" ", ruleErrors));
+
+                // 5. Покрытие мандатом (Covers: активен, срок, база, цель, пропуски, не-делегированный
+                // ход). Признак делегированности — тот же, что у DelegatedTurnGate: глубина хода
+                // из реестра SessionManager (SessionStore.GetActiveTurnDelegation), не из заголовка
+                var delegated = DenyOnDelegatedTurnAttribute.IsDelegated(
+                    sessions.GetActiveTurnDelegation(session.Id, context.OwnerId));
+                var mandate = epic.WorkflowMandate;
+                var covered = WorkflowChangeRules.Covers(mandate, current, target, delegated, DateTime.UtcNow);
+
+                if (covered)
+                {
+                    // 6а. Покрыто → применение по мандату (CAS и повторная проверка — внутри M2)
+                    var applied = tasks.ApplyWorkflowChange(epic.Id, target, new WorkflowChangeContext
+                    {
+                        ExpectedFingerprint = WorkflowChangeRules.Fingerprint(current),
+                        MandateId = mandate!.Id,
+                        ActorUserId = actor,
+                        SessionId = session.Id,
+                        PersonaId = session.PersonaId,
+                        Reason = reason,
+                        Delegated = delegated,
+                    });
+                    // Отказ (устаревшая preparation, повтор одноразового мандата, правила под замком)
+                    // — текст, без записи
+                    if (!applied.Applied) return Deny($"{applied.Error} ({applied.Code})");
+                    var written = applied.Epic ?? tasks.GetById(epic.Id)!;
+                    await broadcaster.ToTaskBoard(context.OwnerId, written.ProjectId,
+                        new TaskChangedMessage("updated", written));
+                    return Json(new
+                    {
+                        outcome = "applied",
+                        changeId = applied.ChangeId,
+                        mandateId = mandate.Id,
+                        route = written.Workflow,
+                    });
+                }
+
+                // 6б. Не покрыто (мандата нет/не покрывает/делегированный ход) → заявка на решение
+                // человека: одна pending на эпик, новая вытесняет прежнюю (superseded, M2)
+                var submitted = tasks.SubmitWorkflowChangeRequest(epic.Id, new FeatureWorkflowChangeRequest
+                {
+                    RequestedAt = DateTime.UtcNow,
+                    BySessionId = session.Id,
+                    ActorUserId = actor,
+                    PersonaId = session.PersonaId,
+                    TemplateId = target.TemplateId,
+                    Scope = target.Scope,
+                    Skipped = [.. target.Skipped],
+                    Reason = reason,
+                    BaseFingerprint = WorkflowChangeRules.Fingerprint(current),
+                    Fingerprint = WorkflowChangeRules.Fingerprint(target),
+                });
+                // Закрытая фича между проверкой и записью (гонка): отказ, заявка не записана
+                if (!submitted.Applied) return Deny($"{submitted.Error} ({submitted.Code})");
+                var request = (submitted.Epic ?? tasks.GetById(epic.Id)!)!.WorkflowChangeRequest!;
+
+                // Уведомление владельцу: kind claude, диплинк на страницу фичи. Диплинк на задачу
+                // фичи без проекта (такого в продуктовом пути нет, но fail-safe) — модалка календаря
+                var url = epic.ProjectId is { Length: > 0 } pid
+                    ? $"#/project/{pid}/feature/{epic.Id}"
+                    : TaskUrl.Of(epic);
+                try
+                {
+                    await notifications.SendAsync(context.OwnerId, new CreateNotificationRequest
+                    {
+                        Kind = "claude",
+                        Type = "route_change_request",
+                        Title = "Заявка агента на смену маршрута",
+                        Body = $"«{epic.Title}»: агент просит сменить маршрут. Причина: {reason}",
+                        Url = url,
+                        ProjectId = epic.ProjectId,
+                        TaskId = epic.Id,
+                        Source = "Проект",
+                        Tag = "Маршрут",
+                    });
+                }
+                catch (Exception ex)
+                {
+                    // Уведомление — best-effort: заявка уже записана, потерю тоста не роняем вызов
+                    log?.LogWarning(ex, "уведомление о заявке смены маршрута {Epic} не отправлено", epic.Id);
+                }
+                await broadcaster.ToTaskBoard(context.OwnerId, epic.ProjectId,
+                    new TaskChangedMessage("updated", submitted.Epic!));
+                return Json(new
+                {
+                    outcome = "requested",
+                    requestId = request.Id,
+                    // Дифф «было → стало» для карточки заявки (решение принимает человек)
+                    diff = new
+                    {
+                        template = new { from = current.TemplateId, to = target.TemplateId },
+                        skipped = new { from = current.Skipped, to = target.Skipped },
+                        stagesAdded = target.Stages.Select(s => s.Id)
+                            .Except(current.Stages.Select(s => s.Id), StringComparer.Ordinal).ToArray(),
+                        stagesRemoved = current.Stages.Select(s => s.Id)
+                            .Except(target.Stages.Select(s => s.Id), StringComparer.Ordinal).ToArray(),
+                    },
+                });
             }
 
             case "tasks_delete":
@@ -1990,6 +2150,36 @@ public sealed class TasksToolset(
                     {
                         ["type"] = "string",
                         ["description"] = "Пожелание маршрута, ≤2000; пожелание, не решение маршрута",
+                    },
+                },
+            });
+
+        // Агентская смена маршрута (M4, разрез 6fa30f10 §3): единственная агентская дверь к
+        // маршруту. Покрытие мандатом и запрет §4 решает сервер; модель получает applied/requested/отказ
+        yield return Tool("tasks_change_route",
+            "Смена маршрута фичи агентом: по активному мандату человека применяет сразу, без мандата — подаёт заявку владельцу. Отказ — текстом, без записи.",
+            new JsonObject
+            {
+                ["type"] = "object",
+                ["required"] = new JsonArray { "featureId", "reason" },
+                ["properties"] = new JsonObject
+                {
+                    ["featureId"] = new JsonObject { ["type"] = "string", ["description"] = "Эпик фичи" },
+                    ["templateId"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Целевой шаблон; не задан — текущий (тогда разрешены только пропуски)",
+                    },
+                    ["skipped"] = new JsonObject
+                    {
+                        ["type"] = "array",
+                        ["items"] = new JsonObject { ["type"] = "string" },
+                        ["description"] = "Id снимаемых optional-этапов; не задан — прежние пропуски",
+                    },
+                    ["reason"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Причина смены, 1..500 символов",
                     },
                 },
             });

@@ -9,6 +9,7 @@ import { useProjectFeature, projectPanelKeysAllowed } from '../lib/projectCapabi
 import { SessionList } from '../components/SessionList';
 import { FileExplorer } from '../components/FileExplorer';
 import { ChatPanel } from '../components/ChatPanel';
+import { ReturnToChatChip } from '../components/chat/ReturnToChatChip';
 import { FileViewer } from '../components/FileViewer';
 import { GitCommitView, MobileCommitScreen } from '../components/GitCommitView';
 import { MobileDiffScreen } from '../components/DiffView';
@@ -50,7 +51,7 @@ import { markChatRead } from '../lib/chatReadState';
 import { refreshProjectActivity } from '../lib/projectActivity';
 import { useWatchdogPresence } from '../lib/watchdogPresence';
 import { acceptDraftReplyInWorkspace } from '../lib/draftReply';
-import { C, FONT, FS, R, SHADOW, SP } from '../lib/design';
+import { C, FONT, FS, R, SHADOW, SP, Z } from '../lib/design';
 import { MOBILE_MAX, MOBILE_QUERY, TABLET_MAX } from '../lib/breakpoints';
 import { PillSwitch } from '../components/Toolbar';
 import { ToolbarOverflowMenu, type OverflowItem } from '../components/ToolbarOverflowMenu';
@@ -72,6 +73,7 @@ import { ICON_SIZE, ICON_STROKE } from '../components/ui/icons';
 import { showToast } from '../lib/toast';
 import { showArchivedToast } from '../lib/archiveToast';
 import { navPush, navReplace, parseHash, getNav, type NavSnapshot } from '../lib/nav';
+import { findReturnTicket } from '../lib/chatReturn';
 import { BUCKET_COLOR, BUCKET_WORD, FeatureCenter, ProjectFeaturesSegment } from '../components/feature/FeatureCenter';
 import { ProjectChatsSegment } from '../components/ProjectChatsSegment';
 import type { FeaturePageBackTarget } from '../components/feature/FeaturePage';
@@ -965,6 +967,11 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
   // Чат, из ленты которого открыт файл: пара привязана к пути, любой другой openFile её гасит сам
   const [openFileChat, setOpenFileChat] = useState<{ path: string; sessionId: string } | null>(null);
   const openFileSessionId = openFileChat && openFileChat.path === openFile ? openFileChat.sessionId : undefined;
+  // Q0д (дефект 3): функция выдачи билета возврата из ChatPanel (issueReturnRef).
+  // Присваивается самим ChatPanel при рендере (проп issueReturnSink); путь
+  // «шторка → файл» выдаёт билет через неё — тот же замер ленты (якорь,
+  // смещение), без нового механизма
+  const chatIssueReturnRef = useRef<(() => void) | null>(null);
   // Материал задачи со страницы фичи (FS-F1c): якорь чтения — дерево задачи; взаимоисключается с openFileChat
   const [openFileTask, setOpenFileTask] = useState<FileTaskAnchor | null>(null);
   const { taskId: openFileTaskId, branch: openFileBranch } = anchorFor(openFileTask, openFile);
@@ -1630,7 +1637,15 @@ const windowWidth = useWindowWidth();
       createTerminal: handleCreateTerminal,
       stopTerminal: handleStopTerminal,
       selectPreview: handleSelectPreview,
-      requestReturn: () => { setPanelSheetOpen(false); setPanelSheetReturn(true); },
+      requestReturn: () => {
+        setPanelSheetOpen(false);
+        setPanelSheetReturn(true);
+        // Q0д (дефект 3): уход из шторки в экран, когда за ней виден чат, — билет
+        // возврата тому же чату, что и при уходе из ленты (через ChatPanel.issueReturnRef —
+        // тот же замер якоря/смещения, без нового механизма). Из обзора (чата за шторкой
+        // нет) билета нет: «назад» с экрана файла вернёт обзор (см. backFromFile)
+        if (sheetFromChat || mobileView === 'chat') chatIssueReturnRef.current?.();
+      },
       closeSheet: () => setPanelSheetOpen(false),
       enterTools: () => setLeftTab('tools'),
     };
@@ -3228,7 +3243,16 @@ const windowWidth = useWindowWidth();
     setOpenFileDiffMode(false);
     setGitStagePath(null);
     setFileFullscreen(false);
-    if (isMobile) setMobileView('sidebar');
+    // Q0д (дефект 1): «назад» возвращает в ТОТ ЖЕ чат, если уход был из него, —
+    // раньше mobileView безусловно ставился в 'sidebar', и чат прятался обзором
+    // проекта. Сигнал ухода из чата — пара-источник (openFileChat: путь из ленты,
+    // handleOpenFileFromChat) или живой билет возврата текущего чата (путь
+    // «шторка → файл» выдаёт его в ctx.requestReturn; билет гасит useChatScroll
+    // уже после восстановления позиции, на момент «назад» он ещё жив).
+    // Без сигнала — обзор проекта, как прежде
+    const cameFromChat = openFileChat != null
+      || (activeSession != null && findReturnTicket(activeSession.id) != null);
+    if (isMobile) setMobileView(cameFromChat ? 'chat' : 'sidebar');
     // П1: файл был открыт из панели шторки — «назад» возвращает шторку туда же:
     // та же панель, та же высота, та же папка (panelSheetState по projectId)
     if (isMobile && panelSheetReturn) {
@@ -3238,7 +3262,25 @@ const windowWidth = useWindowWidth();
     // feature: openFeatureId — файл, открытый СО СТРАНИЦЫ ФИЧИ, при закрытии возвращает
     // адрес к сегменту фичи (иначе navReplace схлопнул бы его и «назад» вёл мимо).
     // Вне страницы фичи openFeatureId=null — поведение не меняется.
-    navReplace({ screen: 'project', project, view: 'sidebar', file: null, task: selectedTaskId ?? null, feature: openFeatureId ?? null });
+    navReplace({ screen: 'project', project, view: isMobile && cameFromChat ? 'chat' : 'sidebar', file: null, task: selectedTaskId ?? null, feature: openFeatureId ?? null });
+  };
+  // Q0д (дефект 2): плашка «Вернуться в чат» на экране файла — возврат В ЧАТ
+  // напрямую, мимо шторки: panelSheetReturn гасится (шторка не часть пути
+  // «вернуться в чат»), позицию восстановит useChatScroll по билету. Десктоп
+  // плашки не рисует — ветка для полноты ведёт на прежний backFromFile
+  const returnToChatFromScreen = () => {
+    setOpenFile(null);
+    setFileOpenedAt(0);
+    setOpenFileDiffMode(false);
+    setGitStagePath(null);
+    setFileFullscreen(false);
+    if (isMobile) {
+      setPanelSheetReturn(false);
+      setMobileView('chat');
+      navReplace({ screen: 'project', project, view: 'chat', file: null, task: selectedTaskId ?? null, feature: openFeatureId ?? null });
+    } else {
+      backFromFile();
+    }
   };
   const backFromTask = () => {
     setSelectedTaskId(null);
@@ -3640,7 +3682,7 @@ const windowWidth = useWindowWidth();
                 // мобильная ветка рисует ChatPanel сама (точка названа в отчёте Ф1j)
                 // onOpenTaskAside — как у десктопа: строка «Фича» в поповере бейджа штаба
                 // (B3D2) открывает эпик и на мобильной ширине (стек задач, TaskDetailsPane)
-                <ChatPanel session={activeSession} project={project} onOpenFile={handleOpenFileFromChat} onOpenReader={handleOpenReader} onOpenTaskAside={handleOpenTaskAside} pendingMessage={pendingMessage} onPendingMessageSent={() => setPendingMessage(undefined)} onSessionUpdated={handleSessionUpdated} onProjectUpdated={handleProjectUpdated} isMobile={isMobile} onBack={backFromChat} onWorkflowRunning={handleWorkflowRunning} skills={composerSkills} agents={skillsData?.agents} attachedFiles={attachedFiles} onAttachedFilesChange={setAttachedFiles} onChatDeleted={handleClearSession} contextBar={contextChipsMobile} availableChatIds={availableSessionIds} childFeatures={childProps?.features} childFeedKinds={childProps?.feedKinds} childHeader={childProps?.header}
+                <ChatPanel session={activeSession} project={project} onOpenFile={handleOpenFileFromChat} onOpenReader={handleOpenReader} onOpenTaskAside={handleOpenTaskAside} pendingMessage={pendingMessage} onPendingMessageSent={() => setPendingMessage(undefined)} onSessionUpdated={handleSessionUpdated} onProjectUpdated={handleProjectUpdated} isMobile={isMobile} onBack={backFromChat} onWorkflowRunning={handleWorkflowRunning} skills={composerSkills} agents={skillsData?.agents} attachedFiles={attachedFiles} onAttachedFilesChange={setAttachedFiles} onChatDeleted={handleClearSession} contextBar={contextChipsMobile} availableChatIds={availableSessionIds} childFeatures={childProps?.features} childFeedKinds={childProps?.feedKinds} childHeader={childProps?.header} issueReturnSink={chatIssueReturnRef}
                   // Ч1: карман проекта по тапу на название, «Панели» с бейджем изменений —
                   // та же шторка П1 (openPanelSheet), счётчик тот же, что у рельсы
                   pocket={{ projectName: project.name, projectId: project.id, sessions, features: featureIndex.features, onSelectChat: handleSelectSession }}
@@ -3682,8 +3724,18 @@ const windowWidth = useWindowWidth();
             размонтирования — состояние файла/ридера сохраняется для Esc), иначе на 360
             страница и файл делили экран 50/50 (MAJOR-2). */}
         {openFile && (
-          <div style={{ flex: 1, overflow: 'hidden', display: pageOnTop ? 'none' : 'block' }}>
+          <div style={{ flex: 1, overflow: 'hidden', display: pageOnTop ? 'none' : 'block', position: 'relative' }}>
             <FileViewer project={project} filePath={openFile} isMobile onClose={backFromFile} initialTab={openFileDiffMode ? 'diff' : undefined} gitStagePath={gitStagePath ?? undefined} scrollToLine={scrollToLine} onOpenFile={handleOpenDocLink} scrollToAnchor={scrollToAnchor} onFileBack={handleFileBack} onFileForward={handleFileForward} canFileBack={canFileBack} canFileForward={canFileForward} changedBy={gitState.changedBy.get(openFile ?? '')} onOpenChat={handleOpenTaskSession} sessionId={openFileSessionId} taskId={openFileTaskId} branch={openFileBranch} backLabel={pageYieldsToFile ? 'К фиче' : undefined} />
+            {/* Q0д (дефект 2): плашка «Вернуться в чат» внизу экрана файла. Монтируется
+                всегда, но рисуется только при живом билете возврата этого чата
+                (findReturnTicket внутри ReturnToChatChip): прямой ссылкой на файл без
+                чата плашки нет. Тап — возврат В ЧАТ напрямую (returnToChatFromScreen),
+                позиция читателя восстановится useChatScroll по билету */}
+            <div style={{ position: 'absolute', left: 0, right: 0, bottom: SP.lg, display: 'flex', justifyContent: 'center', zIndex: Z.floatWindow, pointerEvents: 'none' }}>
+              <div style={{ pointerEvents: 'auto' }}>
+                <ReturnToChatChip sessionId={openFileSessionId ?? activeSession?.id ?? ''} onReturn={returnToChatFromScreen} />
+              </div>
+            </div>
           </div>
         )}
         {/* Ридер ссылок из контекста чата (П6) — экран во весь телефон: шапка 56

@@ -255,6 +255,138 @@ describe('K5 · факт возврата — подхват билета спр
     expect(cr.findReturnTicket('s1'), 'билет погашен однократно').toBeNull();
   });
 
+  // Q0д (дефект 3, критерий c2): выделение в ленте, снятое при уходе, возвращается
+  // вместе с позицией. Замер: fake-выделение (range по текстовому узлу ленты);
+  // уход выдаёт билет при ЖИВОЙ панели — снятие происходит в подписке стора,
+  // до прятания контейнера. Мутация «не снимать/не восстанавливать range» — кейс
+  // краснеет на нуле вызовов addRange
+  it('выделение ленты возвращается при возврате: тот же range, позиция на месте', async () => {
+    await render({ sessionId: 's1', count: 3 });
+    // Выделение: текст второго элемента ленты (данные harness'а: «t1»)
+    const content = doc.querySelector('#content') as any;
+    const textNode = content.children[1].firstChild;
+    const fakeRange = {
+      startContainer: textNode, startOffset: 0,
+      endContainer: textNode, endOffset: 2,
+      commonAncestorContainer: content,
+    };
+    const added: unknown[] = [];
+    (win as unknown as { getSelection: () => unknown }).getSelection = () => ({
+      isCollapsed: false, rangeCount: 1,
+      getRangeAt: () => fakeRange,
+      removeAllRanges() {},
+      addRange(r: unknown) { added.push(r); },
+    });
+    // Уход в файл: билет выдан, панель ещё видима — range снят (но не применён)
+    cr.issueReturnTicket({ sessionId: 's1', scope: 'project:p1', source: 'project', anchorMessageId: '1', scrollOffset: 120 });
+    expect(added, 'на снятии выделение не прикладывает').toHaveLength(0);
+    // Хозяин спрятал контейнер и вернул: позиция и выделение встают вместе
+    setGeom({ scrollHeight: 0, clientHeight: 0 });
+    fireContentRO();
+    setGeom(GEOM);
+    fireContentRO();
+    expect(top(), 'позиция восстановлена').toBe(120);
+    expect(added, 'выделение не восстановлено при возврате').toHaveLength(1);
+    expect(added[0], 'восстановлен тот же range').toBe(fakeRange);
+    // Повторный проход (RO) не дублирует выделение: билет погашен один раз
+    fireContentRO();
+    expect(added, 'выделение не задвоено').toHaveLength(1);
+  });
+
+  it('выделение вне ленты не снимается: возврат чист, чужой range не приложен', async () => {
+    await render({ sessionId: 's1', count: 3 });
+    // Выделение ВНЕ scroll-контейнера (например, в композере): при уходе не
+    // снимается — возврат не трогает чужое выделение
+    const outside = doc.createElement('div');
+    doc.body.appendChild(outside);
+    const textNode = outside.appendChild(doc.createTextNode('внешний текст'));
+    const outsideRange = {
+      startContainer: textNode, startOffset: 0,
+      endContainer: textNode, endOffset: 5,
+      commonAncestorContainer: outside,
+    };
+    const added: unknown[] = [];
+    (win as unknown as { getSelection: () => unknown }).getSelection = () => ({
+      isCollapsed: false, rangeCount: 1,
+      getRangeAt: () => outsideRange,
+      removeAllRanges() {},
+      addRange(r: unknown) { added.push(r); },
+    });
+    cr.issueReturnTicket({ sessionId: 's1', scope: 'project:p1', source: 'project', anchorMessageId: '1', scrollOffset: 120 });
+    setGeom({ scrollHeight: 0, clientHeight: 0 });
+    fireContentRO();
+    setGeom(GEOM);
+    fireContentRO();
+    expect(top(), 'позиция восстановлена').toBe(120);
+    expect(added, 'чужое (вне ленты) выделение не тронуто').toHaveLength(0);
+    outside.remove();
+  });
+
+  // Q0д2 (дефект 451b43b6, high): выделение не переживает РЕАЛЬНЫЙ mousedown по
+  // элементу ухода. Браузер сбрасывает window.getSelection() на mousedown — раньше
+  // выдачи билета (клик по «Панели»/строке файла), и живой снимок захвата приходит
+  // пустым: 24 → 0 символов. Проба повторяет порядок браузера диспатчем
+  // mousedown+mouseup+click по кнопке «Панели» (у linkedom нет настоящей Selection,
+  // поэтому дефолтное действие браузера — сброс выделения — смоделировано
+  // слушателем mousedown кнопки):
+  // 1) selectionchange с непустым range ленты — слушатель хука запоминает range;
+  // 2) диспатч mousedown+mouseup+click по «Панели»: выделение сброшено; повторный
+  //    selectionchange (в браузере он приходит асинхронно, уже схлопнутым) не
+  //    очищает память — хранится ПОСЛЕДНИЙ НЕПУСТОЙ range;
+  // 3) уход в файл: билет выдан — захват видит живой выделение пустым и обязан
+  //    взять range из памяти слушателя;
+  // 4) прячем контейнер и возвращаем: позиция и тот же range встают вместе.
+  // На коде до Q0д2 проба красная: захват пустого живого выделения оставлял
+  // savedRangeRef null, и на возврате addRange не вызывается
+  it('выделение переживает mousedown ухода: range берётся из памяти selectionchange', async () => {
+    await render({ sessionId: 's1', count: 3 });
+    const content = doc.querySelector('#content') as any;
+    const textNode = content.children[1].firstChild;
+    const feedRange = {
+      startContainer: textNode, startOffset: 0,
+      endContainer: textNode, endOffset: 24,
+      commonAncestorContainer: content,
+    };
+    const setSel = (s: unknown) => {
+      (win as unknown as { getSelection: () => unknown }).getSelection = () => s;
+    };
+    // 1) Пользователь выделил текст ленты: живое непустое выделение + selectionchange
+    setSel({
+      isCollapsed: false, rangeCount: 1,
+      getRangeAt: () => feedRange,
+      removeAllRanges() {}, addRange() {},
+    });
+    doc.dispatchEvent(new win.Event('selectionchange'));
+    // 2) Реальный клик по «Панели»: mousedown+mouseup+click. Дефолт браузера на
+    //    mousedown — сброс выделения; смоделирован слушателем самой кнопки
+    const panelsBtn = doc.createElement('button');
+    panelsBtn.textContent = 'Панели';
+    panelsBtn.addEventListener('mousedown', () => {
+      setSel({ isCollapsed: true, rangeCount: 0, getRangeAt: () => { throw new Error('пустое выделение'); } });
+    });
+    doc.body.appendChild(panelsBtn);
+    for (const type of ['mousedown', 'mouseup', 'click']) panelsBtn.dispatchEvent(new win.Event(type));
+    // Схлопнутый selectionchange браузера после сброса — память не очищается
+    doc.dispatchEvent(new win.Event('selectionchange'));
+    // 3) Уход в файл: билет выдан — захват видит живой выделение пустым
+    cr.issueReturnTicket({ sessionId: 's1', scope: 'project:p1', source: 'project', anchorMessageId: '1', scrollOffset: 120 });
+    // 4) Хозяин спрятал контейнер и вернул: позиция и выделение встают вместе
+    const added: unknown[] = [];
+    setSel({
+      isCollapsed: false, rangeCount: 1,
+      getRangeAt: () => feedRange,
+      removeAllRanges() {}, addRange(r: unknown) { added.push(r); },
+    });
+    setGeom({ scrollHeight: 0, clientHeight: 0 });
+    fireContentRO();
+    setGeom(GEOM);
+    fireContentRO();
+    expect(top(), 'позиция восстановлена').toBe(120);
+    expect(added, 'выделение пережило mousedown ухода').toHaveLength(1);
+    expect(added[0], 'возвращён тот же range').toBe(feedRange);
+    panelsBtn.remove();
+  });
+
   it('чужой билет спрятанный чат не подхватывает: возврат чист, чат в конце', async () => {
     await render({ sessionId: 's1', count: 3 });
     // Билет выдан уходу из ДРУГОГО чата (тот же хозяин — personal)

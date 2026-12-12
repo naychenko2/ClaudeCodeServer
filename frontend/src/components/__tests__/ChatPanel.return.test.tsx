@@ -386,6 +386,24 @@ describe('K5 · issue — билет выдаётся при уходе из ч�
     expect(t!.source).toBe('project');
   });
 
+  // Q0д (дефект 3): хозяин (WorkspacePage) получает функцию выдачи через проп
+  // issueReturnSink — путь «шторка → файл» зовёт ЕЁ, замер ленты тот же. Мутация
+  // «sink не присваивается при рендере» — кейс краснеет на «функции нет»
+  it('issueReturnSink: хозяин получает функцию выдачи — билет с той же областью', async () => {
+    const sink: { current: (() => void) | null } = { current: null };
+    itemsRef.v = [userMsg('вопрос')];
+    await renderChatPanel({ issueReturnSink: sink });
+    expect(typeof sink.current, 'функция выдачи не доставлена хозяину').toBe('function');
+    sink.current!();
+    const t = cr.findReturnTicket('s1');
+    expect(t, 'вызов sink не выдал билет').not.toBeNull();
+    expect(t!.scope).toBe('project:p1');
+    expect(t!.source).toBe('project');
+    // Якорь и смещение — тем же замером, что у уходов из ленты
+    expect(t!.anchorMessageId).toMatch(/^\d+$/);
+    expect(t!.scrollOffset).toBeTypeOf('number');
+  });
+
   it('два ухода — последний билет по ключу хозяина', async () => {
     itemsRef.v = [userMsg('вопрос'), fileChanged('docs/route.md')];
     const root = await renderChatPanel();

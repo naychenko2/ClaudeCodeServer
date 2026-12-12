@@ -1051,6 +1051,70 @@ export default function App() {
       : { screen: 'project', project: p, view: 'sidebar', file: null, ...(featureId ? { feature: featureId } : {}) })
     setProject(p)
   }
+
+  // ===== M2-E2 (№7/№15, единственный владелец): вход в проектный чат =====
+  // Общая точка всех каналов на #/project/{pid}/chat/{chatId} и #/chats/{id}
+  // с проектным чатом: тап из списка хаба, внешний cc-open-url, холодный
+  // диплинк, повтор адреса. Гонка projectEntryRace:
+  // — два тапа и одновременный приход адреса для ОДНОЙ пары «проект/чат» дают
+  //   ОДИН переход: пока пара в работе, повторный запрос по ней — no-op;
+  //   повторный тап после применения тоже no-op (сверка состояния ниже);
+  // — запоздалый ответ СТАРОЙ пары не меняет НОВУЮ: перед применением маршрута
+  //   сверяется актуальность пары (projectChatEntryRef);
+  // — отказ (офлайн, проекта нет в списке — отзыв прав) ссылку не сжигает:
+  //   указатель снимается, повтор возможен; ввод (черновики) не очищается.
+  const projectChatEntryRef = useRef<{ pid: string; chatId: string } | null>(null)
+  // Намерение асинхронной ссылки #/chats/{id} — тот же приём projectEntryRace,
+  // другой канал: до прихода api.chats.get пара «проект/чат» ещё неизвестна,
+  // поэтому хранится последний ЗАПРОШЕННЫЙ id. Клик по другому уведомлению
+  // заменяет намерение; запоздалый ответ старого id перед применением
+  // отбрасывается (побеждает последний клик); повтор того же id в полёте — no-op
+  const chatLinkIntentRef = useRef<string | null>(null)
+  const routeProjectChat = (pid: string, chatId: string) => {
+    // Чат уже открыт этим владельцем (повтор адреса / «вперёд»): второй переход
+    // не кладётся — история не растёт, чат не переоткрывается
+    if (effectiveHubTab === 'projects' && project?.id === pid && getNav()?.chatId === chatId) return
+    // Та же пара в работе (двойной тап, адрес одновременно с тапом) — один переход
+    const cur = projectChatEntryRef.current
+    if (cur && cur.pid === pid && cur.chatId === chatId) return
+    projectChatEntryRef.current = { pid, chatId }
+    // Канал разрешения — штатный pending: единственный потребитель WorkspacePage
+    // проверяет, что чат ЕСТЬ в списке чатов проекта (несовпадение id — отказ,
+    // чужую историю не занимаем), и гасит запись однократно
+    sessionStorage.setItem('cc_pending_project_chat', `${pid}|${chatId}`)
+    if (effectiveHubTab === 'projects' && project?.id === pid) {
+      window.dispatchEvent(new Event('cc-pending-project-chat'))
+      projectChatEntryRef.current = null
+      return
+    }
+    if (project?.id === pid) {
+      // Проект «спит» в другой вкладке — возврат в «Проекты» смонтирует воркспейс
+      localStorage.setItem(HUB_TAB_KEY, 'projects')
+      setHubTab('projects')
+      projectChatEntryRef.current = null
+      return
+    }
+    api.projects.list()
+      .then(list => {
+        // Актуальность ПЕРЕД применением (projectEntryRace): пока список летел,
+        // пришла новая пара — запоздалый ответ старой пары молча отбрасывается
+        if (projectChatEntryRef.current?.pid !== pid || projectChatEntryRef.current?.chatId !== chatId) return
+        const p = list.find(x => x.id === pid)
+        // Подтверждённого проекта нет (удалён, отзыв прав, чужой id) — безопасный
+        // список: без личной подмены, без записи истории и чужой плашки. Повтор возможен
+        if (!p) { projectChatEntryRef.current = null; return }
+        localStorage.setItem(HUB_TAB_KEY, 'projects')
+        setHubTab('projects')
+        // chatId — в ту же запись: иначе «назад» из чата проходит лишний шаг через сайдбар
+        openProject(p, chatId)
+        projectChatEntryRef.current = null
+      })
+      .catch(() => {
+        // Офлайн/сбой списка — указатель пары снят: повтор возможен, ввод не тронут
+        projectChatEntryRef.current = null
+      })
+  }
+
   // Открыть проект с дашборда «Домой»: переключаем раздел на «Проекты» + открываем проект.
   // Снимок дашборда в истории не подменяем — Back с проекта вернёт на дашборд.
   const openProjectFromHome = (p: Project) => {
@@ -1297,14 +1361,41 @@ export default function App() {
       return
     }
     // Диплинк на конкретный чат (#/chats/{id}) — уведомления проактивных персон.
-    // Тот же канал, что и форк чата: событие cc-open-chat + localStorage для монтирования.
+    // E2 (№15): адрес не различает личный и проектный чат — область берётся из
+    // СЕССИИ (chat.projectId), не из адреса. Проектный чат направляется
+    // единственному владельцу; личному прежний канал (cc-open-chat +
+    // localStorage для монтирования). Чата нет или список упал — безопасный
+    // список без личной подмены: без cc_open_chat и без записей обещленного чата
     if (target?.screen === 'chats' && target.chatId) {
-      localStorage.setItem('cc_open_chat', target.chatId)
-      if (effectiveHubTab === 'chats') {
-        window.dispatchEvent(new CustomEvent('cc-open-chat', { detail: { chatId: target.chatId } }))
-      } else {
-        switchHubTab('chats')
-      }
+      const chatId = target.chatId
+      // Повтор того же id в полёте — no-op: один полёт, один переход
+      if (chatLinkIntentRef.current === chatId) return
+      // Намерение = последний запрошенный id (projectEntryRace): клик по другому
+      // уведомлению заменяет его, пока первый запрос ещё летит
+      chatLinkIntentRef.current = chatId
+      api.chats.get(chatId)
+        .then(chat => {
+          // Актуальность ПЕРЕД применением (projectEntryRace): пока chats.get летел,
+          // пришёл клик по другому чату — запоздалый ответ отбрасывается,
+          // побеждает последнее намерение
+          if (chatLinkIntentRef.current !== chatId) return
+          chatLinkIntentRef.current = null
+          if (chat?.projectId) { routeProjectChat(chat.projectId, chat.id); return }
+          localStorage.setItem('cc_open_chat', chatId)
+          if (effectiveHubTab === 'chats') {
+            window.dispatchEvent(new CustomEvent('cc-open-chat', { detail: { chatId } }))
+          } else {
+            switchHubTab('chats')
+          }
+        })
+        .catch(() => {
+          // Отказ тоже сверяется: провал запроса СТАРОГО id не тревожит новое намерение
+          if (chatLinkIntentRef.current !== chatId) return
+          chatLinkIntentRef.current = null
+          // Чат не найден (удалён) или запрос упал — переход в безопасный список
+          // раздела: чат не обещаем, личную подмену не делаем
+          switchHubTab('chats')
+        })
       return
     }
     if (target?.screen === 'project' && target.projectId && target.taskId) {
@@ -1332,27 +1423,12 @@ export default function App() {
       return
     }
     // Диплинк на конкретный чат внутри проекта (#/project/{id}/chat/{chatId}) —
-    // уведомления проактивных персон в проектных чатах.
+    // уведомления проактивных персон в проектных чатах. E2 (№7/№15): тот же
+    // вход единственного владельца, что и у тапа из списка — с гонкой
+    // projectEntryRace; несовпадение чата с проектом и отзыв прав отсекает
+    // потребитель pending-канала (WorkspacePage), чужую историю не занимаем
     if (target?.screen === 'project' && target.projectId && target.chatId) {
-      const pid = target.projectId
-      sessionStorage.setItem('cc_pending_project_chat', `${pid}|${target.chatId}`)
-      if (effectiveHubTab === 'projects' && project?.id === pid) {
-        window.dispatchEvent(new Event('cc-pending-project-chat'))
-      } else if (project?.id === pid) {
-        localStorage.setItem(HUB_TAB_KEY, 'projects')
-        setHubTab('projects')
-      } else {
-        api.projects.list()
-          .then(list => {
-            const p = list.find(x => x.id === pid)
-            if (p) {
-              localStorage.setItem(HUB_TAB_KEY, 'projects')
-              setHubTab('projects')
-              openProject(p, target.chatId)
-            }
-          })
-          .catch(() => {})
-      }
+      routeProjectChat(target.projectId, target.chatId)
       return
     }
     // Диплинк на страницу фичи (#/project/{id}/feature/{fid}) — внешняя ссылка на фичу,

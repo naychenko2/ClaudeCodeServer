@@ -1,5 +1,5 @@
 import { setAudioFocus } from '../lib/audioFocus';
-import { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, Fragment, type HTMLAttributes } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, Fragment, type HTMLAttributes, type MutableRefObject } from 'react';
 import { ArrowDown, ArrowUp, RotateCw, CircleHelp, Archive, ArchiveRestore, Lightbulb } from 'lucide-react';
 import type { Project, Session, ChatItem, SkillInfo, AgentInfo, Persona, Task, WorkLoopState, SessionTeamImplement, TeamPlanDecision } from '../types';
 import { ProjectFeature } from '../types';
@@ -214,6 +214,10 @@ interface Props {
   panelsBadge?: number;
   // Ч1: «Ветка чата» из шторки «⋯» — владелец экрана знает якорь последней реплики
   onBranchChat?: () => void;
+  // Q0д (дефект 3): хозяин получает через этот ref функцию выдачи билета возврата
+  // (issueReturnRef — замер ленты здесь, не копия): путь «шторка → файл» выводит
+  // билет тем же механизмом, что и уходы из ленты. Присвоение — при рендере
+  issueReturnSink?: MutableRefObject<(() => void) | null>;
 }
 
 // Предел одной загрузки — совпадает с RequestSizeLimit эндпоинта загрузки вложений
@@ -341,7 +345,7 @@ function userRequestHistory(items: ChatItem[]): string[] {
     .map((it) => it.text);
 }
 
-export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader: onOpenReaderProp, onOpenTaskAside: onTaskAsideProp, pendingMessage, onPendingMessageSent, onSessionUpdated, onProjectUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader, pocket, onOpenPanels, panelsBadge, onBranchChat }: Props) {
+export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader: onOpenReaderProp, onOpenTaskAside: onTaskAsideProp, pendingMessage, onPendingMessageSent, onSessionUpdated, onProjectUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader, pocket, onOpenPanels, panelsBadge, onBranchChat, issueReturnSink }: Props) {
   const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
   // Участник общего проекта не запускает ходы и не отвечает агенту (бэк откажет): все входы
   // вне композера идут через гейт в точке отправки, а не каждый со своей проверкой
@@ -1118,6 +1122,11 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       scrollOffset: top,
     });
   };
+  // Q0д (дефект 3): функция выдачи наружу через prop-ref — путь «шторка → файл»
+  // (WorkspacePage ctx.requestReturn) выдаёт билет тем же замером, без нового
+  // механизма. Присвоение при рендере — по тому же образцу, что projectRef выше:
+  // вызывается она только по клику, то есть после завершения рендера
+  if (issueReturnSink) issueReturnSink.current = issueReturnRef.current;
   // Взведён ли сентинел авто-догрузки: снимается первой же автодокачкой и взводится только
   // после выхода сентинела из вьюпорта (lib/chatFeedWindow.sentinelFireGate, A3-3)
   const sentinelArmedRef = useRef(true);

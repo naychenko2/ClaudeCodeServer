@@ -285,6 +285,23 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
     return () => window.removeEventListener(NAV_CHANGE_EVENT, sync);
   }, []);
 
+  // E2 (№7, единственный владелец): проектный чат из хаба НЕ открывается в хосте —
+  // он направляется штатным диплинком владельца (App: подтверждение проекта списком,
+  // запись pending, openProject с chatId). Область берётся из СЕССИИ (projectId),
+  // не из вида списка: строки всех трёх видов (список/по проектам/по фичам) и
+  // карман зовут selectChat — одна развилка; быстрый «ключевой чат» вида фич
+  // идёт через lib/openChat.openChatById — тот же адрес владельца. Гонку
+  // двойного тапа и одновременного прихода адреса гасит App (пары «проект/чат» —
+  // один переход); здесь повторный тап по тому же чату отсекается hubRace-
+  // проверкой выше. false — чат личный, ветка не сработала
+  const openProjectChatInWorkspace = (chat: Session): boolean => {
+    if (chat.projectId == null) return false;
+    window.dispatchEvent(new CustomEvent('cc-open-url', {
+      detail: { url: `#/project/${encodeURIComponent(chat.projectId)}/chat/${encodeURIComponent(chat.id)}` },
+    }));
+    return true;
+  };
+
   // Форк «Сменить персону» из открытого чата: App переключает сюда, а мы открываем
   // новый чат по id (список перечитываем, чтобы плашка нового чата появилась сразу).
   useEffect(() => {
@@ -294,6 +311,10 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
       // hubRace: повторный канал по тому же чату — no-op: один переход по ключу
       // чата, история не растёт (двойной диспатч уведомления и тапа)
       if (activeIdRef.current === chatId) return;
+      // E2 (№15, внешний cc-open-chat): проектный чат в хосте не открывается —
+      // область берётся из сессии в загруженном списке и направляется владельцу
+      const known = chatsRef.current.find(c => c.id === chatId);
+      if (known && openProjectChatInWorkspace(known)) return;
       // K5: смена чата по внешнему каналу — тот же билет ухода, что у selectChat
       issuePersonalReturn();
       setActiveId(chatId);
@@ -401,6 +422,9 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
     // K5: уход из текущего личного чата — билет возврата (замер по СТАРОМУ чату,
     // до переключения activeId)
     issuePersonalReturn();
+    // E2 (№7): проектный чат из любого вида списка и кармана — не открывается
+    // в хосте, направляется единственному владельцу (область из сессии)
+    if (openProjectChatInWorkspace(chat)) return;
     // Эфир трогать не надо: развёрнутый кадр занимает центр вместо ленты, но
     // выбор чата его не гасит — кадр сворачивают сами, кнопкой или крестиком,
     // а насильный возврат прервал бы просмотр на полуслове.
@@ -578,11 +602,38 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
   // K6: пока мобильный личный хост смонтирован, показ ведёт его шторка —
   // ContextSheet своих слушателей REVEAL не обрабатывает (иначе два слушателя
   // дают двойное открытие; разрез §2 K6). Десктопные зоны флагом не закрыты.
+  // E2 (регресс ревью E1): флаг поднимается ТОЛЬКО пока активный чат личный —
+  // у чата с projectId в хабе нет личного host- шторки (ensurePersonalPanel
+  // проект отвергает), и флаг закрывал бы слушатель ContextSheet, оставляя
+  // REVEAL без хозяина. Смена чата (личный ↔ проектный) снимает и поднимает
+  // флаг тем же эффектом — очистка по зависимостям.
+  const k6PersonalHost = isMobile && activeChat?.projectId == null;
   useEffect(() => {
-    if (!isMobile) return;
+    if (!k6PersonalHost) return;
     setMobileSheetHost(true);
     return () => setMobileSheetHost(false);
-  }, [isMobile]);
+  }, [k6PersonalHost]);
+
+  // E2 (№15, холодная загрузка и восстановление): cc_open_chat / #/chats/{id} /
+  // popstate на снимке могут помнить ПРОЕКТНЫЙ чат — хост его не держит. Пока
+  // список не загружен (activeChat null), проверять нечего; после — чат
+  // направляется владельцу тем же каналом, что тап по списку. Эффект стоит
+  // ПОСЛЕ эффекта K6: в том же коммите флаг хоста уже опущен для проектного
+  // чата — передача не застаёт хост с поднятым флагом. Запись хоста
+  // сворачивается в список (navReplace без chatId): адрес, обещавший чат, не
+  // остаётся под проектной записью — «назад» возвращает в безопасный список,
+  // а не в чат, который хост не открывает (иначе возврат зацикливался бы
+  // с повторным направлением)
+  useEffect(() => {
+    const chat = chats.find(c => c.id === activeId);
+    if (!chat || chat.projectId == null) return;
+    setActiveId(null);
+    localStorage.removeItem(OPEN_CHAT_KEY);
+    if (getNav()?.chatId) navReplace({ screen: 'chats' });
+    openProjectChatInWorkspace(chat);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- openProjectChatInWorkspace чистая:
+    // триггеры — загрузка списка и смена активного чата
+  }, [chats, activeId]);
 
   // Кнопка «Панели» (onOpenPanels): шторка с сохранённой панелью. K4: сохранённый
   // ключ открывается, только если он в РАЗРЕШЁННОМ наборе; сессионная панель —

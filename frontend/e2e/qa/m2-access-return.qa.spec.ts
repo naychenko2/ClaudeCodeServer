@@ -14,7 +14,8 @@ import { api, collectConsoleErrors, login, type Api } from './helpers';
 
 const THEMES = ['light', 'dark'] as const;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SHOTS = path.resolve(HERE, '../../../.cc-attachments/qa-m2q0');
+// Q0-2: свой каталог снимков — прошлый круг не затираем
+const SHOTS = path.resolve(HERE, '../../../.cc-attachments/qa-m2q0-2');
 const FIXTURE = '/tmp/qa-m2q0-fixture.json';
 
 interface Fixture {
@@ -266,6 +267,11 @@ test('3. Возврат из файла: тот же чат, якорь, сме�
 
   await openFileFromChatPanel(page);
   const chipOnFile = await page.locator('[data-testid="return-to-chat-chip"]').count();
+  // Плашка — тач-цель: обе стороны ≥40 (критерий приёмки).
+  if (chipOnFile) {
+    const cb = await page.locator('[data-testid="return-to-chat-chip"]').first().boundingBox();
+    expect(cb && cb.width >= 40 && cb.height >= 40, `плашка ≥40 (${cb ? `${Math.round(cb.width)}x${Math.round(cb.height)}` : 'нет bbox'})`).toBeTruthy();
+  }
   await page.screenshot({ path: path.join(SHOTS, '3-file-from-chat.png') });
 
   await page.goBack();
@@ -317,6 +323,40 @@ test('3б. Плашка возврата на экране файла: видн�
   await expect(chip, 'плашка возврата на экране файла из чата').toBeVisible({ timeout: 10_000 });
   await chip.click();
   await expect(page.locator('[data-testid="chat-panel"]'), 'плашка вернула в тот же чат').toBeVisible({ timeout: 15_000 });
+});
+
+// 3в. Цели шторки в режиме заполнения: ручка «Опустить до половины» и крестик «Закрыть» — ≥40.
+test('3в. Цели шторки в режиме заполнения: ручка и крестик ≥40 на 360 и 390 в обеих темах', async ({ page }) => {
+  test.setTimeout(150_000);
+  const small: string[] = [];
+  const vps = [{ width: 360, height: 840 }, { width: 390, height: 844 }];
+  for (const theme of THEMES) {
+    for (const vp of vps) {
+      const at = `${theme}/${vp.width}`;
+      await page.setViewportSize(vp);
+      await page.goto(`/#/project/${projectId}/chat/${chatId}`);
+      await expect(page.locator('[data-testid="chat-panel"]')).toBeVisible({ timeout: 20_000 });
+      await page.evaluate(t => {
+        localStorage.setItem('theme-mode', t);
+        document.documentElement.dataset.theme = t;
+      }, theme);
+      await firstVisible(page, 'Панели').click();
+      await expect(page.getByRole('dialog')).toBeVisible();
+      // Лист панелей в режиме заполнения: ручка сверху, крестик в шапке.
+      for (const name of ['Опустить до половины', 'Закрыть']) {
+        const loc = page.getByRole('button', { name, exact: true }).filter({ visible: true });
+        await expect(loc, `цель «${name}» есть в шторке (${at})`).toHaveCount(1);
+        const bs = await loc.first().boundingBox();
+        if (!bs || bs.width < 40 || bs.height < 40) {
+          small.push(`${at}: «${name}» ${bs ? `${Math.round(bs.width)}x${Math.round(bs.height)}` : 'нет bbox'}`);
+        }
+      }
+      await page.screenshot({ path: path.join(SHOTS, `3v-sheet-${theme}-${vp.width}.png`) });
+      await closeSheet(page);
+    }
+  }
+  test.info().annotations.push({ type: 'sheet-targets', description: `цели<40: ${small.join('; ') || 'нет'}` });
+  expect(small, 'цели шторки в режиме заполнения ≥40').toEqual([]);
 });
 
 // 4. Личное: только личный набор; проект без чата; неразрешённый проект не подменяется личным.

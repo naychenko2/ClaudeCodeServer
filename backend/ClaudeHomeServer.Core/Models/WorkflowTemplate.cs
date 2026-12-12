@@ -194,18 +194,145 @@ public static class WorkflowDoubtReasons
 // Источник подтверждения маршрута (FeatureWorkflow.ConfirmationSource, разрез 6c51a42a §1).
 // Строки, а не enum (урок WorkflowStagePresence). human — ручное подтверждение (REST confirm);
 // model — авто-выбор пригодного предложения модели; default — авто-выбор канонического «Полного
-// цикла», когда пригодного ответа не было. null — только записи до этой фичи: их источник выводится
-// из ConfirmedByUser/AutoConfirmed (тот же fallback, что читает фронт). Пишет только TaskManager.
+// цикла», когда пригодного ответа не было; agent — агентская смена маршрута по мандату человека
+// (разрез 6fa30f10 §1): НЕ автоподбор — AutoConfirmed у него false. null — только записи до этой
+// фичи: их источник выводится из ConfirmedByUser/AutoConfirmed (тот же fallback, что читает фронт).
+// Пишет только TaskManager.
 public static class WorkflowConfirmationSources
 {
     public const string Human = "human";
     public const string Model = "model";
     public const string Default = "default";
+    // M2 (разрез 6fa30f10 §1): агентская смена по мандату. Производные в единственной точке
+    // (TaskManager.ConfirmWorkflow): ConfirmedByUser = (source==human), AutoConfirmed =
+    // source∈{model,default} — agent автоподбором НЕ считается.
+    public const string Agent = "agent";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
-        Human, Model, Default,
+        Human, Model, Default, Agent,
     };
+}
+
+// Состояния мандата агентской смены маршрута (FeatureWorkflowMandate.State, разрез 6fa30f10 §1).
+// Строки, а не enum (урок WorkflowStagePresence). expired — производный, в State не входит:
+// now > ExpiresAt (срок абсолютный, переживает бэкап).
+public static class FeatureWorkflowMandateStates
+{
+    public const string Active = "active";
+    public const string Used = "used";
+    public const string Revoked = "revoked";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Active, Used, Revoked,
+    };
+}
+
+// Состояния заявки агентской смены маршрута (FeatureWorkflowChangeRequest.State, разрез §1).
+// pending — ждёт человека; approved — применена одобрением; rejected — отклонена (в том числе
+// при закрытии фичи); superseded — вытеснена новой заявкой или подтверждением человека.
+public static class FeatureWorkflowChangeRequestStates
+{
+    public const string Pending = "pending";
+    public const string Approved = "approved";
+    public const string Rejected = "rejected";
+    public const string Superseded = "superseded";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Pending, Approved, Rejected, Superseded,
+    };
+}
+
+// Вид записи журнала смены маршрута (FeatureWorkflowChange.Kind): change — обычная смена
+// маршрута; rollback — откат к прежнему маршруту (восстановление Previous целиком).
+public static class FeatureWorkflowChangeKinds
+{
+    public const string Change = "change";
+    public const string Rollback = "rollback";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Change, Rollback,
+    };
+}
+
+// Мандат агентской смены маршрута (TaskItem.WorkflowMandate, разрез 6fa30f10 §1): максимум один
+// активный на эпик, одноразовый. Выдаёт только человек (REST, M3); MCP-пути выдачи нет. Действует,
+// только пока отпечаток текущего маршрута равен BaseFingerprint — отдельной инвалидации при
+// смене маршрута не нужно. Аддитивные поля; WhenWritingNull — формат старых записей и бэкапа
+// не меняется, BackupSchema.Version не растёт.
+public class FeatureWorkflowMandate
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString();
+    public DateTime IssuedAt { get; set; }
+    // Кто выдал: id человека (sub JWT), не сервисный токен — проверяет выдающий слой (M3).
+    public string IssuedByUserId { get; set; } = "";
+    // Абсолютное время истечения (1..168 ч от выдачи, по умолчанию 24 ч).
+    public DateTime ExpiresAt { get; set; }
+    // Отпечаток маршрута на момент выдачи (WorkflowChangeRules.Fingerprint): смена маршрута
+    // любым путём делает мандат недействительным автоматически.
+    public string BaseFingerprint { get; set; } = "";
+    // Целевой шаблон и его область; null — тот же шаблон, разрешены только пропуски.
+    public string? TargetTemplateId { get; set; }
+    public string? TargetScope { get; set; }
+    // Что агент МОЖЕТ снять: подмножество optional-этапов цели.
+    public List<string> AllowedSkips { get; set; } = [];
+    // Мандат выдан одобрением заявки → применить можно ровно её отпечаток (цель, что в заявке).
+    public string? RequestId { get; set; }
+    public string? RequestFingerprint { get; set; }
+    // Текст человека (≤200) — зачем выдан.
+    public string? Reason { get; set; }
+    // FeatureWorkflowMandateStates; expired производный (now > ExpiresAt).
+    public string State { get; set; } = FeatureWorkflowMandateStates.Active;
+    public DateTime? UsedAt { get; set; }
+    public string? UsedChangeId { get; set; }
+}
+
+// Заявка агентской смены маршрута (TaskItem.WorkflowChangeRequest, разрез §1): максимум одна
+// pending на эпик, новая вытесняет прежнюю (superseded). Reason — НЕдоверенный текст агента
+// (≤500): показывается простым текстом, серверным диффом не заменяется.
+public class FeatureWorkflowChangeRequest
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString();
+    public DateTime RequestedAt { get; set; }
+    // Чат-источник хода агента и актор (null — из REST без чата).
+    public string? BySessionId { get; set; }
+    public string? ActorUserId { get; set; }
+    public string? PersonaId { get; set; }
+    public string TemplateId { get; set; } = "";
+    public string Scope { get; set; } = "global";
+    public List<string> Skipped { get; set; } = [];
+    public string Reason { get; set; } = "";
+    // Отпечаток маршрута на момент подачи заявки (CAS при одобрении: 409, если сменился).
+    public string BaseFingerprint { get; set; } = "";
+    // Отпечаток ЦЕЛЕВОГО маршрута, который агент просит.
+    public string Fingerprint { get; set; } = "";
+    // FeatureWorkflowChangeRequestStates.
+    public string State { get; set; } = FeatureWorkflowChangeRequestStates.Pending;
+}
+
+// Запись журнала смены маршрута (TaskItem.WorkflowHistory, разрез §1): последние 10, FIFO
+// (старше — отбрасываются при записи). Previous — ПОЛНАЯ копия маршрута, что действовал до
+// смены: на неё опирается откат (Rollback восстанавливает Previous целиком, Gates включительно).
+public class FeatureWorkflowChange
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString();
+    public DateTime At { get; set; }
+    // WorkflowConfirmationSources: human — подтверждение/откат/одобрение человека;
+    // agent — применение мандата агентом.
+    public string Source { get; set; } = WorkflowConfirmationSources.Human;
+    public string? ActorUserId { get; set; }
+    public string? SessionId { get; set; }
+    public string? PersonaId { get; set; }
+    public string? MandateId { get; set; }
+    public string? RequestId { get; set; }
+    public string? Reason { get; set; }
+    // Маршрут, что действовал ДО записи (для отката); клонируется при записи, не общий объект.
+    public FeatureWorkflow Previous { get; set; } = new();
+    // FeatureWorkflowChangeKinds.
+    public string Kind { get; set; } = FeatureWorkflowChangeKinds.Change;
 }
 
 // Оверрайд гейтов этапа человеком (F-A2-back, ADR-045 §2): Show/Approval этапов

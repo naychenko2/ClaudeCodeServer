@@ -213,6 +213,18 @@ public class TaskItem
     // не растёт; null не пишется ни в файл, ни в ответ (WhenWritingNull — формат старых записей цел).
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FeatureWorkflowReport? WorkflowReport { get; set; }
+    // ─── Мандат агентской смены маршрута (разрез 6fa30f10 §1, M2) ───
+    // Махимум один активный мандат (одноразовый), максимум одна pending-заявка, журнал последних
+    // 10 смен (FIFO). Пишут ТОЛЬКО методы TaskManager (IssueMandate/RevokeMandate/
+    // SubmitWorkflowChangeRequest/ConfirmWorkflow с контекстом); через PUT/MCP не принимаются.
+    // Аддитивные nullable-поля: старый tasks.json без них читается как null, BackupSchema.Version
+    // не растёт; WhenWritingNull — формат старых записей и бэкапа не меняется.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FeatureWorkflowMandate? WorkflowMandate { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FeatureWorkflowChangeRequest? WorkflowChangeRequest { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<FeatureWorkflowChange>? WorkflowHistory { get; set; }
     // Маркер «фича в режиме маршрута» (M1, только у role=feature): true — эпик создан или переведён
     // в feature при подключённом сторе шаблонов с непустым каталогом; до подтверждения маршрута его
     // задачи стоят на гейте запуска (FeatureRouteLaunchRefusal). Ставит ТОЛЬКО TaskManager (Create и

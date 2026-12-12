@@ -136,7 +136,70 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
                     Int(o["images"]) ?? 0, Int(o["count"]) ?? 0, Int(o["etaSeconds"]) ?? 0));
             }
 
-        return new MediaGatewayCapabilitiesResponse(version, models, ops, eta);
+        return new MediaGatewayCapabilitiesResponse(version, models, ops, eta,
+            ParseVideoCapabilities(root?["video"]));
+    }
+
+    // Секция видео capabilities (v2, М3): белый список моделей и таблица ETA. Мусор
+    // пропускается, не исключение; у шлюза v1 секции нет — null
+    private static MediaGatewayVideoCapabilities? ParseVideoCapabilities(JsonNode? node)
+    {
+        if (node is not JsonObject o) return null;
+
+        var models = new List<MediaGatewayVideoModelInfo>();
+        if (o["models"] is JsonArray modelList)
+            foreach (var item in modelList)
+            {
+                if (models.Count >= MaxModels) break;
+                if (item is not JsonObject m) continue;
+                var id = Str(m["model"]);
+                if (id is null) continue;
+                models.Add(new MediaGatewayVideoModelInfo(id,
+                    Bool(m["firstFrameRequired"]) ?? false, Bool(m["textToVideo"]) ?? false,
+                    Bool(m["lastFrameSupported"]) ?? false, Ints(m["seconds"]), Strs(m["sizes"]),
+                    Bool(m["sound"]) ?? false));
+            }
+
+        var eta = new List<MediaGatewayVideoEtaEntry>();
+        if (o["eta"] is JsonArray etaList)
+            foreach (var item in etaList)
+            {
+                if (eta.Count >= MaxEtaEntries) break;
+                if (item is not JsonObject e) continue;
+                var model = Str(e["model"]);
+                var size = Str(e["size"]);
+                if (model is null || size is null) continue;
+                eta.Add(new MediaGatewayVideoEtaEntry(model, Int(e["seconds"]) ?? 0, size,
+                    Int(e["etaSeconds"]) ?? 0));
+            }
+
+        return new MediaGatewayVideoCapabilities(models, eta);
+    }
+
+    // Целочисленный массив из недоверенного JSON: мусорные элементы пропускаются
+    private static IReadOnlyList<int> Ints(JsonNode? node)
+    {
+        var list = new List<int>();
+        if (node is not JsonArray arr) return list;
+        foreach (var item in arr)
+        {
+            if (list.Count >= 64) break;
+            if (item is JsonValue v && v.TryGetValue<int>(out var n)) list.Add(n);
+        }
+        return list;
+    }
+
+    // Строковый массив из недоверенного JSON: мусорные элементы пропускаются
+    private static IReadOnlyList<string> Strs(JsonNode? node)
+    {
+        var list = new List<string>();
+        if (node is not JsonArray arr) return list;
+        foreach (var item in arr)
+        {
+            if (list.Count >= 64) break;
+            if (item is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0) list.Add(s);
+        }
+        return list;
     }
 
     // GET /v1/queue — обезличенный снимок очереди
@@ -188,18 +251,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
             c => c.GetAsync("v1/jobs/" + Uri.EscapeDataString(jobId) + "/result", ct),
             "чтение результата", ResultTimeout, ct, MaxResultJsonBytes);
         var id = Str(root?["id"]) ?? jobId;
-        var files = new List<MediaGatewayResultFile>();
-        if (root?["files"] is JsonArray fileList)
-            foreach (var item in fileList)
-            {
-                if (files.Count >= MaxResultFiles) break;
-                if (item is not JsonObject o) continue;
-                var bytes = B64(o["bytes"]);
-                if (bytes is null) continue;
-                files.Add(new MediaGatewayResultFile(Str(o["contentType"]) ?? "application/octet-stream",
-                    bytes, Dbl(o["similarity"])));
-            }
-        return new MediaGatewayJobResultResponse(id, files);
+        return new MediaGatewayJobResultResponse(id, ParseFiles(root?["files"]));
     }
 
     // DELETE /v1/jobs/{id} — снять только СВОЮ задачу из ожидающих
@@ -207,13 +259,124 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
         await SendJsonAsync(
             c => c.DeleteAsync("v1/jobs/" + Uri.EscapeDataString(jobId), ct), "снятие задачи", SnapshotTimeout, ct);
 
-    // Версия протокола в ответе: несовпадение — отказ клиента (контракт MediaGatewayProtocol)
+    // ── v2: видео (М4, ADR-044 §9) ─────────────────────────────────────────────
+    // Ручки те же, что у картинок, но на /v1/video/jobs: результат едет в ответе опроса
+    // ОДНИМ ответом (ролик один, отдельной ручки результата у видео нет)
+
+    // POST /v1/video/jobs — постановка съёмки; ответ — id задачи ШЛЮЗА
+    public async Task<MediaGatewayJobSubmitResponse> SubmitVideoAsync(MediaGatewayVideoSubmitRequest request,
+        CancellationToken ct)
+    {
+        var json = JsonSerializer.Serialize(request, RequestJsonOptions);
+        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+        var root = await SendJsonAsync(
+            c => c.PostAsync("v1/video/jobs", content, ct), "постановка видео-задачи", SubmitTimeout, ct);
+        var id = Str(root?["id"]);
+        if (string.IsNullOrEmpty(id))
+            throw new MediaGatewayException("Шлюз не вернул id задачи", MediaGatewayFailure.InvalidResponse);
+        return new MediaGatewayJobSubmitResponse(id);
+    }
+
+    // GET /v1/video/jobs/{id} — состояние, прогресс и результат одним ответом. Потолок —
+    // MaxResultJsonBytes (в ответе едет ролик): 64 МиБ самого ролика не меняются
+    public async Task<MediaGatewayVideoJobStatusResponse> PollVideoAsync(string jobId, CancellationToken ct)
+    {
+        var root = await SendJsonAsync(
+            c => c.GetAsync("v1/video/jobs/" + Uri.EscapeDataString(jobId), ct),
+            "опрос видео-задачи", ResultTimeout, ct, MaxResultJsonBytes);
+        var id = Str(root?["id"]) ?? jobId;
+        var state = Str(root?["state"]);
+        if (state is null)
+            throw new MediaGatewayException("Шлюз не вернул состояние задачи", MediaGatewayFailure.InvalidResponse);
+        return new MediaGatewayVideoJobStatusResponse(id, state, Int(root?["queuePosition"]),
+            Int(root?["etaSeconds"]), Dbl(root?["percent"]), Str(root?["error"]), ParseFiles(root?["files"]));
+    }
+
+    // DELETE /v1/video/jobs/{id} — отмена идемпотентна (повтор по снятой задаче снова 204)
+    public async Task CancelVideoAsync(string jobId, CancellationToken ct) =>
+        await SendJsonAsync(
+            c => c.DeleteAsync("v1/video/jobs/" + Uri.EscapeDataString(jobId), ct),
+            "снятие видео-задачи", SnapshotTimeout, ct);
+
+    // ── v2: звук (М6, ADR-044 §9) ─────────────────────────────────────────────
+    // Ручки на /v1/audio/jobs. У звука результат НЕСКОЛЬКИХ файлов (стемы, субтитры,
+    // midi), поэтому, как у картинок, ручка результата отдельная: опрос состояний
+    // файлов не несёт
+
+    // POST /v1/audio/jobs — постановка звуковой операции; ответ — id задачи ШЛЮЗА
+    public async Task<MediaGatewayJobSubmitResponse> SubmitAudioAsync(MediaGatewayAudioSubmitRequest request,
+        CancellationToken ct)
+    {
+        var json = JsonSerializer.Serialize(request, RequestJsonOptions);
+        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+        var root = await SendJsonAsync(
+            c => c.PostAsync("v1/audio/jobs", content, ct), "постановка аудио-задачи", SubmitTimeout, ct);
+        var id = Str(root?["id"]);
+        if (string.IsNullOrEmpty(id))
+            throw new MediaGatewayException("Шлюз не вернул id задачи", MediaGatewayFailure.InvalidResponse);
+        return new MediaGatewayJobSubmitResponse(id);
+    }
+
+    // GET /v1/audio/jobs/{id} — состояние, позиция в очереди и ошибка
+    public async Task<MediaGatewayAudioJobStatusResponse> PollAudioAsync(string jobId, CancellationToken ct)
+    {
+        var root = await SendJsonAsync(
+            c => c.GetAsync("v1/audio/jobs/" + Uri.EscapeDataString(jobId), ct),
+            "опрос аудио-задачи", SnapshotTimeout, ct);
+        var id = Str(root?["id"]) ?? jobId;
+        var state = Str(root?["state"]);
+        if (state is null)
+            throw new MediaGatewayException("Шлюз не вернул состояние задачи", MediaGatewayFailure.InvalidResponse);
+        return new MediaGatewayAudioJobStatusResponse(id, state, Int(root?["queuePosition"]),
+            Int(root?["etaSeconds"]), Str(root?["error"]));
+    }
+
+    // GET /v1/audio/jobs/{id}/result — файлы результата с ролями (main, stem:*, subtitles,
+    // midi, …): у звука их несколько, потолок — MaxResultJsonBytes (сумма файлов в base64)
+    public async Task<MediaGatewayJobResultResponse> GetAudioResultAsync(string jobId, CancellationToken ct)
+    {
+        var root = await SendJsonAsync(
+            c => c.GetAsync("v1/audio/jobs/" + Uri.EscapeDataString(jobId) + "/result", ct),
+            "чтение результата аудио-задачи", ResultTimeout, ct, MaxResultJsonBytes);
+        var id = Str(root?["id"]) ?? jobId;
+        return new MediaGatewayJobResultResponse(id, ParseFiles(root?["files"]));
+    }
+
+    // DELETE /v1/audio/jobs/{id} — отмена идемпотентна, как у видео
+    public async Task CancelAudioAsync(string jobId, CancellationToken ct) =>
+        await SendJsonAsync(
+            c => c.DeleteAsync("v1/audio/jobs/" + Uri.EscapeDataString(jobId), ct),
+            "снятие аудио-задачи", SnapshotTimeout, ct);
+
+    // Разбор файлов результата (общий для картинок v1, видео v2 и звука v2): мусор пропускается,
+    // не исключение. Role/HasSound/Width/Height — поля v2 (видео); у картинок null
+    private static List<MediaGatewayResultFile> ParseFiles(JsonNode? node)
+    {
+        var files = new List<MediaGatewayResultFile>();
+        if (node is not JsonArray fileList) return files;
+        foreach (var item in fileList)
+        {
+            if (files.Count >= MaxResultFiles) break;
+            if (item is not JsonObject o) continue;
+            var bytes = B64(o["bytes"]);
+            if (bytes is null) continue;
+            files.Add(new MediaGatewayResultFile(Str(o["contentType"]) ?? "application/octet-stream",
+                bytes, Dbl(o["similarity"]), Str(o["role"]), Bool(o["hasSound"]),
+                Int(o["width"]), Int(o["height"])));
+        }
+        return files;
+    }
+
+    // Версия протокола в ответе: принимается окно перехода (ADR-044 §9), вне него — отказ
+    // клиента. Строгое равенство одной версии в переходе v1→v2 гасило бы развёрнутую сторону
+    // в любом порядке раскатки (контракт MediaGatewayProtocol)
     private static string RequireVersion(JsonNode? root)
     {
         var version = Str(root?["version"]);
-        if (version != MediaGatewayProtocol.Version)
+        if (!MediaGatewayProtocol.IsVersionAccepted(version))
             throw new MediaGatewayException(
-                $"Шлюз работает с несовместимой версией протокола (ожидалась «{MediaGatewayProtocol.Version}», "
+                $"Шлюз работает с несовместимой версией протокола (принимаются "
+                + $"«{string.Join("», «", MediaGatewayProtocol.AcceptedVersions)}», "
                 + $"получена «{version ?? "нет"}»)", MediaGatewayFailure.InvalidResponse);
         return version!;
     }
@@ -279,11 +442,19 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
             429 => throw Error429(response, text),
             404 => throw new MediaGatewayException(
                 $"Задача не найдена на шлюзе ({what})", MediaGatewayFailure.NotFound),
-            >= 500 => throw new MediaGatewayException("Медиа-сервер недоступен", MediaGatewayFailure.Unavailable),
+            >= 500 => throw ResultTooLargeOrUnavailable(text),
             _ => throw new MediaGatewayException(
                 $"Шлюз отверг {what} (HTTP {status}): {Describe(text)}", MediaGatewayFailure.Rejected),
         };
     }
+
+    // 5xx различается по коду тела: result_too_large (М3, видео > 64 МиБ) — отказ контракта
+    // с понятным текстом, а не «медиа-сервер недоступен»: ролик снят, но по контракту не отдаётся
+    private static MediaGatewayException ResultTooLargeOrUnavailable(string text) =>
+        string.Equals(CodeOf(text), MediaGatewayErrorCodes.ResultTooLarge, StringComparison.Ordinal)
+            ? new MediaGatewayException("Видео больше 64 МиБ — шлюз такой результат не отдаёт",
+                MediaGatewayFailure.Rejected)
+            : new MediaGatewayException("Медиа-сервер недоступен", MediaGatewayFailure.Unavailable);
 
     // 429 различается по коду тела: rate_limited — лимит частоты по ключу (с Retry-After:
     // «повторите через N с»), всё остальное — занятая очередь. Раньше оба сводились к

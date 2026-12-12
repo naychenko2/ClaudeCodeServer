@@ -1,7 +1,7 @@
 // Блок «Ключи медиа» вкладки «Доступ» (Д3). Проверяем смысл, а не косметику:
 // рендер строки и состояний (список/пусто/загрузка/ошибка/отозванный), выпуск с показом
 // секрета ОДИН раз и лимитом тем же запросом, сохранение частоты, отзыв с подтверждением,
-// выключенные типы (видео/аудио — тумблеры недоступны), проверка связи с признаком движка.
+// типы по ответу сервера (М7ф: servedKinds × allowedKinds), проверка связи с признаком движка.
 //
 // Окружение — node + linkedom, как в соседних .test.tsx (MediaGatewaySection.test.tsx):
 // createPortal — pass-through, содержимое модалок inline. Секреты в тестах — фиктивные.
@@ -34,6 +34,8 @@ const m = vi.hoisted(() => ({
   list: vi.fn<() => Promise<MediaGatewayInstallation[]>>(),
   // М2б: stand приходит тем же ответом, что и список
   stand: vi.fn<() => Promise<MediaGatewayStandLoad>>(),
+  // М7ф: servedKinds — какие виды шлюз реально исполняет; undefined — старый бэк
+  served: vi.fn<() => Promise<string[] | undefined>>(),
   issue: vi.fn<(name: string, rpm?: number) => Promise<{ installation: MediaGatewayInstallation; key: string }>>(),
   revoke: vi.fn<(id: string) => Promise<{ ok: boolean }>>(),
   setLimits: vi.fn<(id: string, patch: Record<string, unknown>) => Promise<MediaGatewayInstallation>>(),
@@ -41,8 +43,11 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock('../../lib/api', () => ({ api: {
   mediaGateway: {
-    // М2б: ручка отвечает объектом { installations, stand } — мок собирает его из двух моков
-    installations: async () => ({ installations: await m.list(), stand: await m.stand() }),
+    // М2б: ручка отвечает объектом { installations, stand } — мок собирает его из моков;
+    // М7ф: плюс servedKinds (undefined — старый бэк, поле не прислано)
+    installations: async () => ({
+      installations: await m.list(), stand: await m.stand(), servedKinds: await m.served(),
+    }),
     issue: (name: string, rpm?: number) => m.issue(name, rpm),
     revoke: (id: string) => m.revoke(id),
     setLimits: (id: string, patch: Record<string, unknown>) => m.setLimits(id, patch),
@@ -114,8 +119,9 @@ afterEach(() => {
 });
 
 // Мок stand по умолчанию — чтобы блок «Нагрузка стенда» жил в каждом тесте списка;
-// тесты, которым важны другие значения, переопределяют m.stand сами
-beforeEach(() => { m.stand.mockResolvedValue(stand()); });
+// тесты, которым важны другие значения, переопределяют m.stand сами.
+// servedKinds по умолчанию не прислан (старый бэк) — типы строятся как раньше: только image
+beforeEach(() => { m.stand.mockResolvedValue(stand()); m.served.mockResolvedValue(undefined); });
 
 // Кнопка по видимой подписи (trim)
 const btn = (label: string) =>
@@ -268,9 +274,17 @@ describe('раскрытие активного ключа', () => {
     // лимиты: поле частоты и факт одновременности
     expect(row.querySelector('input[aria-label="Запросов в минуту"]')).toBeTruthy();
     expect(text).toContain('до 4 задач');
-    // типы моделей
+    // типы моделей: старый бэк (servedKinds не прислан) — только «Изображения»,
+    // заглушки «Видео»/«Аудио» не рисуются (М7ф: нет возможности — нет пункта)
     expect(text).toContain('Изображения');
-    expect(text).toContain('Появится позже');
+    expect(text).not.toContain('Видео');
+    expect(text).not.toContain('Аудио');
+    // Инвариант старого бэка: image включён тумблером, а не выключен с причиной.
+    // При servedKinds=[] вид уходит в ветку неисполняемого — этот ассерт на неё падает
+    const images = doc.querySelector('[aria-label="Типы моделей: изображения"]');
+    expect(images, 'image — включённый тумблер, не ветка «пока недоступно»').toBeTruthy();
+    expect((images as HTMLElement).getAttribute('aria-checked')).toBe('true');
+    expect(text).not.toContain('Появится позже');
     // действия
     expect(row.querySelector('[data-testid="mgk-check-i1"]')).toBeTruthy();
     expect(row.querySelector('[data-testid="mgk-revoke-i1"]')).toBeTruthy();
@@ -402,22 +416,83 @@ describe('отзыв ключа', () => {
   });
 });
 
-describe('типы моделей', () => {
-  it('видео и аудио выключены и недоступны: клик не меняет набор типов', async () => {
+// М7ф: переключатели типов строятся из ответа сервера — servedKinds (что шлюз
+// исполняет) и limits.allowedKinds (что разрешено ключу). Заглушки «Появится
+// позже» для всех видов больше нет: вид, который шлюз не исполняет, не показывается
+describe('типы моделей (М7ф)', () => {
+  it('servedKinds=["image"]: нет строк «Видео» и «Аудио» — нет возможности, нет пункта', async () => {
     m.list.mockResolvedValue([inst()]);
+    m.served.mockResolvedValue(['image']);
+    await renderCard();
+    await click(rowHead('i1'));
+    const text = doc.querySelector('[data-testid="mgk-row-i1"]')!.textContent ?? '';
+    expect(text).toContain('Изображения');
+    expect(text).not.toContain('Видео');
+    expect(text).not.toContain('Аудио');
+    expect(doc.querySelector('[aria-label="Типы моделей: видео"]')).toBeNull();
+    expect(doc.querySelector('[aria-label="Типы моделей: аудио"]')).toBeNull();
+  });
+
+  it('servedKinds=["image","video"]: «Видео» доступно тумблером, «Аудио» нет', async () => {
+    m.list.mockResolvedValue([inst()]);
+    m.served.mockResolvedValue(['image', 'video']);
+    await renderCard();
+    await click(rowHead('i1'));
+    const video = doc.querySelector('[aria-label="Типы моделей: видео"]');
+    expect(video, 'тумблер видео на месте').toBeTruthy();
+    // Ключу видео не разрешено — тумблер выключен, но жив: причина текстом
+    expect((video as HTMLElement).getAttribute('aria-checked')).toBe('false');
+    expect((doc.querySelector('[data-testid="mgk-row-i1"]')!.textContent ?? ''))
+      .toContain('не разрешён для ключа');
+    expect(doc.querySelector('[aria-label="Типы моделей: аудио"]')).toBeNull();
+  });
+
+  it('переключение типа уходит в PUT limits.allowedKinds; ответ обновляет строку', async () => {
+    m.list.mockResolvedValue([inst()]);
+    m.served.mockResolvedValue(['image', 'video']);
+    m.setLimits.mockResolvedValue(inst({
+      limits: { maxRequestsPerMinute: 300, maxConcurrentRequests: 4, allowedKinds: ['image', 'video'] },
+    }));
+    await renderCard();
+    await click(rowHead('i1'));
+    const video = doc.querySelector('[aria-label="Типы моделей: видео"]') as HTMLElement;
+    expect(video.getAttribute('aria-checked')).toBe('false');
+    await click(video);
+    await act(async () => { await Promise.resolve(); });
+    // PUT с новым набором: остальные разрешённые виды не теряются
+    expect(m.setLimits).toHaveBeenCalledWith('i1', { allowedKinds: ['image', 'video'] });
+    // Ответ PUT обновил строку: тип включён
+    expect((doc.querySelector('[aria-label="Типы моделей: видео"]') as HTMLElement)
+      .getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('после перезагрузки список отражает разрешённый тип: тумблер включён', async () => {
+    // Перечитка списка (перезагрузка вкладки): сервер отдаёт ключ с video в allowedKinds
+    m.list.mockResolvedValue([inst({
+      limits: { maxRequestsPerMinute: 300, maxConcurrentRequests: 4, allowedKinds: ['image', 'video'] },
+    })]);
+    m.served.mockResolvedValue(['image', 'video']);
+    await renderCard();
+    await click(rowHead('i1'));
+    expect((doc.querySelector('[aria-label="Типы моделей: видео"]') as HTMLElement)
+      .getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('видео разрешено ключу, но шлюз его не исполняет: пункт выключен, «Появится позже»', async () => {
+    m.list.mockResolvedValue([inst({
+      limits: { maxRequestsPerMinute: 300, maxConcurrentRequests: 4, allowedKinds: ['image', 'video'] },
+    })]);
+    m.served.mockResolvedValue(['image']);
     await renderCard();
     await click(rowHead('i1'));
     const video = doc.querySelector('[aria-label="Типы моделей: видео, пока недоступно"]');
-    const audio = doc.querySelector('[aria-label="Типы моделей: аудио, пока недоступно"]');
-    expect(video, 'тумблер видео на месте').toBeTruthy();
-    expect(audio, 'тумблер аудио на месте').toBeTruthy();
+    expect(video, 'пункт видео на месте: ключ его ждёт').toBeTruthy();
     expect((video as HTMLElement).getAttribute('aria-checked')).toBe('false');
-    await click(video as HTMLElement);
-    await click(audio as HTMLElement);
-    expect(m.setLimits).not.toHaveBeenCalled();
-    // Пояснение текстом, не только цветом
     expect((doc.querySelector('[data-testid="mgk-row-i1"]')!.textContent ?? ''))
       .toContain('Появится позже');
+    // Клик по выключенному тумблеру ничего не отправляет
+    await click(video as HTMLElement);
+    expect(m.setLimits).not.toHaveBeenCalled();
   });
 
   it('изображения — тумблер действует сразу: PUT с пустым набором', async () => {

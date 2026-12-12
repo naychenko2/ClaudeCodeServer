@@ -10,8 +10,9 @@ namespace ClaudeHomeServer.Services.Images.LocalMedia;
 // рабочую папку. Разбор аргументов, белые списки, пределы, граф и ETA — общие с инструментами
 // local-media (LocalMediaService.BuildAudioGraphAsync), здесь только источник входов — байты
 // запроса. Живость ComfyUI общая с картинками: её кеширует адаптер ILocalImageMedia.
-// Берём КОНКРЕТНЫЙ LocalImageMediaAdapter, а не роутер: через шлюз звук не идёт, и в режиме
-// не comfy адаптер видит Available=false, а не чужую живость шлюза (К5).
+// Берём КОНКРЕТНЫЙ LocalImageMediaAdapter, а не роутер: этот адаптер через шлюз не ходит,
+// и в режиме не comfy видит Available=false, а не чужую живость шлюза (К5). Выбор
+// «локальный или через шлюз» делает LocalAudioMediaRouter (М6).
 public sealed class LocalAudioMediaAdapter(
     ComfyClient comfy,
     IConfiguration config,

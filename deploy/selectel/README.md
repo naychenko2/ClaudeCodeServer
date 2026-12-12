@@ -1900,9 +1900,13 @@ cd /opt/ccs-freellmapi && docker compose -f freellmapi-compose.yml down   # то
 
 | Команда | Ожидаем |
 |---|---|
-| `curl -sS -H "Authorization: MediaKey $(jq -r .key /srv/ccs/data/local-media-provider-secret.json)" https://<наш-бой>/api/media-gw/v1/health` | `200`, `{"status":…,"version":"1"}` |
+| `curl -sS -H "Authorization: MediaKey $(jq -r .key /srv/ccs/data/local-media-provider-secret.json)" https://<наш-бой>/api/media-gw/v1/health` | `200`, `{"status":…,"version":"2"}` |
 | то же без заголовка | `401` |
 | `POST /api/admin/local-media/check` (админом площадки) | `ok:true` и список моделей и операций; иначе `ok:false` с причиной по-русски |
+
+В окне перехода v1→v2 клиент принимает обе версии — «1» и «2» (ADR-044 §9), поэтому ответ
+`"version":"1"` в переходе тоже рабочий. Рунбук ждёт «2»: он описывает состояние после
+выкатки шлюза v2, а порядок раскатки — клиент → шлюз v2 → сужение проверки.
 
 Тексты отказов в интерфейсе: `401`/`403` — «ключ отозван или неверен»; сеть, таймаут, `5xx` —
 «медиа-сервер недоступен»; `429` — «очередь шлюза занята». Лежит наш стенд — у площадки нет
@@ -1941,6 +1945,68 @@ AdminForeignContent=false` уже в шаблоне, возвращать в `tr
 Остальные расхождения при сверке — по-прежнему стоп и доклад. Пересборка конфига из шаблона
 (`install` в сверке) эти пути **потеряла бы**, поэтому при таком отчёте `install` не делаем, а
 живой файл оставляем как есть.
+
+## Редакторы звука и видео
+
+Первый шаг фичи «Полный объём медиа» (МП, разрез `3cef9ab8`, строка «П»): на площадке
+работают редакторы звука и видео на **облачных поставщиках**, без нашего боя и без шлюза.
+
+| Что | Где | Значение |
+|---|---|---|
+| Модуль «Звук» | `DynamicModules:5` (`audioeditor`) | `Enabled=true` в шаблоне и на стенде |
+| Модуль «Видео» | `DynamicModules:6` (`videoeditor`) | `Enabled=true` в шаблоне и на стенде |
+| Поставщик fal | `Fal:ApiKey` в `/opt/ccs/app/appsettings.Local.json` (600) | плейсхолдер `{FAL_API_KEY}` в шаблоне; ключ общий у звука, видео и редактора картинок |
+| Поставщик Higgsfield | состояние — `/srv/ccs/data/higgsfield.json` (без секретов); токен OAuth — `/srv/ccs/data/mcp-secrets.json` (локальный архив секретов, в облачный бэкап не едет) | ключа в конфиге нет: админ подключает аккаунт в интерфейсе (встроенная интеграция Higgsfield) |
+| Монтаж без ИИ | ffmpeg и ffprobe на ВМ, швы `IAudioDsp`/`IVideoDsp` подсистемы `images` | обрезка, фейды, громкость, склейка звука, сборка фильма |
+| Режим «Локальные модели» | — | у звука и видео `Available=false` до шагов М4/М6 (шлюз v1 возит только картинки) |
+
+`Subsystems:tts` и `Subsystems:yandex` остаются выключенными: озвучка Яндексом на площадке не
+работает, это не дефект. Ключ fal не печатать и не копировать в задачи; пока ключа нет — в
+`Fal:ApiKey` пустая строка (незаменённый плейсхолдер fal считает включённым, и каждый запуск
+падает `401`). Без ключа fal и без подключённого Higgsfield облачная генерация недоступна, а
+монтаж без ИИ работает.
+
+**Монтаж требует подсистемы `images`.** Швы ffmpeg регистрирует вертикаль `images`
+(`LocalMediaRegistration`): она выключена — склейка и правки звука отвечают `dsp_unavailable`,
+сборка фильма тоже. На стенде `images` включена шагом 6 раздела «Медиа: подключение к шлюзу»;
+на чистой установке из шаблона её нужно включить так же.
+
+### ffmpeg
+
+Ставится пакетом ОС под root (на стенде — 2026-12-11, ffmpeg 8.0.1, Ubuntu 26.04):
+
+```bash
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg
+ffmpeg -version | head -1; ffprobe -version | head -1    # оба из /usr/bin
+```
+
+Сервис ищет `ffmpeg`/`ffprobe` по `PATH`; другой путь — `AudioDsp:FfmpegPath` и
+`AudioDsp:FfprobePath` в `appsettings.Local.json` (на площадке не нужны).
+
+### Включение на стенде
+
+```bash
+f=/opt/ccs/app/appsettings.Local.json
+cp -p $f $f.bak-mp-$(date +%Y%m%d-%H%M%S)
+tmp=$(mktemp /opt/ccs/app/.local.XXXX)
+jq '.DynamicModules["5"].Enabled=true | .DynamicModules["6"].Enabled=true' $f > $tmp
+chown ccs:ccs $tmp; chmod 600 $tmp; mv $tmp $f
+# идущих ходов 0 — иначе рестарт их оборвёт (тот же подсчёт, что в update.sh)
+ps -eo comm=,args= | awk '$1 != "docker" && /--output-format[ ]stream-json/ { n++ } END { print n + 0 }'
+systemctl --user -M ccs@ restart ccs                      # дождаться /api/health = 204
+journalctl _UID=$(id -u ccs) --since -3min | grep -E 'audioeditor|videoeditor'   # «Модуль … загружен»
+```
+
+Откат — вернуть бэкап файла и перезапустить `ccs`.
+
+### Проверка
+
+| Что | Ожидаем |
+|---|---|
+| журнал старта | `Модуль «audioeditor» «Звук» v1.0.0 загружен`, то же для `videoeditor` |
+| ffmpeg под `ccs`: обрезка, склейка с переходом, сборка двух клипов в один (`concat`) | файлы собраны, длительности по `ffprobe` сходятся |
+| редактор звука в чате: правка «Обрезать» или склейка двух звуков | новая версия без трат |
+| облачная генерация fal / Higgsfield | **ждёт ключей** площадки (кто платит за облако — открытый вопрос №4 разреза) |
 
 ## Первый старт
 
@@ -2708,6 +2774,7 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
 | `{DIFY_API_KEY}` | dataset-ключ Knowledge API — генерится в консоли Dify (Knowledge → API) **после первого старта** Dify (Р17, п.2); формат `dataset-...`, не путать с flask-секретом `SECRET_KEY` из `.env` compose Dify — с ним Knowledge API вернёт 401 |
 | `{DIFY_NAMESPACE}` | **`rr`** — неймспейс контура RR на Dify (Р17, раздел «Dify» → «Неймспейс»); пустой на общем Dify смешал бы контуры. Ключ для `{DIFY_API_KEY}` лежит на ВМ в `/root/rr-dify-knowledge-key` |
 | `{ONLYOFFICE_JWT_SECRET}` | секрет OnlyOffice DS — совпадает с `JWT_SECRET` контейнера DS (Р18/Р19); при JWT_ENABLED=true пустой или незаменённый плейсхолдер = редактор не откроется |
+| `{FAL_API_KEY}` | ключ fal.ai площадки — `Fal:ApiKey`, общий у редакторов звука, видео и картинок (раздел «Редакторы звука и видео»). Ключа нет — пустая строка, не плейсхолдер |
 | `{OPENCODE_API_KEY}` | персональный ключ OpenCode Console (`oc_sk_…`) с правом **Models: Request** — провайдер площадки `LlmProviders.opencode` (Р27б, раздел «FreeLLMAPI» → «Переход на OpenCode Go»). На ВМ — `/root/rr-opencode-key.txt` (root 600) |
 
 Оба варианта модели (`ClaudeSubscriptions` — подписки, `LlmProviders` — API-ключ провайдера)
@@ -2743,7 +2810,7 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
 ### Что выключено в шаблоне
 
 `Subsystems: deploy, video, yandex, tts, images, backgrounds, plugins — Enabled=false`;
-`DynamicModules` 3/5/6 (imageeditor, audioeditor, videoeditor) — `Enabled=false`;
+`DynamicModules:3` (imageeditor) — `Enabled=false`;
 `LocalMedia`, `PowerControl`, `RemoteCommands`, Telemetry (бэкенды и алерты),
 `Forgejo` — выключены; `WebDav:NtlmUserFile` пустой (только Basic по HTTPS);
 `Desktop:AllowSameHostPairing=false` — отладочная дыра в бою не нужна.
@@ -2754,7 +2821,8 @@ nano /opt/ccs/app/appsettings.Local.json   # замена плейсхолдер
 раздел «Dify» → «Эмбеддинги») и OnlyOffice
 (редактор документов — `ServerUrl` loopback `:8090`, `BackendUrl` — docker-мост
 `host.docker.internal`, как проверяет критерий приёмки Р18; `JwtSecret` — тот же секрет,
-что `JWT_SECRET` контейнера DS).
+что `JWT_SECRET` контейнера DS); редакторы звука и видео — `DynamicModules` 5/6
+(`audioeditor`, `videoeditor`) с ключом `Fal:ApiKey`, раздел «Редакторы звука и видео».
 
 ### Проверка шаблона
 

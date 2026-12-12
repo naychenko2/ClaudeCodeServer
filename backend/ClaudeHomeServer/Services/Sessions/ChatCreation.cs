@@ -335,14 +335,21 @@ public sealed class ChatCreation
                 resumeSessionId: resumeSessionId, name: name, contextProjectId: source.ProjectId,
                 createdByUserId: privateAuthor, privateToUserId: privateAuthor)
             : source.ProjectId is not null
-                // Модель источника НЕ передаём: фабрика трактует её как явный выбор и
-                // отклонит запрещённую в проекте пару (B3) — преемник не создастся вовсе.
-                // Наследование §11 ниже перезаписывает Model/Provider/Effort на источник.
+                // Пара источника передаётся С наследованием (inheritPair, круг 2 Blocker 1):
+                // фабрика строит контекст хода от корня профиля пары источника — только так
+                // StartNewSessionAsync создаёт процесс преемника в правильном профиле и
+                // resume находит транскрипт источника. Без передачи пары преемник уезжал бы
+                // в чужой (Pick'нутый) профиль навсегда: _profileRoot резолвится при старте.
+                // Гейты допуска не спрашиваются (наследование ≠ явный выбор): запрещённая пара
+                // источника, созданного ДО фичи, не блокирует ветвление; §11 ниже переписывает
+                // Model/Provider/Effort на источник (перестраховка идемпотентна).
                 ? await CreateAsync(source.ProjectId, source.Mode, resumeSessionId: resumeSessionId,
-                    name: name, effort: source.Effort,
+                    name: name, model: source.Model, effort: source.Effort,
+                    providerKey: source.Provider, inheritPair: true,
                     createdByUserId: privateAuthor, privateToUserId: privateAuthor)
                 : await CreateChatAsync(ownerId, source.Mode, resumeSessionId: resumeSessionId,
-                    name: name, model: source.Model, effort: source.Effort);
+                    name: name, model: source.Model, effort: source.Effort,
+                    providerKey: source.Provider, inheritPair: true);
 
         if (!_sessions.TryGetValue(successor.Id, out var successorEntry)) return successor;
         var s = successorEntry.Info;
@@ -379,7 +386,7 @@ public sealed class ChatCreation
         string? effort = null, string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? createdByUserId = null, string? privateToUserId = null,
         string? childSpace = null, string? childSubject = null, string? providerKey = null,
-        string? sessionId = null)
+        bool inheritPair = false, string? sessionId = null)
     {
         var project = _projects.GetById(projectId)
             ?? throw new KeyNotFoundException($"Проект не найден: {projectId}");
@@ -391,11 +398,20 @@ public sealed class ChatCreation
         // их запуск прикрывает B2 (адаптер, блоки (0)/(а1)/(б)/(в)). Проверка живёт в
         // роли миграции (единый предикат) — через настройки чата, прямой зависимости у
         // фабрики нет.
-        _settings.EnsureExplicitModelAllowed(project.Id, model);
-        _settings.EnsureProjectAdmission(project.Id, providerKey);
+        // inheritPair (круг 2, Blocker 1): пара наследована от источника преемника
+        // (ветвление/перенос) — НЕ явный выбор человека: гейты допуска B3 не спрашиваются,
+        // назначение места не резолвится, Model и Provider берутся точными значениями
+        // аргументов (включая null — без Pick'а пула).
+        if (!inheritPair)
+        {
+            _settings.EnsureExplicitModelAllowed(project.Id, model);
+            _settings.EnsureProjectAdmission(project.Id, providerKey);
+        }
 
-        var defaultModel = _route.ResolveDefaultModel(CliRoute.UsageKeyFor(taskExecution, taskId, personaId),
-            model, resumeSessionId, project.OwnerId);
+        var defaultModel = inheritPair
+            ? model
+            : _route.ResolveDefaultModel(CliRoute.UsageKeyFor(taskExecution, taskId, personaId),
+                model, resumeSessionId, project.OwnerId);
         var session = new Session
         {
             // Внутренний id чата (разрез «Персоны заводят фичи сами» §3): B2 передаёт
@@ -410,7 +426,8 @@ public sealed class ChatCreation
             AgentName = string.IsNullOrWhiteSpace(agentName) ? null : agentName.Trim(),
             // providerKey — закреплённый поставщик (Б9b, И2′): без него сверка И1-бис внутри
             // StartNewSessionAsync видела бы выведенного из модели Pick'ом пула
-            Provider = providerKey ?? _route.ResolveSubscriptionProvider(defaultModel),
+            // inheritPair — точная пара аргументов источника (null-безопасно: дефолт "claude")
+            Provider = inheritPair ? providerKey ?? "claude" : (providerKey ?? _route.ResolveSubscriptionProvider(defaultModel)),
             Effort = string.IsNullOrWhiteSpace(effort) ? null : effort.Trim(),
             // Персона-слой подхватится общим механизмом (BuildPersonaLayer).
             // Маршрутизация остаётся по вызывающему коду (задача), не по зоне персоны.
@@ -447,7 +464,7 @@ public sealed class ChatCreation
         string? resumeSessionId = null, string? name = null, string? model = null, string? effort = null,
         string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? childSpace = null, string? providerKey = null,
-        string? childSubject = null)
+        bool inheritPair = false, string? childSubject = null)
     {
         // И-6 (W3-B4a): проектная персона не создаёт чат ВНЕ своего проекта. Эта фабрика —
         // «чат вне проекта», и через неё идут POST /api/chats и MCP chats_create с personaId:
@@ -475,8 +492,13 @@ public sealed class ChatCreation
 
         var rootPath = _route.ResolveChatRoot(ownerId);
 
-        var defaultModel = _route.ResolveDefaultModel(CliRoute.UsageKeyFor(taskExecution, taskId, personaId),
-            model, resumeSessionId, ownerId);
+        // inheritPair — тот же смысл, что в CreateAsync выше: пара источника преемника
+        // наследована, а не выбрана явно — гейты тут их и так не спрашивают (проекта нет),
+        // назначение места не резолвим, точные значения аргументов (включая null)
+        var defaultModel = inheritPair
+            ? model
+            : _route.ResolveDefaultModel(CliRoute.UsageKeyFor(taskExecution, taskId, personaId),
+                model, resumeSessionId, ownerId);
         var session = new Session
         {
             ProjectId = null,
@@ -489,7 +511,8 @@ public sealed class ChatCreation
             // Персона-слой подхватится общим механизмом (BuildPersonaLayer)
             // providerKey — закреплённый поставщик детского чата (KM-B6a): без него сверка И1-бис
             // внутри StartNewSessionAsync видела бы выведенного из модели
-            Provider = providerKey ?? _route.ResolveSubscriptionProvider(defaultModel),
+            // inheritPair — точная пара аргументов источника (null-безопасно: дефолт "claude")
+            Provider = inheritPair ? providerKey ?? "claude" : (providerKey ?? _route.ResolveSubscriptionProvider(defaultModel)),
             PersonaId = string.IsNullOrWhiteSpace(personaId) ? null : personaId,
             TaskExecution = taskExecution,
             TaskId = taskId,

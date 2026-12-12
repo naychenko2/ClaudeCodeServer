@@ -388,6 +388,49 @@ public sealed class ProjectAdmissionWritePathsTests : IDisposable
         _store.Sessions.Should().ContainKey(successor.Id, "преемник зарегистрирован в сторе");
     }
 
+    // Blocker 1 ревью B3, круг 2: наследование пары должно доехать до РЕАЛЬНОГО корня профиля.
+    // _profileRoot хода резолвится при старте из пары чата (CliRoute.ConfigRootFor) — преемник
+    // с чужой (Pick'нутой пулом) парой навсегда потерял бы память разговора: --resume искал бы
+    // транскрипт в чужом профиле. Здесь транскрипт источника заранее лежит по точной конвенции
+    // {profileRoot}/projects/<flat-cwd>/<csid>.jsonl в профиле пары источника (acme); тест
+    // убеждается, что пара преемника резолвит РОВНО этот корень и транскрипт по нему найден.
+    // Мутация «вернуть отсутствие пары» (убрать providerKey+inheritPair) краснит тест дважды:
+    // наследованная модель падает в гейт явного выбора (исключение), а без пары корень уезжает
+    // в sub-профиль Pick'нутой подписки, где транскрипта нет.
+    [Fact]
+    public async Task SuccessorBranching_ПреемникЗапрещённойПары_РезолвитКореньПрофиляИсточника()
+    {
+        var project = MkLocalProject("s2");
+        var source = await MkLegacyForbiddenChatAsync(project, "s2");
+
+        var route = _host.Services.GetRequiredService<CliRoute>();
+        var acmeRoot = route.ConfigRootFor(Owner, "acme");
+        // Транскрипт seed-файлом в профиль пары источника (точная конвенция)
+        var flat = string.Concat(project.RootPath.Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-'));
+        var transcript = Path.Combine(acmeRoot, "projects", flat, "csid-br.jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(transcript)!);
+        File.WriteAllText(transcript, "{\"type\":\"user\"}\n");
+
+        // Тот же приватный хелпер фабрики преемника, что и в круге 1, но с resumeSessionId:
+        // преемник с csid источника обязан унаследовать пару и резолвить её корень
+        var creation = _host.Services.GetRequiredService<ChatCreation>();
+        var method = typeof(ChatCreation).GetMethod("CreateSuccessorChatAsync",
+            BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("CreateSuccessorChatAsync не найден рефлексией");
+        var successor = await (Task<Session>)method.Invoke(creation,
+            [source, source.OwnerId, "ветка", "csid-br", null])!;
+
+        successor.Provider.Should().Be("acme", "пара источника наследуется точным значением (c1)");
+        successor.Model.Should().Be("acme-model");
+        successor.ClaudeSessionId.Should().Be("csid-br", "csid источника — якорь resume преемника");
+        // Реальный корень профиля, от которого фабрика хода построит контекст преемника:
+        // ровно тот, где лежит транскрипт источника — не Pick'нутый sub-профиль пула
+        var successorRoot = route.ConfigRootFor(Owner, successor.Provider);
+        ClaudeHomeServer.Services.Llm.Claude.TranscriptProbe.FindMainTranscriptExact(successorRoot, project.RootPath, "csid-br")
+            .Should().Be(transcript,
+                "преемник получает транскрипт источника (Blocker 1)");
+    }
+
     // ── WriteRace (c4) ─────────────────────────────────────────────────────────────────
 
     [Fact]

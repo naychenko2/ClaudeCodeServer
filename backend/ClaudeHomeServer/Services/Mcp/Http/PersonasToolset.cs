@@ -47,10 +47,27 @@ public sealed partial class PersonasToolset(
     ClaudeHomeServer.Services.Mcp.McpRegistry mcpRegistry,
     ClaudeHomeServer.Services.Mcp.McpStatusStore mcpStatus,
     SessionManager sessions,
-    ITurnFrameSource frames) : IMcpParameterizedToolset
+    ITurnFrameSource frames,
+    // Реестр специальностей-данных (эпик 95956633, шаг 2): подпись специальности для
+    // отображаемой роли. Optional — как у PersonasCrudService/PersonasController: без
+    // реестра известны только встроенные ключи каталога
+    ISpecialtyRegistry? specialtyRegistry = null) : IMcpParameterizedToolset
 {
     // Имя сервера = первый сегмент маршрута POST /mcp/personas/{sessionId}
     public const string ServerName = McpEndpoints.PersonasName;
+
+    private readonly ISpecialtyRegistry? _specialtyRegistry = specialtyRegistry;
+
+    // Отображаемая проекция выдачи персон (эпик 95956633, шаг 2): тот же
+    // PersonaDisplayResolver, что у REST — Kestrel-канал MCP и контроллер не разъезжаются.
+    // Унаследованные role/avatar подставляются в копию ответа; запись в сторе не
+    // мутируется. Точки ЗАПИСИ (create/update/avatar-операции) не проекцируются:
+    // решение постановщика — только точки выдачи персон.
+    private Persona Displayed(Persona persona) =>
+        PersonaDisplayResolver.ApplyToCopy(persona, _specialtyRegistry);
+
+    private IReadOnlyList<Persona> Displayed(IEnumerable<Persona> personas) =>
+        PersonaDisplayResolver.ApplyToCopy(personas, _specialtyRegistry);
 
     // Ответы — как у stdio-ветки (JSON.stringify): camelCase, кириллица без экранирования
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web)
@@ -148,15 +165,15 @@ public sealed partial class PersonasToolset(
                 // Узкая рамка: глобальные персоны — личное пространство владельца, scope
                 // global/all в общем проекте закрыты целиком
                 if (narrow && scope is "global" or "all") return Deny(NarrowGlobalText);
-                if (scope == "all") return Json(personas.GetByOwner(ownerId));
+                if (scope == "all") return Json(Displayed(personas.GetByOwner(ownerId)));
                 if (scope == "project" && projectId is null)
                     return Deny("Текущая сессия вне проекта — проектных персон здесь нет "
                         + "(используй scope \"global\" или \"all\").");
                 if (scope == "project")
-                    return Json(personas.GetProjectTeam(ownerId, projectId));
+                    return Json(Displayed(personas.GetProjectTeam(ownerId, projectId)));
                 if (scope == "global")
-                    return Json(personas.GetByOwner(ownerId)
-                        .Where(p => p.Scope == PersonaScope.Global).ToList());
+                    return Json(Displayed(personas.GetByOwner(ownerId)
+                        .Where(p => p.Scope == PersonaScope.Global).ToList()));
                 // context: глобальные + проекта чата + кросс-проектные привязки персоны.
                 // В узкой рамке ambient-глобальные из списка убираются: они не контекст этого
                 // проекта. Явно привязанные к проекту (extraPersonaIds) остаются — это
@@ -171,7 +188,7 @@ public sealed partial class PersonasToolset(
                         .Where(p => !PersonaZone.IsSpherePersona(p)
                             && (p.Scope != PersonaScope.Global || extraPersonaIds.Contains(p.Id)))
                         .ToList();
-                return Json(contextList);
+                return Json(Displayed(contextList));
             }
 
             case "personas_get":
@@ -182,7 +199,7 @@ public sealed partial class PersonasToolset(
                 // Профиль сферной персоны — та же личная группировка, что закрытая память и
                 // persona_ask (дефект 837bb1c8)
                 if (narrow && PersonaZone.IsSpherePersona(found)) return Deny(NarrowSpherePersonaText);
-                return Json(found);
+                return Json(Displayed(found));
             }
 
             case "personas_set_default":
@@ -549,10 +566,15 @@ public sealed partial class PersonasToolset(
                     if (candidates.Count > 1)
                         return Deny($"Персона @{handle} есть в нескольких проектах — уточни personaId. "
                             + "Повтори вызов с personaId одного из кандидатов:\n"
+                            // Отображаемая роль (эпик 95956633, шаг 2): тот же расчёт, что у
+                            // списков REST и Kestrel-выдачи
                             + string.Join("\n", candidates.Select(c =>
-                                $"- personaId={c.Id} — "
-                                + (string.IsNullOrEmpty(c.Role) ? c.Name : $"{c.Role} ({c.Name})")
-                                + (c.ProjectId is null ? "" : $", проект «{projects.GetById(c.ProjectId)?.Name}»"))));
+                            {
+                                var role = PersonaDisplayResolver.Resolve(c, _specialtyRegistry).Role;
+                                return $"- personaId={c.Id} — "
+                                    + (string.IsNullOrEmpty(role) ? c.Name : $"{role} ({c.Name})")
+                                    + (c.ProjectId is null ? "" : $", проект «{projects.GetById(c.ProjectId)?.Name}»");
+                            })));
                     target = candidates[0];
                 }
                 if (selfPersonaId is not null && target.Id == selfPersonaId)

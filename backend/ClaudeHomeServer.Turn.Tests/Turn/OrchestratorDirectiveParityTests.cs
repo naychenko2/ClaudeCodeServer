@@ -76,4 +76,30 @@ public class OrchestratorDirectiveParityTests
         OrchestratorDirective.SectionText.Should().Contain("мимо трекера");
         OrchestratorDirective.SectionText.Should().Contain("Что делать вместо");
     }
+
+    [Fact]
+    public void Текст_ОркестраторНеИсполняетПорученияТолькоЧерезЗадачи()
+    {
+        // Усиление делегирования через трекер (задача «Закрепить делегирование через трекер…»):
+        // оркестратор не исполняет даже мелкую работу и разведку; поручения — только через
+        // tasks_create + tasks_run_executor, не через Agent/Task/Workflow; при запрете запуска
+        // — сообщить о препятствии, не обходить.
+        var text = OrchestratorDirective.SectionText;
+        text.Should().Contain("не исполняешь",
+            "оркестратор координирует, а не исполняет даже мелкую работу и разведку");
+        text.Should().Contain("только через задачи",
+            "поручения — только через задачи трекера");
+        text.Should().Contain("tasks_run_executor",
+            "запуск исполнителя — штатная дверь tasks_run_executor");
+        text.Should().Contain("Agent, Task и Workflow",
+            "имена агентских каналов прямо названы не-каналом поручений");
+        text.Should().Contain("не обходи запрет",
+            "при запрете запуска — сообщить о препятствии, не обходить");
+        // Взаимоисключающих указаний нет: текст нигде не приглашает к самоисполнению
+        // или к делегированию субагентом.
+        text.Should().NotContain("делай сам");
+        text.Should().NotContain("можешь сам");
+        text.Should().NotContain("вызови Task");
+        text.Should().NotContain("используй Agent");
+    }
 }

@@ -393,6 +393,160 @@ public class CheapTextRunnerLocalProjectTests
         text.Should().NotBeNullOrWhiteSpace();
     }
 
+    // --- ревью B5 круг 2: расхождение резолвов гварда и диспетча (ResolveSource vs ResolveByModel) ---
+
+    // Теневая модель: известна только списку HTTP-источника glm, в каталоге реестра её нет,
+    // и префиксами провайдеров («glm», «other») она не резолвится — старый гвард (резолв по
+    // реестру) такой вызов пропускал, диспетч ResolveSource источник находит (ревью B5 круг 2,
+    // п.2: старый стенд дублировал модель в оба списка, и расхождение маскировалось)
+    private const string ShadowModel = "free-shadow-1";
+
+    // Модель-призрак не известна ни одному источнику и ни одному каталогу: ResolveSource
+    // уходит фолбэком на первый настроенный источник (glm, запрещённый) — обход из ревью
+    // (круг 2, п.1)
+    private const string GhostModel = "unlisted-model";
+
+    // Конфиг стенда расхождения: каталога моделей у glm нет вовсе, модель HTTP-источника
+    // glm — теневая. Резолв по реестру теневую модель не находит (ни FindModel по каталогу,
+    // ни по префиксам EffectiveModelPrefixes), диспетч ResolveSource — находит.
+    private static Dictionary<string, string?> ShadowConfigDict() =>
+        new(ProviderConfigDict().Where(kv => kv.Key != "LlmProviders:glm:Models:0:Id"))
+        {
+            ["LlmProviders:glm:ApiBaseUrl"] = "https://glm.example.com/v1",
+            ["LlmProviders:other:ApiBaseUrl"] = "https://other.example.com/v1",
+            ["CheapHttpSources:glm:Provider"] = "glm",
+            ["CheapHttpSources:glm:Models:0:Id"] = ShadowModel,
+            ["CheapHttpSources:other:Provider"] = "other",
+            ["CheapHttpSources:other:Models:0:Id"] = PlainModel,
+        };
+
+    // Стенд direct-ветки шага 1 на теневой модели: маршрут места direct:<модель> (теневая)
+    // или direct:<призрак> (фолбэк-сценарий).
+    private static (CheapTextRunner Runner, RecordingOneShot OneShot, CountingHttpFactory Http)
+        ShadowDirectStand(string routeModel)
+    {
+        var config = Config(ShadowConfigDict());
+        var http = new CountingHttpFactory();
+        var registry = new LlmProviderRegistry(config);
+        var store = new LocalActionOverridesStore(config, NullLogger<LocalActionOverridesStore>.Instance);
+        store.Set(LocalActionCatalog.ChatTitle, routeModel);
+        var ollama = new OllamaClient(http, config, NullLogger<OllamaClient>.Instance);
+        var cloud = new CloudCheapClient(http, config, registry, NullLogger<CloudCheapClient>.Instance);
+        var router = new LocalActionRouter(ollama, store, config, NullLogger<LocalActionRouter>.Instance);
+        var oneShot = new RecordingOneShot();
+        var availability = new LlmProviderAvailability(registry, new ClaudeSubscriptionPool(config), config);
+        var runner = new CheapTextRunner(router, ollama, cloud, oneShot,
+            NullLogger<CheapTextRunner>.Instance, providers: registry, availability: availability);
+        return (runner, oneShot, http);
+    }
+
+    // Стенд страховки движка на теневой модели: движок привязан к chat-title (Actions),
+    // не отвечает — страховка direct:ShadowModel — единственный облачный шаг.
+    private static (CheapTextRunner Runner, RecordingOneShot OneShot, CountingHttpFactory Http)
+        ShadowEngineStand()
+    {
+        var config = Config(ShadowConfigDict());
+        var http = new CountingHttpFactory();
+        var registry = new LlmProviderRegistry(config);
+        var store = new LocalActionOverridesStore(config, NullLogger<LocalActionOverridesStore>.Instance);
+        var ollama = new OllamaClient(http, config, NullLogger<OllamaClient>.Instance);
+        var engines = Engines(new NullEngineClient(), fallback: $"direct:{ShadowModel}");
+        var router = new LocalActionRouter(ollama, store, config, NullLogger<LocalActionRouter>.Instance,
+            engines: engines);
+        var cloud = new CloudCheapClient(http, config, registry, NullLogger<CloudCheapClient>.Instance);
+        var oneShot = new RecordingOneShot();
+        var availability = new LlmProviderAvailability(registry, new ClaudeSubscriptionPool(config), config);
+        var runner = new CheapTextRunner(router, ollama, cloud, oneShot,
+            NullLogger<CheapTextRunner>.Instance, providers: registry, availability: availability,
+            namedEngines: engines);
+        return (runner, oneShot, http);
+    }
+
+    [Fact]
+    public async Task RunAsync_ЛокальныйПроект_DirectТеневаяМодель_НеЗовётся()
+    {
+        var (runner, oneShot, http) = ShadowDirectStand($"direct:{ShadowModel}");
+
+        var text = await runner.RunAsync(LocalActionCatalog.ChatTitle, "привет", null, null, null,
+            localProject: true, CancellationToken.None);
+
+        // Модель известна только источнику glm: гвард по ResolveSource блокирует — вызова нет
+        http.Requests.Should().Be(0);
+        oneShot.Models.Should().NotContain(ShadowModel);
+        text.Should().NotBeNullOrWhiteSpace();
+    }
+
+    // Серверный контроль того же стенда: без признака вызов в источник glm идёт —
+    // «0 вызовов» в запретном тесте не вакуумный, стенд живой
+    [Fact]
+    public async Task RunAsync_СерверныйПроект_DirectТеневаяМодель_Идёт()
+    {
+        var (runner, _, http) = ShadowDirectStand($"direct:{ShadowModel}");
+
+        var text = await runner.RunAsync(LocalActionCatalog.ChatTitle, "привет", null, null, null,
+            localProject: false, CancellationToken.None);
+
+        http.Requests.Should().Be(1);
+        text.Should().NotBeNullOrWhiteSpace();
+    }
+
+    // Фолбэк-сценарий ревью (круг 2, п.1): модель не известна ни одному источнику —
+    // ResolveSource уходит на первый настроенный источник (glm, запрещённый)
+    [Fact]
+    public async Task RunAsync_ЛокальныйПроект_DirectМодельВнеКаталога_ФолбэкБлокируется()
+    {
+        var (runner, oneShot, http) = ShadowDirectStand($"direct:{GhostModel}");
+
+        var text = await runner.RunAsync(LocalActionCatalog.ChatTitle, "привет", null, null, null,
+            localProject: true, CancellationToken.None);
+
+        // Гвард резолвит как диспетч: фолбэк ведёт на запрещённый источник — блок
+        http.Requests.Should().Be(0);
+        oneShot.Models.Should().NotContain(GhostModel);
+        text.Should().NotBeNullOrWhiteSpace();
+    }
+
+    // Серверный контроль фолбэка: без признака вызов уходит на первый настроенный источник
+    [Fact]
+    public async Task RunAsync_СерверныйПроект_DirectМодельВнеКаталога_ФолбэкИдёт()
+    {
+        var (runner, _, http) = ShadowDirectStand($"direct:{GhostModel}");
+
+        var text = await runner.RunAsync(LocalActionCatalog.ChatTitle, "привет", null, null, null,
+            localProject: false, CancellationToken.None);
+
+        http.Requests.Should().Be(1);
+        text.Should().NotBeNullOrWhiteSpace();
+    }
+
+    // Та же расх-схема на страховке движка: модель страховки только в списке источника
+    [Fact]
+    public async Task RunAsync_ЛокальныйПроект_СтраховкаТеневаяМодель_НеЗовётся()
+    {
+        var (runner, _, http) = ShadowEngineStand();
+
+        var text = await runner.RunAsync(LocalActionCatalog.ChatTitle, "привет", null, null, null,
+            localProject: true, CancellationToken.None);
+
+        // Движок не отвечает → страховка direct:ShadowModel (модель только источника glm) —
+        // гвард по ResolveSource блокирует и страховку (ревью B5 круг 2, п.1)
+        http.Requests.Should().Be(0);
+        text.Should().NotBeNullOrWhiteSpace();
+    }
+
+    // Серверный контроль страховки: без признака вызов идёт (стенд не вакуумный)
+    [Fact]
+    public async Task RunAsync_СерверныйПроект_СтраховкаТеневаяМодель_Идёт()
+    {
+        var (runner, _, http) = ShadowEngineStand();
+
+        var text = await runner.RunAsync(LocalActionCatalog.ChatTitle, "привет", null, null, null,
+            localProject: false, CancellationToken.None);
+
+        http.Requests.Should().Be(1);
+        text.Should().NotBeNullOrWhiteSpace();
+    }
+
     // --- OneShotClaudeRunner: деградация модели запрещённого провайдера (прямой вызов, persona_ask) ---
 
     private static OneShotClaudeRunner MkRunner(bool hidden)

@@ -187,18 +187,34 @@ public sealed class CheapTextRunner(
 
     // B5 (фича «Запрещённые провайдеры в локальных проектах»): можно ли отдавать шагу
     // цепочки модель провайдера в контексте локального проекта. Предикат — единый из B1
-    // (LlmProviderAvailability.IsAllowedInProject); в него передаётся КЛЮЧ ПРОВАЙДЕРА:
-    // модель резолвится реестром (ResolveByModel), аккаунтные ключи («acme#2») сводятся
-    // к провайдеру ProviderKeyOf — через GetByKey они не find-ятся. Родные модели
-    // (ResolveByModel null — подписка claude) в реестре не значатся и запрета не имеют.
-    // direct-модели едут с префиксом «direct:<model>» (шаг 1 и страховка движка) — резолвить
-    // надо по модели БЕЗ префикса: с ним ResolveByModel молчит и запрет не ловится
-    // (ревью B5, п.1). Без реестра или без доступности (ручная сборка в тестах) шаг не
-    // пропускается: поведение прежнее, как до фичи.
+    // (LlmProviderAvailability.IsAllowedInProject); в него передаётся КЛЮЧ ПРОВАЙДЕРА.
+    // direct-модели (шаг 1 и страховка движка) резолвятся тем же способом, что и у
+    // диспетча HTTP-вызова — CloudCheapClient.ResolveSource(StripPrefix(model))?.ProviderKey
+    // (Source несёт ProviderKey): те же списки источников и тот же фолбэк на первый
+    // настроенный. Резолв по реестру (ResolveByModel) с диспетчем расходился: модель,
+    // известная только списку источника запрещённого провайдера (ResolveByModel молчит),
+    // и модель вне каталога (фолбэк ResolveSource на первый настроенный источник) проходили
+    // гвард и делали HTTP-вызов запрещённому провайдеру из локального проекта (ревью B5
+    // круг 2, п.1; обход доказан пробой в копии мутаций). CLI-модели (шаг 1 без direct и
+    // слот шага 3) через CloudCheapClient не ходят — их резолвим реестром (ResolveByModel);
+    // родные модели (null) в реестре не значатся и запрета не имеют. Аккаунтные ключи
+    // («acme#2») сводятся к провайдеру ProviderKeyOf — через GetByKey они не find-ятся.
+    // Без реестра или без availability (ручная сборка в тестах), а также при null-ключе
+    // (ни один источник не настроен — HTTP-вызов не состоится вовсе) шаг не пропускается:
+    // поведение прежнее, как до фичи.
     private bool StepProviderAllowed(string? model)
     {
         if (providers is null) return true;
-        var bare = CloudCheapClient.IsDirectRoute(model) ? CloudCheapClient.StripPrefix(model!) : model;
+        if (CloudCheapClient.IsDirectRoute(model))
+        {
+            // Гвард direct-вызова связан с диспетчем: провайдер — по резолву источника
+            if (availability is null) return true;
+            if (cloud.ResolveSource(CloudCheapClient.StripPrefix(model!)) is not { } source) return true;
+            return availability.IsAllowedInProject(
+                ClaudeHomeServer.Models.LlmProviderConfig.ProviderKeyOf(source.ProviderKey),
+                isLocalProject: true);
+        }
+        var bare = model;
         if (providers.ResolveByModel(bare) is not { } provider) return true;
         return availability is null
             || availability.IsAllowedInProject(ClaudeHomeServer.Models.LlmProviderConfig.ProviderKeyOf(provider.Key),

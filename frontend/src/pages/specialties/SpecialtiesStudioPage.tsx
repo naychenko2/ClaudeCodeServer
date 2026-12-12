@@ -33,14 +33,21 @@ type StudioEntry = SpecialtyCatalogEntry & { avatar?: SpecialtyAvatarStateDto | 
 // этот ключ из TryResolveAvatarKey), в витрине студии строка бесполезна.
 const HIDDEN_KEYS = new Set(['none']);
 
-export function SpecialtiesStudioPage() {
+export function SpecialtiesStudioPage({ initialKey = null, onSelectKey }: {
+  /** Ключ, открываемый при монтировании: диплинк #/specialties/{key}. */
+  initialKey?: string | null;
+  /** Выбор строки и «Назад» на мобиле — хосту, чтобы тот обновил адрес. */
+  onSelectKey?: (key: string | null) => void;
+} = {}) {
   const isMobile = useIsMobile();
   const me = useMe();
   const isAdmin = me.role === 'admin';
 
   const [entries, setEntries] = useState<StudioEntry[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(initialKey);
+  // Выбор строки — единая точка: состояние и адрес хоста/update
+  const select = (key: string | null) => { setSelectedKey(key); onSelectKey?.(key); };
   const [query, setQuery] = useState('');
   const [onlyCustom, setOnlyCustom] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -175,7 +182,7 @@ export function SpecialtiesStudioPage() {
                   data-testid="specialty-row"
                   data-key={e.key}
                   aria-current={e.key === selectedKey}
-                  onClick={() => setSelectedKey(e.key)}
+                  onClick={() => select(e.key)}
                   style={rowStyle(e.key === selectedKey)}
                 >
                   <SpecialtyAvatarFace catalog={e} roleKey={e.key} avatar={e.avatar} size={36} />
@@ -211,7 +218,7 @@ export function SpecialtiesStudioPage() {
                 type="button"
                 data-testid="studio-back"
                 aria-label="Назад к каталогу"
-                onClick={() => setSelectedKey(null)}
+                onClick={() => select(null)}
                 style={{
                   display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
                   width: 40, height: 40, borderRadius: R.md,

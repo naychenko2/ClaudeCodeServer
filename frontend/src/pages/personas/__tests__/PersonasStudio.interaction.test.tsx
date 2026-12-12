@@ -37,7 +37,7 @@ vi.mock('../../../features/personas/personasActivity', () => ({
   usePersonasActivity: () => ({ items: m.activity, loading: false }),
 }));
 vi.mock('../../../features/personas/PersonaActivityFeed', () => ({ PersonaActivityFeed: () => null }));
-vi.mock('../../../features/personas/PersonaWizard', () => ({ PersonaWizard: () => null }));
+vi.mock('../wizard', () => ({ PersonaWizard: () => null }));
 vi.mock('../../../features/personas/TeamCommandCenter', () => ({ makeLead: () => Promise.resolve() }));
 vi.mock('../../../features/workflowTemplates/WorkflowTemplatesEditor', () => ({ WorkflowTemplatesEditor: () => null }));
 vi.mock('../../../features/tasks/NewTaskDialog', () => ({ NewTaskDialog: () => null }));

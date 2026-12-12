@@ -70,10 +70,10 @@ import { CalendarPage } from './features/tasks/CalendarPage'
 // Раздел «Заметки» приходит из реестра подсистем (manifest.tab, ленивый компонент):
 // прямой импорт страницы здесь больше не нужен — каркас резолвит его по ключу
 // раздела. См. lib/subsystems/registry.
-import { PersonasPage } from './features/personas/PersonasPage'
+import { PersonasStudioScreen } from './pages/personas/PersonasStudioScreen'
 import { ensureNotificationsSubscribed } from './lib/notifications'
 import { KnowledgePage } from './features/knowledge/KnowledgePage'
-import { SpecialtiesPage } from './features/personas/SpecialtiesPage'
+import { SpecialtiesStudioScreen } from './pages/specialties/SpecialtiesStudioScreen'
 import { NotificationsPage } from './features/notifications/NotificationsPage'
 import { HomePage } from './pages/HomePage'
 import { WallPage } from './pages/WallPage'
@@ -428,7 +428,7 @@ export default function App() {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Переход к чату проектной персоны из раздела «Персоны»: открываем её проект.
-  // Стартовую сессию PersonasPage кладёт в sessionStorage (cc_pending_session) — её
+  // Стартовую сессию студия персон кладёт в sessionStorage (cc_pending_session) — её
   // подхватывает WorkspacePage при монтировании.
   useEffect(() => {
     const open = (e: Event) => {
@@ -1671,9 +1671,9 @@ export default function App() {
                     : <SubsystemDisabledState title={getSubsystem(activeSubsystemKey)?.title} />}
                 </Suspense>
             : effectiveHubTab === 'personas'
-              ? <PersonasPage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
+              ? <PersonasStudioScreen auth={auth} onLogout={logout} onHubTab={switchHubTab} project={project} />
             : effectiveHubTab === 'specialties'
-              ? <SpecialtiesPage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
+              ? <SpecialtiesStudioScreen auth={auth} onLogout={logout} onHubTab={switchHubTab} />
             : effectiveHubTab === 'knowledge'
               ? <KnowledgePage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
             : effectiveHubTab === 'telemetry'

@@ -201,7 +201,7 @@ public class MediaGatewayClientTests : IDisposable
     [Fact]
     public async Task КлючЕдетВЗаголовкеMediaKey()
     {
-        var gateway = new StubGateway { Respond = _ => Json("""{"status":"ok","version":"1"}""") };
+        var gateway = new StubGateway { Respond = _ => Json("""{"status":"ok","version":"2"}""") };
         var client = Build(gateway);
 
         await client.GetHealthAsync(CancellationToken.None);
@@ -212,10 +212,28 @@ public class MediaGatewayClientTests : IDisposable
         request.Headers.Authorization.Parameter.Should().Be("test-key-1234");
     }
 
-    [Fact]
-    public async Task ВерсияПротоколаНесовпадает_Отказ()
+    // Окно перехода v1→v2 (ADR-044 §9): health и capabilities шлюза «1» обязаны быть зелёными.
+    // Строгое равенство «2» гасило развёрнутого клиента площадки, и картинки на ней пропадали —
+    // проба вердикта R-М1.
+    [Theory]
+    [InlineData("1")]
+    [InlineData("2")]
+    public async Task ВерсииОкнаПерехода_HealthИCapabilitiesЗелёные(string version)
     {
-        var gateway = new StubGateway { Respond = _ => Json("""{"status":"ok","version":"2"}""") };
+        var gateway = new StubGateway
+        {
+            Respond = _ => Json($$"""{"status":"ok","version":"{{version}}","models":[],"ops":[],"eta":[]}"""),
+        };
+        var client = Build(gateway);
+
+        (await client.GetHealthAsync(CancellationToken.None)).Version.Should().Be(version);
+        (await client.GetCapabilitiesAsync(CancellationToken.None)).Version.Should().Be(version);
+    }
+
+    [Fact]
+    public async Task ВерсияПротоколаВнеОкнаПерехода_Отказ()
+    {
+        var gateway = new StubGateway { Respond = _ => Json("""{"status":"ok","version":"3"}""") };
         var client = Build(gateway);
 
         var act = () => client.GetHealthAsync(CancellationToken.None);

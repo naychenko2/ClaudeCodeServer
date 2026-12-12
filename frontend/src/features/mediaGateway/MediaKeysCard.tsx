@@ -40,6 +40,19 @@ const RPM_MAX = 100_000;
 // показывается в подсказке модалки выпуска, чтобы «пусто» не было тёмным лесом
 const RPM_DEFAULT_HINT = 300;
 
+// М7ф: подписи видов — wire-типы протокола (image/video/audio), не имена поставщиков.
+// KnownKinds бэкенда (InstallationLimits) — ровно эти три; неизвестный вид из ответа
+// шлюза показывается сырым значением, без выдуманной подписи
+const KIND_LABELS: Record<string, { name: string; desc: string }> = {
+  image: { name: 'Изображения', desc: 'Генерация и правка картинок' },
+  video: { name: 'Видео', desc: 'Видео по картинке или тексту' },
+  audio: { name: 'Аудио', desc: 'Речь, музыка и обработка звука' },
+};
+
+function kindLabel(kind: string): { name: string; desc: string } {
+  return KIND_LABELS[kind] ?? { name: kind, desc: 'Поддерживается шлюзом' };
+}
+
 // Копирование в буфер с фактом успеха: галочка ставится только когда writeText прошёл
 // (прецедент: ExternalAccessTab copyToClipboard, ProviderCard CopyCommandLink)
 async function copyToClipboard(text: string): Promise<boolean> {
@@ -225,10 +238,12 @@ type CheckState =
   | { status: 'loading' }
   | { status: 'done'; result: LocalMediaCheckResult };
 
-function MediaKeyRow({ inst, open, isMobile, onToggle, onRevoke, onUpdated }: {
+function MediaKeyRow({ inst, open, isMobile, servedKinds, onToggle, onRevoke, onUpdated }: {
   inst: MediaGatewayInstallation;
   open: boolean;
   isMobile: boolean;
+  // М7ф: виды, которые шлюз реально исполняет (servedKinds ответа сервера)
+  servedKinds: string[];
   onToggle: () => void;
   onRevoke: () => void;
   onUpdated: (updated: MediaGatewayInstallation) => void;
@@ -243,7 +258,6 @@ function MediaKeyRow({ inst, open, isMobile, onToggle, onRevoke, onUpdated }: {
   const [check, setCheck] = useState<CheckState>({ status: 'idle' });
 
   const rpmDirty = rpmDraft !== String(inst.limits.maxRequestsPerMinute);
-  const imagesOn = inst.limits.allowedKinds.includes('image');
 
   async function saveLimits() {
     const rpm = parseInt(rpmDraft, 10);
@@ -263,12 +277,17 @@ function MediaKeyRow({ inst, open, isMobile, onToggle, onRevoke, onUpdated }: {
     }
   }
 
-  // Тумблер «Изображения» действует сразу (решение 7): PUT с новым набором типов.
+  // Тумблер типа действует сразу (решение 7): PUT с новым набором типов.
   // Ошибка — строкой под секцией; набор не меняется, тумблер возвращается к правде сервера
-  async function toggleImages(checked: boolean) {
+  async function toggleKind(kind: string, checked: boolean) {
+    // Набор строим от текущего: остальные разрешённые виды (в т.ч. не исполняемые
+    // шлюзом) не теряем
+    const next = checked
+      ? [...inst.limits.allowedKinds, kind]
+      : inst.limits.allowedKinds.filter(k => k !== kind);
     setKindsBusy(true); setKindsError(null);
     try {
-      const updated = await api.mediaGateway.setLimits(inst.id, { allowedKinds: checked ? ['image'] : [] });
+      const updated = await api.mediaGateway.setLimits(inst.id, { allowedKinds: next });
       onUpdated(updated);
     } catch (e) {
       setKindsError(e instanceof Error && e.message ? e.message : 'Не удалось изменить типы моделей');
@@ -496,29 +515,42 @@ function MediaKeyRow({ inst, open, isMobile, onToggle, onRevoke, onUpdated }: {
             </div>
           )}
 
-          {/* 4. Типы моделей (не у отозванного): изображения — тумблер действует сразу;
-              видео/аудио зарезервированы — выключены и недоступны с пояснением */}
+          {/* 4. Типы моделей (не у отозванного): строки строятся из ответа сервера (М7ф) —
+              servedKinds (что шлюз реально исполняет) и limits.allowedKinds (что разрешено
+              ключу). Вид, который шлюз не исполняет, не показывается вовсе (нет возможности —
+              нет пункта); вид, разрешённый ключу, но не исполняемый шлюзом, — выключен
+              с пояснением */}
           {!revoked && (
             <div>
               <SectionLabel>Типы моделей</SectionLabel>
-              <TypeRow
-                name="Изображения" desc="Генерация и правка картинок"
-                checked={imagesOn} disabled={kindsBusy}
-                onChange={toggleImages}
-                ariaLabel="Типы моделей: изображения"
-              />
-              <TypeRow
-                name="Видео" desc="Появится позже"
-                checked={false} disabled
-                onChange={() => {}}
-                ariaLabel="Типы моделей: видео, пока недоступно"
-              />
-              <TypeRow
-                name="Аудио" desc="Появится позже"
-                checked={false} disabled
-                onChange={() => {}}
-                ariaLabel="Типы моделей: аудио, пока недоступно"
-              />
+              {servedKinds.map(kind => {
+                const label = kindLabel(kind);
+                const on = inst.limits.allowedKinds.includes(kind);
+                return (
+                  <TypeRow
+                    key={kind}
+                    name={label.name}
+                    desc={on ? label.desc : `${label.desc} · не разрешён для ключа — включите, чтобы открыть`}
+                    checked={on}
+                    disabled={kindsBusy}
+                    onChange={v => toggleKind(kind, v)}
+                    ariaLabel={`Типы моделей: ${label.name.toLowerCase()}`}
+                  />
+                );
+              })}
+              {/* Общая ветка неисполняемого вида: ключ его разрешает, шлюз — нет.
+                  Пункт есть (ключ его ждёт), тумблер выключен — исполнять нечем */}
+              {inst.limits.allowedKinds.filter(k => !servedKinds.includes(k)).map(kind => (
+                <TypeRow
+                  key={kind}
+                  name={kindLabel(kind).name}
+                  desc="Появится позже"
+                  checked={false}
+                  disabled
+                  onChange={() => {}}
+                  ariaLabel={`Типы моделей: ${kindLabel(kind).name.toLowerCase()}, пока недоступно`}
+                />
+              ))}
               {kindsError && (
                 <p style={{ margin: '4px 0 0', fontSize: FS.xs, color: C.dangerText }}>{kindsError}</p>
               )}
@@ -837,6 +869,9 @@ export function MediaKeysCard({ isMobile }: { isMobile: boolean }) {
   const [items, setItems] = useState<MediaGatewayInstallation[] | null | undefined>(undefined);
   // М2б: нагрузка стенда приходит тем же ответом, что и список; null — ещё не загружена
   const [stand, setStand] = useState<MediaGatewayStandLoad | null>(null);
+  // М7ф: виды, которые шлюз реально исполняет. Старый бэк поля не отдаёт —
+  // умолчание «только image», как раньше (единственный допустимый хардкод вида)
+  const [servedKinds, setServedKinds] = useState<string[]>(['image']);
   const [loadError, setLoadError] = useState<string | null>(null);
   // Аккордеон: раскрыт один ключ за раз (решение 4)
   const [openId, setOpenId] = useState<string | null>(null);
@@ -853,10 +888,11 @@ export function MediaKeysCard({ isMobile }: { isMobile: boolean }) {
     setItems(undefined);
     setLoadError(null);
     try {
-      // М2б: ответ — { installations, stand }, не массив
+      // М2б: ответ — { installations, stand }, не массив; М7ф: плюс servedKinds
       const resp: MediaGatewayInstallationsResponse = await api.mediaGateway.installations();
       setItems(resp.installations);
       setStand(resp.stand ?? null);
+      setServedKinds(resp.servedKinds ?? ['image']);
     } catch (e) {
       setItems(null);
       setLoadError(e instanceof Error && e.message ? e.message : 'Сервер не ответил');
@@ -882,6 +918,7 @@ export function MediaKeysCard({ isMobile }: { isMobile: boolean }) {
       const fresh = await api.mediaGateway.installations();
       setItems(fresh.installations);
       setStand(fresh.stand ?? null);
+      setServedKinds(fresh.servedKinds ?? ['image']);
     } catch {
       // отзыв прошёл, список не обновился — не повод показывать ошибку отзыва
     }
@@ -939,6 +976,7 @@ export function MediaKeysCard({ isMobile }: { isMobile: boolean }) {
             inst={inst}
             open={openId === inst.id}
             isMobile={isMobile}
+            servedKinds={servedKinds}
             onToggle={() => toggleRow(inst.id)}
             onRevoke={() => setRevokeTarget(inst)}
             onUpdated={applyUpdated}

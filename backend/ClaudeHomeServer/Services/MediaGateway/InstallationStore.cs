@@ -48,8 +48,8 @@ public sealed class Installation
 /// <summary>Лимиты инсталляции: enforcement живёт в ручках шлюза (К3), здесь — только хранение.</summary>
 public sealed class InstallationLimits
 {
-    // Разрешённые типы моделей на ключ (§Д2): v1 исполняет только изображения, видео и звук
-    // зарезервированы — поле есть, шлюз их отвергает. Значения — wire-типы протокола.
+    // Разрешённые типы моделей на ключ (§Д2): изображения (v1) и видео (v2) — свои ручки,
+    // звук ждёт М5. Значения — wire-типы протокола.
     public const string KindImage = MediaGatewayProtocol.MediaTypeImage;
     public const string KindVideo = MediaGatewayProtocol.MediaTypeVideo;
     public const string KindAudio = MediaGatewayProtocol.MediaTypeAudio;

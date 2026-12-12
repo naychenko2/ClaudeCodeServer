@@ -78,6 +78,10 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
   // ждёт не роста ленты до записи, а появления якоря в ленте. Чужой билет сюда не
   // попадает: reset-эффект берёт только билет ЭТОЙ сессии
   const returnPendingRef = useRef<ChatReturnTicket | null>(null);
+  // Потолок, запущенный подпиской билета (S1д2): отменяется при применении/гашении
+  // билета, при новом уходе и при размонтировании. Без него потолок билета из
+  // подписки жил бы до конца жизни страницы
+  const returnCeilingStopRef = useRef<(() => void) | null>(null);
   // Показывать плавающую кнопку «вниз», когда пользователь отлистал вверх
   const [showScrollDown, setShowScrollDown] = useState(false);
   // Лента сдвинута от начала — шапка приподнимается тенью над уехавшим под неё текстом.
@@ -128,17 +132,6 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
     // sessionId в зависимостях: билет возврата ищется по нему; меняется ровно
     // вместе со scrollKey, лишнего перезапуска эффект не получает
   }, [scrollKey, sessionId]);
-
-  // Подхват по факту возврата (доработка ревью 6069d52e): в основном мобильном
-  // потоке панель при уходе НЕ размонтируется — хозяин экрана прячет контейнер
-  // display:none, и reset-эффект выше (deps [scrollKey, sessionId]) при возврате
-  // не перезапустится. Подписка стора ловит выдачу билета (уход в файл/ридер/
-  // задачу) и подхватывает её в returnPendingRef; само применение — под стражем
-  // видимости в applyReturn: позиция восстанавливается, когда контейнер снова
-  // показан, а не в момент выдачи под курсором ухода.
-  useEffect(() => subscribeReturnStore(() => {
-    returnPendingRef.current = findReturnTicket(sessionId);
-  }), [sessionId]);
 
   // Позиция чтения сохраняется только при выгрузке страницы (reload/закрытие вкладки).
   // Уход в другой чат её не пишет — так «вернулся в чат» всегда означает конец ленты.
@@ -298,6 +291,72 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
     setScrolled(el.scrollTop > 2);
   }, []);
 
+  // Потолок ожидания якоря билета (K5 + S1д2): вернуть ленту на якорь и дать
+  // ленте время дорасти — но не дольше 5 с; дальше чат живёт в обычном режиме
+  // (в конце ленты, если восстановиться не удалось). Запуск из двух точек:
+  // эффект потолка ниже (билет найден при монтировании/загрузке истории) и
+  // подписка стора ниже (билет выдан смонтированному чату — уход в файл/ридер/
+  // задачу панель не размонтирует, и основной эффект не перезапускается, его
+  // зависимости при выдаче билета не меняются). Скрытый контейнер (display:none
+  // — уход в файл/ридер/задачу) — не «якорь так и не появился», а «чат ещё не
+  // показан»: билет гасится только по видимой геометрии, иначе возврат потеряет
+  // записанную позицию. Билет не применился (якорь не появился) — ленту ведём
+  // в конец: он же стоял в applyReturn стеной между новыми сообщениями и
+  // прилипанием к низу. fire — немедленное применение: true только при
+  // монтировании; из подписки false — билет выдан УХОДОМ в другой экран, и
+  // применять его в момент выдачи нельзя, позиция встаёт по факту возврата
+  // (RO контента при живой геометрии зовёт applyReturn)
+  const startReturnCeiling = useCallback((fire: boolean) => {
+    let raf = 0;
+    if (fire) {
+      applyReturn();
+      raf = requestAnimationFrame(applyReturn);
+    }
+    const done = window.setTimeout(() => {
+      const el = scrollRef.current;
+      const t = returnPendingRef.current;
+      if (t != null && el != null && el.clientHeight > 0) {
+        consumeReturnTicket(t);
+        returnPendingRef.current = null;
+        if (el && !hasSelectionIn(el)) el.scrollTop = el.scrollHeight;
+        atBottomRef.current = true;
+        setShowScrollDown(false);
+        setScrolled(el.scrollTop > 2);
+      }
+      restoredRef.current = true;
+      pendingRestoreRef.current = null;
+      syncScrollState();
+    }, 5000);
+    return () => { if (raf) cancelAnimationFrame(raf); clearTimeout(done); };
+  }, [applyReturn, syncScrollState]);
+
+  // Подхват по факту возврата (доработка ревью 6069d52e): в основном мобильном
+  // потоке панель при уходе НЕ размонтируется — хозяин экрана прячет контейнер
+  // display:none, и reset-эффект выше (deps [scrollKey, sessionId]) при возврате
+  // не перезапустится. Подписка стора ловит выдачу билета (уход в файл/ридер/
+  // задачу) и подхватывает её в returnPendingRef; само применение — под стражем
+  // видимости в applyReturn: позиция восстанавливается, когда контейнер снова
+  // показан, а не в момент выдачи под курсором ухода. При выдаче подписка
+  // запускает общий потолок (startReturnCeiling выше): основной эффект потолка
+  // не перезапускается — его зависимости при выдаче билета не меняются, и
+  // без подписки билет, чей якорь так и не появился, висел бы вечно, а лента
+  // переставала следовать за новыми сообщениями до перезагрузки. Идущие часы
+  // отменяются при применении билета (consumeReturnTicket уведомляет этот же
+  // стор) и при новом уходе — всегда идёт только один потолок
+  useEffect(() => {
+    const un = subscribeReturnStore(() => {
+      const t = findReturnTicket(sessionId);
+      returnPendingRef.current = t;
+      returnCeilingStopRef.current?.();
+      returnCeilingStopRef.current = t != null ? startReturnCeiling(false) : null;
+    });
+    return () => {
+      returnCeilingStopRef.current?.();
+      returnCeilingStopRef.current = null;
+      un();
+    };
+  }, [sessionId, startReturnCeiling]);
+
   // Прилипание к низу при росте КОНТЕНТА (асинхронный дорендер — картинки, код, markdown)
   useEffect(() => {
     const content = contentRef.current;
@@ -362,24 +421,7 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
   // билет гасится, чат остаётся в конце ленты.
   useEffect(() => {
     if (isHistoryLoading || restoredRef.current) return;
-    if (returnPendingRef.current != null) {
-      applyReturn();
-      const raf = requestAnimationFrame(applyReturn);
-      const done = window.setTimeout(() => {
-        const t = returnPendingRef.current;
-        // Скрытый контейнер (display:none — уход в файл/ридер/задачу) — не «якорь
-        // так и не появился», а «чат ещё не показан»: билет гасим только по видимой
-        // геометрии, иначе возврат потеряет записанную позицию
-        if (t != null && (scrollRef.current?.clientHeight ?? 0) > 0) {
-          consumeReturnTicket(t);
-          returnPendingRef.current = null;
-        }
-        restoredRef.current = true;
-        pendingRestoreRef.current = null;
-        syncScrollState();
-      }, 5000);
-      return () => { cancelAnimationFrame(raf); clearTimeout(done); };
-    }
+    if (returnPendingRef.current != null) return startReturnCeiling(true);
     if (pendingRestoreRef.current == null) { restoredRef.current = true; return; }
     applyRestore();
     const raf = requestAnimationFrame(applyRestore);

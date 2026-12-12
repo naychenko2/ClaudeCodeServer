@@ -4,7 +4,7 @@
 // сброс. Гарнизон — тот же, что у ChatPanel.branch.test.tsx: linkedom +
 // createRoot, геометрия ленты подменяется accessors прототипа
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
@@ -267,5 +267,111 @@ describe('K5 · факт возврата — подхват билета спр
     expect(top(), 'позиция чужого чата не применена').not.toBe(300);
     // Чужой билет цел — его дождётся свой чат
     expect(cr.findReturnTicket('s2')?.scrollOffset).toBe(300);
+  });
+});
+
+describe('K5 · потолок билета из подписки (S1д2)', () => {
+  // Потолок 5 с и для билета, выданного смонтированному чату: уход в ридер
+  // прячет панель display:none, reset-эффект и основной эффект потолка не
+  // перезапускаются — часы запускает подписка стора (S1д2). Таймеры: потолок
+  // хука — window.setTimeout(…, 5000), а харнес перебрасывает win.setTimeout
+  // на nodeSetTimeout — на время этих тестов перезаписываю на ручной шедулер
+  // (fakeTimersList ниже), afterEach возвращает node-версии
+  let fakeTimersList: Array<{ fn: () => void; at: number } | null> = [];
+  let fakeNow = 0;
+  function advanceTimers(dt: number): void {
+    fakeNow += dt;
+    const due: Array<{ fn: () => void; i: number }> = [];
+    fakeTimersList.forEach((t, i) => { if (t != null && t.at <= fakeNow) due.push({ fn: t.fn, i }); });
+    for (const { i, fn } of due) { fakeTimersList[i] = null; fn(); }
+  }
+  beforeEach(() => {
+    // Ручной шедулер вместо vi.useFakeTimers: лямбда «win.setTimeout →
+    // globalThis.setTimeout» при фейковых таймерах витеста зацикливается
+    // (globalThis.setTimeout резолвится в сам win.setTimeout). Шедулер помнит
+    // (fn, дедлайн) и запускает досрочно вызовом advanceTimers(мс)
+    fakeTimersList = [];
+    fakeNow = 0;
+    (win as unknown as { setTimeout: unknown }).setTimeout = (fn: () => void, ms?: number) => { fakeTimersList.push({ fn, at: fakeNow + (ms ?? 0) }); return fakeTimersList.length; };
+    (win as unknown as { clearTimeout: unknown }).clearTimeout = (id: number) => { if (id >= 1 && id <= fakeTimersList.length) fakeTimersList[id - 1] = null; };
+  });
+  afterEach(() => {
+    (win as unknown as { setTimeout: unknown }).setTimeout = (fn: () => void, ms?: number) => nodeSetTimeout(fn, ms);
+    (win as unknown as { clearTimeout: unknown }).clearTimeout = (id: number) => { nodeClearTimeout(id); };
+  });
+
+  // В браузере этот колбэк будит ResizeObserver контента при смене бокса
+  // 0×0 ↔ живая (уход/возврат через display:none)
+  function fireContentRO(): void {
+    const el = doc.querySelector('#content');
+    for (const p of roPairs) if (el != null && p.el === el) p.cb();
+  }
+
+  it('билет из подписки с несуществующим якорем погашен потолком 5 с, лента следует за хвостом', async () => {
+    const root = await render({ sessionId: 's1', count: 3 });
+    expect(top()).toBe(GEOM.scrollHeight);
+    // Уход в ридер: билет выдан смонтированному чату — подписка подхватывает
+    // и запускает часы гашения
+    cr.issueReturnTicket({ sessionId: 's1', scope: 'project:p1', source: 'project', anchorMessageId: '999', scrollOffset: 120 });
+    // Хозяин спрятал контейнер: геометрия нулевая, scrollTop браузер сбросил
+    const sc = scroller() as unknown as Record<string, number>;
+    sc.__scrollHeight = 0;
+    sc.__clientHeight = 0;
+    sc.__scrollTop = 0;
+    fireContentRO();
+    expect(cr.findReturnTicket('s1'), 'пока чат спрятан — билет цел').not.toBeNull();
+    // Возврат: геометрия живая, но якорь 999 в ленте не появится (окно ленты
+    // выгрузило старые сообщения) — applyReturn ждёт, потолок должен погасить
+    sc.__scrollHeight = GEOM.scrollHeight;
+    sc.__clientHeight = GEOM.clientHeight;
+    fireContentRO();
+    expect(top()).toBe(0);
+    // Потолок 5 с: билет погашен, ленту ведём в конец
+    await act(async () => { advanceTimers(5200); });
+    expect(cr.findReturnTicket('s1'), 'билет погашен потолком').toBeNull();
+    expect(top(), 'лента в конце, а не на 0').toBe(GEOM.scrollHeight);
+    // Новые сообщения: лента снова следует за хвостом (без потолка билет стоял
+    // стеной в applyReturn, и лента оставалась на 0 до перезагрузки)
+    await reroot(root, { sessionId: 's1', count: 4 });
+    expect(top()).toBe(GEOM.scrollHeight);
+  });
+
+  it('скрытый чат дольше потолка: билет цел, возврат встаёт на записанную позицию', async () => {
+    await render({ sessionId: 's1', count: 3 });
+    cr.issueReturnTicket({ sessionId: 's1', scope: 'project:p1', source: 'project', anchorMessageId: '1', scrollOffset: 120 });
+    // Хозяин спрятал контейнер: геометрия 0×0, scrollTop браузер сбросил
+    const sc = scroller() as unknown as Record<string, number>;
+    sc.__scrollHeight = 0;
+    sc.__clientHeight = 0;
+    sc.__scrollTop = 0;
+    fireContentRO();
+    // Потолок истекает при скрытом контейнере: билет НЕ гасится (страж видимой
+    // геометрии) — позиция ждёт возврата, иначе возврат потеряет записанное место
+    await act(async () => { advanceTimers(6000); });
+    expect(cr.findReturnTicket('s1'), 'билет не гасится по нулевой геометрии').not.toBeNull();
+    expect(sc.__scrollTop, 'скрытая прокрутка не тронута').toBe(0);
+    // Возврат: RO контента зовёт applyReturn с живой геометрией — позиция применена
+    sc.__scrollHeight = GEOM.scrollHeight;
+    sc.__clientHeight = GEOM.clientHeight;
+    fireContentRO();
+    expect(top(), 'возврат встал на записанное смещение').toBe(120);
+    expect(cr.findReturnTicket('s1'), 'билет погашен применением').toBeNull();
+  });
+
+  it('поздний якорь применяется, пока билет жив; потолок применённую позицию не перебивает', async () => {
+    await render({ sessionId: 's1', count: 3 });
+    cr.issueReturnTicket({ sessionId: 's1', scope: 'project:p1', source: 'project', anchorMessageId: '5', scrollOffset: 80 });
+    // Якоря 5 в ленте ещё нет (в DOM 0..2) — applyReturn ждёт появления
+    // Поздний якорь: сообщение дорисовано — RO контента зовёт applyReturn
+    const content = doc.querySelector('#content');
+    const anchor = doc.createElement('div');
+    anchor.setAttribute('data-feed-index', '5');
+    content?.appendChild(anchor);
+    fireContentRO();
+    expect(top(), 'поздний якорь применён').toBe(80);
+    expect(cr.findReturnTicket('s1'), 'билет погашен применением').toBeNull();
+    // Часы сняты применением: после их истечения применённая позиция на месте
+    await act(async () => { advanceTimers(6000); });
+    expect(top(), 'применённая позиция не сбрасывается в конец').toBe(80);
   });
 });

@@ -2412,7 +2412,7 @@ public class TasksController(
         {
             var stab = FindStaffSessionForTask(applied.Task);
             var cont = stab is null
-                ? await ContinuePlanApprovedNoStaffAsync(applied.Task, req.Version, UserId)
+                ? await ContinuePlanApprovedNoStaffAsync(applied.Task, req.Version)
                 : await sessions.ContinueAfterPlanApprovedAsync(
                     stab.Id, applied.Task.Id, req.Version, actorUserId: UserId);
             continuation = cont.Outcome;
@@ -2472,9 +2472,9 @@ public class TasksController(
     // (WaveStarter) у такой фичи нет: ключевой чат должен узнать и раздать шаги. Ветка
     // входу только когда штаба нет (FindStaffSessionForTask == null — нигде нет чата с
     // TeamImplement этой фичи, поэтому и у ключевого чата штаба нет). Ключевой чат —
-    // чат-источник эпика: тот же способ, что у FeatureWorkflowReportService (GetOwned
-    // владельцу фичи + сверка проекта), а не первое живое звено FeatureKeyChain:
-    // контракт двери — чат-источник.
+    // чат-источник эпика, но человеческий путь: владение разрешается ВМЕСТЕ с видимостью
+    // для фактического вызывающего (принятый примитив GetOwnedVisible = GetOwned +
+    // SessionAccess.CanSee), а не только арендатором, как у машинного FeatureWorkflowReportService.
     //
     // «На версию — один ход»: дедуп держит СЛУЖЕБНАЯ ОТМЕТКА в истории ключевого чата —
     // AppendStoredOnceAsync под локом истории чата (ключ stage-approved:{taskId}:v{N}).
@@ -2492,7 +2492,7 @@ public class TasksController(
     // ход. Состояние Sent — в памяти: после перезапуска отправка не подтверждена, повтор
     // получает отказ и не заявляет «работа идёт».
     private async Task<PlanContinuation> ContinuePlanApprovedNoStaffAsync(
-        TaskItem task, int version, string userId)
+        TaskItem task, int version)
     {
         // Ход должен только plan-задаче фичи; прочим задачам прежнему ответу нет причины.
         if (task.Role != TaskRoles.Plan || task.FeatureId is not { } featureId)
@@ -2502,10 +2502,15 @@ public class TasksController(
         // только когда чат-источник БЫЛ, а доставить в него уже нельзя).
         if (epic is null || epic.SourceSessionId is not { Length: > 0 } sourceId)
             return new PlanContinuation(PlanContinuationOutcomes.None, PlanContinuationReasons.NoStaff);
-        // Ключевой чат удалён, не принадлежит владельцу фичи или другого проекта
-        // (та же сверка, что у FeatureWorkflowReportService).
-        if (epic.OwnerId is not { Length: > 0 } ownerId
-            || sessions.GetOwned(sourceId, ownerId) is not { } chat
+        // Личность вызывающего берётся из штатного контекста запроса (JWT sub запроса): ключ
+        // арендатора (epic.OwnerId) и личность вызывающего — разные вещи, одно другим не
+        // подменяются. Видимость ключевого чата — для фактического вызывающего:
+        // GetOwnedVisible = владение (GetOwned) + SessionAccess.CanSee; чужой или приватный
+        // чат неотличим от «чата нет» (None/NoChat). Проверка — ДО любой записи отметки
+        // и до отправки хода; принадлежность ожидаемому проекту — прежняя сверка.
+        var caller = UserId;
+        // Ключевой чат удалён, вызывающему не виден или принадлежит другому проекту.
+        if (sessions.GetOwnedVisible(sourceId, caller) is not { } chat
             || !string.Equals(chat.ProjectId ?? "", epic.ProjectId ?? "", StringComparison.Ordinal))
             return new PlanContinuation(PlanContinuationOutcomes.None, PlanContinuationReasons.NoChat);
 
@@ -2553,11 +2558,11 @@ public class TasksController(
                 return new PlanContinuation(PlanContinuationOutcomes.None, PlanContinuationReasons.NoChat);
 
             // Отметку добавили ЭТЫМ вызовом — только он и шлёт ход (как ветка «returned»,
-            // senderUserId: человек-владелец).
+            // senderUserId: человек-вызывающий, принявший решение).
             try
             {
                 await sessions.SendOrEnqueueAsync(chat.Id, NoStaffPlanApprovedTurnText(task, version),
-                    senderUserId: userId);
+                    senderUserId: caller);
             }
             catch (Exception ex)
             {

@@ -281,6 +281,76 @@ public class StageDecisionRestDoorTests : IClassFixture<TestWebApplicationFactor
         Tasks.GetById(planId)!.StageDecision!.State.Should().Be(StageDecisionStates.Approved);
     }
 
+    // === SA2-доработка (доступ к ключевому чату): чужой чат-источник ===
+    //
+    // Сценарий ревью R-SA2: фича принадлежит пользователю B (эпик и чат-источник — B), а
+    // «Согласовать» нажимает A — владелец проекта (право двери FeatureOwnerGate закрывается
+    // через ProjectRight.Write: A — владелец проекта из фикстуры), но НЕ владелец фичи и не
+    // видитель чата B. Ход в чат B не должен состояться: ответ тот же, что у отсутствующего
+    // (none/no_chat, как KluchevoyChatUdalen_*), отметки и хода в чате B нет; решение A
+    // записано (оно его). Разрешённый чат (вызывающий = владелец чата — ровно один ход)
+    // проверяет Soglasovanie_PlanBezShtaba_RovnoOdinHodVKluchevoyChat.
+    //
+    // Фикстура: проект — у вызывающего A (только для права двери); эпик, чат и plan-задача —
+    // у B (валидатор TaskManager требует: владелец plan-задачи == владелец эпика). Эпик и чат
+    // вне проекта — сверка «тот же проект» удовлетворена (оба вне), единственная преграда для
+    // видимости — владение/видимость чата.
+    //
+    // Мутация «вернуть сверку арендатора» (GetOwned(sourceId, epic.OwnerId)) красит этот
+    // тест: старая сверка нашла бы чат B (владелец == владелец эпика) и записала в него
+    // отметку с ходом (отправитель — A); новая проверка (GetOwnedVisible для вызывающего)
+    // чат B отклоняет.
+    [Fact]
+    public async Task ChuzhoyKluchevoyChat_NeotlichimOtOtotsutstviya_BezOtmetkiIHoda()
+    {
+        var secondId = _factory.Services.GetRequiredService<UserStore>()
+            .FindByUsername(TestWebApplicationFactory.SecondUsername)!.Id;
+        // Проект вызывающего A: право двери IsOwnerOf резолвится через Write (A — владелец).
+        var dir = Path.Combine(_factory.TempDir, "chuzhoy_chat_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        var projectId = _factory.Services.GetRequiredService<ProjectManager>()
+            .Create("chuzhoy-" + Guid.NewGuid().ToString("N")[..6], dir,
+                OwnerId, TestWebApplicationFactory.TestUsername).Id;
+
+        var chatId = (await Sessions.CreateChatAsync(secondId, ClaudeMode.AcceptEdits,
+            name: "чат-владельца-фичи")).Id;
+        var epic = Tasks.Create(null, secondId, new CreateTaskRequest(
+            Title: "Фича " + Guid.NewGuid().ToString("N")[..8],
+            Role: TaskRoles.Feature, SourceSessionId: chatId, CreatedByHuman: false));
+        Tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
+        {
+            TemplateId = "test-stage-no-staff",
+            Scope = "global",
+            Stages =
+            [
+                new RouteStage { Id = "plan", Role = TaskRoles.Plan, Title = "План", Approval = true },
+                new RouteStage { Id = "step", Role = TaskRoles.Step, Title = "Шаги", After = ["plan"] },
+            ],
+            ConfirmedVersion = 1,
+            ConfirmedAt = DateTime.UtcNow,
+        }, onlyIfUnconfirmed: false, source: WorkflowConfirmationSources.Human);
+        // Plan-задача — у владельца эпика (валидатор TaskManager: epic.OwnerId == ownerId),
+        // но не у вызывающего: право двери A берётся из проекта.
+        var plan = Tasks.Create(projectId, secondId, new CreateTaskRequest(
+            Title: "План фичи", Role: TaskRoles.Plan, FeatureId: epic.Id, StageId: "plan"));
+        Tasks.Update(plan.Id, new UpdateTaskRequest { Status = TaskItemStatus.Done });
+
+        var resp = await _client.PostAsJsonAsync($"/api/tasks/{plan.Id}/stage-decision",
+            new { version = 1, decision = "approved" });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK, "решение записано — 500 нет");
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("outcome").GetString().Should().Be("applied");
+        body.GetProperty("continuation").GetString().Should().Be("none");
+        body.GetProperty("continuationReason").GetString().Should().Be("no_chat",
+            "чужой чат неотличим от «чата нет»");
+        // В чате B — ни отметки, ни хода.
+        (await MarkerCountAsync(chatId, plan.Id)).Should().Be(0,
+            "отметка в чужом чате не записывается");
+        ContinuationTurnCount(chatId).Should().Be(0, "ход в чужой чат не уходит");
+        Tasks.GetById(plan.Id)!.StageDecision!.State.Should().Be(StageDecisionStates.Approved,
+            "решение вызывающего записано");
+    }
+
     [Fact]
     public async Task SboyOtpravkiHoda_RefusedFailed_ReshenieIOtmetkaOstalis()
     {

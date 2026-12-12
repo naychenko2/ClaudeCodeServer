@@ -1009,6 +1009,25 @@ export default function App() {
         if (hubTab !== 'projects' || project) switchHubTabRef.current?.('projects')
         return
       }
+      if (target.screen === 'specialties') {
+        // Диплинк раздела «Специальности» с под-адресом: #/specialties/{key} — профиль роли,
+        // .../{key}/edit — форма настройки, /new — создание (ee2959e0). Под-адрес обязан
+        // ехать в снимке: switchHubTab пишет голый {screen:'specialties'} и схлопывает
+        // адрес до #/specialties ЕЩЁ до монтирования студии — экран читал бы уже обрезанный
+        // hash, и /edit с /new не открывались бы. Смена таба — switchHubTab (он же пишет
+        // свой снимок), поверх него перетираем запись полным под-адресом; navReplace,
+        // потому что запись создал сам браузер (внешняя смена hash), а не наш navPush.
+        // Обход истории пропускаем: снимок с под-адресом восстановил popstate.
+        if (historyTraversalRef.current) return
+        if (hubTab !== 'specialties') switchHubTabRef.current?.('specialties')
+        navReplace({
+          screen: 'specialties',
+          specialty: target.specialtyKey ?? null,
+          specialtyEdit: !!target.specialtyEdit,
+          specialtyCreate: !!target.specialtyCreate,
+        })
+        return
+      }
       // Маппинг экранов хаба → HubTabValue.
       let next: HubTabValue | null = null
       switch (target.screen) {
@@ -1019,7 +1038,6 @@ export default function App() {
         case 'calendar': next = 'calendar'; break
         case 'notes': next = notesOn ? NOTES_TAB : 'chats'; break
         case 'personas': next = 'personas'; break
-        case 'specialties': next = 'specialties'; break
         case 'knowledge': next = 'knowledge'; break
         case 'spend': next = SPEND_TAB; break
         case 'telemetry': next = 'telemetry'; break

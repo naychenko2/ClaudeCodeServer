@@ -248,7 +248,24 @@ vi.mock('./pages/WallPage', () => makeStub('WallPage'));
 vi.mock('./pages/ModulesPage', () => makeStub('ModulesPage'));
 vi.mock('./features/tasks/CalendarPage', () => makeStub('CalendarPage'));
 vi.mock('./pages/personas/PersonasStudioScreen', () => makeStub('PersonasStudioScreen'));
-vi.mock('./pages/specialties/SpecialtiesStudioScreen', () => makeStub('SpecialtiesStudioScreen'));
+// Заглушка студии специальностей — «видимый» прокси: реальный экран при монтировании и на
+// hashchange читает адрес (parseHash) и по нему выбирает витрину/профиль/старые формы
+// (SpecialtiesStudioScreen.tsx:28-62). Здесь то же решение по тому же hash: если ветка
+// навигации App схлопнула адрес до #/specialties, рисуется витрина, а не профиль/форма,
+// и тест краснеет на ВИДИМОМ состоянии, а не только на снимке истории.
+vi.mock('./pages/specialties/SpecialtiesStudioScreen', async () => {
+  const { createElement } = await import('react');
+  const { parseHash } = await import('./lib/nav');
+  const SpecialtiesStudioScreen = () => {
+    const t = parseHash();
+    if (!t || t.screen !== 'specialties') return createElement('div', { 'data-stub': 'SpecialtiesStudioScreen' });
+    if (t.specialtyCreate) return createElement('div', null, 'SpecialtiesCreateForm');
+    if (t.specialtyEdit) return createElement('div', null, `SpecialtiesEditForm:${t.specialtyKey}`);
+    if (t.specialtyKey) return createElement('div', null, `SpecialtiesProfile:${t.specialtyKey}`);
+    return createElement('div', { 'data-stub': 'SpecialtiesStudioScreen' }, 'SpecialtiesCatalog');
+  };
+  return { __esModule: true, SpecialtiesStudioScreen };
+});
 vi.mock('./features/knowledge/KnowledgePage', () => makeStub('KnowledgePage'));
 vi.mock('./features/telemetry/TelemetryPage', () => makeStub('TelemetryPage'));
 vi.mock('./features/notifications/NotificationsPage', () => makeStub('NotificationsPage'));
@@ -647,5 +664,78 @@ describe('App: смена hash на чат внутри приложения —
     // он перечитал бы список и переченил снимок сразу после восстановления.
     expect(win.sessionStorage.getItem('cc_pending_project_chat'), 'наш «назад» задублирован каналом выбора').toBe(null);
     expect(wsWakeups, 'наш «назад» задублирован пробуждением').toHaveLength(0);
+  });
+});
+
+// ═══ ee2959e0: внешний hashchange на под-адрес раздела «Специальности» ═══════════════════
+// Приложение живое на другом разделе: человек вставляет #/specialties/{key}, .../{key}/edit
+// или #/specialties/new. До правки onHash маппил раздел в голый switchHubTab('specialties'),
+// тот писал navReplace({screen:'specialties'}) — адрес схлопывался до #/specialties ЕЩЁ до
+// монтирования студии: открывалась витрина, /edit и /new не открывались. Холодная загрузка
+// работала (сид-эффект переносит под-адрес), ломался только живой путь. Ожидание: под-адрес
+// доезжает до снимка истории, адрес сохраняется, экран рисуется по нему (видимое состояние —
+// заглушка студии читает тот же parseHash, что реальный экран).
+describe('App: внешний hashchange на #/specialties/... — под-адрес не теряется (ee2959e0)', () => {
+  beforeEach(() => {
+    setupTestWindow();
+    store.clear(); sstore.clear();
+    flagsTest.reset();
+    store.set('cc_token', 't');
+    store.set('cc_server_url', 'http://x');
+    store.set('cc_username', 'u');
+    // Приложение живое на дашборде, проект не открыт (начальный диплинк-эффект — no-op
+    // на пустом списке проектов): под-адрес специальности приходит ИЗВНЕ, на живой странице.
+    (globalThis as any).window.location.hash = '#/home';
+    mockData.projects = [];
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    uninstallFakeDom();
+    vi.restoreAllMocks();
+  });
+
+  // Живое приложение на другом разделе: монтирование + отработка начальных эффектов
+  async function mountLiveApp() {
+    const { container } = mount(createElement(App));
+    await act(async () => { vi.advanceTimersByTime(100); });
+    return container;
+  }
+
+  // Смена hash на живой странице: так это делает браузер (вставка адреса, location.hash=…)
+  async function externalHashChange(container: HTMLElement, hash: string) {
+    const win = globalThis as any;
+    win.window.location.hash = hash;
+    win.window.dispatchEvent(new Event('hashchange'));
+    await act(async () => { vi.advanceTimersByTime(100); });
+    return textNodes(container).join(' ');
+  }
+
+  it('#/specialties/designer → профиль роли, адрес сохранён (мутация: убрать ветку onHash → red)', async () => {
+    const container = await mountLiveApp();
+    const text = await externalHashChange(container, '#/specialties/designer');
+    // ВИДИМОЕ: студия смонтирована с открытым профилем роли, а не витриной списка
+    expect(text, 'профиль роли не открылся (витрина вместо под-адреса)').toContain('SpecialtiesProfile:designer');
+    // Адрес и снимок истории сохраняют под-адрес
+    expect((globalThis as any).window.location.hash).toBe('#/specialties/designer');
+    expect(getNav()?.specialty).toBe('designer');
+    expect(getNav()?.specialtyEdit ?? false).toBe(false);
+  });
+
+  it('#/specialties/designer/edit → форма настройки роли, адрес сохранён (мутация: specialtyEdit → false → red)', async () => {
+    const container = await mountLiveApp();
+    const text = await externalHashChange(container, '#/specialties/designer/edit');
+    expect(text, 'форма настройки не открылась (адрес схлопнут до #/specialties)').toContain('SpecialtiesEditForm:designer');
+    expect((globalThis as any).window.location.hash).toBe('#/specialties/designer/edit');
+    expect(getNav()?.specialty).toBe('designer');
+    expect(getNav()?.specialtyEdit).toBe(true);
+  });
+
+  it('#/specialties/new → форма создания, адрес сохранён (мутация: specialtyCreate → false → red)', async () => {
+    const container = await mountLiveApp();
+    const text = await externalHashChange(container, '#/specialties/new');
+    expect(text, 'форма создания не открылась (адрес схлопнут до #/specialties)').toContain('SpecialtiesCreateForm');
+    expect((globalThis as any).window.location.hash).toBe('#/specialties/new');
+    expect(getNav()?.specialtyCreate).toBe(true);
+    expect(getNav()?.specialty ?? null).toBe(null);
   });
 });

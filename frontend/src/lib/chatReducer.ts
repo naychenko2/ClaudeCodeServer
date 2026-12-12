@@ -27,11 +27,6 @@ export function teamImplementSnapshot(ti: SessionTeamImplement | null): TeamImpl
     coordinatorPersonaId: ti?.coordinatorPersonaId ?? null,
     plannerPersonaId: ti?.plannerPersonaId ?? null,
     executorPersonaIds: ti?.executorPersonaIds ?? [],
-    budget: ti?.budget ?? {
-      tasksUsed: 0, wavesUsed: 0, runsUsed: 0, retriesUsed: 0, wakeupsUsed: 0,
-      maxTasks: 0, maxWaves: 0, maxRuns: 0, maxRetries: 0, maxWakeups: 0,
-      maxWavesAfter: 0, maxTasksAfter: 0,
-    },
     coordinatorNoCode: ti?.coordinatorNoCode ?? true,
     stopped: ti?.stopped ?? false,
     planCardId: ti?.planCardId ?? null,
@@ -1230,10 +1225,6 @@ export function applyServerMessage<S extends ChatState>(prev: S, msg: ServerMess
           coordinatorPersonaId: msg.coordinatorPersonaId,
           plannerPersonaId: msg.plannerPersonaId,
           executorPersonaIds: msg.executorPersonaIds ?? [],
-          budget: msg.budget ?? {
-            tasksUsed: 0, wavesUsed: 0, runsUsed: 0, retriesUsed: 0, wakeupsUsed: 0,
-            maxTasks: 0, maxWaves: 0, maxRuns: 0, maxRetries: 0, maxWakeups: 0,
-          },
           coordinatorNoCode: msg.coordinatorNoCode ?? true,
           stopped: msg.stopped ?? false,
           planCardId: msg.planCardId,

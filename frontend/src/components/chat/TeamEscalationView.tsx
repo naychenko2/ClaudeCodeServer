@@ -5,6 +5,7 @@ import { C, FS, FONT, R, SHADOW, SP } from '../../lib/design';
 import {
   teamEscalationTone, teamEscalationNeedsComment, teamEscalationInformational,
   teamEscalationDetailsMarkdown, isFeatureStalledEscalation, isDiscussionOutcomeEscalation,
+  isTeamEscalationKindKnown,
   TEAM_ESCALATION_REPLY_PLACEHOLDER, TEAM_ESCALATION_REPLY_HINT_DECISION,
 } from '../../lib/teamImplement';
 import { MarkdownContent } from './MarkdownContent';
@@ -139,7 +140,12 @@ export function TeamEscalationView({ item, online }: {
   // («Завести фичу» / «Не пошло» работают и без режима штаба); остальные виды вне
   // штаба остаются неактивными, как и при ctx === null раньше
   const staffCtx = ctx?.staff !== false;
-  const canAct = online && !!ctx && !esc.resolved
+  // Незнакомый вид (старый budgetExhausted из истории, новый wire-токен с бэка):
+  // карточка — только текст. Даже если actions пришли в истории, кнопок, поля
+  // ответа и отправок RespondTeamEscalation нет — решение по снятому виду
+  // сервер не примет, а мёртвые кнопки наживать нельзя
+  const knownKind = isTeamEscalationKindKnown(esc.kind);
+  const canAct = knownKind && online && !!ctx && !esc.resolved
     && (staffCtx || isFeatureStalledEscalation(esc.kind) || isDiscussionOutcomeEscalation(esc.kind));
   // Идёт отправка ответа: кнопки заблокированы, повторный клик не уходит на сервер.
   // Снимается в любом исходе вызова (успех/отказ) — см. respond
@@ -291,7 +297,7 @@ export function TeamEscalationView({ item, online }: {
         </div>
       )}
 
-      {!online ? (
+      {!knownKind ? null : !online ? (
         <div style={{ fontSize: FS.sm, color: C.textMuted }}>Недоступно офлайн</div>
       ) : replying ? (
         <ReplyBox

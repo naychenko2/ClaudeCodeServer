@@ -1,6 +1,5 @@
 // Подписи бейджа режима «Командная реализация»: «волна N из M» берёт M из планового
-// числа волн (plannedWaves), а не из потолка бюджета — иначе план в 2 волны показывался
-// бы как «волна 1 из 4» (потолок maxWaves).
+// числа волн (plannedWaves).
 import { describe, it, expect } from 'vitest';
 import type { ChatItem, ServerMessage, SessionTeamImplement, TeamEscalationKind, TeamPlan, TeamWaveLiveness, TeamWavePulse, TeamWaveTask } from '../../types';
 import {
@@ -19,6 +18,7 @@ import {
   isEscalationAwaitingStage,
   isFeatureStalledEscalation, hasOpenFeatureStalledCard, teamEscalationCtxMode,
   isDiscussionOutcomeEscalation, hasOpenDiscussionOutcomeCard,
+  isTeamEscalationKindKnown,
 } from '../teamImplement';
 import { applyServerMessage, initialChatState, type ChatState } from '../chatReducer';
 
@@ -102,10 +102,6 @@ describe('бейдж при остановленной практике', () => 
   const waveState = (over: Partial<SessionTeamImplement> = {}): SessionTeamImplement => ({
     stage: 'wave', waveNumber: 1, plannedWaves: 2, autoWaves: true, stopped: false,
     executorPersonaIds: [], coordinatorNoCode: true, planVersion: 0,
-    budget: {
-      tasksUsed: 0, wavesUsed: 0, runsUsed: 0, retriesUsed: 0, wakeupsUsed: 0,
-      maxTasks: 6, maxWaves: 4, maxRuns: 20, maxRetries: 3, maxWakeups: 3,
-    },
     ...over,
   });
 
@@ -307,7 +303,7 @@ describe('isEscalationAwaitingStage — предикат полосы над к�
   it('все основные виды эскалации ждут awaitingDecision', () => {
     const kinds: TeamEscalationKind[] = [
       'blocker', 'taskFailed', 'planDeviation', 'checkFailed', 'productDecision',
-      'budgetExhausted', 'waveStalled', 'waveGate', 'stopped',
+      'waveStalled', 'waveGate', 'stopped',
     ];
     for (const kind of kinds) {
       expect(isEscalationAwaitingStage(esc({ kind }), 'awaitingDecision'))
@@ -350,11 +346,32 @@ describe('подпись свёрнутой карточки запущенно�
 });
 
 describe('тексты по спеке', () => {
-  // Пунктуация тултипа чипа «Авто» — дословно из team-implement-mode.md:
-  // Два предложения разделены точкой, а не склеены запятой: «Не спрашивать перед стартом.
-// Команда работает сама, пока хватает бюджета»
+  // Пунктуация тултипа чипа «Авто»: два предложения разделены точкой, а не склеены
+  // запятой: «Не спрашивать перед стартом. Команда работает сама, волна за волной».
+  // Бюджет итерации снят (фича «Снять бюджетные лимиты», 12.12.2026) — про остаток
+  // в тексте быть не должно
   it('тултип чипа «Авто» разделяет предложения точкой', () => {
     expect(TEAM_IMPLEMENT_AUTO_TITLE).toContain('стартом. Команда работает сама');
+    expect(TEAM_IMPLEMENT_AUTO_TITLE).not.toMatch(/бюджет/i);
+  });
+});
+
+// Снятие budgetExhausted (12.12.2026): объединение TeamEscalationKind сняло вид,
+// но в старых транскриптах он остаётся. Предикат неизвестного вида — основа правила
+// «текст без действий» в TeamEscalationView
+describe('isTeamEscalationKindKnown — виды, которые фронт знает', () => {
+  it('все виды объединения известны', () => {
+    const kinds: TeamEscalationKind[] = [
+      'blocker', 'taskFailed', 'planDeviation', 'checkFailed', 'productDecision',
+      'waveStalled', 'waveGate', 'stopped', 'waveAdded', 'needsClarification',
+      'feature_stalled', 'discussionOutcome',
+    ];
+    for (const kind of kinds) expect(isTeamEscalationKindKnown(kind)).toBe(true);
+  });
+
+  it('снятый budgetExhausted и незнакомый wire-токен — неизвестные виды', () => {
+    expect(isTeamEscalationKindKnown('budgetExhausted')).toBe(false);
+    expect(isTeamEscalationKindKnown('какой-то-новый-вид')).toBe(false);
   });
 });
 
@@ -365,10 +382,6 @@ describe('индикатор паузы планирования', () => {
   const state = (over: Partial<SessionTeamImplement> = {}): SessionTeamImplement => ({
     stage: 'planning', waveNumber: 0, plannedWaves: 0, autoWaves: true, stopped: false,
     executorPersonaIds: [], coordinatorNoCode: true, planVersion: 0,
-    budget: {
-      tasksUsed: 0, wavesUsed: 0, runsUsed: 0, retriesUsed: 0, wakeupsUsed: 0,
-      maxTasks: 6, maxWaves: 4, maxRuns: 20, maxRetries: 3, maxWakeups: 3,
-    },
     ...over,
   });
 
@@ -472,7 +485,7 @@ describe('индикатор планирования: поток событий
     ({
       type: 'team_implement', active: true, stage: 'planning', waveNumber: 0,
       autoWaves: true, coordinatorPersonaId: 'p-coord', plannerPersonaId: 'p-plan',
-      executorPersonaIds: ['p-1'], budget: null, planCardId: null, modeLocked: true,
+      executorPersonaIds: ['p-1'], planCardId: null, modeLocked: true,
       ...over,
     }) as unknown as ServerMessage;
 
@@ -611,10 +624,6 @@ describe('пульс волны: подпись бейджа — полная и
   const state = {
     stage: 'wave' as const, waveNumber: 1, plannedWaves: 2, autoWaves: true, stopped: false,
     executorPersonaIds: [], coordinatorNoCode: true, planVersion: 0,
-    budget: {
-      tasksUsed: 0, wavesUsed: 0, runsUsed: 0, retriesUsed: 0, wakeupsUsed: 0,
-      maxTasks: 6, maxWaves: 4, maxRuns: 20, maxRetries: 3, maxWakeups: 3,
-    },
   };
   const pulse = (liveness: TeamWaveLiveness, quietSeconds = 240): TeamWavePulse => ({
     stage: 'wave', waveNumber: 1, plannedWaves: 2,
@@ -705,7 +714,7 @@ describe('пульс волны: эфемерность — событие не 
     ({
       type: 'team_implement', active: true, stage: 'wave', waveNumber: 1, plannedWaves: 2,
       autoWaves: true, coordinatorPersonaId: 'p-coord', plannerPersonaId: 'p-plan',
-      executorPersonaIds: ['p-1'], budget: null, planCardId: null, modeLocked: false,
+      executorPersonaIds: ['p-1'], planCardId: null, modeLocked: false,
       ...over,
     }) as unknown as ServerMessage;
 

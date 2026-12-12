@@ -13,34 +13,13 @@ export type TeamImplementStage =
   | 'checking'          // финальная проверка (сборка/тесты)
   | 'idle';             // итерация закрыта, режим ждёт новой вводной
 
-// Бюджет итерации: счётчики «израсходовано» + потолки (сбрасывается по новой вводной).
-// wakeups — срочные вызовы координатора докладом-блокером снизу (свой потолок).
-// maxWavesAfter / maxTasksAfter (волна 1 team-blocker-honest) — новые потолки после
-// расширения, посчитанные на бэке (Max + max(0, plan - left)). 0 — плана нет, плашка
-// бюджета скрывается. Раньше плашка показывала «потолок поднимется до N», где N был
-// размером плана — это расходилось с реальностью при ненулевом расходе.
-export interface TeamImplementBudget {
-  tasksUsed: number;
-  wavesUsed: number;
-  runsUsed: number;
-  retriesUsed: number;
-  wakeupsUsed: number;
-  maxTasks: number;
-  maxWaves: number;
-  maxRuns: number;
-  maxRetries: number;
-  maxWakeups: number;
-  maxWavesAfter: number;
-  maxTasksAfter: number;
-}
-
 // Состояние режима на сессии (Session.teamImplement); null — режим выключен.
 // Состав исполнителей: пустой список = вся команда проекта.
 export interface SessionTeamImplement {
   stage: TeamImplementStage;
   waveNumber: number;
   // Плановое число волн текущей итерации (из карточки плана); 0 — план ещё не запускался.
-  // Бейдж «волна N из M» берёт M отсюда, а не из потолка бюджета — тот про расход
+  // Бейдж «волна N из M» берёт M отсюда
   plannedWaves: number;
   autoWaves: boolean;
   // Человек нажал «Остановить»: текущие исполнители дорабатывают, новые волны не стартуют.
@@ -49,7 +28,6 @@ export interface SessionTeamImplement {
   coordinatorPersonaId?: string | null;
   plannerPersonaId?: string | null;
   executorPersonaIds: string[];
-  budget: TeamImplementBudget;
   // «Координатор не пишет код сам»: у чата-штаба отключены инструменты правки файлов
   coordinatorNoCode: boolean;
   planCardId?: string | null;
@@ -202,14 +180,17 @@ export type TeamPlanDecision = 'run' | 'reassign' | 'cancel' | 'edit';
 
 // Триггер остановки практики — wire-токены TeamEscalationKind с бэка.
 // waveGate — не проблема, а гейт «волна закрыта, запускать следующую?» при снятом авто;
-// stopped — пауза по команде человека; waveAdded — вовсе не остановка (см. ниже)
+// stopped — пауза по команде человека; waveAdded — вовсе не остановка (см. ниже).
+// Снятый вид (фича «Снять бюджетные лимиты», 12.12.2026): budgetExhausted из объединения
+// убран — новых таких карточек бэк не шлёт. Старые записи истории с этим видом (и любой
+// незнакомый wire-токен) команда читает как НЕИЗВЕСТНЫЙ вид: текст карточки виден,
+// действий нет — см. isTeamEscalationKindKnown и TeamEscalationView
 export type TeamEscalationKind =
   | 'blocker'
   | 'taskFailed'
   | 'planDeviation'
   | 'checkFailed'
   | 'productDecision'
-  | 'budgetExhausted'
   | 'waveStalled'
   | 'waveGate'
   | 'stopped'

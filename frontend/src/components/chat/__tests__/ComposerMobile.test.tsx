@@ -228,7 +228,6 @@ describe('Ч3д: замок режима — модалка из нижнего 
     autoWaves: false,
     stopped: false,
     executorPersonaIds: [],
-    budget: { tasksUsed: 0, wavesUsed: 0, runsUsed: 0, retriesUsed: 0, wakeupsUsed: 0, maxTasks: 0, maxWaves: 0, maxRuns: 0, maxRetries: 0, maxWakeups: 0, maxWavesAfter: 0, maxTasksAfter: 0 },
     coordinatorNoCode: true,
     planVersion: 0,
     savedMode: 'plan',

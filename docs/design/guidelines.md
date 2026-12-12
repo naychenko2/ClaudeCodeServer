@@ -65,6 +65,14 @@
 - **Каждый экран работает на мобиле**: `useIsMobile()` (lib/breakpoints), у примитивов
   есть `isMobile`-пропы, модалки на мобиле — шторкой (это уже умеет Modal). Конкретные
   ширины, по которым проверяем, — [target-devices.md](target-devices.md).
+- **Мобильный паттерн выбирает компонент kit** (`Menu`, `Select` — поповер или шторка),
+  а не вызывающий: проп `isMobile` в них не передаём, `undefined` = автодетект. Явный
+  проп — только осознанное исключение с причиной. Подстановка `false` по умолчанию
+  (`isMobile = false`, `isMobile ?? false`) в пробросе в `Menu` тоже глушит автодетект и
+  запрещена. Держит гейт
+  [mobilePopoverGate.test.ts](../../frontend/src/components/ui/__tests__/mobilePopoverGate.test.ts):
+  правило A — литерал `<Menu isMobile={false}>`, правило C — `false` по умолчанию у
+  проброшенного пропа; исключения — в его `ALLOW` (файл → причина).
 - **Persistence UI-состояния** (ширины сайдбаров, режимы панелей) — в localStorage
   с префиксом `cc_`.
 

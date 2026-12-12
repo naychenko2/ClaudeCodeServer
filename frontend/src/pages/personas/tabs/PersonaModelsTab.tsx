@@ -7,7 +7,7 @@
 // Смежные редакторы (настройки моделей персоны, расходы, цепочки пресетов) НЕ заменяются:
 // вкладка даёт точки входа и подписи (onOpenModelsEditor, onOpenSpend).
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ICON_SIZE, ICON_STROKE } from '../../../components/ui/icons';
 import type { Persona } from '../../../types';
@@ -42,22 +42,31 @@ export function PersonaModelsTab({ persona, specialtyName, isMobile, rights, onO
   onOpenSpend?: () => void;
 }) {
   const [rows, setRows] = useState<Record<string, RowState>>({});
+  // Поколение загрузки (R2-1): при смене персоны эффект поднимает счётчик, и каждый
+  // fetchRow берёт его снимок на входе. Поздний ответ прежней персоны приходит уже
+  // с другим поколением и отбрасывается — новое состояние не перетирается.
+  const genRef = useRef(0);
 
   const fetchRow = useCallback(async (key: string) => {
+    const gen = genRef.current;
     try {
       const data = await api.models.preview({
         personaId: persona.id,
         place: USAGE.chatPersona,
         ...(key ? { tier: key } : {}),
       });
+      if (genRef.current !== gen) return;
       setRows(prev => ({ ...prev, [key]: { status: 'ok', data } }));
     } catch {
+      if (genRef.current !== gen) return;
       setRows(prev => ({ ...prev, [key]: { status: 'error', data: null } }));
     }
   }, [persona.id]);
 
   // Загрузка всех строк при смене персоны; повторные входы — без повторных запросов
   useEffect(() => {
+    // Смена персоны: прежнее поколение недействительно, сбрасываем строки и грузим заново
+    genRef.current += 1;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- начальная загрузка превью вкладки
     setRows({});
     for (const r of ROW_KEYS) void fetchRow(r.key);
@@ -239,7 +248,9 @@ function RowStatus({ row }: { row: ChainRowModel }) {
           {row.effortTag}
         </span>
       </div>
-      {row.headline && (
+      {/* Битый пресет (R2-3): строку-итог печатает RowBody (в цвете danger) — здесь
+          не дублируем; иначе одна и та же строка-итог шла бы в карточке дважды */}
+      {row.headline && !row.presetBroken && (
         <small data-testid="models-headline" style={{ fontSize: FS.sm, color: C.textSecondary, fontFamily: FONT.sans }}>
           {row.headline}
         </small>

@@ -6,7 +6,7 @@
 // встраивает его как есть и передаёт роль/проект, чтобы его собственные per-action
 // гейты (memoryWrite/memoryNote) работали. Здесь добавлены только фокус и входы.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { NotebookPen, Users } from 'lucide-react';
 import { ICON_SIZE, ICON_STROKE } from '../../../components/ui/icons';
 import type { Persona, PersonaWorkingFocus, Project, ProjectRoleView } from '../../../types';
@@ -27,21 +27,32 @@ export function PersonaMemoryTab({ persona, role, project, isMobile, rights, onO
   onOpenTeamMemory?: () => void;
   onOpenNotes?: () => void;
 }) {
-  // Рабочий фокус: 204 без фокуса → null (контракт api.personas.focus)
+  // Рабочий фокус: 204 без фокуса → null (контракт api.personas.focus). undefined —
+  // ещё грузится; focusError (R2-5) — загрузка упала: это НЕ «фокус не задан»
   const [focus, setFocus] = useState<PersonaWorkingFocus | null | undefined>(undefined);
+  const [focusError, setFocusError] = useState(false);
+  // Поколение загрузки (R2-6): каждый loadFocus берёт снимок на входе; поздний ответ
+  // прежней персоны приходит с другим поколением и отбрасывается — состояние новой
+  // персоны не перетирается.
+  const genRef = useRef(0);
 
   const loadFocus = useCallback(async () => {
+    const gen = ++genRef.current;
     try {
       const f = await api.personas.focus(persona.id);
+      if (genRef.current !== gen) return;
       setFocus(f ?? null);
+      setFocusError(false);
     } catch {
-      setFocus(null);
+      if (genRef.current !== gen) return;
+      setFocusError(true);
     }
   }, [persona.id]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- начальная загрузка фокуса персоны
     setFocus(undefined);
+    setFocusError(false);
     void loadFocus();
   }, [loadFocus]);
 
@@ -71,8 +82,17 @@ export function PersonaMemoryTab({ persona, role, project, isMobile, rights, onO
           </button>
         )}
       </div>
-      {focus === undefined ? (
+      {focus === undefined && !focusError ? (
         <div style={{ fontSize: FS.base, color: C.textMuted, fontFamily: FONT.sans, marginTop: SP.xs }}>Загружаю…</div>
+      ) : focusError ? (
+        // Ошибка загрузки (R2-5) — своя строка с повтором, а не «фокус не задан»:
+        // состояние неизвестно, а не пусто
+        <div data-testid="memory-focus-error" style={{ marginTop: SP.xs, fontFamily: FONT.sans, fontSize: FS.base, color: C.textMuted }}>
+          Не удалось загрузить фокус.
+          <button type="button" onClick={() => void loadFocus()} data-testid="memory-focus-retry" style={retryBtn}>
+            Повторить
+          </button>
+        </div>
       ) : focus ? (
         <div style={{ marginTop: SP.xs, fontFamily: FONT.sans }}>
           <div style={{ fontSize: FS.base, color: C.textPrimary, lineHeight: 1.5 }}>{focus.what}</div>
@@ -147,3 +167,10 @@ const entryBtn = (isMobile?: boolean): React.CSSProperties => ({
   fontFamily: FONT.sans, fontSize: FS.sm, fontWeight: 600, cursor: 'pointer',
   minHeight: isMobile ? 40 : undefined,
 });
+
+// Ссылка-повтор в строке ошибки фокуса — тот же вид, что «Повторить» у строки превью
+const retryBtn: React.CSSProperties = {
+  display: 'inline-flex', alignItems: 'center', gap: 5,
+  border: 'none', background: 'transparent', color: C.accent, cursor: 'pointer',
+  fontFamily: FONT.sans, fontSize: FS.sm, fontWeight: 600, padding: 0, marginLeft: SP.sm,
+};

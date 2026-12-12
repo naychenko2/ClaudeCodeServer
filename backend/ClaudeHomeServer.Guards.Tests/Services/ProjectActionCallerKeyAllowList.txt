@@ -126,7 +126,7 @@ backend/ClaudeHomeServer/Controllers/ChatSubjectsController.cs|1
 # ветка scope=all зовёт GetAllOwnedVisibleBy(UserId): id вызывающего входит только в видимость
 # «какие чаты видны вызывающему» (S2d-4a, тот же класс, что GetOwnedVisible выше); ключом хранилищ
 # не служит — личный список вызывающего, ничего не пишется, проектные чаты отбираются владением
-# через проект.
+# через проект. (Перенесено с master 9db4b0e4c — на ветке снимок отстал.)
 backend/ClaudeHomeServer/Controllers/ChatsController.cs|67
 backend/ClaudeHomeServer/Controllers/CodeGraphController.cs|1
 # S2c-8: FilesController 5→6 — ветка папки Delete: id вызывающего входит только в явную проверку
@@ -392,7 +392,15 @@ backend/ClaudeHomeServer/Controllers/SkillsController.cs|8
 # «ChatAudience.Viewer(UserId)» (маска чужих приватных чатов в ответе). Ключом хранилищ ничто не
 # стало: эпик адресуется featureId, чат — chatId команды, запись и рассылка — под epic.OwnerId
 # (сервис берёт арендатора из области чата и сверяет OwnerId эпика).
-backend/ClaudeHomeServer/Controllers/TasksController.cs|112
+# S-AP (e895e70e, REST-дверь решения по результату этапа): TasksController 112→117 —
+# POST /api/tasks/{id}/stage-decision: «FeatureOwnerGate.IsOwnerOf(access, UserId, task)»
+# (тот же предикат двери правки — фичевые поля меряют вызывающего), «DecideStageResult(…,
+# UserId)» (АВТОР решения: решение по этапу принимает человек, By=UserId), «ToTaskBoard(UserId, …)»
+# (адресат рассылки), «TaskView.ForWrite(task, UserId)» и «ChatAudience.Viewer(UserId)»
+# (маска чужих приватных чатов в ответе) — тот же класс мест, что F2-T1 и S2d-4b выше.
+# Ключом хранилищ ничто не стало: решение пишется в задачу по id под арендатором, доработочный
+# ход уходит в LinkedSessionId задачи, запись стора не правится вызывающим.
+backend/ClaudeHomeServer/Controllers/TasksController.cs|117
 # Задача b078fa12 (блокер мержа, шаги P1e/P2b): TaskWorkflowController 0→1 — «FeatureOwnerGate.IsOwnerOf(access, UserId, epic)»
 # в EpicOfCaller (recommend/confirm маршрута эпика). id вызывающего — актор права «только владелец»
 # (владелец записи либо ProjectRight.Write через IProjectAccess), тот же предикат, что у двери правки

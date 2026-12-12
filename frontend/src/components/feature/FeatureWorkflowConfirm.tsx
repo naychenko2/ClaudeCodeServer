@@ -36,20 +36,21 @@ import { Check, Info } from 'lucide-react';
 import { C, FONT, FS, R, SP, TB } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { markdownToPlain } from '../../lib/markdownPlain';
-import { Badge, Button, Select } from '../../components/ui';
+import { Badge, Button, Select, Toggle } from '../../components/ui';
 import { WorkflowLadder } from './WorkflowLadder';
 import { WorkflowRouteSheet } from './WorkflowRouteSheet';
 import { STAGE_ROLE_LABEL } from '../../features/workflowTemplates/WorkflowStageRow';
 import { workflowTemplatesApi } from '../../features/workflowTemplates/api';
 import { normalizeStages } from '../../features/workflowTemplates/workflowGraphModel';
+import { refetchFeaturePage } from '../../lib/featurePage';
 import {
   applyConfirmed, applyRecommend, confirmBodyOf, confirmedLineText, confirmedRationaleOf,
-  confirmationSourceOf, defaultExplainText, doubtReasonText, isAutoSelection,
+  confirmationSourceOf, defaultExplainText, doubtReasonText, gateStagesOf, gatesDiff, isAutoSelection,
   initialRemovedIds, newStageIds, pickInitialTemplate, rationaleByText, routeBlockState, shownConfirmed,
-  templateUpdateText, updateExplainText,
-  type ConfirmedRoute, type RecommendAnswer, type RequestRef,
+  stageReasonLines, templateUpdateText, toggleGate, updateExplainText,
+  type ConfirmedRoute, type RecommendAnswer, type RequestRef, type StageGateChoice,
 } from './FeatureWorkflowConfirmModel';
-import type { WorkflowProposal, WorkflowTemplateEntry, WorkflowTemplateScope } from '../../features/workflowTemplates/types';
+import type { WorkflowProposal, WorkflowStage, WorkflowTemplateEntry, WorkflowTemplateScope } from '../../features/workflowTemplates/types';
 
 export interface FeatureWorkflowConfirmProps {
   // id эпика: ключ состояния и обеих ручек. Смена — выбор сбрасывается.
@@ -91,6 +92,10 @@ const PLAN_HINT_EDITED = 'Фиолетовый цвет означает: ваш
 const SHEET_HINT_MODEL = 'Это предложение модели. Пока маршрут не подтверждён, предложенные этапы не выполняются.';
 const SHEET_HINT_EDITED = 'Это ваш выбор шаблона. Пока маршрут не подтверждён, предложенные этапы не выполняются.';
 
+// 409 route_gates_frozen (F-A2): маршрут уже подтверждён (например, автоподтверждением
+// между открытием диалога и записью). Фолбэк — когда сервер не прислал message.
+const GATES_FROZEN_FALLBACK = 'Маршрут уже подтверждён — показ и согласование меняются только до подтверждения.';
+
 export function FeatureWorkflowConfirm({
   featureId, projectId, proposal, confirmed: confirmedState, isMobile, quiet, routeRequired, sheetOpenRequest, onSheetClosed,
 }: FeatureWorkflowConfirmProps): React.ReactElement {
@@ -98,6 +103,11 @@ export function FeatureWorkflowConfirm({
   const [selKey, setSelKey] = useState<SelectedKey | null>(null);
   // null — человек ничего не трогал: снятие берётся из предложения модели.
   const [removedTouched, setRemovedTouched] = useState<string[] | null>(null);
+  // Гейты «Результаты этапов» (F-A2): действительные значения show/approval по тронутым
+  // этапам. null — человек тумблеры не трогал: в тело confirm поле gates не кладётся.
+  // Сбрасывается там же, где removedTouched (смена фичи, смена шаблона человеком);
+  // ответ подбора его не трогает — поздний recommend не отменяет выбор человека.
+  const [gatesTouched, setGatesTouched] = useState<Record<string, StageGateChoice> | null>(null);
   const [localProposal, setLocalProposal] = useState<WorkflowProposal | null>(null);
   // Ответ собственного подтверждения (Ф-2.15): записанный сервером маршрут — им блок и
   // показывает, пока настоящее состояние эпика не пришло штатным task_changed.
@@ -139,6 +149,7 @@ export function FeatureWorkflowConfirm({
     genRef.current++;
     setSelKey(null);
     setRemovedTouched(null);
+    setGatesTouched(null);
     setLocalProposal(null);
     setApplied(null);
     setErrorText(null);
@@ -197,6 +208,36 @@ export function FeatureWorkflowConfirm({
     setRemovedTouched(removedSet.has(id) ? removedIds.filter(x => x !== id) : [...removedIds, id]);
   };
 
+  // «Результаты этапов» (F-A2): этапы, у которых шаблон задал ОБА поля show/approval
+  // и которые не сняты. Нет ни одного — блока нет (v1-шаблоны и старый сервер гейтов
+  // не показывают: оверрайда не над чем).
+  const gateStages = useMemo(
+    () => (selectedEntry ? gateStagesOf(selectedEntry.template, removedIds) : []),
+    [selectedEntry, removedIds],
+  );
+  // Клик тумблера: действительные значения этапа (шаблон, наложенный выбором человека)
+  // → toggleGate с замком → новая карта в gatesTouched.
+  const onToggleGate = (stage: WorkflowStage, field: 'show' | 'approval', value: boolean) => {
+    const base: Record<string, StageGateChoice> = {};
+    for (const s of gateStages) {
+      base[s.id ?? ''] = gatesTouched?.[s.id ?? ''] ?? { show: s.show === true, approval: s.approval === true };
+    }
+    setGatesTouched(toggleGate(base, stage.id ?? '', field, value));
+  };
+
+  // Причины рекомендателя по optional-этапам (S-RC): источник — stageReasons предложения
+  // (в состоянии предложения) или подтверждённого маршрута (сервер несёт их из предложения);
+  // «что предлагала модель» — skipped того же источника. Оверрайд человека (снял/вернул
+  // этап относительно предложения) приоритетнее причины модели — строка показывает и то и другое.
+  // Нет stageReasons (null или поля нет) — строк нет вовсе.
+  const reasonSource = confirmed
+    ? { reasons: confirmed.stageReasons ?? null, skipped: confirmed.skipped ?? [] }
+    : { reasons: shownProposal?.stageReasons ?? null, skipped: shownProposal?.skipped ?? [] };
+  const reasonLines = stageReasonLines(
+    selectedEntry?.template ?? null, reasonSource.reasons, removedIds, reasonSource.skipped,
+    role => STAGE_ROLE_LABEL[role] ?? role,
+  );
+
   const pickTemplate = (key: string) => {
     // Ключ Select — «scope:id» (один id может жить в двух областях). Смена шаблона —
     // новое начало: снятие предложений к другому шаблону не переносим.
@@ -205,6 +246,9 @@ export function FeatureWorkflowConfirm({
     const id = key.slice(sep + 1);
     setSelKey({ id, scope });
     setRemovedTouched(null);
+    // Смена шаблона человеком — новое начало и для гейтов: значения относятся к этапам
+    // ДРУГОГО шаблона, оверрайды к нему не применяются.
+    setGatesTouched(null);
   };
 
   // Ручное действие над маршрутом (confirm, «обновить до vN») делает идущий подбор устаревшим
@@ -231,12 +275,26 @@ export function FeatureWorkflowConfirm({
     setErrorText(null);
     invalidateRecommend();
     const requested = currentRef();
+    // Гейты (F-A2): только отличия выбора человека от шаблона; не трогал или без
+    // отличий — undefined, и тело уходит байт в байт прежним (без поля gates).
+    const gates = gatesTouched ? gatesDiff(entry.template, removedIds, gatesTouched) : undefined;
     workflowTemplatesApi
       // Успешный ответ — записанный сервером маршрут: его и показываем. Отказ — только
       // показать, состояние остаётся прежним.
-      .confirmWorkflow(featureId, confirmBodyOf(entry.template, entry.scope, removedIds))
+      .confirmWorkflow(featureId, confirmBodyOf(entry.template, entry.scope, removedIds, gates))
       .then(r => applyConfirm(r, requested))
-      .catch(e => setErrorText(errText(e)))
+      .catch(e => {
+        // 409 route_gates_frozen: между открытием диалога и записью маршрут подтвердили
+        // (например, автоподтверждением). Гейты уже заморожены: показать текст сервера,
+        // перечитать состояние эпика — и НЕ повторять запрос с гейтами автоматически.
+        const err = e as Error & { status?: number; body?: { error?: string; message?: string } };
+        if (err.status === 409 && err.body?.error === 'route_gates_frozen') {
+          setErrorText((err.body.message ?? '').trim() || GATES_FROZEN_FALLBACK);
+          refetchFeaturePage(featureId);
+          return;
+        }
+        setErrorText(errText(e));
+      })
       .finally(() => { confirmBusyRef.current = false; setBusyConfirm(false); });
   };
 
@@ -473,6 +531,82 @@ export function FeatureWorkflowConfirm({
     </Button>
   );
 
+  // Строки причин по optional-этапам (S-RC): имя этапа, решение модели и — когда человек
+  // снял/вернул этап — свой выбор приоритетом над причиной модели. Пусто (нет причин) — блока нет.
+  const reasonBlock = reasonLines.length > 0 ? (
+    <div data-testid="feature-workflow-confirm-reasons" style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
+      <span style={{
+        fontSize: FS.xs, fontWeight: 600, color: C.textMuted,
+        textTransform: 'uppercase', letterSpacing: '0.05em',
+      }}>
+        Причины по этапам «по ситуации»
+      </span>
+      {reasonLines.map(l => (
+        <div key={l.stageId} data-testid="feature-workflow-confirm-reason" style={{ fontSize: FS.sm, color: C.textSecondary }}>
+          <b style={{ color: C.textHeading }}>{l.name}</b>
+          {/* Вся строка одним выражением: фрагменты JSX рождают лишние пробелы между узлами. */}
+          {l.human
+            ? ` — вы: ${l.human === 'removed' ? 'снять' : 'оставить'} · модель: ${l.modelSkipped ? 'снять' : 'оставить'} — «${l.modelReason}»`
+            : ` — модель: ${l.modelSkipped ? 'снять' : 'оставить'} — «${l.modelReason}»`}
+        </div>
+      ))}
+    </div>
+  ) : null;
+
+  // «Результаты этапов» (F-A2, ADR-045 §2, макет route-confirm-reasons.html:306–335):
+  // раздельные тумблеры «Показать в чате» и «Требовать согласования» у этапов
+  // interview/plan/design, у которых шаблон задал оба поля. Замок: включённое
+  // согласование запирает «Показать» включённым («Согласование требует показа»).
+  // Только в неподтверждённом состоянии: гейты подтверждённого маршрута заморожены
+  // сервером (отказ 409 route_gates_frozen), карточка обновления их не шлёт.
+  const gatesBlock = !isConfirmed && !updateCardOn && gateStages.length > 0 ? (
+    <div data-testid="feature-workflow-confirm-gates" style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
+      <span style={{
+        fontSize: FS.xs, fontWeight: 600, color: C.textMuted,
+        textTransform: 'uppercase', letterSpacing: '0.05em',
+      }}>
+        Результаты этапов
+      </span>
+      {gateStages.map(s => {
+        const id = s.id ?? '';
+        const choice = gatesTouched?.[id] ?? { show: s.show === true, approval: s.approval === true };
+        const name = (s.title ?? '').trim() || (STAGE_ROLE_LABEL[s.role] ?? s.role);
+        return (
+          <div
+            key={id} data-testid="feature-workflow-confirm-gate" data-stage-id={id}
+            style={{ display: 'flex', alignItems: 'center', gap: SP.md, flexWrap: 'wrap' }}
+          >
+            <b style={{ color: C.textHeading, fontSize: FS.sm }}>{name}</b>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: SP.xs }}>
+              <Toggle
+                checked={choice.show}
+                disabled={choice.approval}
+                isMobile={isMobile}
+                ariaLabel={`Показать «${name}» в чате`}
+                onChange={v => onToggleGate(s, 'show', v)}
+              />
+              <span style={{ fontSize: FS.sm, color: C.textSecondary }}>Показать в чате</span>
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: SP.xs }}>
+              <Toggle
+                checked={choice.approval}
+                isMobile={isMobile}
+                ariaLabel={`Требовать согласование «${name}»`}
+                onChange={v => onToggleGate(s, 'approval', v)}
+              />
+              <span style={{ fontSize: FS.sm, color: C.textSecondary }}>Требовать согласования</span>
+            </span>
+            {choice.approval && (
+              <span data-testid="feature-workflow-confirm-gate-lock" style={{ fontSize: FS.xs, color: C.warningText }}>
+                Согласование требует показа
+              </span>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  ) : null;
+
   if (sheetMode) {
     // Шаблон и снятые этапы строки: предложение/выбор — из редактора, «изменился»/подтверждено — из маршрута.
     const rowTemplate = updateCardOn || isConfirmed ? confirmedTemplate : selectedEntry?.template ?? null;
@@ -611,6 +745,8 @@ export function FeatureWorkflowConfirm({
                 isMobile
               />
             )}
+            {!searching && reasonBlock}
+            {!searching && gatesBlock}
             {rationaleText && !updateCardOn && !isConfirmed && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
                 <Button variant="ghost" size="sm" style={{ minHeight: TB.iconHitMobile, alignSelf: 'flex-start' }}
@@ -744,6 +880,9 @@ export function FeatureWorkflowConfirm({
             onToggle={toggleRemoved}
             isMobile={isMobile}
           />
+
+          {reasonBlock}
+          {gatesBlock}
         </>
       )}
 

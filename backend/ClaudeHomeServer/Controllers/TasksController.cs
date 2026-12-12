@@ -851,8 +851,17 @@ public class TasksController(
                     sessions, UserId, callerSessionHeader, "Закрытие/возобновление фичи",
                     alsoWhenExecutorSuppressed: false, allowInTeamImplement: false).Allowed);
             // Арендатор целевого проекта — ключ записи и «владелец» для назначения на владельца
+            // R-P2-2 (критерий c1): сессия-вызывающий нужна для переадресации tasks_complete
+            // interview-задачи в RecordInterviewBrief — бриф пишет только ключевой чат фичи
+            // (проверка в TaskManager.Update). Прокидывается ПРОВЕРЕННАЯ сессия (callerSession:
+            // заголовок — лишь указание, сессия обязана существовать и принадлежать вызывающему),
+            // а не сырой заголовок: сырое значение полномочием не считается. Штатный путь
+            // stdio→REST (mcp/tasks-server при Mcp:HttpTransport=false) шлёт X-Caller-Session-Id
+            // на каждом вызове — сессия резолвится и доходит; вызов без заголовка (браузер)
+            // даёт null — переадресация отказывает fail-closed.
             updated = tasks.Update(taskId, req, effectiveColumn, isAgentCall, callerIsExecutor,
-                denyFeatureClose: denyFeature, denyFeatureReopen: denyFeature, tenantOwnerId: tenantOwnerId)
+                denyFeatureClose: denyFeature, denyFeatureReopen: denyFeature, tenantOwnerId: tenantOwnerId,
+                callerSessionId: callerSession?.Id)
                 ?? throw new InvalidOperationException("Задача не найдена");
         }
         catch (TaskManager.TaskAssigneeDeniedException ex)
@@ -1745,10 +1754,10 @@ public class TasksController(
     }
 
     // Все задачи ПОЛНОГО run в одном списке: эпик + шаги + ревью + qa + финал + мерж +
-    // разрез + дизайн + план + безролевые. Единый хелпер (не две копии): новая роль в run не должна молча отстать
+    // разрез + дизайн + интервью + план + безролевые. Единый хелпер (не две копии): новая роль в run не должна молча отстать
     // в одном из мест (автор макета / linkedFiles) — обе точки берут список отсюда.
     // Полноту состава держит сторож TasksControllerTests.AllRunTasks_и_BuildPlans_НесутЗадачиКаждойРоли:
-    // новая роль из TaskRoles.All или новый список в FeatureRun без строки здесь — красный тест.
+    // новая роль из TaskRoles.AllInternal или новый список в FeatureRun без строки здесь — красный тест.
     // internal — тот же шов, что у других хелперов для тестов (InternalsVisibleTo).
     // M1: design входит — иначе макеты от задач дизайнера не попадают ни в AllLinkedFiles,
     // ни в OwnerTask (карточка фичи их не показывает).
@@ -1765,6 +1774,7 @@ public class TasksController(
         if (run.Merge is not null) all.Add(run.Merge);
         all.AddRange(run.Cut);
         all.AddRange(run.Design);
+        all.AddRange(run.Interview);
         all.AddRange(run.Plan);
         all.AddRange(run.Unroled);
         return all;
@@ -2316,6 +2326,73 @@ public class TasksController(
             TaskPregateStatus.Disabled => StatusCode(503, new { error = outcome.Text }),
             _ => Conflict(new { error = outcome.Text }),
         };
+    }
+
+    // ─── S-AP (пункт 4): решение по результату этапа ────────────────────────────────────
+    // Единственный писатель решения (StageDecision) — человек: MCP-инструмента нет,
+    // tasks_update/tasks_complete полей решения не несут, Verification согласованием не
+    // считается. Сервисный токен отклоняется (решение принимает человек, как у hold).
+    // Право — FeatureOwnerGate: решение по результату этапа фичи — фичевое поле, только
+    // владелец проекта (тот же предикат, что у двери правки). Версия/CAS — внутри
+    // TaskManager.DecideStageResult (устаревшая версия → 409 stale_version).
+    public record StageDecisionRequest(int Version, string? Decision, string? Comment);
+
+    [HttpPost("{taskId}/stage-decision")]
+    public async Task<IActionResult> DecideStage(string taskId, [FromBody] StageDecisionRequest? req)
+    {
+        if (IsServiceToken)
+            return StatusCode(403, new { error = "Решение по результату этапа принимает только человек" });
+        var task = tasks.GetById(taskId);
+        if (task is null) return NotFound(new { error = "Задача не найдена" });
+        // Фичевое решение — только владелец проекта (единый предикат с дверью правки).
+        if (!FeatureOwnerGate.IsOwnerOf(access, UserId, task))
+            return StatusCode(403, new { error = FeatureOwnerGate.DeniedText, code = FeatureOwnerGate.ErrorCode });
+        if (req?.Decision is not { } decision)
+            return BadRequest(new { error = "Нужно decision: approved | returned | superseded" });
+
+        // Валидация решения/комментария/автора — внутри DecideStageResult (400-семантика).
+        TaskManager.StageDecisionApply applied;
+        try
+        {
+            var result = tasks.DecideStageResult(taskId, req.Version, decision, req.Comment, UserId);
+            if (result is null) return NotFound(new { error = "Задача не найдена" });
+            applied = result;
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+
+        if (applied.Outcome == TaskManager.StageDecisionOutcomes.Stale)
+            return Conflict(new
+            {
+                error = "Версия результата устарела или решение уже принято — обновите карточку",
+                code = "stale_version",
+            });
+
+        // Доработочный ход: задача возвращена на доработку — комментарий уходит в её
+        // LinkedSessionId (вертикаль Tasks не видит SessionManager — ход шлёт дверь).
+        // Чат мог быть удалён: SendOrEnqueueAsync на неизвестной сессии бросает — ход
+        // шлём только в живую сессию, иначе решение уже записано и не должно падать в 500.
+        if (applied.Outcome == TaskManager.StageDecisionOutcomes.Applied
+            && decision == StageDecisionStates.Returned
+            && applied.Task.LinkedSessionId is { } reworkSessionId
+            && sessions.GetById(reworkSessionId) is not null)
+        {
+            await sessions.SendOrEnqueueAsync(reworkSessionId,
+                $"Результат этапа «{applied.Task.Title}» возвращён на доработку "
+                + $"(версия {req.Version}). Комментарий: {req.Comment?.Trim()}",
+                senderUserId: UserId);
+        }
+
+        await broadcaster.ToTaskBoard(UserId, applied.Task.ProjectId,
+            new TaskChangedMessage("updated", applied.Task), sessions, projects);
+        return Ok(new
+        {
+            task = TaskView.MaskForeignChats(TaskView.ForWrite(applied.Task, UserId),
+                sessions, projects, ChatAudience.Viewer(UserId)),
+            outcome = applied.Outcome,
+        });
     }
 
     // Б20d (разрез §14.4): ребёнку — только его задачи (созданные им); чужая — 403. Порядок тот же,

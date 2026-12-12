@@ -105,10 +105,83 @@ describe('setPresence — несъёмная роль не снимается', 
     expect([...NON_SKIPPABLE]).toEqual(['step', 'merge', 'final']);
     expect(isNonSkippable('final')).toBe(true);
     expect(isNonSkippable('qa')).toBe(false);
-    // роли этапов — закрытый набор TaskRoles без feature/rework/consult (разрез §0.3)
-    expect([...STAGE_ROLES]).toEqual(['cut', 'design', 'plan', 'step', 'review', 'qa', 'final', 'merge']);
-    // одиночные роли — тот же список, что WorkflowRules.SingleRoles на бэке (разрез 2 §1.6)
-    expect([...SINGLE_ROLES]).toEqual(['cut', 'final', 'merge']);
+    // роли этапов — закрытый набор TaskRoles без feature/rework/consult (разрез §0.3);
+    // interview (разрез d605d245 §1.1) — осознанное расширение набора
+    expect([...STAGE_ROLES]).toEqual(['cut', 'design', 'plan', 'step', 'review', 'qa', 'final', 'merge', 'interview']);
+    // одиночные роли — тот же список, что WorkflowRules.SingleRoles на бэке (разрез 2 §1.6);
+    // interview тоже одиночный: интервью у фичи одно
+    expect([...SINGLE_ROLES]).toEqual(['cut', 'final', 'merge', 'interview']);
+  });
+});
+
+// Интерактивные этапы (разрез d605d245 §2.1): зеркало WorkflowRules.Validate —
+// Show/Approval/Executor только у interview|plan|design, Approval=true требует Show=true,
+// неизвестный Executor — ошибка с меткой этапа.
+describe('интерактивные этапы: Show/Approval/Executor (зеркало WorkflowRules)', () => {
+  it('атрибуты у роли вне белого списка — ошибка с адресной меткой', () => {
+    const e = stageErrors(tpl([stage({ role: 'step', show: true })]));
+    expect(e).toEqual(['этап «step»: Show/Approval/Executor задаются только у этапов interview|plan|design.']);
+    expect(stageErrors(tpl([stage({ role: 'qa', approval: false })])).some(x => x.includes('Show/Approval/Executor'))).toBe(true);
+    expect(stageErrors(tpl([stage({ role: 'qa', executor: 'staff' })])).some(x => x.includes('Show/Approval/Executor'))).toBe(true);
+  });
+
+  it('атрибуты у interview/plan/design — валидны', () => {
+    expect(stageErrors(tpl([
+      stage({ role: 'interview', presence: 'optional', show: true, approval: false }),
+      stage({ role: 'plan', show: true, approval: true, executor: 'staff' }),
+      stage({ role: 'design', executor: 'task' }),
+    ]))).toEqual([]);
+  });
+
+  it('Approval=true при Show=false — отказ (тот же текст, что у сервера)', () => {
+    const e = stageErrors(tpl([stage({ role: 'plan', show: false, approval: true })]));
+    expect(e).toEqual(['этап «plan»: Approval=true требует Show=true («Показать» включено автоматически).']);
+  });
+
+  it('неизвестный Executor — отказ со списком допустимых; staff/task — валидны', () => {
+    const e = stageErrors(tpl([stage({ role: 'plan', executor: 'robot' as never })]));
+    expect(e).toEqual(['этап «plan»: неизвестный Executor «robot». Допустимы: staff, task.']);
+    expect(stageErrors(tpl([stage({ role: 'plan', executor: 'task' })]))).toEqual([]);
+  });
+
+  it('дубль interview — отказ «одиночная» (интервью у фичи одно)', () => {
+    const e = stageErrors(tpl([stage({ role: 'interview' }), stage({ role: 'interview', id: 'iv2' })]));
+    expect(e).toHaveLength(1);
+    expect(e[0]).toContain('одиночная');
+  });
+
+  it('null-атрибуты не считаются заданными: роль вне белого списка без полей — валидна', () => {
+    expect(stageErrors(tpl([stage({ role: 'step', show: null, approval: null, executor: null })]))).toEqual([]);
+  });
+});
+
+// Round-trip полей интерактивных этапов через сохранение (F-A, пункт 1): поля, которые
+// пришли от сервера, уходят обратно как есть; поля, которых в ответе нет, в тело не
+// попадают — «ответ без полей — переключателей нет, поля не отправляются».
+describe('round-trip show/approval/executor/interview через saveTemplate', () => {
+  type ReqOpts = { method?: string; body?: string };
+
+  it('поля есть — сохраняются дословно (включая этап interview)', async () => {
+    request.mockResolvedValue(undefined);
+    const t = tpl([
+      stage({ role: 'interview', presence: 'optional', show: true, approval: false }),
+      stage({ role: 'plan', show: true, approval: true, executor: 'task' }),
+    ], { version: 3 });
+    await workflowTemplatesApi.saveTemplate(t);
+    const body = JSON.parse((request.mock.calls[0]![1] as ReqOpts).body!);
+    expect(body.stages[0]).toMatchObject({ role: 'interview', presence: 'optional', show: true, approval: false });
+    expect(body.stages[1]).toMatchObject({ role: 'plan', show: true, approval: true, executor: 'task' });
+  });
+
+  it('поля нет (старый ответ сервера) — ключей show/approval/executor в теле нет', async () => {
+    request.mockResolvedValue(undefined);
+    // Этап собран как его отдаёт старый сервер: ни одного из новых полей.
+    const t = tpl([{ role: 'plan', presence: 'on' }], { version: 1 });
+    await workflowTemplatesApi.saveTemplate(t);
+    const body = JSON.parse((request.mock.calls[0]![1] as ReqOpts).body!);
+    expect(Object.keys(body.stages[0])).not.toContain('show');
+    expect(Object.keys(body.stages[0])).not.toContain('approval');
+    expect(Object.keys(body.stages[0])).not.toContain('executor');
   });
 });
 

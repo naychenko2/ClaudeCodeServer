@@ -150,6 +150,16 @@ export const tasksApi = {
     // пишется: он без вытеснения. Открытые полные задачи держит стор (LRU FULL_TASKS_CAP, снимок
     // tasks:all); офлайн ensureFullTask получает OfflineError → состояние «error» с «Повторить».
     get: (taskId: string) => request<Task>(`/tasks/${taskId}`, { live: true }),
+    // S-AP: решение по результату этапа (POST /api/tasks/{id}/stage-decision). ЕДИНЫЙ шов
+    // для карточки в чате и плашки на странице фичи (lib/stageDecision.ts — обёртка с
+    // классификацией ответов). 200 — { task, outcome: applied|unchanged }, состояние берём
+    // из task; 409 { code: 'stale_version' } — версия устарела (без task: сверка через GET);
+    // 403 { code: 'feature_owner_only' } — решает только владелец проекта; 400 — неверное
+    // decision/комментарий. Разбор кодов — в submitStageDecision, здесь только транспорт.
+    stageDecision: (taskId: string, body: { version: number; decision: string; comment?: string }) =>
+      request<{ task: Task; outcome: string }>(`/tasks/${encodeURIComponent(taskId)}/stage-decision`, {
+        method: 'POST', body: JSON.stringify(body),
+      }),
     update: (taskId: string, dto: UpdateTaskDto) =>
       request<Task>(`/tasks/${taskId}`, { method: 'PUT', body: JSON.stringify(dto) }),
     delete: (taskId: string) => request<void>(`/tasks/${taskId}`, { method: 'DELETE' }),

@@ -16,8 +16,8 @@ import { describe, it, expect } from 'vitest';
 import {
   applyConfirmed, applyRecommend, confirmBodyOf, confirmedLineText, confirmedRationaleOf,
   confirmationSourceOf, defaultExplainText, initialRemovedIds, isAutoSelection, isRemovableStage,
-  pickInitialTemplate, routeBlockState, shownConfirmed, templateChanged, templateUpdateText,
-  type ConfirmedRoute,
+  onlyInterviewAdded, pickInitialTemplate, routeBlockState, shownConfirmed, templateChanged,
+  templateUpdateText, type ConfirmedRoute,
 } from './FeatureWorkflowConfirmModel';
 import type { WorkflowStage, WorkflowTemplate, WorkflowTemplateEntry } from '../../features/workflowTemplates/types';
 
@@ -171,6 +171,39 @@ describe('templateChanged / строка «шаблон изменился»', (
     // Нечего сравнивать.
     expect(templateUpdateText(null, baseTemplate())).toBeNull();
     expect(templateUpdateText(CONFIRMED, null)).toBeNull();
+  });
+
+  // B03 (разрез d605d245 §1.7, доработка P2-1 пункт 2): подавление «добавлен только interview»
+  // живёт в ВИДИМОМ пути — строку считает этот же предикат, а не мёртвое серверное поле.
+  it('B03: добавлен только interview-этап — строка «шаблон изменился» не показывается', () => {
+    const withInterview = baseTemplate({
+      version: 4,
+      stages: [...baseTemplate().stages, st({ id: 'interview', role: 'interview', presence: 'optional' })],
+    });
+    // Состав маршрута действительно другой (этап добавился) — но это ровно interview.
+    expect(templateChanged(CONFIRMED, withInterview)).toBe(true);
+    expect(onlyInterviewAdded(CONFIRMED, withInterview)).toBe(true);
+    expect(templateUpdateText(CONFIRMED, withInterview)).toBeNull();
+  });
+
+  it('B03 не скрывает реальные изменения: не-interview или пропавший этап — строка есть', () => {
+    // Добавлен не-interview этап — подавления нет.
+    const withExtra = baseTemplate({
+      version: 4,
+      stages: [...baseTemplate().stages, st({ id: 'audit', role: 'review', presence: 'optional' })],
+    });
+    expect(onlyInterviewAdded(CONFIRMED, withExtra)).toBe(false);
+    expect(templateUpdateText(CONFIRMED, withExtra)).toBe('Шаблон изменился: v3 → v4, обновить маршрут?');
+    // interview добавлен, но этап маршрута пропал из шаблона — изменение настоящее.
+    const interviewAndRemoved = baseTemplate({
+      version: 4,
+      stages: [
+        ...baseTemplate().stages.filter(s => s.role !== 'review'),
+        st({ id: 'interview', role: 'interview', presence: 'optional' }),
+      ],
+    });
+    expect(onlyInterviewAdded(CONFIRMED, interviewAndRemoved)).toBe(false);
+    expect(templateUpdateText(CONFIRMED, interviewAndRemoved)).toBe('Шаблон изменился: v3 → v4, обновить маршрут?');
   });
 });
 

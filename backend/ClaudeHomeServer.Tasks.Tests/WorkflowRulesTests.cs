@@ -548,4 +548,119 @@ public class WorkflowRulesTests
         else
             errors.Should().BeEmpty();
     }
+
+    // ─── Интерактивные этапы (разрез d605d245 §1.1, §2.1) ──────────────────────
+
+    // Интервью: не больше одного (SingleRoles) и стоит корнем или после корня, ДО cut/design/plan.
+    [Fact]
+    public void WorkflowRules_Interview_ОдинИДоПлана()
+    {
+        // Корень — проходит.
+        ValidateStages(
+            WithId(TaskRoles.Interview, "interview"),
+            WithId(TaskRoles.Plan, "plan", after: ["interview"]),
+            WithId(TaskRoles.Step, "step", after: ["plan"])).Should().BeEmpty();
+
+        // После корня (предок — корневой этап) — проходит.
+        ValidateStages(
+            WithId(TaskRoles.Step, "step"),
+            WithId(TaskRoles.Interview, "interview", after: ["step"]),
+            WithId(TaskRoles.Plan, "plan", after: ["interview"])).Should().BeEmpty();
+
+        // Два интервью — роль одиночная.
+        ValidateStages(
+            WithId(TaskRoles.Interview, "interview"),
+            WithId(TaskRoles.Interview, "interview-2", after: ["interview"])).Should().ContainSingle()
+            .Which.Should().Contain("одиночная");
+
+        // После plan (до cut/design/plan не стоит) — ошибка позиции.
+        ValidateStages(
+            WithId(TaskRoles.Plan, "plan"),
+            WithId(TaskRoles.Interview, "interview", after: ["plan"]),
+            WithId(TaskRoles.Step, "step", after: ["interview"])).Should().ContainSingle()
+            .Which.Should().Contain("до cut/design/plan");
+
+        // Не корень и не после корня (предок — не корневой этап) — ошибка позиции.
+        ValidateStages(
+            WithId(TaskRoles.Step, "step"),
+            WithId(TaskRoles.Review, "review", after: ["step"]),
+            WithId(TaskRoles.Interview, "interview", after: ["review"]),
+            WithId(TaskRoles.Plan, "plan", after: ["interview"])).Should().ContainSingle()
+            .Which.Should().Contain("не корнем и не после корня");
+    }
+
+    // Show/Approval/Executor допустимы только у interview|plan|design; у прочих — ошибка.
+    [Fact]
+    public void WorkflowRules_ShowApprovalТолькоУРезультатныхРолей()
+    {
+        var stepWithShow = Stage();
+        stepWithShow.Show = true;
+        ValidateOne(stepWithShow).Should().ContainSingle()
+            .Which.Should().Contain("interview|plan|design");
+
+        var reviewWithApproval = Stage(TaskRoles.Review);
+        reviewWithApproval.Approval = true;
+        reviewWithApproval.Show = true;
+        ValidateOne(reviewWithApproval).Should().ContainSingle()
+            .Which.Should().Contain("interview|plan|design");
+
+        var cutWithExecutor = Stage(TaskRoles.Cut);
+        cutWithExecutor.Executor = WorkflowStageExecutors.Staff;
+        ValidateOne(cutWithExecutor).Should().ContainSingle()
+            .Which.Should().Contain("interview|plan|design");
+
+        // У разрешённых ролей — проходит.
+        var plan = Stage(TaskRoles.Plan);
+        plan.Show = true;
+        plan.Approval = true;
+        plan.Executor = WorkflowStageExecutors.Staff;
+        ValidateOne(plan).Should().BeEmpty();
+
+        var design = Stage(TaskRoles.Design, WorkflowStagePresence.Optional);
+        design.Show = true;
+        ValidateOne(design).Should().BeEmpty();
+
+        var interview = Stage(TaskRoles.Interview, WorkflowStagePresence.Optional);
+        interview.Show = true;
+        ValidateOne(interview).Should().BeEmpty();
+    }
+
+    // Approval=true ⇒ Show=true: явный Show=false вместе с Approval — ошибка валидации.
+    [Fact]
+    public void WorkflowRules_ApprovalВключаетShow()
+    {
+        var conflict = Stage(TaskRoles.Plan);
+        conflict.Approval = true;
+        conflict.Show = false;
+        ValidateOne(conflict).Should().ContainSingle()
+            .Which.Should().Contain("Approval=true требует Show=true");
+
+        // Show не задан (null) — дефолт резолвера true, конфликта нет.
+        var approvalOnly = Stage(TaskRoles.Plan);
+        approvalOnly.Approval = true;
+        ValidateOne(approvalOnly).Should().BeEmpty();
+
+        // Явное Show=true — норма.
+        var both = Stage(TaskRoles.Plan);
+        both.Approval = true;
+        both.Show = true;
+        ValidateOne(both).Should().BeEmpty();
+
+        // Оба выключены — конфликта нет.
+        var bothOff = Stage(TaskRoles.Plan);
+        bothOff.Approval = false;
+        bothOff.Show = false;
+        ValidateOne(bothOff).Should().BeEmpty();
+    }
+
+    // Неизвестное значение Executor — ошибка с адресной меткой этапа (400 на REST).
+    [Fact]
+    public void WorkflowRules_НеизвестныйExecutor_ОшибкаСМеткойЭтапа()
+    {
+        var stage = Stage(TaskRoles.Plan);
+        stage.Executor = "boss";
+
+        ValidateOne(stage).Should().ContainSingle()
+            .Which.Should().Contain("неизвестный Executor «boss»").And.Contain("этап «plan»");
+    }
 }

@@ -425,6 +425,18 @@ export function modelRowLabel(value: string, label: string, description?: string
   return rowName;
 }
 
+// Короткое имя модели для кнопки композера и чипа «Чем» мобильной губы (R-МОБ-2,
+// R-МОБ-2-д): тот же источник, что и строки меню пикера — modelRowLabel по каталогу
+// (поле Name, иначе эвристика по подписи/описанию), для моделей не из каталога —
+// modelLabel (DisplayName). Чип и меню должны называть модель одинаково: «Opus»,
+// а не «Сильная» — репро d0274363. Пустое значение (модель не выбрана) — «Модель»,
+// как плашка десктопа.
+export function modelNameFor(value: string | null | undefined, models: ModelOption[]): string {
+  if (!value) return 'Модель';
+  const m = models.find(x => x.value === value);
+  return m ? modelRowLabel(m.value, m.label, m.description, m.name) : modelLabel(value);
+}
+
 // Размер контекстного окна модели (токены) для индикатора заполнения.
 // Фактическое окно хода бэкенд не присылает, поэтому у Claude окно берётся по семейству:
 // окно 1M ставит сервер при запуске, суффикса [1m] в значении нет. ВАЖНО: это спека модели;

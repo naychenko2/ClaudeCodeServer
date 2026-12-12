@@ -5,6 +5,7 @@
 
 import type { ChatItem, ServerMessage, RateLimitInfo, WorkLoopState, TeamImplementState, TeamWavePulse, SessionTeamImplement } from '../types';
 import type { StartPhase } from '../features/chat/types';
+import { canApplyStageState, STAGE_SUPERSEDED } from './stageDecision';
 import { handsStatusFeedLine } from './localHands';
 import { isBgLaunchResult } from './agentTail';
 import { RUN_TESTS_TOOL, testRunKindLabel } from './toolLabels';
@@ -285,6 +286,25 @@ export function createHistoryNormalizer(opts?: { deriveSpeakers?: boolean }): {
         const { timestamp, ...rest } = m as unknown as Record<string, unknown> & { timestamp?: number };
         items.push({ ...rest, ...(timestamp !== undefined ? { ts: timestamp } : {}) } as unknown as ChatItem);
       }
+      else if (m.kind === 'stage_result') {
+        // Карточка результата этапа (S-DL): upsert по id — та же запись не дублирует карточку
+        // (сверка история+live); версии задачи старше текущей помечаются superseded — бэк
+        // старую карточку не переиздаёт, пометка клиентская (то же правило, что в редьюсере)
+        const sr = m as unknown as Extract<ChatItem, { kind: 'stage_result' }>;
+        const idx = items.findIndex(it => it.kind === 'stage_result' && it.id === sr.id);
+        for (let i = items.length - 1; i >= 0; i--) {
+          const it = items[i];
+          if (it.kind === 'stage_result' && it.taskId === sr.taskId && it.version < sr.version && it.state !== STAGE_SUPERSEDED)
+            items[i] = { ...it, state: STAGE_SUPERSEDED, supersededBy: sr.version };
+        }
+        if (idx >= 0) { items[idx] = sr; return; }
+        // Запоздалая запись (в ленте уже есть версия новее) — карточка сразу superseded
+        let newer = 0;
+        for (const it of items)
+          if (it.kind === 'stage_result' && it.taskId === sr.taskId && it.version > sr.version && it.version > newer)
+            newer = it.version;
+        items.push(newer > 0 ? { ...sr, state: STAGE_SUPERSEDED, supersededBy: newer } : sr);
+      }
       else items.push(m as unknown as ChatItem);
     },
 
@@ -333,6 +353,7 @@ export const PERSISTED_KINDS = new Set<ChatItem['kind']>([
   'file_changed', 'result', 'fal_cost', 'glif_cost', 'compact_boundary', 'context_pruned', 'error',
   'work_loop_stopped', 'model_switched', 'branched_from', 'interrupted',
   'image_launch', 'image_file_moved', 'module_record', 'feature_workflow_confirmed',
+  'stage_result',
 ]);
 
 // Стоит ли заменить живую ленту историей с сервера: сравнение длин БЕЗ live-only
@@ -1234,6 +1255,42 @@ export function applyServerMessage<S extends ChatState>(prev: S, msg: ServerMess
       const items = prev.items.slice();
       items[idx] = card;
       return withItems(items);
+    }
+
+    case 'stage_result': {
+      // Карточка результата этапа (S-DL): upsert по id (stage-result:{taskId}:v{N}) — две
+      // доставки одного Done (событие + тик будильника фичи, история + live) дают одну
+      // карточку. Гард: карточка той же версии обновляется, только пока она pending —
+      // запоздалое событие не откатывает решение, принятое другой поверхностью.
+      const idx = prev.items.findIndex(it => it.kind === 'stage_result' && it.id === msg.id);
+      if (idx >= 0) {
+        const ex = prev.items[idx] as Extract<ChatItem, { kind: 'stage_result' }>;
+        if (!canApplyStageState(ex.version, ex.state, msg.version)) return prev;
+        if (ex.state === msg.state && (ex.decidedBy ?? null) === msg.decidedBy && (ex.comment ?? null) === msg.comment)
+          return prev;
+        const items = prev.items.slice();
+        items[idx] = { ...ex, state: msg.state, decidedBy: msg.decidedBy, comment: msg.comment };
+        return withItems(items);
+      }
+      // Новая карточка: если в ленте уже есть версия задачи новее — карточка сразу
+      // superseded (запоздалое событие vN после vN+1); карточки старее помечаются
+      // superseded (бэк старую карточку не переиздаёт — пометка клиентская).
+      let newer = 0;
+      for (const it of prev.items)
+        if (it.kind === 'stage_result' && it.taskId === msg.taskId && it.version > msg.version && it.version > newer)
+          newer = it.version;
+      const card: ChatItem = {
+        kind: 'stage_result', id: msg.id, taskId: msg.taskId, stageId: msg.stageId, role: msg.role,
+        version: msg.version, state: newer > 0 ? STAGE_SUPERSEDED : msg.state,
+        summary: msg.summary, mockupPaths: msg.mockupPaths,
+        decidedBy: msg.decidedBy, comment: msg.comment,
+        ...(newer > 0 ? { supersededBy: newer } : {}),
+      };
+      const items = prev.items.map(it =>
+        it.kind === 'stage_result' && it.taskId === msg.taskId && it.version < msg.version && it.state !== STAGE_SUPERSEDED
+          ? { ...it, state: STAGE_SUPERSEDED, supersededBy: msg.version }
+          : it);
+      return withItems([...items, card]);
     }
 
     case 'team_escalation': {

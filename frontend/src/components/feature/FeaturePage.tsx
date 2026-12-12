@@ -549,7 +549,7 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
               />
             )
           ) : mainTab === 'materials' ? (
-            <FeaturePlansTab page={page.page} materials={page.page.materials} isMobile={isMobile} onOpenFile={onOpenFile} onOpenKeyChat={onOpenKeyChat} marks={marks} featureId={featureId} projectId={projectId} />
+            <FeaturePlansTab page={page.page} materials={page.page.materials} isMobile={isMobile} onOpenFile={onOpenFile} onOpenKeyChat={onOpenKeyChat} marks={marks} featureId={featureId} projectId={projectId} projectOwnerId={projectOwnerId} />
           ) : (
             <FeatureReviewTab
               run={okRun}

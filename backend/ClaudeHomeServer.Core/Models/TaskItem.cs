@@ -224,6 +224,16 @@ public class TaskItem
     // Слепок этапа шаблона на задаче фичи (любая роль, кроме feature/consult): пишет ТОЛЬКО
     // TaskManager.Create (И3/И4), дальше неизменен. Эпик без Workflow — null (легаси).
     public StageSnapshot? Stage { get; set; }
+    // ─── Версионные результаты этапов (разрез d605d245 §2.2) ───
+    // Версия результата этапа-артефакта (plan/design/interview): ++ при каждом переходе в Done.
+    // Поведение (переходы, гейты, карточки) пишут P2-2/P2-3/S-AP — здесь только поле.
+    // Аддитивное nullable-поле: старый tasks.json читается как null, BackupSchema.Version не растёт.
+    public int? ResultVersion { get; set; }
+    // Решение человека по версии результата этапа (StageDecision): пишет только
+    // TaskManager.DecideStageResult (S-AP). Аддитивное nullable-поле (WhenWritingNull —
+    // формат старых записей не меняется).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StageDecision? StageDecision { get; set; }
     // Срок из первой оценки оркестратора после старта фичи (FeatureEstimate.EtaMinutes): пишется один раз
     // SetFeatureNote и не перезаписывается, снятие голоса его не трогает. Аддитивное nullable-поле.
     public int? InitialEtaMinutes { get; set; }
@@ -383,6 +393,39 @@ public class FeatureWorkflowReport
     public List<string> Skipped { get; set; } = [];
     public DateTime ConfirmedAt { get; set; }
     public string? Reason { get; set; }
+}
+
+// Состояния решения по результату этапа (TaskItem.StageDecision.State, разрез d605d245 §2.2).
+// Строки, а не enum (урок WorkflowStagePresence): незнакомое значение старый код при чтении
+// не ломает. pending — ждёт решения человека; approved — согласовано; returned — «на доработку»
+// (следующий Done даёт версию N+1, карточка старой версии помечается superseded);
+// superseded — устаревшая версия (вытеснена новой).
+public static class StageDecisionStates
+{
+    public const string Pending = "pending";
+    public const string Approved = "approved";
+    public const string Returned = "returned";
+    public const string Superseded = "superseded";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Pending, Approved, Returned, Superseded,
+    };
+}
+
+// Решение по версии результата этапа (TaskItem.StageDecision, разрез d605d245 §2.2):
+// Version — номер версии (TaskItem.ResultVersion), на которую принято решение; State —
+// словарь StageDecisionStates; By — кто принял (id человека | "auto" при Approval=off |
+// "human-input" для добавочного плана при AutoWaves); At — момент решения; Comment —
+// комментарий («На доработку» обязателен при returned). Единственный писатель —
+// TaskManager.DecideStageResult (S-AP); здесь только типы и константы состояний.
+public class StageDecision
+{
+    public int Version { get; set; }
+    public string State { get; set; } = StageDecisionStates.Pending;
+    public string By { get; set; } = "";
+    public DateTime At { get; set; }
+    public string? Comment { get; set; }
 }
 
 // Критерий приёмки задачи: Id стабилен (на него ссылается свидетельство), Text — измеримая формулировка.

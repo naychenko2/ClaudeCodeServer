@@ -36,6 +36,10 @@ public sealed class FeatureRun
     // Разрез (role=cut): задачи с ролью cut и FeatureId == epic.Id.
     // У роли cut featureId необязателен — задача без него честно даёт «нет в трекере».
     public List<TaskItem> Cut { get; init; } = [];
+    // Интервью (role=interview): артефакт брифа интервью (P2-2). Этап необязателен:
+    // без него interview — skipped. В BuildPlans несёт версию и состояние решения этапа
+    // (S-DL): страница фичи читает ТО ЖЕ состояние с задачи, не второй стор.
+    public List<TaskItem> Interview { get; init; } = [];
     // Дизайн (role=design): задачи дизайнера фичи (W4-DES-B). Стадия необязательна:
     // без них этап «design» — skipped, на готовность не влияет.
     public List<TaskItem> Design { get; init; } = [];
@@ -162,11 +166,12 @@ public sealed class FeatureMergeMark
 // цепочечных видов), иначе null; Since — с какого момента расхождение существует.
 public sealed record FeatureTrackerIssue(string Kind, string? TaskId, string? StepRef, DateTime? Since);
 
-// Документ фичи (волна 3 «Обзор фич», вкладка «Планы и макеты»): разрез (cut), дизайн (design),
-// план (plan) или консультация (consult) — СПИСОК из GET features/{id}, без текста. Текст
-// (ResultMarkdown) в ответ не попадает: вкладка берёт список, а текст подгружает по клику
-// (GET /api/tasks/{id}). role — из TaskItem.Role как есть (cut/design/plan/consult; step сюда не
-// попадает). hasText — есть ли ResultMarkdown (после Trim); mockupPaths — пути файлов документа:
+// Документ фичи (волна 3 «Обзор фич», вкладка «Планы и макеты»): разрез (cut), интервью
+// (interview), дизайн (design), план (plan) или консультация (consult) — СПИСОК из GET
+// features/{id}, без текста. Текст (ResultMarkdown) в ответ не попадает: вкладка берёт список,
+// а текст подгружает по клику (GET /api/tasks/{id}). role — из TaskItem.Role как есть
+// (cut/interview/design/plan/consult; step сюда не попадает). hasText — есть ли ResultMarkdown
+// (после Trim); mockupPaths — пути файлов документа:
 // макеты из ResultMarkdown (docs/mockups/….{html,md}) + файлы, которые задача приложила через
 // LinkedFiles (M5: ADR, спеки, записки вне docs/mockups). Имя поля — прежний JSON-контракт.
 public sealed record FeaturePlan(
@@ -188,7 +193,17 @@ public sealed record FeaturePlan(
     // из LinkedFiles задачи, прошедшие правило материала (FeatureMaterials.IsMaterial / IsMockup:
     // код и файлы вне docs/ не входят никогда). distinct регистронезависимо, пустые и пути с «..»
     // отброшены; потолок общий на фичу — FeatureMaterials.Cap (30), свежие задачи сверху.
-    List<string> MockupPaths);
+    List<string> MockupPaths,
+    // Версия результата этапа (TaskItem.ResultVersion, S-DL); null — легаси-артефакт без версии.
+    int? Version = null,
+    // Состояние решения по версии (StageDecision.State, словарь StageDecisionStates);
+    // null — решения нет (легаси-маршрут без поля Approval). Страница фичи и карточка
+    // в ключевом чате читают ТО ЖЕ состояние с задачи (S-DL), не второй стор.
+    string? DecisionState = null,
+    // Кто принял решение (StageDecision.By); null — решение не принято.
+    string? DecisionBy = null,
+    // Момент решения (StageDecision.At); null — решение не принято.
+    DateTime? DecisionAt = null);
 
 // «Сейчас»: одна InProgress-задача фичи (кто и что делает, сколько идёт).
 public sealed class FeatureNow

@@ -3095,7 +3095,10 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       )}
     </>
   );
-  const ctxExpiryMenuEl = expiryMenu && !isCompact ? (
+  // Меню срока: на мобиле <Menu> сам рендерит боттом-шторку (useIsMobile внутри,
+  // Menu.tsx), поэтому гард !isCompact запрещал открытие на телефоне вовсе —
+  // тап по «Срок хранения» из шторки «⋯» не открывал ничего (дефект 926cfaf9)
+  const ctxExpiryMenuEl = expiryMenu ? (
     <Menu anchor={expiryMenu} onClose={() => setExpiryMenu(null)} minWidth={300} maxHeight={190}>
       <div style={{ padding: '6px 8px 8px' }}>
         <ExpiryPicker

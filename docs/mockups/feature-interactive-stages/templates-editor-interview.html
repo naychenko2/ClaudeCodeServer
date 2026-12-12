@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light" data-w="desk" data-st="iv-opt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="mockup-kind" content="page">
+<title>AI Home · Макеты · интерактивные этапы: редактор шаблона</title>
+<!--
+  Макет к записке feature-interactive-stages-proposal.md, экран 1.
+  Привязка: featureId 91846d4487494c4d9db4245b7691d2c3 (эпик «Единый контур фичи», фаза 2),
+  задача 5ed9e34e (role=design), разрез d605d245 §1–§2. Пользуется шаг F-A (редактор шаблона).
+  Код продукта не правится. Модель: WorkflowStagePresence on|optional|off, WorkflowStage.Show/Approval,
+  plan.Executor staff|task. Новых токенов нет — только C.* / FS / SP / R / SHADOW из design.ts.
+-->
+<style>
+/* ===== Токены: значения из frontend/src/lib/theme.css, имена — C.* / SHADOW.* из design.ts.
+   Единственное место с сырыми значениями; ниже — только var(--…). ===== */
+:root {
+  --c-bg-main:#F4F0E8; --c-bg-panel:#EDE7DC; --c-bg-card:#FBF8F2; --c-bg-white:#FFFFFF; --c-bg-selected:#E8E1D4; --c-bg-inset:#E7E0D2;
+  --c-text-heading:#2A251F; --c-text-primary:#39332B; --c-text-secondary:#756B5E; --c-text-muted:#9A8F7E; --c-on-accent:#FBF8F2;
+  --c-accent:#D97757; --c-accent-light:#F4ECE1; --c-accent-muted:#EAD3C5;
+  --c-border:#E0D7C8; --c-border-light:#E8E1D4; --c-divider:#DDD4C4; --c-progress-track:#D8CFBE; --c-dashed:#D0C6B4;
+  --c-success:#5E8B4E; --c-success-bg:#E9F1E8; --c-success-text:#3F7A4F;
+  --c-warning:#C9923E; --c-warning-bg:#FBEFE0; --c-warning-text:#8A6A28;
+  --c-danger:#B4452F; --c-danger-bg:#FBF1EC; --c-danger-text:#B4452F; --c-danger-border:#F5C6BF;
+  --c-info:#3E7CA6; --c-info-bg:#E7EFF5;
+  --c-plan:#6C5CB0; --c-plan-light:#EEEBF8; --c-plan-text:#4E4196; --c-plan-border:#D6CFEF;
+  --c-overlay:rgba(23,19,15,.42);
+  --shadow-focus:0 0 0 3px rgba(217,119,87,.14);
+  --shadow-card:0 2px 8px rgba(60,50,35,.05);
+  --shadow-island:0 1px 2px rgba(60,50,35,.06),0 6px 20px rgba(60,50,35,.10);
+  --shadow-modal:0 12px 40px rgba(40,30,20,.22);
+  --fs-xxs:10px; --fs-xs:11px; --fs-sm:12px; --fs-base:13px; --fs-md:14px; --fs-lg:16px; --fs-xl:18px; --fs-h2:22px;
+  --sp-xxs:2px; --sp-xs:4px; --sp-sm:8px; --sp-md:12px; --sp-lg:16px; --sp-xl:24px; --sp-xxl:32px;
+  --r-sm:6px; --r-md:8px; --r-lg:10px; --r-xl:12px; --r-max:999px;
+  --font-sans:'Hanken Grotesk',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+  --font-serif:'PT Serif',Georgia,serif;
+  --font-mono:'JetBrains Mono','Courier New',monospace;
+}
+:root[data-theme="dark"] {
+  --c-bg-main:#201C18; --c-bg-panel:#272320; --c-bg-card:#2E2A25; --c-bg-white:#2E2A25; --c-bg-selected:#38332D; --c-bg-inset:#1B1815;
+  --c-text-heading:#F2ECE1; --c-text-primary:#EDE6DB; --c-text-secondary:#B3A897; --c-text-muted:#8A8072; --c-on-accent:#201C18;
+  --c-accent:#E38A6A; --c-accent-light:#3A2E27; --c-accent-muted:#4A362C;
+  --c-border:#3D3830; --c-border-light:#34302A; --c-divider:#454037; --c-progress-track:#5C544A; --c-dashed:#4A443B;
+  --c-success:#7CB86A; --c-success-bg:#232E20; --c-success-text:#8FCB79;
+  --c-warning:#E0AC5A; --c-warning-bg:#322717; --c-warning-text:#E7B96E;
+  --c-danger:#E8785E; --c-danger-bg:#331F1B; --c-danger-text:#EE8A72; --c-danger-border:#5A302A;
+  --c-info:#5FA0CC; --c-info-bg:#1E2A33;
+  --c-plan:#9385D8; --c-plan-light:#2A2540; --c-plan-text:#B0A4E6; --c-plan-border:#45406A;
+  --c-overlay:rgba(0,0,0,.62);
+  --shadow-focus:0 0 0 3px rgba(227,138,106,.24);
+  --shadow-card:0 2px 10px rgba(0,0,0,.35);
+  --shadow-island:0 1px 2px rgba(0,0,0,.30),0 8px 24px rgba(0,0,0,.45);
+  --shadow-modal:0 16px 48px rgba(0,0,0,.6);
+}
+/* ===== дальше — только переменные ===== */
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--c-bg-main);color:var(--c-text-primary);font:var(--fs-base)/1.45 var(--font-sans)}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none;box-shadow:var(--shadow-focus)}
+.mono{font-family:var(--font-mono)} .serif{font-family:var(--font-serif)}
+.muted{color:var(--c-text-muted)} .sec{color:var(--c-text-secondary)}
+.row{display:flex;align-items:center;gap:var(--sp-sm);min-width:0} .wrap{flex-wrap:wrap}
+.col{display:flex;flex-direction:column;gap:var(--sp-sm);min-width:0}
+.grow{flex:1 1 auto;min-width:0} .ell{white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .sp{flex:1 1 auto}
+/* пульт прототипа */
+.ctl{position:sticky;top:0;z-index:40;display:flex;flex-wrap:wrap;gap:var(--sp-sm) var(--sp-md);align-items:center;padding:var(--sp-sm) var(--sp-lg);background:var(--c-bg-panel);border-bottom:1px solid var(--c-border)}
+.ctl h1{font:600 var(--fs-md)/1.2 var(--font-serif);margin:0 var(--sp-sm) 0 0;color:var(--c-text-heading)}
+.ctl .lb{font-size:var(--fs-xs);color:var(--c-text-muted)}
+.pseg{display:inline-flex;flex-wrap:wrap;gap:var(--sp-xxs);align-items:center}
+.pseg button{border:1px solid var(--c-border);background:var(--c-bg-card);padding:0 var(--sp-md);border-radius:var(--r-lg);font-size:var(--fs-sm);color:var(--c-text-secondary);min-height:32px}
+.pseg button[aria-pressed="true"]{background:var(--c-text-heading);border-color:var(--c-text-heading);color:var(--c-bg-main);font-weight:600}
+.stage{padding:var(--sp-xl)}
+.cap{display:flex;flex-wrap:wrap;gap:var(--sp-xs) var(--sp-sm);align-items:center;font-size:var(--fs-xs);color:var(--c-text-muted);margin:0 auto var(--sp-sm);max-width:1240px}
+.cap b{color:var(--c-text-secondary)}
+.agree{font:600 var(--fs-xxs)/1.6 var(--font-sans);text-transform:uppercase;letter-spacing:.06em;padding:0 var(--sp-xs);border-radius:var(--r-sm);background:var(--c-plan-light);color:var(--c-plan-text)}
+.why{max-width:1240px;margin:0 auto var(--sp-md);font-size:var(--fs-sm);color:var(--c-text-secondary)}
+/* раскладка */
+.app{display:flex;gap:var(--sp-sm);width:min(1240px,100%);margin:0 auto;height:820px;position:relative}
+.pane{min-width:0;min-height:0;display:flex;flex-direction:column}
+.m-only{display:none!important}
+[data-w="mob"] .d-only{display:none!important}
+[data-w="mob"] .m-only{display:revert!important}
+[data-w="mob"] .m-only.flex{display:flex!important}
+[data-w="mob"] .app{height:auto;width:auto;max-width:100%;flex-wrap:wrap;gap:var(--sp-xxl) var(--sp-xl);justify-content:center;align-items:flex-start}
+[data-w="mob"] .app>.pane{width:360px!important;height:740px;flex:none!important;border:1px solid var(--c-border);border-radius:var(--r-xl);overflow:hidden;position:relative;background:var(--c-bg-main)}
+[data-w="mob"] .app>.pane[data-mcap]::before{content:attr(data-mcap);position:absolute;top:0;left:0;right:0;z-index:30;font:600 var(--fs-xxs)/18px var(--font-mono);color:var(--c-on-accent);background:var(--c-info);padding:0 var(--sp-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[data-w="mob"] .app>.pane[data-mcap]{padding-top:18px}
+[data-w="mob"] .pane .island{border-radius:0;box-shadow:none}
+@media (max-width:480px){.stage{padding:var(--sp-sm) 0}[data-w="mob"] .app>.pane{border-radius:0;border-left:0;border-right:0}}
+/* Island / IslandHeader / Toolbar */
+.island{background:var(--c-bg-panel);border-radius:var(--r-xl);box-shadow:var(--shadow-island);overflow:hidden;display:flex;flex-direction:column;min-width:0;min-height:0;flex:1}
+.ih{display:flex;align-items:center;gap:var(--sp-sm);min-height:44px;padding:0 var(--sp-md) 0 var(--sp-lg);border-bottom:1px solid var(--c-border-light);flex:none}
+.ih .t{font:600 var(--fs-md)/1.2 var(--font-sans);color:var(--c-text-heading)}
+.body{flex:1;min-height:0;overflow:auto;padding:var(--sp-lg);background:var(--c-bg-card)}
+[data-w="mob"] .body{padding:var(--sp-md)}
+.tb{display:flex;align-items:center;gap:var(--sp-sm);min-height:52px;padding:var(--sp-sm) var(--sp-lg);background:var(--c-bg-main);border-bottom:1px solid var(--c-border);flex:none;min-width:0}
+[data-w="mob"] .tb{min-height:56px;padding:var(--sp-sm) 14px}
+.tname{font:600 var(--fs-lg)/1.25 var(--font-serif);color:var(--c-text-heading)}
+.ib{width:32px;height:32px;flex:none;border:0;background:none;border-radius:var(--r-md);color:var(--c-text-muted);display:inline-flex;align-items:center;justify-content:center;font-size:var(--fs-md)}
+.ib:hover{background:var(--c-bg-selected);color:var(--c-text-primary)}
+[data-w="mob"] .ib{width:40px;height:40px}
+.back{display:inline-flex;align-items:center;gap:var(--sp-xxs);min-height:32px;border:0;background:none;border-radius:var(--r-md);padding:0 var(--sp-xs) 0 0;color:var(--c-text-secondary);font-weight:600;flex:none}
+[data-w="mob"] .back{min-height:40px;min-width:40px;justify-content:center}
+/* Button */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--sp-xs);font-weight:600;white-space:nowrap;flex:none;border:1px solid transparent;background:transparent}
+.btn.xs{height:24px;padding:0 9px;font-size:var(--fs-sm);border-radius:var(--r-md)}
+.btn.sm{min-height:32px;padding:6px 13px;font-size:var(--fs-base);border-radius:var(--r-lg)}
+.btn.md{min-height:40px;padding:10px var(--sp-lg);font-size:var(--fs-md);border-radius:var(--r-xl)}
+[data-w="mob"] .btn.sm,[data-w="mob"] .btn.xs{min-height:40px;height:auto}
+.btn.primary{background:var(--c-accent);color:var(--c-on-accent)}
+.btn.secondary{background:var(--c-bg-white);color:var(--c-text-primary);border-color:var(--c-border)}
+.btn.ghost{color:var(--c-text-secondary);border-color:var(--c-border)}
+.btn.ghostAccent{color:var(--c-accent)}
+.btn.dashed{border:1px dashed var(--c-dashed);color:var(--c-text-secondary)}
+.btn:disabled,.btn[aria-disabled="true"]{opacity:.45;cursor:not-allowed}
+.btn.primary:disabled{opacity:1;background:var(--c-accent-muted);color:var(--c-text-muted)}
+/* Badge / Chip */
+.tag{display:inline-flex;align-items:center;gap:var(--sp-xxs);font:600 var(--fs-xs)/16px var(--font-sans);padding:2px var(--sp-xs);border-radius:var(--r-sm);background:var(--c-bg-inset);color:var(--c-text-secondary);white-space:nowrap;flex:none}
+.tag.info{background:var(--c-info-bg);color:var(--c-info)} .tag.ok{background:var(--c-success-bg);color:var(--c-success-text)}
+.tag.w{background:var(--c-warning-bg);color:var(--c-warning-text)} .tag.plan{background:var(--c-plan-light);color:var(--c-plan-text)}
+.tag.acc{background:var(--c-accent-light);color:var(--c-accent)}
+.chip{display:inline-flex;align-items:center;gap:var(--sp-xs);min-height:28px;padding:0 var(--sp-sm);border-radius:var(--r-max);border:1px solid var(--c-border);background:var(--c-bg-white);font-size:var(--fs-sm);color:var(--c-text-primary);white-space:nowrap}
+[data-w="mob"] .chip{min-height:36px}
+/* Field / FieldLabel */
+.fl{font:600 var(--fs-xs)/1.3 var(--font-sans);color:var(--c-text-secondary);text-transform:uppercase;letter-spacing:.04em;margin-bottom:var(--sp-xs);display:flex;gap:var(--sp-xs);align-items:baseline}
+.fl .h{text-transform:none;letter-spacing:0;font-weight:400;color:var(--c-text-muted)}
+.fld{width:100%;min-height:36px;padding:var(--sp-sm) var(--sp-md);border:1px solid var(--c-border);border-radius:var(--r-lg);background:var(--c-bg-white);font-size:var(--fs-base);color:var(--c-text-primary)}
+textarea.fld{min-height:72px;resize:vertical;line-height:1.45}
+.fld[disabled]{opacity:.7;cursor:not-allowed}
+.fhint{font-size:var(--fs-xs);color:var(--c-text-muted);margin-top:var(--sp-xs)}
+[data-w="mob"] .fld{min-height:44px;font-size:var(--fs-lg)}
+/* SegmentedControl */
+.seg{display:inline-flex;padding:2px;gap:2px;border-radius:var(--r-lg);background:var(--c-bg-inset);flex:none}
+.seg button{border:0;background:none;min-height:28px;padding:0 var(--sp-md);border-radius:var(--r-md);font-size:var(--fs-sm);color:var(--c-text-secondary);white-space:nowrap}
+.seg button[aria-pressed="true"]{background:var(--c-bg-white);color:var(--c-text-heading);font-weight:600;box-shadow:var(--shadow-card)}
+.seg button:disabled{opacity:.45;cursor:not-allowed}
+[data-w="mob"] .seg button{min-height:40px}
+/* тач-цель тумблера на мобиле — 44×40: дорожка рисуется внутри, сама кнопка остаётся площадкой */
+[data-w="mob"] .tgl{width:44px;height:40px;background:transparent}
+[data-w="mob"] .tgl::before{content:"";position:absolute;left:5px;top:10px;width:34px;height:20px;border-radius:var(--r-max);background:var(--c-progress-track)}
+[data-w="mob"] .tgl::after{top:12px;left:7px}
+[data-w="mob"] .tgl[aria-checked="true"]::before{background:var(--c-accent)}
+[data-w="mob"] .tgl[aria-checked="true"]::after{left:21px}
+/* Toggle */
+.tgl{width:34px;height:20px;border-radius:var(--r-max);background:var(--c-progress-track);position:relative;flex:none;border:0;padding:0}
+.tgl::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:var(--r-max);background:var(--c-bg-white);transition:left .15s}
+.tgl[aria-checked="true"]{background:var(--c-accent)} .tgl[aria-checked="true"]::after{left:16px}
+.tgl:disabled{opacity:.45}
+/* Notice / Empty / Card */
+.notice{display:flex;gap:var(--sp-sm);align-items:flex-start;padding:var(--sp-sm) var(--sp-md);border-radius:var(--r-lg);border:1px solid var(--c-warning);background:var(--c-warning-bg);color:var(--c-warning-text);font-size:var(--fs-sm)}
+.notice.info{border-color:var(--c-info);background:var(--c-info-bg);color:var(--c-text-primary)}
+.notice.danger{border-color:var(--c-danger-border);background:var(--c-danger-bg);color:var(--c-danger-text)}
+.notice .ic{flex:none;font-weight:700}
+.card{background:var(--c-bg-white);border:1px solid var(--c-border-light);border-radius:var(--r-lg);padding:var(--sp-md)}
+.sect{font:600 var(--fs-xxs)/1.4 var(--font-sans);text-transform:uppercase;letter-spacing:.07em;color:var(--c-text-muted);margin:var(--sp-lg) 0 var(--sp-sm)}
+.sect:first-child{margin-top:0}
+.hr{height:1px;background:var(--c-border-light);margin:var(--sp-md) 0}
+.inh{font-size:var(--fs-xs);color:var(--c-text-muted)}
+a.lnk{color:var(--c-accent);text-decoration:none} a.lnk:hover{text-decoration:underline}
+[data-w="mob"] .inh{font-size:var(--fs-sm)}
+/* экран: список шаблонов + лента этапов + настройка */
+.p-list{width:240px;flex:none}.p-stages{width:372px;flex:none}.p-set{flex:1 1 auto}
+.tl{display:flex;flex-direction:column;gap:var(--sp-xxs)}
+.ti{display:flex;flex-direction:column;gap:var(--sp-xxs);padding:var(--sp-sm) var(--sp-md);border-radius:var(--r-lg);cursor:pointer}
+.ti:hover{background:var(--c-bg-selected)} .ti.on{background:var(--c-bg-white);box-shadow:var(--shadow-card)}
+.ti .n{font-weight:600;color:var(--c-text-heading)} .ti .m{font-size:var(--fs-xs);color:var(--c-text-muted)}
+[data-w="mob"] .ti{min-height:56px;justify-content:center}
+.st-row{display:flex;align-items:center;gap:var(--sp-sm);padding:var(--sp-sm) var(--sp-sm) var(--sp-sm) var(--sp-xs);border-radius:var(--r-lg);border:1px solid var(--c-border-light);background:var(--c-bg-white);cursor:pointer}
+.st-row+.st-row{margin-top:var(--sp-xs)}
+.st-row.on{border-color:var(--c-accent);box-shadow:var(--shadow-focus)}
+.st-row.off{background:transparent;border-style:dashed}
+.st-row.off .rn{color:var(--c-text-muted)}
+.grip{width:18px;flex:none;color:var(--c-text-muted);text-align:center;cursor:grab;letter-spacing:-2px}
+.num{width:18px;flex:none;font:600 var(--fs-xs)/1 var(--font-mono);color:var(--c-text-muted);text-align:center}
+.rn{font-weight:600;color:var(--c-text-heading)}
+.rk{font:var(--fs-xxs) var(--font-mono);color:var(--c-text-muted)}
+.who{font-size:var(--fs-xs);color:var(--c-text-secondary)}
+[data-w="mob"] .st-row{min-height:56px}
+.lock{font-size:var(--fs-xxs);color:var(--c-text-muted)}
+.opt-dot{font:600 var(--fs-xxs)/1 var(--font-mono);color:var(--c-text-muted);border:1px dashed var(--c-dashed);border-radius:var(--r-sm);padding:2px 4px;flex:none}
+.ivline{display:flex;gap:var(--sp-sm);align-items:flex-start;padding:var(--sp-sm) var(--sp-md);border:1px dashed var(--c-plan-border);border-radius:var(--r-lg);background:var(--c-plan-light);color:var(--c-plan-text);font-size:var(--fs-sm);margin-bottom:var(--sp-md)}
+.ivline .cap2{font-weight:700;flex:none}
+.togglerow{display:flex;gap:var(--sp-md);align-items:flex-start;padding:var(--sp-sm) var(--sp-md);border:1px solid var(--c-border-light);border-radius:var(--r-lg);background:var(--c-bg-white)}
+.togglerow+.togglerow{margin-top:var(--sp-xs)}
+.togglerow .tx{min-width:0;flex:1 1 auto}
+.togglerow b{color:var(--c-text-heading)}
+.togglerow .h{display:block;font-size:var(--fs-xs);color:var(--c-text-muted);margin-top:2px}
+.togglerow .locknote{display:block;font-size:var(--fs-xs);color:var(--c-warning-text);margin-top:var(--sp-xxs)}
+.kv{display:flex;gap:var(--sp-sm);align-items:center;padding:var(--sp-sm) var(--sp-md);border:1px solid var(--c-border-light);border-radius:var(--r-lg);background:var(--c-bg-white)}
+.av{width:22px;height:22px;border-radius:var(--r-max);background:var(--c-accent-light);color:var(--c-accent);font:700 var(--fs-xxs)/22px var(--font-sans);text-align:center;flex:none}
+.av.p{background:var(--c-plan-light);color:var(--c-plan-text)} .av.i{background:var(--c-info-bg);color:var(--c-info)}
+.foot{display:flex;gap:var(--sp-sm);align-items:center;padding:var(--sp-sm) var(--sp-lg);border-top:1px solid var(--c-border-light);background:var(--c-bg-panel);flex:none}
+.lockedarr{font-size:var(--fs-xs);color:var(--c-text-muted)}
+</style>
+<script>
+// Пульт прототипа: html[data-<k>], кнопки .pseg, элементы [data-show="k:v1|v2 !k2:v"].
+// Кликабельные элементы макета с [data-go="k:v"] переключают состояние. Тач-демо: .tgl и .seg живые.
+(function(){
+  const H = document.documentElement;
+  function sync(){
+    document.querySelectorAll('.pseg[data-k]').forEach(g=>{const k=g.dataset.k;g.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(H.dataset[k]===b.dataset.v)));});
+    document.querySelectorAll('[data-show]').forEach(el=>{
+      const ok=el.dataset.show.trim().split(/\s+/).every(c=>{const [k,v]=c.split(':');const neg=k.startsWith('!');const kk=neg?k.slice(1):k;const hit=v.split('|').includes(H.dataset[kk]);return neg?!hit:hit;});
+      el.hidden=!ok;
+    });
+    syncLocks();
+  }
+  // «Требовать согласования» требует показа: включённый согласующий тумблер запирает «Показать» включённым.
+  function syncLocks(){
+    document.querySelectorAll('[data-approve-pair]').forEach(pair=>{
+      const show=pair.querySelector('[data-role="show"]');
+      const approve=pair.querySelector('[data-role="approve"]');
+      if(!show||!approve) return;
+      const on=approve.getAttribute('aria-checked')==='true';
+      if(on) show.setAttribute('aria-checked','true');
+      show.disabled=on;
+      const note=pair.querySelector('[data-role="lock-note"]');
+      if(note) note.hidden=!on;
+    });
+  }
+  function set(k,v){H.dataset[k]=v;sync();}
+  document.addEventListener('click',e=>{
+    const b=e.target.closest('.pseg[data-k] button');
+    if(b){set(b.closest('.pseg').dataset.k,b.dataset.v);return;}
+    const g=e.target.closest('[data-go]');
+    if(g){e.preventDefault();g.dataset.go.split(/\s+/).forEach(p=>{const [k,v]=p.split(':');set(k,v);});return;}
+    const t=e.target.closest('.tgl:not(:disabled)');
+    if(t){t.setAttribute('aria-checked',t.getAttribute('aria-checked')==='true'?'false':'true');syncLocks();return;}
+    const s=e.target.closest('.seg button:not(:disabled)');
+    if(s){s.closest('.seg').querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===s)));}
+  });
+  document.addEventListener('DOMContentLoaded',sync);
+})();
+</script>
+</head>
+<body>
+<div class="ctl">
+  <h1>Интерактивные этапы · редактор шаблона</h1>
+  <span class="lb">Тема</span><span class="pseg" data-k="theme"><button data-v="light">Светлая</button><button data-v="dark">Тёмная</button></span>
+  <span class="lb">Ширина</span><span class="pseg" data-k="w"><button data-v="desk">1240</button><button data-v="mob">360 (три экрана)</button></span>
+  <span class="lb">Состояние</span><span class="pseg" data-k="st">
+    <button data-v="iv-opt">Интервью · по ситуации</button>
+    <button data-v="iv-on">Интервью · обязательно</button>
+    <button data-v="iv-off">Интервью · выключено</button>
+    <button data-v="plan">План · штабом</button>
+    <button data-v="design">Дизайн · без согласования</button>
+    <button data-v="ro">Только просмотр</button>
+  </span>
+</div>
+<div class="stage">
+  <div class="cap"><span class="agree">черновик</span><b>Экран 1 · Редактор шаблона: этап «Интервью»</b> · три режима, «Показать» и «Требовать согласования» — раздельно, план ведёт штаб или задача</div>
+  <p class="why">Интервью — самостоятельный этап маршрута (роль <span class="mono">interview</span>), а не атрибут плана. Его итог — «Бриф интервью», который читают разбор, дизайн и план. Переключатели «Показать» и «Требовать согласования» — разные настройки: согласование требует показанной карточки. Вариант один, состояния переключаются пультом.</p>
+
+  <div class="app">
+    <!-- 1. Список шаблонов -->
+    <div class="pane p-list" data-mcap="Экран 1 из 3 · список шаблонов">
+      <div class="island">
+        <div class="ih"><span class="t">Процессы</span><span class="sp"></span><button class="btn xs ghost">+ Новый</button></div>
+        <div class="body" style="background:var(--c-bg-panel)">
+          <div class="sect">Глобальные · правит админ</div>
+          <div class="tl">
+            <div class="ti on"><span class="row"><span class="n grow ell">Полный цикл</span><span class="tag">встроенный</span></span><span class="m">9 этапов · v3 · 14 фич</span></div>
+            <div class="ti"><span class="row"><span class="n grow ell">Параллельный цикл</span><span class="tag">встроенный</span></span><span class="m">11 этапов · v2 · 2 колонки</span></div>
+            <div class="ti"><span class="row"><span class="n grow ell">Фаст-трек</span><span class="tag">встроенный</span></span><span class="m">5 этапов · v3 · без интервью</span></div>
+          </div>
+          <div class="sect">Проект «AI Home» · правит владелец</div>
+          <div class="tl">
+            <div class="ti"><span class="n">Бэк без дизайна</span><span class="m">8 этапов · v6 · от «Полного цикла» v2</span></div>
+          </div>
+          <p class="fhint">Встроенные пресеты обновляются до v2 только у нетронутых копий. Если админ правил шаблон, в редакторе появится «Доступно обновление пресета», а не молчаливая замена.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. Состав этапов -->
+    <div class="pane p-stages" data-mcap="Экран 2 из 3 · состав этапов">
+      <div class="island">
+        <div class="tb">
+          <button class="back m-only flex">‹ Процессы</button>
+          <div class="col grow" style="gap:0">
+            <span class="row"><span class="tname ell">Полный цикл</span><span class="tag">встроенный</span></span>
+            <span class="inh">v3 · как исходный · 14 фич на шаблоне</span>
+          </div>
+        </div>
+        <div class="body">
+          <div class="notice info" style="margin-bottom:var(--sp-md)"><span class="ic">i</span><div class="grow">Встроенный шаблон: удалить нельзя, можно сбросить к исходному. Сохранённая правка дойдёт до идущих фич со следующего шага; состав маршрута меняется только после подтверждения человеком.</div></div>
+          <div class="sect row"><span class="grow">Этапы · порядок = маршрут</span><span class="lock">перетащите ⠿</span></div>
+
+          <div class="st-row"><span class="grip">⠿</span><span class="num">1</span><div class="col grow" style="gap:0"><span class="row"><span class="rn">Разрез</span><span class="rk">cut</span></span><span class="who ell">Архитектор · Александр</span></div><span class="tag ok">обязательно</span></div>
+
+          <!-- Интервью: строка меняет состояние вместе с настройкой -->
+          <div class="st-row" style="border-style:dashed">
+            <span class="grip">⠿</span><span class="num">2</span>
+            <div class="col grow" style="gap:0">
+              <span class="row"><span class="rn">Интервью</span><span class="rk">interview</span><span class="tag plan">новый этап</span></span>
+              <span class="who ell" data-show="st:iv-opt|ro|plan|design">ключевой чат · по ситуации · результат показан</span>
+              <span class="who ell" data-show="st:iv-on">ключевой чат · обязательно · результат показан</span>
+              <span class="who ell" data-show="st:iv-off">этапа нет в маршруте</span>
+            </div>
+            <span class="tag w" data-show="st:iv-opt|ro|plan|design">по ситуации</span>
+            <span class="tag ok" data-show="st:iv-on">обязательно</span>
+            <span class="tag" data-show="st:iv-off">выключено</span>
+          </div>
+
+          <div class="st-row" data-show="!st:design" data-go="st:design"><span class="grip">⠿</span><span class="num">3</span><div class="col grow" style="gap:0"><span class="row"><span class="rn">Дизайн</span><span class="rk">design</span></span><span class="who ell">UI/UX-дизайнер · Майя · по ситуации · показ</span></div><span class="tag w">по ситуации</span></div>
+          <div class="st-row on" data-show="st:design" data-go="st:iv-opt"><span class="grip">⠿</span><span class="num">3</span><div class="col grow" style="gap:0"><span class="row"><span class="rn">Дизайн</span><span class="rk">design</span></span><span class="who ell">UI/UX-дизайнер · Майя · по ситуации · показ</span></div><span class="tag w">по ситуации</span></div>
+
+          <div class="st-row" data-show="!st:plan" data-go="st:plan"><span class="grip">⠿</span><span class="num">4</span><div class="col grow" style="gap:0"><span class="row"><span class="rn">План</span><span class="rk">plan</span></span><span class="who ell">штаб · согласование · планировщик Егор</span></div><span class="tag ok">обязательно</span></div>
+          <div class="st-row on" data-show="st:plan" data-go="st:iv-opt"><span class="grip">⠿</span><span class="num">4</span><div class="col grow" style="gap:0"><span class="row"><span class="rn">План</span><span class="rk">plan</span></span><span class="who ell">штаб · согласование · планировщик Егор</span></div><span class="tag ok">обязательно</span></div>
+
+          <div class="st-row"><span class="grip">⠿</span><span class="num">5</span><div class="col grow" style="gap:0"><span class="row"><span class="rn">Шаги</span><span class="rk">step · доработки тоже</span></span><span class="who ell">исполнитель из плана</span></div><span class="lock">🔒</span><span class="tag ok">обязательно</span></div>
+          <div class="st-row"><span class="grip">⠿</span><span class="num">6</span><div class="col grow" style="gap:0"><span class="row"><span class="rn">Ревью</span><span class="rk">review</span></span><span class="who ell">Код-ревьюер · Глеб</span></div><span class="tag ok">обязательно</span></div>
+          <div class="st-row"><span class="grip">⠿</span><span class="num">7</span><div class="col grow" style="gap:0"><span class="row"><span class="rn">QA</span><span class="rk">qa</span></span><span class="who ell">QA-тестер · Вера</span></div><span class="tag w">по ситуации</span></div>
+          <div class="st-row"><span class="grip">⠿</span><span class="num">8</span><div class="col grow" style="gap:0"><span class="row"><span class="rn">Финал</span><span class="rk">final</span></span><span class="who ell">Архитектор · Александр</span></div><span class="lock">🔒</span><span class="tag ok">обязательно</span></div>
+          <div class="st-row"><span class="grip">⠿</span><span class="num">9</span><div class="col grow" style="gap:0"><span class="row"><span class="rn">Слияние</span><span class="rk">merge</span></span><span class="who ell">DevOps · Марк</span></div><span class="lock">🔒</span><span class="tag ok">обязательно</span></div>
+          <button class="btn sm dashed" style="width:100%;margin-top:var(--sp-sm)">+ Добавить этап</button>
+          <p class="fhint">Интервью в шаблоне одно: корнем или сразу после разреза, до дизайна и плана. Роль <span class="mono">interview</span> создаёт только сервер — в задаче ее не заводят вручную.</p>
+        </div>
+        <div class="foot"><button class="btn sm ghost">Отменить</button><span class="sp"></span><button class="btn sm primary">Сохранить</button></div>
+      </div>
+    </div>
+
+    <!-- 3. Настройка этапа -->
+    <div class="pane p-set" data-mcap="Экран 3 из 3 · настройка этапа">
+      <div class="island">
+        <div class="ih">
+          <button class="back m-only flex">‹</button>
+          <span class="t" data-show="!st:plan|design">Этап «Интервью» <span class="rk">interview</span></span>
+          <span class="t" data-show="st:plan">Этап «План» <span class="rk">plan</span></span>
+          <span class="t" data-show="st:design">Этап «Дизайн» <span class="rk">design</span></span>
+          <span class="sp"></span><span class="tag plan" data-show="st:ro">только просмотр</span>
+        </div>
+        <div class="body">
+          <div class="notice info" data-show="st:ro" style="margin-bottom:var(--sp-md)"><span class="ic">i</span><div class="grow">Шаблон правит владелец проекта. Вы видите настройки этапов, но менять их и сохранять шаблон не можете.</div></div>
+
+          <!-- === Интервью === -->
+          <div data-show="st:iv-opt|iv-on|iv-off|ro">
+            <div class="ivline"><span class="cap2">Интервью</span><span>Отдельный этап: разговор в ключевом чате фичи. Итог — «Бриф интервью» для разбора, дизайна и плана. Новых генераторов нет.</span></div>
+
+            <div class="fl">Есть в маршруте</div>
+            <span class="seg" data-show="!st:ro">
+              <button aria-pressed="false" data-show="st:iv-opt|iv-off" data-go="st:iv-on">Обязательно</button>
+              <button aria-pressed="true" data-show="st:iv-on" data-go="st:iv-on">Обязательно</button>
+              <button aria-pressed="true" data-show="st:iv-opt" data-go="st:iv-opt">По ситуации</button>
+              <button aria-pressed="false" data-show="st:iv-on|iv-off" data-go="st:iv-opt">По ситуации</button>
+              <button aria-pressed="true" data-show="st:iv-off" data-go="st:iv-off">Выключено</button>
+              <button aria-pressed="false" data-show="st:iv-opt|iv-on" data-go="st:iv-off">Выключено</button>
+            </span>
+            <span class="seg" data-show="st:ro"><button aria-pressed="false" disabled>Обязательно</button><button aria-pressed="true" disabled>По ситуации</button><button aria-pressed="false" disabled>Выключено</button></span>
+            <div class="fhint" data-show="st:iv-opt|ro">Этап в маршруте, но модель может предложить пропуск с причиной; человек решает при подтверждении маршрута. Пропуск — только с причиной: она попадёт в бриф и в карточку.</div>
+            <div class="fhint" data-show="st:iv-on">Этап всегда в маршруте. Пропуск отклоняется: без брифа следующие этапы не стартуют. Модель может лишь напомнить, что запрос однозначен, — решает человек при подтверждении.</div>
+            <div class="fhint" data-show="st:iv-off">Этапа нет в маршруте у новых фич. Уже подтверждённые маршруты не меняются: их состав заморожен.</div>
+
+            <div data-show="st:iv-opt|iv-on">
+              <div class="sect">Кто ведёт и что получается</div>
+              <div class="kv" style="margin-bottom:var(--sp-xs)"><span class="av i">К</span><div class="grow"><b>Ключевой чат фичи</b><div class="inh">Координатор штаба, если фича в штабе; иначе — чат руководителя фичи. Запускать исполнителя по этому этапу нельзя.</div></div></div>
+              <div class="kv"><span class="tag info">бриф</span><div class="grow"><b>Бриф интервью</b><div class="inh">Уходит в постановку разбора, дизайна и плана по ссылке на эпик; копий в задачах нет. Если интервью пропущено — вместо брифа вводная старта с пометкой.</div></div></div>
+
+              <div class="sect">Результат этапа</div>
+              <div class="togglerow">
+                <button class="tgl" role="switch" aria-checked="true" aria-label="Показать результат в чате" data-show="!st:ro"></button>
+                <button class="tgl" role="switch" aria-checked="true" aria-label="Показать результат в чате" disabled data-show="st:ro"></button>
+                <div class="tx"><b>Показать в чате</b><span class="h">Одна карточка результата в ключевом чате; та же версия всегда видна на странице фичи в «Материалах».</span></div>
+              </div>
+              <div class="togglerow">
+                <button class="tgl" role="switch" aria-checked="false" aria-label="Требовать согласования" data-show="!st:ro"></button>
+                <button class="tgl" role="switch" aria-checked="false" aria-label="Требовать согласования" disabled data-show="st:ro"></button>
+                <div class="tx"><b>Требовать согласования</b><span class="h">Следующий этап не начнётся, пока владелец проекта не согласует результат. Согласование требует показа карточки — включите «Показать».</span></div>
+              </div>
+              <p class="fhint">Это не ревью и не подтверждение маршрута. Ревью — отдельная задача-оценка; подтверждение маршрута решает, какие этапы будут. Согласование решает, годится ли итог этапа.</p>
+            </div>
+          </div>
+
+          <!-- === План === -->
+          <div data-show="st:plan">
+            <div class="ivline" style="border-color:var(--c-plan-border)"><span class="cap2">План</span><span>Один план на версию. Карточка штаба привычная; для задачи — та же карточка через общий вид плана.</span></div>
+            <div class="fl">Есть в маршруте</div>
+            <span class="seg"><button aria-pressed="true">Обязательно</button><button aria-pressed="false">По ситуации</button><button aria-pressed="false">Выключено</button></span>
+            <div class="sect">План ведёт</div>
+            <span class="seg"><button aria-pressed="true">Штаб</button><button aria-pressed="false">Задача</button></span>
+            <div class="fhint" data-show="!st:ro">«Штаб» — планировщик собирает план, карточка штаба приходит в ключевой чат. «Задача» — план собирает исполнитель plan-задачи; карточка та же, кнопки те же. Это настройка этапа, а не второй генератор.</div>
+            <div class="kv" style="margin-top:var(--sp-md)"><span class="av p">Е</span><div class="grow"><b>Исполнитель плана — Егор</b><div class="inh">Уровень модели и права берутся из настройки этапа, как раньше.</div></div></div>
+
+            <div class="sect">Результат этапа</div>
+            <div data-approve-pair>
+              <div class="togglerow">
+                <button class="tgl" role="switch" aria-checked="true" aria-label="Показать план в чате" data-role="show" disabled></button>
+                <div class="tx"><b>Показать в чате</b><span class="h">Карточка плана в ключевом чате — знакомая карточка штаба. Версия и решение видны и на странице фичи.</span><span class="locknote" data-role="lock-note">Согласование требует показа</span></div>
+              </div>
+              <div class="togglerow">
+                <button class="tgl" role="switch" aria-checked="true" aria-label="Требовать согласования" data-role="approve"></button>
+                <div class="tx"><b>Требовать согласования</b><span class="h">«Запустить» на карточке = согласовать; «Изменить план» = вернуть с комментарием. Следующие шаги не стартуют до решения.</span></div>
+              </div>
+            </div>
+            <p class="fhint">У нового маршрута с включённым согласованием даже добавочный план при автоволнах ждёт явного решения. Старый маршрут без этих полей работает как раньше.</p>
+          </div>
+
+          <!-- === Дизайн === -->
+          <div data-show="st:design">
+            <div class="fl">Есть в маршруте</div>
+            <span class="seg"><button aria-pressed="false">Обязательно</button><button aria-pressed="true">По ситуации</button><button aria-pressed="false">Выключено</button></span>
+            <div class="fhint">Модель предложит дизайн, если фича меняет интерфейс; человек решит при подтверждении маршрута.</div>
+            <div class="sect">Результат этапа</div>
+            <div class="togglerow">
+              <button class="tgl" role="switch" aria-checked="true" aria-label="Показать дизайн в чате"></button>
+              <div class="tx"><b>Показать в чате</b><span class="h">Карточка результата: краткий итог и ссылки на макеты. Полные макеты открываются из неё и из «Материалов».</span></div>
+            </div>
+            <div class="togglerow">
+              <button class="tgl" role="switch" aria-checked="false" aria-label="Требовать согласования дизайна"></button>
+              <div class="tx"><b>Требовать согласования</b><span class="h">Выключено — карточка информационная, зависимые этапы идут дальше. Результат всё равно доступен на странице фичи.</span></div>
+            </div>
+            <p class="fhint">Результат дизайна — итог задачи и пути к макетам. Копии текста в карточке нет: карточка и страница читают одну версию.</p>
+          </div>
+        </div>
+        <div class="foot" data-show="!st:ro"><button class="btn sm ghost">Отменить</button><span class="sp"></span><button class="btn sm primary">Сохранить</button></div>
+        <div class="foot m-only flex" data-show="!st:ro"><span class="sp"></span><button class="btn sm primary" style="width:100%">Готово</button></div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

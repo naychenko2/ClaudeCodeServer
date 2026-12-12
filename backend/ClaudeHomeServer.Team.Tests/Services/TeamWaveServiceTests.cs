@@ -235,7 +235,7 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     // ClaudeSessionId (ключ дисковой истории), нужен тестам гонки снимков плана «после
     // рестарта сервера» (m1/m2).
     private async Task<(Session Session, Persona Backend, Persona Frontend)> MakeStabAsync(
-        string name, string? resumeSessionId = null, bool onFeature = true)
+        string name, string? resumeSessionId = null, bool onFeature = true, bool legacyRoute = false)
     {
         var dir = Path.Combine(_dir, name);
         Directory.CreateDirectory(dir);
@@ -272,6 +272,8 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             var epic = _tasks.Create(null, UserId, new CreateTaskRequest(
                 Title: "Фича штаба " + name, Role: TaskRoles.Feature, SourceSessionId: session.Id,
                 CreatedByHuman: false));
+            // legacyRoute: старый маршрут (нет поля Approval) — добавочный план авто-утверждается.
+            if (legacyRoute) ConfirmLegacyTeamRoute(epic.Id);
             ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
         }
         return (_sessions.GetById(session.Id)!, backend, frontend);
@@ -506,8 +508,86 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         route.AutoConfirmed.Should().BeTrue("автоподтверждение — не выбор человека");
         route.ConfirmedByUser.Should().BeFalse("автоподтверждение не выдает решение человека");
         _tasks.FeatureRouteLaunchRefusal(task).Should().BeNull("гейт маршрута step-задачу не запирает");
-        // Порядок контракта: plan-задача закрыта после создания step-задач
-        _tasks.GetById(planTask.Id)!.Status.Should().Be(TaskItemStatus.Done);
+        // P1-2 (F2+F3): чужая plan-задача (без маркера версии) волной НЕ тронута — волна
+        // владеет только своим артефактом (создан Done до step-задач, см. T3–T7)
+        _tasks.GetById(planTask.Id)!.Status.Should().Be(TaskItemStatus.Todo,
+            "чужая plan-задача не трогается волной (P1-2 п.3)");
+    }
+
+    // S-AP (уточнение по блокеру, пункт 5 + A10): «Запустить» на карточке плана штаба —
+    // это и есть решение человека по версии. Волна (повод UserCommand, зовётся ПОСЛЕ клика)
+    // пишет plan-артефакт УЖЕ approved (RecordStaffPlan; pending у штабного артефакта не
+    // ставится никогда) и создаёт step-задачи в той же транзакции — ДО запусков. Поэтому
+    // гейт согласования не запирает свою же волну: артефакт approved ещё до step-задач.
+    // Мутация «штабной артефакт pending» (вернуть ApplyStageResultVersion в RecordStaffPlan)
+    // красит этот тест.
+    [Fact]
+    public async Task ШтабнойПлан_АртефактApproved_ШагиСозданы()
+    {
+        var (session, epic, plan, _, _) = await MakeFeatureStabAsync("staff-approved-steps");
+
+        // «Запустить» = раздача волны поводом UserCommand: артефакта ещё нет до волны —
+        // его пишет сама волна через RecordStaffPlan (approved, автор-человек).
+        var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+
+        created.Should().NotBeEmpty("волна роздана step-задачами");
+        created.Should().OnlyContain(t => t.Role == TaskRoles.Step, "розданы только step-задачи");
+
+        // Штабной артефакт плана — approved (не pending), автор — человек (повод UserCommand).
+        var artifact = _tasks.FindStaffPlanArtifact(epic.Id, plan.Id, plan.Version);
+        artifact.Should().NotBeNull("волна пишет plan-артефакт до step-задач");
+        artifact!.StageDecision!.State.Should().Be(StageDecisionStates.Approved,
+            "штабной артефакт при «Запустить» рождается approved");
+        artifact.StageDecision.Version.Should().Be(1);
+        artifact.StageDecision.By.Should().NotBe("auto",
+            "автор решения — человек (повод UserCommand), не авто-утверждение");
+        artifact.AwaitingHumanSince.Should().BeNull("у штабного артефакта ожидания нет");
+
+        // Гейт не запирает свою же волну: step-задача (родитель — plan builtin-team с явным
+        // Approval) не блокируется — артефакт уже approved.
+        foreach (var step in created)
+            _tasks.FeatureRouteLaunchRefusal(step).Should().BeNull(
+                "штабной артефакт approved — гейт не запирает шаги своей же волны");
+    }
+
+    // S-AP (отрицательный сценарий, уточнение 10.12): после ОДНОГО «Запустить» нет второго
+    // согласования. Версия плана утверждается один раз — на первой волне (факт авторизованного
+    // Run по точной версии: ApprovedPlanVersion == plan.Version, автор — человек). Следующая
+    // волна ТОЙ ЖЕ версии (авто-раздача после закрытия волны 1) доходит до RecordStaffPlan,
+    // но находит артефакт по маркеру и НЕ переписывает решение: артефакт один, автор и время
+    // решения прежние. Мутация «переписать решение при повторе» (сбросить StageDecision в
+    // ветке existing) красит этот тест.
+    [Fact]
+    public async Task ШтабнойПлан_ПослеОдногоRunНетВторогоСогласования()
+    {
+        var (session, epic, plan, _, _) = await MakeFeatureStabAsync("staff-single-approval");
+
+        // «Запустить» — первая волна: артефакт рождается approved, автор — человек.
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        first.Should().NotBeEmpty("волна 1 роздана");
+        var artifact = _tasks.FindStaffPlanArtifact(epic.Id, plan.Id, plan.Version);
+        artifact!.StageDecision!.State.Should().Be(StageDecisionStates.Approved);
+        artifact.StageDecision.By.Should().NotBe("auto", "автор — человек: факт авторизованного Run");
+        var approvedAt = artifact.StageDecision.At;
+
+        // Закрываем волну 1: волна 2 ТОЙ ЖЕ версии раздаётся автоматически
+        // (CloseWaveIfDoneAsync → StartWaveCoreAsync) и доходит до RecordStaffPlan.
+        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
+
+        // Артефакт ОДИН (следующая волна не создала дубль), решение не переписано.
+        var staffArtifacts = _tasks.GetByProject(session.ProjectId!)
+            .Where(t => t.Role == TaskRoles.Plan && t.FeatureId == epic.Id
+                && t.Description?.Contains(TaskManager.StaffPlanMarkerPrefix, StringComparison.Ordinal) == true)
+            .ToList();
+        staffArtifacts.Should().HaveCount(1, "версия плана одна — артефакт один, повтор его не дублирует");
+        var same = _tasks.FindStaffPlanArtifact(epic.Id, plan.Id, plan.Version);
+        same!.Id.Should().Be(artifact.Id);
+        same.StageDecision!.State.Should().Be(StageDecisionStates.Approved);
+        same.StageDecision.By.Should().Be(artifact.StageDecision.By,
+            "автор решения человека не переписан следующей волной той же версии");
+        same.StageDecision.At.Should().Be(approvedAt,
+            "время решения не переписано следующей волной");
     }
 
     // Доработка B1 (ревью R-B1D1 M1, требование теста): повторный «Запустить» НЕ переподтверждает
@@ -684,7 +764,9 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         var extra = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
 
         extra.Should().BeEmpty("все под-задачи плана уже розданы");
-        _tasks.GetByProject(session.ProjectId!).Should().HaveCount(2, "дублей задач нет");
+        // P1-2: артефакт плана — не дубль волны, считаются step-задачи
+        _tasks.GetByProject(session.ProjectId!).Where(t => t.Role != TaskRoles.Plan)
+            .Should().HaveCount(2, "дублей задач нет");
     }
 
     [Fact]
@@ -985,7 +1067,9 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
         await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
 
-        _tasks.GetByProject(session.ProjectId!).Should().HaveCount(2, "дублей задач второй волны нет");
+        // P1-2: артефакт плана — не дубль волны, считаются step-задачи
+        _tasks.GetByProject(session.ProjectId!).Where(t => t.Role != TaskRoles.Plan)
+            .Should().HaveCount(2, "дублей задач второй волны нет");
         Team(session.Id).Budget.WavesUsed.Should().Be(2);
     }
 
@@ -1608,12 +1692,15 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     // «занятой» штаб: при Working сводка закрытия волны уходит в очередь, а не запускает
     // РЕАЛЬНЫЙ ход CLI (тот же приём, что у MakeRunningStabAsync).
     private async Task<(Session Session, TaskItem Epic, TeamImplementPlan Plan, Persona Backend, Persona Frontend)>
-        MakeFeatureStabAsync(string name)
+        MakeFeatureStabAsync(string name, bool legacyRoute = false)
     {
         var (session, backend, frontend) = await MakeStabAsync(name);
         var epic = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
             Title: "Фича штаба", Role: TaskRoles.Feature, SourceSessionId: session.Id,
             CreatedByHuman: false));
+        // legacyRoute: старый маршрут (нет поля Approval) — добавочный план авто-утверждается
+        // (прежнее поведение). Маршрут подтверждён ДО первой раздачи — волна не перетирает.
+        if (legacyRoute) ConfirmLegacyTeamRoute(epic.Id);
         ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
         _fx.PlannerAnswer = $$"""
             {"summary":"Экспорт задач в CSV","subtasks":[
@@ -1626,6 +1713,15 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             """;
         var (plan, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "Экспорт задач в CSV", UserId);
         reason.Should().BeNull();
+        // Фикстура эмулирует «Запустить» по плану: факт авторизованного Run по версии
+        // (ApprovedPlanVersion) — гард S-AP и атрибуция решения опираются на этот факт.
+        // Без него вторая волна (авто-раздача после закрытия первой, когда маршрут уже
+        // подтверждён) была бы заперта гардом «версия не подтверждена человеком».
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t =>
+        {
+            t.ApprovedPlanVersion = plan!.Version;
+            return true;
+        });
         var running = _sessions.GetById(session.Id)!;
         running.Status = SessionStatus.Working;
         return (running, epic, plan!, backend, frontend);
@@ -1653,6 +1749,34 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         _tasks.Update(second[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         await _sut.OnTeamTaskDoneAsync(_tasks.GetById(second[0].Id)!);
         return (first.ToList(), second);
+    }
+
+    // СТАРЫЙ маршрут штаб-фичи (у plan-этапа НЕТ поля Approval) — добавочный план при
+    // AutoWaves авто-утверждается (прежнее поведение, S-AP пункт 6): проверка идёт по СЫРОМУ
+    // полю маршрута, и у старого маршрута поля нет → авто-утверждение. builtin-team (НОВЫЙ
+    // маршрут, явный Approval=true) волна подтверждает сама через ConfirmTeamRouteIfNeeded —
+    // здесь маршрут подтверждён ВРУЧНУЮ до раздачи, поэтому волна его не перетирает
+    // (onlyIfUnconfirmed), а логика добавочного плана видит отсутствие поля.
+    // Структура повторяет builtin-team, у plan-этапа нет Approval.
+    private void ConfirmLegacyTeamRoute(string epicId)
+    {
+        _tasks.ConfirmWorkflow(epicId, new FeatureWorkflow
+        {
+            TemplateId = "builtin-team-legacy",
+            Scope = "global",
+            Stages =
+            [
+                new RouteStage { Id = "interview", Role = TaskRoles.Interview, Title = "Интервью",
+                    Presence = WorkflowStagePresence.Optional, Approval = false },
+                new RouteStage { Id = "plan", Role = TaskRoles.Plan, Title = "План",
+                    Executor = WorkflowStageExecutors.Staff },
+                new RouteStage { Id = "step", Role = TaskRoles.Step, Title = "Шаги", After = ["plan"] },
+                new RouteStage { Id = "final", Role = TaskRoles.Final, Title = "Финал", After = ["step"] },
+                new RouteStage { Id = "merge", Role = TaskRoles.Merge, Title = "Мерж", After = ["final"] },
+            ],
+            ConfirmedVersion = 1,
+            ConfirmedAt = DateTime.UtcNow,
+        }, onlyIfUnconfirmed: true, source: WorkflowConfirmationSources.Human);
     }
 
     private TeamImplementStage ReadStage(string sessionId) =>
@@ -1751,7 +1875,11 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     [Fact]
     public async Task FinalReturned_ПослеСледующейВолны_НоваяФинал()
     {
-        var (session, epic, plan, backend, _) = await MakeFeatureStabAsync("proj-final-returned");
+        // Старый маршрут (нет поля Approval): добавочный план после возврата финала
+        // авто-утверждается — прежний контур жизни финала (S-AP пункт 6, разделение фикстур:
+        // новый маршрут с явным Approval ждёт — покрыт в TeamStageDecisionTests).
+        var (session, epic, plan, backend, _) = await MakeFeatureStabAsync("proj-final-returned",
+            legacyRoute: true);
         var (_, second) = await CloseBothWavesAsync(session, plan);
         var firstFinal = _tasks.GetByProject(session.ProjectId!)
             .Single(t => t.Role == TaskRoles.Final && t.FeatureId == epic.Id);
@@ -2202,7 +2330,9 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
 
         var again = await _sut.StartWaveAsync(_sessions.GetById(session.Id)!, plan, TeamWaveTrigger.UserCommand);
         again.Should().BeEmpty("после авто-раздачи StartWave дублей не создаёт");
-        _tasks.GetByProject(session.ProjectId!).Should().HaveCount(2, "двух задач плана достаточно");
+        // P1-2: артефакт плана — не дубль волны, считаются step-задачи
+        _tasks.GetByProject(session.ProjectId!).Where(t => t.Role != TaskRoles.Plan)
+            .Should().HaveCount(2, "двух задач плана достаточно");
     }
 
     // D1, обратная сторона: «Продолжить» после «Остановить» — тоже явная кнопка.
@@ -2393,7 +2523,8 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         await Task.WhenAll(Enumerable.Range(0, 8)
             .Select(_ => Task.Run(() => _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand))));
 
-        _tasks.GetByProject(session.ProjectId!).Should().ContainSingle(
+        // P1-2: артефакт плана — не дубль волны, считаем step-задачи
+        _tasks.GetByProject(session.ProjectId!).Where(t => t.Role != TaskRoles.Plan).Should().ContainSingle(
             "волна раздаётся ровно один раз, сколько бы вызовов ни пришло разом");
         var team = Team(session.Id);
         team.Budget.TasksUsed.Should().Be(1);
@@ -2422,7 +2553,8 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             _sut.StartWaveAsync(session, snapshot1, TeamWaveTrigger.UserCommand),
             _sut.StartWaveAsync(session, snapshot2, TeamWaveTrigger.UserCommand));
 
-        _tasks.GetByProject(session.ProjectId!).Should().HaveCount(2,
+        // P1-2: артефакт плана — не дубль волны, считаются step-задачи
+        _tasks.GetByProject(session.ProjectId!).Where(t => t.Role != TaskRoles.Plan).Should().HaveCount(2,
             "волна из двух под-задач раздаётся один раз, а не дважды с двух устаревших снимков плана");
         var team = Team(session.Id);
         team.Budget.TasksUsed.Should().Be(2, "потерянных/задвоенных инкрементов не должно быть и здесь");
@@ -2881,7 +3013,9 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     [Fact]
     public async Task НоваяВводная_ПослеЗавершённойИтерации_РазворачиваетВолнуИБюджетСНуля()
     {
-        var (session, backend, frontend) = await MakeStabAsync("continuous");
+        // Старый маршрут (нет поля Approval): добавочный план после новой вводной
+        // авто-утверждается и разворачивает волну — прежний контур (S-AP пункт 6).
+        var (session, backend, frontend) = await MakeStabAsync("continuous", legacyRoute: true);
         _fx.PlannerAnswer = $$"""
             {"summary":"Экспорт задач в CSV","subtasks":[
               {"title":"Эндпоинт экспорта","goal":"GET /api/tasks/export",
@@ -3853,6 +3987,299 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         var budget = Team(stab.Id).Budget;
         budget.MaxWavesAfter.Should().Be(5, "остаток 4 ≥ плана 2 — потолок волн не двигается");
         budget.MaxTasksAfter.Should().Be(6, "остаток 4 ≥ плана 2 — потолок задач не двигается");
+    }
+
+    // --- P1-2 (F2+F3): артефакт согласованной версии плана и владение plan-задачей ---
+
+    // Артефакты плана версии (role=plan с маркером в описании) — один на версию
+    private List<TaskItem> PlanArtifacts(string projectId) =>
+        _tasks.GetByProject(projectId)
+            .Where(t => t.Role == TaskRoles.Plan
+                && t.Description!.Contains(TaskManager.StaffPlanMarkerPrefix, StringComparison.Ordinal))
+            .ToList();
+
+    // T3: два вызова одной версии → одна plan-задача Done, PlanSteps совпадают со StepRef
+    // step-задач, артефакт создан до них. Второй вызов раздаёт волну 2 — поиск маркера обязан
+    // не дать второго артефакта (мутация «убрать поиск маркера» → красный).
+    [Fact]
+    public async Task Волна_ДваВызоваОднойВерсии_ОднаPlanЗадача()
+    {
+        var (session, backend, frontend) = await MakeStabAsync("plan-once");
+        var plan = MakePlan(backend, frontend);
+
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        first.Should().HaveCount(1, "волна 1 — серверная под-задача");
+        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+
+        // Второй вызов той же версии: раздаётся волна 2, артефакт не дублируется
+        var second = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        second.Should().HaveCount(1, "волна 2 — фронтовая под-задача");
+
+        var artifacts = PlanArtifacts(session.ProjectId!);
+        artifacts.Should().ContainSingle("один артефакт на версию");
+        var artifact = artifacts[0];
+        artifact.Status.Should().Be(TaskItemStatus.Done);
+        artifact.FeatureId.Should().Be(Team(session.Id).FeatureId);
+        artifact.Description.Should().Contain($"<!-- ccs-team-plan:{plan.Id}:v{plan.Version} -->",
+            "маркер — ключ идемпотентности в сторе задач");
+        // PlanSteps — из ВСЕХ под-задач версии; StepRef совпадают со StepRef step-задач
+        artifact.PlanSteps!.Select(s => s.StepRef).Should().Equal(plan.Subtasks.Select(s => s.Id));
+        artifact.PlanSteps!.Select(s => s.StepRef).Should().Contain([first[0].StepRef!, second[0].StepRef!]);
+        // Артефакт создан ДО step-задач (порядок контракта: план → шаги). Порядок — по
+        // монотонному TaskItem.Order: его выдаёт TaskManager.Create (NextOrder = max+1000,
+        // TaskManager.cs:1481), он отражает порядок записи в стор — сравнение реальных
+        // часов (CreatedAt) здесь недетерминировано (ревью fbc2123e, P1-2 п.1).
+        artifact.Order.Should().BeLessThan(first[0].Order);
+        artifact.Order.Should().BeLessThan(second[0].Order);
+    }
+
+    // Обязательный тест гонки: два параллельных вызова одной версии → ровно одна plan-задача
+    // и ровно N step-задач. Ключ защиты — сессия (_waveLocks) и маркер в сторе, НЕ экземпляр
+    // объекта плана. Мутация «убрать поиск маркера» → красный: вторая раздача создаёт второй
+    // артефакт (волна 2 раздаётся под тем же семафором, но маркер в сторе — вторая линия).
+    [Fact]
+    public async Task Волна_ДвеПараллельныеРаздачи_ОднаPlanЗадача()
+    {
+        var (session, backend, frontend) = await MakeStabAsync("plan-race");
+        var plan = MakePlan(backend, frontend);
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        first.Should().HaveCount(1);
+        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+
+        // Два параллельных вызова одной версии (волна 2). Task.Run — каждый на потоке пула
+        // (приём StartWave_ПараллельныеРаздачиОднойВолны_НеПлодятДублейИСчитаютЧестно).
+        var results = await Task.WhenAll(
+            Task.Run(() => _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand)),
+            Task.Run(() => _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand)));
+
+        var all = results.SelectMany(r => r).ToList();
+        all.Should().HaveCount(1, "волна 2 раздаётся один раз");
+        all[0].StepRef.Should().Be(plan.Subtasks[1].Id);
+
+        var artifacts = PlanArtifacts(session.ProjectId!);
+        artifacts.Should().ContainSingle("один артефакт на версию: маркер в сторе, не экземпляр плана");
+        artifacts[0].Status.Should().Be(TaskItemStatus.Done);
+        artifacts[0].PlanSteps!.Select(s => s.StepRef).Should().Equal(plan.Subtasks.Select(s => s.Id));
+        // Порядок «артефакт раньше step-задач» — по монотонному Order записи в стор
+        // (TaskManager.Create), не по реальным часам (ревью fbc2123e, P1-2 п.1)
+        artifacts[0].Order.Should().BeLessThan(all[0].Order);
+    }
+
+    // Устаревший ответ: версия и id артефакта берутся из ПЕРЕЧИТАННОГО канонического плана
+    // (GetTeamPlanAsync в начале StartWaveCoreAsync), а не из аргумента вызова — артефакт
+    // чужой версии не создаётся. Аргумент — снимок того же плана (тот же Id) ДРУГОЙ версии;
+    // каноническая карточка в истории — версии 1. Мутация «брать версию из аргумента» →
+    // красный: артефакт получит маркер чужой версии.
+    [Fact]
+    public async Task Волна_УстаревшийАргументПлана_АртефактКаноническойВерсии()
+    {
+        var (session, backend, frontend) = await MakeStabAsync("plan-stale-arg");
+        // Канонический план в истории: Id X, Version=1 (так его сохранил бы первый запуск)
+        var canonical = MakePlan(backend, frontend);
+        await ((ITeamHistoryStore)_sessions).SavePlanCardAsync(session.Id,
+            new PlanCardWriteRequest(canonical, Resolved: false, Approved: null, SupersededBy: null));
+        // Аргумент вызова — снимок того же плана (тот же Id) ДРУГОЙ версии
+        var staleArg = new TeamImplementPlan
+        {
+            Id = canonical.Id,
+            Request = canonical.Request,
+            Summary = canonical.Summary,
+            Approved = true,
+            Version = 2,
+            Subtasks = canonical.Subtasks,
+        };
+
+        var created = await _sut.StartWaveAsync(session, staleArg, TeamWaveTrigger.UserCommand);
+        created.Should().HaveCount(1, "волна раздаётся по каноническому плану");
+
+        var artifacts = PlanArtifacts(session.ProjectId!);
+        artifacts.Should().ContainSingle();
+        artifacts[0].Description.Should().Contain($":v{canonical.Version} -->",
+            "версия артефакта — из перечитанного канонического плана");
+        artifacts[0].Description.Should().NotContain($":v{staleArg.Version} -->",
+            "артефакт чужой версии (из аргумента) не создаётся");
+    }
+
+    // T4: новая версия → артефакт старой снят withdrawn с пометкой «заменено {id}», активный
+    // один. Под-задачи v2 НОВЫЕ (ключи не пересекаются с v1): иначе TaskManager снял бы старый
+    // артефакт сам через InsertWithPlanReplacement, и тест не проверял бы наше снятие
+    // (мутация «не снимать прошлую версию» → красный).
+    [Fact]
+    public async Task Волна_НоваяВерсия_АртефактСтаройСнят()
+    {
+        var (session, backend, frontend) = await MakeStabAsync("plan-v2");
+        var planV1 = MakePlan(backend, frontend);
+        var first = await _sut.StartWaveAsync(session, planV1, TeamWaveTrigger.UserCommand);
+        first.Should().HaveCount(1);
+        var artifactV1 = PlanArtifacts(session.ProjectId!).Should().ContainSingle().Subject;
+
+        // v2: новый план (новый Id, Version=2), под-задачи новые
+        var planV2 = MakePlan(backend, frontend);
+        planV2.Version = 2;
+        var second = await _sut.StartWaveAsync(session, planV2, TeamWaveTrigger.UserCommand);
+        second.Should().HaveCount(1, "волна 1 версии v2 раздаётся");
+
+        var artifactV2 = PlanArtifacts(session.ProjectId!).Single(t =>
+            t.Description!.Contains($":v{planV2.Version} -->", StringComparison.Ordinal));
+        var old = _tasks.GetById(artifactV1.Id)!;
+        old.Verification.Should().NotBeNull("артефакт старой версии снят");
+        old.Verification!.Verdict.Should().Be(TaskVerdicts.Withdrawn, "вердикт снятой версии — withdrawn");
+        old.Verification.Notes.Should().Contain(artifactV2.Id, "пометка «заменено {id}»");
+        artifactV2.Verification.Should().BeNull("активный план один — v2");
+    }
+
+    // P2-3 (адаптация хвоста ревью P1-2, fbc2123e п.2): рассылка артефакта новой версии падает.
+    // P2-3 перенесла создание и снятие прошлых в TaskManager.RecordStaffPlan — они атомарны под
+    // замком задач, окна «v2 записан, v1 не снят» больше нет: сбой случается ПОСЛЕ записи
+    // артефакта и снятия v1. Повтор идемпотентен: RecordStaffPlan находит v2 по маркеру,
+    // снятие уже доведено (повторный вердикт тот же), волна раздаётся как обычно. Мутация
+    // «не снимать прошлую версию» → красный: v1 останется активным.
+    [Fact]
+    public async Task Волна_СбойРассылкиПослеЗаписиВерсии_СостояниеАтомарно_ПовторИдемпотентен()
+    {
+        var (session, backend, frontend) = await MakeStabAsync("plan-retry-after-fail");
+        var planV1 = MakePlan(backend, frontend);
+        var first = await _sut.StartWaveAsync(session, planV1, TeamWaveTrigger.UserCommand);
+        first.Should().HaveCount(1);
+        var artifactV1 = PlanArtifacts(session.ProjectId!).Should().ContainSingle().Subject;
+
+        // Вброс сбоя: второй экземпляр службы с тем же стором и вещателем, который один раз
+        // бросает исключение. Первая рассылка после взвода — «created» артефакта v2:
+        // RecordStaffPlan уже атомарно записал v2 и снял v1.
+        var failing = new FailingBroadcaster(_broadcaster) { FailNext = true };
+        var failingSut = new TeamWaveService(_sessions, _tasks, _projects, failing,
+            NullLogger<TeamWaveService>.Instance, _personas);
+        var planV2 = MakePlan(backend, frontend);
+        planV2.Version = 2;
+        var failed = await failingSut.StartWaveAsync(session, planV2, TeamWaveTrigger.UserCommand);
+        failed.Should().BeEmpty("сбой рассылки — волна не раздаётся, исключение наружу не уходит");
+
+        var artifactV2 = PlanArtifacts(session.ProjectId!).Single(t =>
+            t.Description!.Contains($":v{planV2.Version} -->", StringComparison.Ordinal));
+        // Атомарность: снятие v1 состоялось ДО сбоя рассылки — полузаписанного состояния
+        // с двумя активными артефактами фичи не остаётся.
+        var old = _tasks.GetById(artifactV1.Id)!;
+        old.Verification.Should().NotBeNull("снятие атомарно с созданием — сбой рассылки его не отменяет");
+        old.Verification!.Verdict.Should().Be(TaskVerdicts.Withdrawn, "вердикт снятой версии — withdrawn");
+        old.Verification.Notes.Should().Contain(artifactV2.Id, "пометка «заменено {id}»");
+        var stepBefore = _tasks.GetById(first[0].Id)!;
+
+        // Повтор: RecordStaffPlan находит v2 по маркеру — дублей нет, снятие уже доведено
+        // (идемпотентно), волна раздаётся как обычно.
+        await _sut.StartWaveAsync(session, planV2, TeamWaveTrigger.UserCommand);
+
+        PlanArtifacts(session.ProjectId!).Should().HaveCount(2, "дублей нет: по одному на версию");
+        PlanArtifacts(session.ProjectId!)
+            .Count(t => t.Verification?.Verdict != TaskVerdicts.Withdrawn)
+            .Should().Be(1, "активный артефакт ровно один — v2");
+        var oldAfter = _tasks.GetById(artifactV1.Id)!;
+        oldAfter.Verification!.Verdict.Should().Be(TaskVerdicts.Withdrawn);
+        oldAfter.Verification.Notes.Should().Contain(artifactV2.Id, "повтор не меняет пометку");
+        var stepAfter = _tasks.GetById(first[0].Id)!;
+        stepAfter.Status.Should().Be(stepBefore.Status, "чужие задачи повтором не тронуты");
+        stepAfter.Verification.Should().BeNull("чужие задачи повтором не тронуты");
+    }
+
+    // T5: чужая plan-задача (координатора, без маркера) InProgress на старте волны остаётся
+    // InProgress — волна владеет только своим артефактом. Мутация «закрывать любую plan-задачу
+    // фичи» (прежний блок) → красный.
+    [Fact]
+    public async Task Волна_ЧужаяPlanЗадача_НеТронута()
+    {
+        var (session, backend, frontend) = await MakeStabAsync("plan-foreign");
+        var epic = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "Фича штаба", Role: TaskRoles.Feature, SourceSessionId: session.Id,
+            CreatedByHuman: false));
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
+        var foreign = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "План координатора", Role: TaskRoles.Plan, FeatureId: epic.Id,
+            Status: TaskItemStatus.InProgress, CreatedByHuman: false));
+        var plan = MakePlan(backend, frontend);
+
+        var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        created.Should().HaveCount(1, "волна раздаётся как обычно");
+
+        _tasks.GetById(foreign.Id)!.Status.Should().Be(TaskItemStatus.InProgress,
+            "чужая plan-задача не трогается волной (P1-2 п.3)");
+        PlanArtifacts(session.ProjectId!).Should().ContainSingle("свой артефакт создан рядом");
+    }
+
+    // T6: после волны WorkflowGraph.States этапа plan = done; стадия штаба = Wave (не
+    // Planning); повторный расчёт новый план не публикует (вторая раздача — тот же артефакт).
+    [Fact]
+    public async Task Волна_ЭтапPlanDone_СтадияНеPlanning()
+    {
+        var (session, backend, frontend) = await MakeStabAsync("plan-stage-done");
+        var epicId = Team(session.Id).FeatureId!;
+        var plan = MakePlan(backend, frontend);
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        first.Should().HaveCount(1);
+
+        // Этап plan = done: артефакт Done и несёт слот этапа из подтверждённого маршрута
+        var epic = _tasks.GetById(epicId)!;
+        epic.Workflow.Should().NotBeNull();
+        var featureTasks = _tasks.GetByProject(session.ProjectId!).Where(t => t.FeatureId == epicId).ToList();
+        var states = WorkflowGraph.States(epic.Workflow!.Stages, featureTasks);
+        states["plan"].Should().Be(WorkflowGraph.StageStates.Done);
+
+        // Стадия штаба = Wave: открытая step-задача (правило 5 проекции); артефакт Done —
+        // правило 3 (plan-задача InProgress → Planning) не срабатывает
+        StageOf(session.Id).Should().Be(TeamImplementStage.Wave, "стадия Wave, не Planning");
+
+        // Повторный расчёт новый план не публикует: после закрытия волны 1 вторая раздача
+        // (волна 2) не создаёт новый артефакт — один на версию
+        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        var second = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        second.Should().HaveCount(1);
+        PlanArtifacts(session.ProjectId!).Should().ContainSingle("повторный расчёт не публикует новый план");
+    }
+
+    // T7: легаси-штаб (FeatureId=null) — прежние задачи, без артефакта. Wire-снимки —
+    // WireTokenSnapshotTests (не меняются; прогон всего проекта — критерий c5).
+    [Fact]
+    public async Task ЛегасиШтабИОбычныйЧат_БезИзменений()
+    {
+        var (session, backend, frontend) = await MakeStabAsync("plan-legacy", onFeature: false);
+        var plan = MakePlan(backend, frontend);
+
+        var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+
+        created.Should().HaveCount(1, "легаси-штаб раздаёт волну как прежде");
+        created[0].Role.Should().BeNull("легаси: роль не ставится");
+        created[0].FeatureId.Should().BeNull();
+        // Артефакта нет: FeatureId null — плановый блок пропускается целиком
+        _tasks.GetByProject(session.ProjectId!).Should().HaveCount(1, "без артефакта плана у легаси-штаба");
+        _tasks.GetByProject(session.ProjectId!).Should().OnlyContain(t => t.Role != TaskRoles.Plan);
+    }
+
+    // Вещатель с вбросом сбоя (P1-2 ревью, п.2): делегирует вещателю класса, но один раз
+    // (когда взведён FailNext) бросает исключение — сбой рассылки после записи артефакта
+    // новой версии. Бросок ДО делегирования: сообщение теряется, как при реальном сбое.
+    private sealed class FailingBroadcaster(ISessionBroadcaster inner) : ISessionBroadcaster
+    {
+        public bool FailNext;
+
+        private void MaybeFail()
+        {
+            if (!FailNext) return;
+            FailNext = false;
+            throw new InvalidOperationException("сбой рассылки (вброс теста)");
+        }
+
+        public Task ToSession(string sessionId, ServerMessage message)
+        { MaybeFail(); return inner.ToSession(sessionId, message); }
+
+        public Task ToSessionExcept(string sessionId, string exceptConnectionId, ServerMessage message)
+        { MaybeFail(); return inner.ToSessionExcept(sessionId, exceptConnectionId, message); }
+
+        public Task ToOwner(string ownerId, ServerMessage message)
+        { MaybeFail(); return inner.ToOwner(ownerId, message); }
+
+        public Task ToProject(string projectId, ServerMessage message)
+        { MaybeFail(); return inner.ToProject(projectId, message); }
+
+        public Task ToPreviewLog(string projectId, string serviceId, ServerMessage message)
+        { MaybeFail(); return inner.ToPreviewLog(projectId, serviceId, message); }
     }
 
     // Логгер-копилка: собирает форматированные строки лога службы (нужен тесту таймаута

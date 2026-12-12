@@ -147,6 +147,7 @@ export function ChatEmptyState({ hasProject, hasCLAUDEmd, onHint, session, proje
                 onCreateGroup={onCreateGroup}
                 turnStarted={turnStarted}
                 locked={companionLocked}
+                isMobile={isMobile}
               />
             )}
 

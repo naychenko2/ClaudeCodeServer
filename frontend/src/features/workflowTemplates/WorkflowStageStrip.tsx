@@ -13,7 +13,7 @@ import type { Persona } from '../personas/types';
 import type { SpecialtyCatalogEntry } from '../specialties/types';
 import { STAGE_ROLES, SINGLE_ROLES } from './workflowTemplateModel';
 import { STAGE_ROLE_LABEL, WorkflowStageRow } from './WorkflowStageRow';
-import { addStage, moveStage, normalizeStages } from './workflowGraphModel';
+import { addInterviewStage, addStage, moveStage, normalizeStages } from './workflowGraphModel';
 import { afterNames, keyboardTarget, stageKeys, stripColumns, stripGroups, whoLabel } from './workflowStripModel';
 import type { WorkflowStage } from './types';
 
@@ -70,8 +70,11 @@ export function WorkflowStageStrip({
   const usedSingles = new Set(norm.map(s => s.role).filter(r => SINGLE_ROLES.includes(r as never)));
 
   const add = (role: string) => {
-    const last = norm[norm.length - 1];
-    onStagesChange(addStage(stages, { role, after: last ? [last.id ?? ''] : [] }));
+    // Интервью встаёт корнем маршрута (разрез d605d245 §1.1: до cut/design/plan),
+    // остальные роли — в конец, как раньше.
+    onStagesChange(role === 'interview' ? addInterviewStage(stages) : addStage(stages, {
+      role, after: norm.length > 0 ? [norm[norm.length - 1].id ?? ''] : [],
+    }));
     setPicking(false);
   };
 
@@ -232,7 +235,7 @@ export function WorkflowStageStrip({
         Два этапа с одной ролью и линией (например, два <span style={{ fontFamily: FONT.mono }}>qa</span>) обязаны иметь разные имена, иначе в списке и на схеме будут две неотличимые «Проверки». У шагов имя не нужно — их различает линия.
       </StripHint>
       <StripHint>
-        Новых видов работ шаблон не вводит: этап — одна из ролей задачи. 🔒 — несъёмные, их нельзя выключить.
+        Этап — одна из ролей задачи. <span style={{ fontFamily: FONT.mono }}>interview</span> — исключение: в шаблоне не больше одного, редактор ставит его корнем маршрута (до разреза, дизайна и плана); задачу interview создаёт сервер. 🔒 — несъёмные, их нельзя выключить.
       </StripHint>
     </div>
   );

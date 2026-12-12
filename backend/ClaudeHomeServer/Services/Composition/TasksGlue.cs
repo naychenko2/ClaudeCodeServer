@@ -75,6 +75,11 @@ public static class TasksGlue
         // Б1 «Имя ключевого чата = название фичи»: подтверждённое переименование эпика из чата
         // (одна запись эпика + штатное task_changed). Рядом со стартом — тот же слой Composition.
         services.AddSingleton<FeatureChatNaming>();
+        // S-IVS: штатный старт interview-этапа после подтверждения маршрута — единое тело для
+        // обработчика сигнала продолжения и режима штаба (TeamEnableService создаёт свой
+        // экземпляр owning-паттерном: DI-стартер зависит от SessionManager). Класс public ради
+        // DI (публичный конструктор продолжения), исход — internal record.
+        services.AddSingleton<FeatureInterviewStarter>();
         // Продолжение после записи маршрута (B3 того же разреза): единственный подписчик
         // TaskManager.WorkflowRouteRecorded. Подписка — в конструкторе синглтона, поэтому hosted
         // ставится из него же фабрикой: startup recovery работает только в Production (гейт

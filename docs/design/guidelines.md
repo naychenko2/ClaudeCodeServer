@@ -72,7 +72,10 @@
   запрещена. Держит гейт
   [mobilePopoverGate.test.ts](../../frontend/src/components/ui/__tests__/mobilePopoverGate.test.ts):
   правило A — литерал `<Menu isMobile={false}>`, правило C — `false` по умолчанию у
-  проброшенного пропа; исключения — в его `ALLOW` (файл → причина).
+  проброшенного идентификатора (`const x = isMobile ?? false` → `<Menu isMobile={x}>`);
+  прямое выражение в пропе (`<Menu isMobile={isMobile ?? false}>`) гейт не ловит.
+  Исключения — в его `ALLOW` (файл → причина); запись ведётся с причиной, а устаревшая
+  (файл починен или удалён) краснит тест и требует удаления.
 - **Persistence UI-состояния** (ширины сайдбаров, режимы панелей) — в localStorage
   с префиксом `cc_`.
 

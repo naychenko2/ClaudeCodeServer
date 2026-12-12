@@ -1,8 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace ClaudeHomeServer.Tests.Services;
@@ -111,6 +114,62 @@ public class PersonaDisplayRestTests : IDisposable
     }
 
     [Fact]
+    public async Task ФлагСнят_СвоиЗначения_ЯвноеПобеждаетНаследованиеВGetИList()
+    {
+        // Кросс-канальный контракт «явное значение побеждает наследование» (доработка
+        // шага 2, ревью карточки c3aa96b3): явное действие человека (своя роль + своя
+        // картинка) снимает флаги наследования — отображение отдаёт собственные значения.
+        // REST-половина пробы Глеба: Get и List — avatar.kind=image и тот же imageFile,
+        // роль своя. Саму upload-пробу не дублирую — её пишет параллельная доработка шага 1.
+        var client = _factory.CreateAuthenticatedClient();
+        var ownerId = _factory.Services.GetRequiredService<UserStore>()
+            .FindByUsername(TestWebApplicationFactory.TestUsername)!.Id;
+        var personas = _factory.Services.GetRequiredService<PersonaManager>();
+        var projectId = await CreateProjectAsync(client, "Проект_переопределения");
+
+        // Проекционная персона специальности designer: оба источника наследуются по умолчанию
+        var created = await client.PostAsJsonAsync("/api/personas", new
+        {
+            name = "Майя",
+            scope = "project",
+            projectId,
+            specialty = "designer",
+            autoBindings = false,
+        });
+        created.EnsureSuccessStatusCode();
+        using var createdDoc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var personaId = createdDoc.RootElement.GetProperty("id").GetString()!;
+        createdDoc.RootElement.GetProperty("role").GetString().Should().Be("Дизайнер",
+            "до переопределения роль — наследуемая, источник — подпись специальности");
+
+        // Явное действие человека: своя роль + своя картинка, флаги сняты
+        personas.Update(personaId, ownerId, null, "Своя роль", null, null, null, null, null, null,
+            null, null, null,
+            inheritance: new PersonaInheritance { Role = false, Avatar = false });
+        personas.SetAvatarImage(personaId, ownerId, "avatar-own.png");
+
+        // GET: своя роль, своя картинка — не подпись специальности и не фолбэк «инициалы»
+        var single = await client.GetAsync($"/api/personas/{personaId}");
+        single.EnsureSuccessStatusCode();
+        using var singleDoc = JsonDocument.Parse(await single.Content.ReadAsStringAsync());
+        singleDoc.RootElement.GetProperty("role").GetString().Should().Be("Своя роль",
+            "флаг снят — явное значение побеждает наследование");
+        singleDoc.RootElement.GetProperty("avatar").GetProperty("kind").GetString().Should().Be("image");
+        singleDoc.RootElement.GetProperty("avatar").GetProperty("imageFile").GetString()
+            .Should().Be("avatar-own.png", "своя картинка отдаётся как есть");
+
+        // Список: те же значения
+        var list = await client.GetAsync($"/api/personas?scope=project&projectId={projectId}");
+        list.EnsureSuccessStatusCode();
+        using var listDoc = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+        var fromList = listDoc.RootElement.EnumerateArray()
+            .Single(p => p.GetProperty("id").GetString() == personaId);
+        fromList.GetProperty("role").GetString().Should().Be("Своя роль");
+        fromList.GetProperty("avatar").GetProperty("kind").GetString().Should().Be("image");
+        fromList.GetProperty("avatar").GetProperty("imageFile").GetString().Should().Be("avatar-own.png");
+    }
+
+    [Fact]
     public async Task ЛичнаяПерсонаБезПризнака_ОтдаётСвоиЗначенияКакРаньше()
     {
         var client = _factory.CreateAuthenticatedClient();
@@ -123,10 +182,25 @@ public class PersonaDisplayRestTests : IDisposable
         });
         created.EnsureSuccessStatusCode();
         using var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var personaId = doc.RootElement.GetProperty("id").GetString()!;
 
         doc.RootElement.GetProperty("role").GetString().Should().Be("Свой автор",
             "запись без признака читается как собственные значения — поведение прежних персон не меняется");
         doc.RootElement.TryGetProperty("inheritance", out _)
             .Should().BeFalse("flag не выставляется личным персонам (WhenWritingNull)");
+
+        // Legacy-запись (признака нет): собственная картинка видна согласованно —
+        // тот же контракт «явное значение побеждает наследование» для записей без поля
+        var ownerId = _factory.Services.GetRequiredService<UserStore>()
+            .FindByUsername(TestWebApplicationFactory.TestUsername)!.Id;
+        _factory.Services.GetRequiredService<PersonaManager>()
+            .SetAvatarImage(personaId, ownerId, "avatar-legacy.png");
+
+        var single = await client.GetAsync($"/api/personas/{personaId}");
+        single.EnsureSuccessStatusCode();
+        using var singleDoc = JsonDocument.Parse(await single.Content.ReadAsStringAsync());
+        singleDoc.RootElement.GetProperty("avatar").GetProperty("kind").GetString().Should().Be("image");
+        singleDoc.RootElement.GetProperty("avatar").GetProperty("imageFile").GetString()
+            .Should().Be("avatar-legacy.png");
     }
 }

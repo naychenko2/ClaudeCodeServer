@@ -50,6 +50,12 @@ internal sealed class TeamWakeupService
     // без гашения: следующая серия найдёт СТАРУЮ карточку страховкой и НЕ поднимет
     // новую. Ключ — чат-штаб; на чат хранится последняя публикация (поперёк claim'а
     // одновременно published быть не может — claim атомарен).
+    // Хвост регистрируется ПЕРВЫМ ШАГОМ raiser'а — ДО claim'а (доработка B1-4, канд.4):
+    // тело raiser'а синхронно исполняется до первого await (claim-лок, страховка
+    // LoadSync с диска, ReadWave стора задач), и регистрация после пролога оставляла
+    // конкурентному гасящему окно «claim поднят, хвоста в реестре нет» — гасящий не
+    // находил хвост, читал пустую историю и снимал claim. Хвост — TCS-задача: своя
+    // задача метода ещё не существует на момент регистрации.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task> _spinningRaises = new(StringComparer.Ordinal);
 
     internal TeamWakeupService(SessionManager sessions, ITeamSessionDirectory dir,
@@ -128,12 +134,11 @@ internal sealed class TeamWakeupService
             // в режиме не бывает, но и спама на каждый отказ не должно быть.
             if (reason is not null && !reason.StartsWith("практика остановлена", StringComparison.Ordinal))
             {
-                // Публикация регистрируется В ПОЛЁТЕ до fire-and-forget: гашение
-                // (AcknowledgeSpinningCardsAsync) дожидается её и не гасит в никуда
-                // (доработка B1-3). Задача к этому моменту уже запущена — claim поднят
-                // синхронно внутри неё, окно гонки закрывает ожидание в Acknowledge.
+                // Публикация регистрируется в реестр В ПОЛЁТЕ своим первым шагом — ДО
+                // claim'а (доработки B1-3/B1-4): гашение (AcknowledgeSpinningCardsAsync)
+                // дожидается хвоста и не гасит в никуда. Задача к этому моменту уже
+                // запущена — claim поднят синхронно внутри неё.
                 var raise = RaiseCoordinatorSpinningAsync(stab.Id);
-                _spinningRaises[stab.Id] = raise;
                 FireAndForget(raise, $"карточка «координатор крутится без прогресса» ({stab.Id})");
             }
             return (true, false, reason, generation);
@@ -209,6 +214,28 @@ internal sealed class TeamWakeupService
     // хук вдобавок шлёт уведомление и push.
     private async Task RaiseCoordinatorSpinningAsync(string stabId)
     {
+        // Регистрация хвоста В ПОЛЁТЕ — ПЕРВЫЙ ШАГ, до claim'а (доработка B1-4, канд.4):
+        // тело исполняется синхронно до первого await (claim-лок, страховка GetOpen-
+        // EscalationsSync с диска, ReadWave стора задач), и если регистрация случится
+        // после пролога, конкурентный гасящий в этом окне не найдёт хвост: прочитает
+        // пустую историю, погасит в никуда и снимет только что поднятый claim. Хвост —
+        // TCS-задача: задача самого метода на момент регистрации ещё не существует.
+        // TrySetResult в finally: гасящему важен сам факт завершения (успех или провал
+        // публикации — провал гасящий переживает, карточки в истории при провале нет).
+        var registration = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _spinningRaises[stabId] = registration.Task;
+        try
+        {
+            await RaiseCoordinatorSpinningCoreAsync(stabId);
+        }
+        finally
+        {
+            registration.TrySetResult();
+        }
+    }
+
+    private async Task RaiseCoordinatorSpinningCoreAsync(string stabId)
+    {
         if (_sessions.GetById(stabId) is not { TeamImplement: { } team } stab) return;
 
         // Атомарный claim (доработка B1, блокер 2): проверка «карточка уже поднята» и
@@ -281,6 +308,16 @@ internal sealed class TeamWakeupService
     // находила СТАРУЮ карточку и не поднимала новую). Теперь перед чтением ждём
     // завершившейся публикации: к моменту чтения её запись в историю гарантированно
     // легла, цикл гасит реально найденные карточки, и только затем claim снимается.
+    //
+    // Снятие claim условное (доработка B1-4, канд.3, вердикт 1170d563): окно B1-3
+    // закрывало ожидание ОДНОГО хвоста, а снималось claim безусловно — без сверки с
+    // реестром. Если пока гасили пришёл НОВЫЙ raiser (старый хвост упал, его catch
+    // снял claim; новая серия claim'нула и публикуется), снятие чужого claim'а
+    // оставляло открытую карточку при claim=false. Перед снятием реестр перепроверяется
+    // ВНУТРИ транзакции: регистрация хвоста предшествует claim'у (B1-4), а claim и
+    // снятие сериализованы одним локом штаба — если claim успели поднять, повторная
+    // проверка его уже видит и claim не трогается (его снимет провал публикации или
+    // следующее гашение, дождавшись этого хвоста).
     internal async Task AcknowledgeSpinningCardsAsync(string stabId, string reason)
     {
         try
@@ -318,7 +355,14 @@ internal sealed class TeamWakeupService
                 "({SessionId}) не удалось", stabId);
             return;
         }
-        _run.WithTeamState(stabId, t => { t.SpinningCardRaised = false; return true; });
+        // Снятие claim условное (доработка B1-4, канд.3): в реестре остался хвост —
+        // claim принадлежит новому raiser'у, не трогаем (см. шапку метода).
+        _run.WithTeamState(stabId, t =>
+        {
+            if (_spinningRaises.ContainsKey(stabId)) return true;
+            t.SpinningCardRaised = false;
+            return true;
+        });
     }
 
     // Для fire-and-forget задач: ошибку логируем, а не теряем молча. Копия приватного

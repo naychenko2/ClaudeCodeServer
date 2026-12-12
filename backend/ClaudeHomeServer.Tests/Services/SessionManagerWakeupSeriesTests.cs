@@ -28,14 +28,31 @@ public sealed class SessionManagerWakeupSeriesTests : SessionManagerTestBase
 
         private static readonly AsyncLocal<bool> _armed = new();
 
+        // Счётная заморозка (доработка B1-4, тест пролога raiser'а): морозит N-Й вызов
+        // GetBySourceSession с вооружённого потока. N=2: первый вызов — отпечаток
+        // TryConsumeTeamWakeup (проходит), второй — ReadWave в прологе raiser'а
+        // (TeamStageReader.cs:64), до первого await и до публикации. В отличие от
+        // ArmThisThread снимок-копию не делает: прологе нужен только номер волны.
+        private static readonly AsyncLocal<int?> _freezeOnCall = new();
+        private int _armedCalls;
+
         public ManualResetEventSlim Entered { get; } = new();
         public ManualResetEventSlim Release { get; } = new();
 
         public static void ArmThisThread() => _armed.Value = true;
+        public static void ArmFreezeOnCall(int callNumber) => _freezeOnCall.Value = callNumber;
 
         public override IReadOnlyCollection<TaskItem> GetBySourceSession(string sourceSessionId)
         {
             var result = base.GetBySourceSession(sourceSessionId);
+            if (_freezeOnCall.Value is int target)
+            {
+                if (++_armedCalls != target) return result;
+                _freezeOnCall.Value = null; // одноразовый: дальше стор работает как обычно
+                Entered.Set();
+                Release.Wait();
+                return result;
+            }
             if (!_armed.Value) return result;
             _armed.Value = false; // одноразовый: дальше стор работает как обычно
             // Заморозка: снимок «до продвижения» — поля, читаемые отпечатком и фильтром.
@@ -330,6 +347,212 @@ public sealed class SessionManagerWakeupSeriesTests : SessionManagerTestBase
         open.Id.Should().NotBe(resolved.EscalationId,
             "новая серия поднимает НОВУЮ карточку, а не переиспользует протухшую");
         raises.Should().Be(2, "две серии — два вызова raiser'а, без дублей и пропусков");
+    }
+
+    // Блокер (доработка B1-4, вердикт 1170d563, канд.3 — интерливинг A): гасящий НЕ
+    // снимает claim нового raiser'а. Публикация P1 падает — её catch снимает claim,
+    // новая серия P2 claim'нула claim и начала публикацию. Гасящий (стоял на хвосте
+    // P1) читает историю и на шаге снятия claim обязан перепроверить реестр: хвост P2
+    // в нём — claim чужой, не трогаем. Прежний код снимал безусловно: P2 докладывал
+    // карточку, оставалась открытая карточка при claim=false, и следующая серия
+    // страховкой находила протухшую карточку вместо поднятия новой.
+    // Детерминизм: гасящий задерживается гейтом resolved-рассылки СТАРОЙ карточки
+    // (TrackingBroadcaster.Gate) — регистрация и claim P2 происходят, пока гасящий
+    // стоит на гейте, а шаг снятия claim исполняется после открытия гейта.
+    [Fact]
+    public async Task КарточкаВращения_ГасящийНеСнимаетClaimНовогоРайзера()
+    {
+        var (stab, _, _) = await MakeTeamStabAsync("ti-wakeup-ack-newclaim");
+        // Отпечаток серии фиксируется первым списанием (как в тесте погашения выше).
+        _sut.TryConsumeTeamWakeup(stab.Id).Allowed.Should().BeTrue();
+        ((ITeamRunState)_sut).WithTeamState(stab.Id, t =>
+        {
+            t.MaxWakeups = 2;
+            t.WakeupsUsed = 2;
+            return true;
+        });
+
+        // Raiser: публикация P1 падает (после гейта — throw; catch снимает claim),
+        // P2 держится под гейтом (claim поднят, карточка в историю не легла).
+        var raises = 0;
+        var enteredP1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseP1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredP2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseP2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sut.TeamHandlers.EscalationRaiser = async (s, card) =>
+        {
+            if (Interlocked.Increment(ref raises) == 1)
+            {
+                enteredP1.SetResult();
+                await releaseP1.Task;
+                throw new InvalidOperationException("сбой публикации (тест)");
+            }
+            enteredP2.SetResult();
+            await releaseP2.Task;
+            await ((ITeamHistoryStore)_sut).PublishTeamEscalationAsync(s.Id, card);
+        };
+
+        // Первая серия исчерпана: P1 claim'нул claim и стартовал публикацию (под гейтом).
+        var deny = _sut.TryConsumeTeamWakeup(stab.Id);
+        deny.Allowed.Should().BeFalse();
+        SpinningClaimed(stab.Id).Should().BeTrue("P1 поднял claim карточки");
+        var enteredTask = await Task.WhenAny(enteredP1.Task, Task.Delay(5000));
+        ReferenceEquals(enteredTask, enteredP1.Task).Should().BeTrue(
+            "публикация P1 должна дойти до raiser'а и держаться в полёте");
+
+        // Гасящий уже стоит на хвосте P1.
+        var ack = _sut.TeamWakeups.AcknowledgeSpinningCardsAsync(stab.Id, "тест гашения");
+        ack.IsCompleted.Should().BeFalse("гасящий стоит на хвосте P1");
+
+        // СТАРАЯ карточка прошлой серии: гасящий её погасит — resolved-рассылка под
+        // гейтом, гасящий замирает ПЕРЕД снятием claim. Опубликована после отказа P1:
+        // страховка P1 открытой карточки не нашла (пролог шёл до её публикации).
+        var oldCard = new TeamEscalation
+        {
+            Kind = TeamEscalationKind.CoordinatorSpinning,
+            Title = "Координатор крутится без прогресса (старая карточка)",
+            Details = "Старая карточка — гасится гашящим под гейтом рассылки",
+            Wave = 1,
+        };
+        await ((ITeamHistoryStore)_sut).PublishTeamEscalationAsync(stab.Id, oldCard);
+
+        // Гейт ловит гашящего на resolved-рассылке старой карточки: до неё гасящий
+        // доходит после завершения хвоста P1 (catch снял claim) и чтения истории.
+        var reachedGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ((TrackingBroadcaster)_broadcaster).Gate = msg =>
+        {
+            if (msg is TeamEscalationMessage { Resolved: true } resolved
+                && resolved.EscalationId == oldCard.Id)
+            {
+                reachedGate.TrySetResult();
+                return releaseGate.Task;
+            }
+            return Task.CompletedTask;
+        };
+
+        // Отпускаем P1: raiser бросает — catch снимает claim; гасящий возобновляется:
+        // убирает свой хвост из реестра, читает историю, гасит старую карточку — встаёт на гейт.
+        releaseP1.SetResult();
+        var gateTask = await Task.WhenAny(reachedGate.Task, Task.Delay(5000));
+        ReferenceEquals(gateTask, reachedGate.Task).Should().BeTrue(
+            "гасящий должен дойти до resolved-рассылки старой карточки и замереть на ней");
+
+        // Пока гасящий стоит на гейте: новая серия P2 claim'нула claim и начала
+        // публикацию (её карточки в истории ещё нет — P2 под гейтом).
+        var deny2 = _sut.TryConsumeTeamWakeup(stab.Id);
+        deny2.Allowed.Should().BeFalse();
+        var entered2Task = await Task.WhenAny(enteredP2.Task, Task.Delay(5000));
+        ReferenceEquals(entered2Task, enteredP2.Task).Should().BeTrue("P2 должен быть в публикации");
+        SpinningClaimed(stab.Id).Should().BeTrue("claim P2 (свой claim P1 снял его catch)");
+
+        // Открываем гейт: гасящий завершает гашение и доходит до снятия claim.
+        // Прежний код снял бы claim безусловно — claim P2; новый перепроверяет реестр:
+        // хвост P2 в нём — claim не трогается.
+        releaseGate.SetResult();
+        var ackTask = await Task.WhenAny(ack, Task.Delay(5000));
+        ReferenceEquals(ackTask, ack).Should().BeTrue("гашение должно завершиться");
+
+        // Ключевая проверка: claim P2 НЕ снят (прежний код — false, тест краснеет).
+        SpinningClaimed(stab.Id).Should().BeTrue(
+            "гасящий не снимает claim raiser'а, опубликовавшегося во время гашения");
+
+        // Отпускаем P2: карточка ложится в историю — открытая карточка при claim=true
+        // согласованное состояние (подавление работает, страховка не дублирует).
+        releaseP2.SetResult();
+        await WaitUntilAsync(() => Sent<TeamEscalationMessage>()
+            .Any(m => m.Kind == "coordinatorSpinning" && !m.Resolved
+                && m.EscalationId != oldCard.Id));
+        var openId = Sent<TeamEscalationMessage>()
+            .Where(m => m.Kind == "coordinatorSpinning" && !m.Resolved && m.EscalationId != oldCard.Id)
+            .Select(m => m.EscalationId).Single();
+        var historyCards = await ((ITeamHistoryStore)_sut).GetOpenTeamEscalationsAsync(stab.Id);
+        historyCards.Single(c => c.Kind == TeamEscalationKind.CoordinatorSpinning).Id
+            .Should().Be(openId, "карточка P2 легла в историю");
+        SpinningClaimed(stab.Id).Should().BeTrue("claim цел, пока карточка открыта");
+
+        // Второе гашение: ждёт хвост P2, гасит карточку P2 и только потом снимает claim.
+        var ack2 = _sut.TeamWakeups.AcknowledgeSpinningCardsAsync(stab.Id, "тест гашения после публикации");
+        var ack2Task = await Task.WhenAny(ack2, Task.Delay(5000));
+        ReferenceEquals(ack2Task, ack2).Should().BeTrue("второе гашение должно завершиться");
+        SpinningClaimed(stab.Id).Should().BeFalse("после гашения карточки claim снят");
+        Sent<TeamEscalationMessage>()
+            .Should().Contain(m => m.Kind == "coordinatorSpinning" && m.Resolved
+                && m.EscalationId == openId,
+            "карточка P2 гасится после её публикации");
+        (await ((ITeamHistoryStore)_sut).GetOpenTeamEscalationsAsync(stab.Id))
+            .Should().BeEmpty("открытых карточек не осталось");
+    }
+
+    // Блокер (доработка B1-4, вердикт 1170d563, канд.4 — интерливинг B): хвост
+    // регистрируется ДО claim'а. Tело raiser'а синхронно исполняется до первого await:
+    // пролог включает claim-лок, страховку LoadSync с диска и ReadWave стора задач.
+    // Прежний код регистрировал хвост на месте вызова ПОСЛЕ пролога — гасящий,
+    // вызванный в прологе, хвоста не находил: читал пустую историю, гасил в никуда
+    // и снимал только что поднятый claim. Теперь регистрация — первый шаг raiser'а.
+    // Тест морозит raiser в прологе (второй вызов GetBySourceSession — ReadWave;
+    // первый — отпечаток TryConsumeTeamWakeup): гасящий, вызванный в это окно,
+    // обязан найти хвост и ждать его — claim не снимать, историю вхолостую не читать;
+    // после завершения пролога и публикации карточку погасить.
+    [Fact]
+    public async Task КарточкаВращения_ХвостДоClaim_ГасящийЖдётПрологРайзера()
+    {
+        var (stab, _, _) = await MakeTeamStabAsync("ti-wakeup-ack-prolog");
+        var featureId = _sut.GetById(stab.Id)!.TeamImplement!.FeatureId!;
+        CreateStep(stab.ProjectId!, featureId, stab.Id, "шаг пролога");
+        // Отпечаток серии фиксируется первым списанием (иначе первый отказ принял бы
+        // фиксацию за сброс от null и заспаунтил лишнее гашение).
+        _sut.TryConsumeTeamWakeup(stab.Id).Allowed.Should().BeTrue();
+        ((ITeamRunState)_sut).WithTeamState(stab.Id, t =>
+        {
+            t.MaxWakeups = 2;
+            t.WakeupsUsed = 2;
+            return true;
+        });
+
+        var gate = (GatedTaskManager)_taskStore;
+        _sut.TeamHandlers.EscalationRaiser = async (s, card) =>
+            await ((ITeamHistoryStore)_sut).PublishTeamEscalationAsync(s.Id, card);
+
+        // Отказ: raiser claim'нул карточку и замер в прологе (ReadWave) — до первого
+        // await и до публикации. Вооружение счёта — внутри потока отказа (AsyncLocal).
+        var denyTask = Task.Run(() =>
+        {
+            GatedTaskManager.ArmFreezeOnCall(2);
+            return _sut.TryConsumeTeamWakeup(stab.Id);
+        });
+        (await Task.Run(() => gate.Entered.Wait(5000))).Should().BeTrue(
+            "raiser должен дойти до ReadWave пролога и замереть на нём");
+        SpinningClaimed(stab.Id).Should().BeTrue("claim поднят в прологе — до первого await");
+
+        // Гасящий, вызванный в прологе raiser'а: в новом коде находит хвост (зарегистрирован
+        // первым шагом — ДО claim'а) и ждёт его; в прежнем (регистрация после пролога) не
+        // находил бы: прочёл бы пустую историю и снял claim.
+        var ack = _sut.TeamWakeups.AcknowledgeSpinningCardsAsync(stab.Id, "тест гашения в прологе");
+        // В прежнем коде гасящий отработал бы здесь же до конца (история пуста, гасить
+        // нечего, claim снят); в новом коде завершённым быть не может по построению —
+        // стоит на хвосте.
+        await Task.Delay(200);
+        ack.IsCompleted.Should().BeFalse(
+            "гасящий ждёт хвост: хвост зарегистрирован до claim'а");
+        SpinningClaimed(stab.Id).Should().BeTrue(
+            "гасящий не снимает claim raiser'а, стоящего в прологе");
+
+        // Отпускаем пролог: ReadWave вернулся, карточка опубликована — хвост завершён,
+        // гасящий возобновился: убрал хвост, прочитал историю, погасил карточку и снял claim.
+        gate.Release.Set();
+        var denyResult = await denyTask;
+        denyResult.Allowed.Should().BeFalse("серия исчерпана — отказ");
+        var ackTask = await Task.WhenAny(ack, Task.Delay(5000));
+        ReferenceEquals(ackTask, ack).Should().BeTrue("гашение должно завершиться после хвоста");
+        // Гашение не читало историю вхолостую: карточку нашло и погасило.
+        Sent<TeamEscalationMessage>()
+            .Should().Contain(m => m.Kind == "coordinatorSpinning" && m.Resolved
+                && m.ResolutionNote == "тест гашения в прологе",
+            "карточка погашена гашящим, дождавшимся хвоста");
+        SpinningClaimed(stab.Id).Should().BeFalse("claim снят после гашения");
+        (await ((ITeamHistoryStore)_sut).GetOpenTeamEscalationsAsync(stab.Id))
+            .Should().BeEmpty("карточка погашена, открытых не осталось");
     }
 
     // Минор 2 (канд.2) в части «решение человека»: новая вводная гасит карточку прошлой

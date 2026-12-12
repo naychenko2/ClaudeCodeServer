@@ -21,6 +21,7 @@ import { PersonaAvatar } from '../../../features/personas/PersonaAvatar';
 import {
   STUDIO_TABS, STUDIO_TAB_ORDER, buildStudioRights, studioProject, type StudioTabId,
 } from './studioTabsModel';
+import { PersonaBindingsPanel } from '../../../features/personas/PersonaBindingsPanel';
 import { PersonaModelsTab } from './PersonaModelsTab';
 import { PersonaMemoryTab } from './PersonaMemoryTab';
 import { PersonaTasksTab } from './PersonaTasksTab';
@@ -40,7 +41,7 @@ export interface StudioTabCallbacks {
   onOpenSkills?: () => void;
 }
 
-export function PersonaStudioTabs({ persona, accent, projects, role, isMobile, tabs, callbacks }: {
+export function PersonaStudioTabs({ persona, accent, projects, role, isMobile, tabs, activeTab, onActiveTab, callbacks }: {
   persona: Persona;
   // Цвет персоны (разрезолвленный) — пробрасывается в панель проактивности
   accent: string;
@@ -51,10 +52,14 @@ export function PersonaStudioTabs({ persona, accent, projects, role, isMobile, t
   isMobile?: boolean;
   // Какие вкладки показывать (по умолчанию — все по порядку макета)
   tabs?: StudioTabId[];
+  // Управляемая вкладка (маршруты студии: диплинк /automation, кнопки «Разделы
+  // персоны» визитки): если задана — активна она, клики по стрипу отдаются вызывающему
+  activeTab?: StudioTabId;
+  onActiveTab?: (id: StudioTabId) => void;
   callbacks?: StudioTabCallbacks;
 }) {
   const cb = callbacks ?? {};
-  const [active, setActive] = useState<StudioTabId>(tabs?.[0] ?? 'models');
+  const [internal, setActive] = useState<StudioTabId>(activeTab ?? tabs?.[0] ?? 'models');
 
   // Права — одна карта на студию (per-action), пересчёт при смене персоны/роли
   const project = useMemo(() => studioProject(persona, projects), [persona.projectId, projects]);
@@ -66,7 +71,8 @@ export function PersonaStudioTabs({ persona, accent, projects, role, isMobile, t
   const specialtyName = specialtyKey !== 'none' ? specialtyLabel(specialtyCatalog, specialtyKey) : undefined;
 
   const visible = (tabs ?? STUDIO_TAB_ORDER).filter(id => STUDIO_TABS[id]);
-  const current = visible.includes(active) ? active : visible[0];
+  const desired = activeTab ?? internal;
+  const current = visible.includes(desired) ? desired : visible[0];
 
   return (
     <div data-testid="studio-tabs" style={{ display: 'flex', flexDirection: 'column', gap: SP.lg, minWidth: 0 }}>
@@ -96,7 +102,7 @@ export function PersonaStudioTabs({ persona, accent, projects, role, isMobile, t
             role="tab"
             aria-selected={current === id}
             data-testid={STUDIO_TABS[id].testId}
-            onClick={() => setActive(id)}
+            onClick={() => { if (onActiveTab) onActiveTab(id); else setActive(id); }}
             style={{
               flex: '1 1 auto', minHeight: isMobile ? 40 : 28,
               border: 'none', borderRadius: R.md, cursor: 'pointer',
@@ -144,6 +150,10 @@ function renderTab(
   cb: StudioTabCallbacks,
 ): ReactNode {
   switch (id) {
+    case 'bindings':
+      // «Умения и привязки» — действующая панель студии персоны (вкладки-маршруты
+      // визитки студии): карточки привязок «источник + правило»
+      return <PersonaBindingsPanel persona={persona} projects={projects} accent={accent} isMobile={isMobile ?? false} />;
     case 'models':
       return (
         <PersonaModelsTab

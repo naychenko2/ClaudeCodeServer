@@ -11,9 +11,10 @@ import { canPersona } from '../../../features/personas/personaRights';
 
 // Вкладки студии персоны по макету. 'models' — «Модели и цепочки» (серверное превью),
 // 'memory' — «Память», 'tasks' — «Задачи», 'automation' — «Проактивность», 'rights' —
-// effective-права и точки входа смежных редакторов. 'profile'/'skills' — владение других
-// шагов волны; контейнер рендерит только переданные id.
-export type StudioTabId = 'models' | 'memory' | 'tasks' | 'automation' | 'rights';
+// effective-права и точки входа смежных редакторов. 'bindings' — «Умения и привязки»
+// (действующая панель PersonaBindingsPanel): вкладка маршрутов студийной визитки —
+// в STUDIO_TAB_ORDER макета не входит, контейнер рендерит только переданные id.
+export type StudioTabId = 'bindings' | 'models' | 'memory' | 'tasks' | 'automation' | 'rights';
 
 export interface StudioTabDef {
   id: StudioTabId;
@@ -23,6 +24,7 @@ export interface StudioTabDef {
 }
 
 export const STUDIO_TABS: Record<StudioTabId, StudioTabDef> = {
+  bindings: { id: 'bindings', label: 'Умения и привязки', testId: 'studio-tab-bindings' },
   models: { id: 'models', label: 'Модели и цепочки', testId: 'studio-tab-models' },
   memory: { id: 'memory', label: 'Память', testId: 'studio-tab-memory' },
   tasks: { id: 'tasks', label: 'Задачи', testId: 'studio-tab-tasks' },

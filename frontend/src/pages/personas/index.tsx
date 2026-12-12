@@ -6,9 +6,11 @@
 //   docs/mockups/personas-canvas/index.html;
 // • глубокие редакторы НЕ переписаны: специальности, процессы фичи, сферы, модели,
 //   расходы, MCP, плагины, заметки и память открываются там, где уже живут
-//   (см. shell/relatedScreens.ts); умения/память/задачи/проактивность и мастер
-//   персоны — действующие компоненты features/personas;
-// • третья область «Специальности» — переход в собственный раздел, а не экран студии.
+//   (см. shell/relatedScreens.ts); «Разделы персоны» визитки — вкладки студии
+//   (tabs/PersonaStudioTabs) с действующими панелями: умений/привязок, памяти,
+//   задач, проактивности;
+// • третья область «Специальности» — переход в собственный раздел хаба: реальный
+//   переключает хост-экран (onOpenSpecialties), студия лишь просит об этом.
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Layers, Users } from 'lucide-react';
 import type { Persona, Project, Session } from '../../types';
@@ -26,7 +28,8 @@ import { ensurePersonasLoaded, usePersonas, bumpPersonas } from '../../lib/perso
 import { useMe } from '../../lib/defaultPersona';
 import { personaLabel } from '../../lib/personaDisplay';
 import { useAllProjects } from '../../features/projects/useAllProjects';
-import { canPersona } from '../../features/personas/personaRights';
+import { canPersona, personaRole } from '../../features/personas/personaRights';
+import { AGENT_COLORS } from '../../components/AgentSelector';
 import { PersonaActivityFeed } from '../../features/personas/PersonaActivityFeed';
 import { PersonaWizard } from './wizard';
 import { makeLead } from '../../features/personas/TeamCommandCenter';
@@ -37,7 +40,7 @@ import { NewTaskDialog } from '../../features/tasks/NewTaskDialog';
 import { OPEN_INTRO_EVENT } from '../../features/onboarding/OnboardingPage';
 import { api } from '../../lib/api';
 import { showToast } from '../../lib/toast';
-import { navPush } from '../../lib/nav';
+import { getNav, navPush } from '../../lib/nav';
 import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
 import { PersonasRail } from './shell/PersonasRail';
 import { PersonaProfile, type PersonaTab } from './shell/PersonaProfile';
@@ -51,8 +54,15 @@ import { talkToPersona, openPersonaSession } from './shell/chatNavigation';
 import { GlobalHub } from './global/GlobalHub';
 import { TeamHub } from './team/TeamHub';
 import { TeamMemoryView } from './team/TeamMemoryView';
+import { PersonaStudioTabs } from './tabs/PersonaStudioTabs';
+import type { StudioTabId } from './tabs/studioTabsModel';
 
 export type { StudioArea, GlobalTab, TeamTab, GlobalListMode };
+
+// Вкладки студии персоны из «Разделов персоны» визитки (порядок — как в списке):
+// умений/привязок, проактивность, память, задачи. 'models'/'rights' — владение
+// макета, в этот список не входят.
+const SECTION_TABS: StudioTabId[] = ['bindings', 'automation', 'memory', 'tasks'];
 
 export interface PersonasStudioProps {
   // Проект, если студия открыта из проектной области: даёт команду, руководителя,
@@ -60,6 +70,17 @@ export interface PersonasStudioProps {
   project?: Project | null;
   initialArea?: StudioArea;
   initialPersonaId?: string | null;
+  // Раздел студии персоны, открытый при монтировании/команде выбора:
+  // 'bindings' | 'automation' | 'memory' | 'tasks' (визитка — null)
+  initialSection?: PersonaTab | null;
+  // Штамп команд внешнего выбора: хост-экран увеличивает его при каждом потреблении
+  // канала (бэйдж, диплинк, popstate) — студия перечитывает initialPersonaId/initialSection,
+  // даже когда id персоны не сменился (вердикт 072bcdb3, п.4: выбор обязан применяться)
+  selectStamp?: number;
+  // Открыть раздел хаба «Специальности»: реальный переключатель раздела (onHubTab)
+  // делает хост-экран — голый navPush лишь переписал бы адрес (вердикт 072bcdb3, п.1).
+  // Ключ роли (опционально) хост дописывает в адрес после переключения.
+  onOpenSpecialties?: (key?: string | null) => void;
   // Хинт «Новая персона» (дэшборд «Домой»): сразу открыть мастер создания
   // в заданной зоне. Хост-экран гасит хинт при потреблении.
   initialCreate?: Persona['scope'] | null;
@@ -77,6 +98,7 @@ export interface PersonasStudioProps {
 
 export function PersonasStudio({
   project = null, initialArea, initialPersonaId = null, initialCreate = null,
+  initialSection = null, selectStamp = 0, onOpenSpecialties,
   onOpenSession, onAssembleTeam, isMobile: isMobileProp, onClose, embedded = false,
 }: PersonasStudioProps) {
   const isMobileDetected = useIsMobile();
@@ -95,6 +117,8 @@ export function PersonasStudio({
   const [selectedId, setSelectedId] = useState<string | null>(initialPersonaId);
   // На мобиле рейл и содержимое — два экрана: detail вытесняет список.
   const [detail, setDetail] = useState<boolean>(!!initialPersonaId);
+  // Раздел визитки персоны: null — визитка, иначе вкладка «Разделов персоны»
+  const [section, setSection] = useState<PersonaTab | null>(initialSection);
   const [globalTab, setGlobalTab] = useState<GlobalTab>('overview');
   const [teamTab, setTeamTab] = useState<TeamTab>('overview');
   const [ready, setReady] = useState(false);
@@ -138,11 +162,34 @@ export function PersonasStudio({
   const openPersona = useCallback((p: Persona) => {
     setSelectedId(p.id);
     setDetail(true);
+    setSection(null);
     if (p.scope === 'global') setArea('global');
     else if (project && p.projectId === project.id) setArea('team');
+    // Выбор пишется в адрес: refresh и возврат в раздел сохраняют его, «назад»
+    // шагает по выборам (вердикт 072bcdb3, п.5; образец — selectPersona PersonasPage).
+    // Повторный клик по уже выбранной записи истории не дублируем.
+    if (getNav()?.persona !== p.id) navPush({ screen: 'personas', persona: p.id });
   }, [project]);
 
-  const openHome = useCallback(() => { setSelectedId(null); setDetail(true); }, []);
+  // Команда внешнего выбора (бэйдж/диплинк/popstate): хост-экран потребляет канал
+  // и поднимает штамп — выбор из initialPersonaId/initialSection применяется ВСЕГДА,
+  // даже когда id совпадает с текущим (вердикт 072bcdb3, п.4). Адрес пишет канал, не студия.
+  useEffect(() => {
+    if (!selectStamp || !initialPersonaId) return;
+    setSelectedId(initialPersonaId);
+    setDetail(true);
+    setSection(initialSection);
+    const p = allPersonas.find(x => x.id === initialPersonaId);
+    if (p) {
+      if (p.scope === 'global') setArea('global');
+      else if (project && p.projectId === project.id) setArea('team');
+    }
+    // Эффект — по штампу: при перемонтировании по key начальные состояния применены
+    // инициализаторами, здесь только новые команды хоста
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectStamp]);
+
+  const openHome = useCallback(() => { setSelectedId(null); setDetail(true); setSection(null); }, []);
 
   const talk = useCallback((p: Persona) => { void talkToPersona(p, nav); }, [nav]);
   const openSession = useCallback((s: Session) => { openPersonaSession(s, nav); }, [nav]);
@@ -151,16 +198,37 @@ export function PersonasStudio({
     navPush({ screen: 'personas', persona: p.id });
   }, []);
 
+  // «Разделы персоны» визитки: видимое действие — вкладки студии с нужным разделом
+  // активным (вердикт 072bcdb3, п.2); адрес следует за разделом, '/automation' —
+  // переживает refresh.
   const openTab = useCallback((p: Persona, tab: PersonaTab) => {
-    if (tab === 'automation') navPush({ screen: 'personas', persona: p.id, personaView: 'automation' });
-    else navPush({ screen: 'personas', persona: p.id });
-  }, []);
+    if (p.id !== selectedId) {
+      setSelectedId(p.id);
+      setDetail(true);
+      if (p.scope === 'global') setArea('global');
+      else if (project && p.projectId === project.id) setArea('team');
+    }
+    setSection(tab);
+    const view = tab === 'automation' ? 'automation' as const : undefined;
+    const cur = getNav();
+    const sameId = cur?.screen === 'personas' && cur.persona === p.id;
+    if (!sameId || view !== cur?.personaView) {
+      navPush({ screen: 'personas', persona: p.id, ...(view ? { personaView: view } : {}) });
+    }
+  }, [project, selectedId]);
 
+  // «Специальности» — свой раздел хаба: реальный переключает хост (onHubTab),
+  // студия лишь просит (вердикт 072bcdb3, п.1; образец — openSpecialties PersonasPage)
   const openSpecialty = useCallback((key: string) => {
-    navPush(key && key !== 'none' ? { screen: 'specialties', specialty: key } : { screen: 'specialties' });
-  }, []);
+    const k = key && key !== 'none' ? key : null;
+    if (onOpenSpecialties) onOpenSpecialties(k);
+    else navPush(k ? { screen: 'specialties', specialty: k } : { screen: 'specialties' });
+  }, [onOpenSpecialties]);
 
-  const openSpecialties = useCallback(() => navPush({ screen: 'specialties' }), []);
+  const openSpecialties = useCallback(() => {
+    if (onOpenSpecialties) onOpenSpecialties(null);
+    else navPush({ screen: 'specialties' });
+  }, [onOpenSpecialties]);
 
   const makeDefault = useCallback(async (p: Persona) => {
     try {
@@ -227,6 +295,14 @@ export function PersonasStudio({
           isMobile={isMobile}
         />
       )}
+      {/* В разделе визитки — возврат к карточке персоны (на мобиле эта роль у кнопки
+          «Назад к списку»: повторный вход в персону сам сбрасывает раздел) */}
+      {!isMobile && selected && section && (
+        <IconButton size="sm" ariaLabel="К визитке персоны" title="К визитке" variant="ghost"
+          onClick={() => setSection(null)}>
+          <ArrowLeft size={16} strokeWidth={ICON_STROKE} color={C.textSecondary} />
+        </IconButton>
+      )}
       <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: SP.sm }}>
         {!isMobile && (
           <Button variant="ghost" size="xs" onClick={() => setRelatedOpen(true)}
@@ -244,6 +320,23 @@ export function PersonasStudio({
         title="Загружаю персон…" subtitle="Список придёт из раздела персон." inline isMobile={isMobile} /></div>;
     }
     if (selected) {
+      // Раздел визитки — вкладки студии с действующими панелями (умения/привязки,
+      // проактивность, память, задачи); без раздела — визитка
+      if (section) {
+        return (
+          <PersonaStudioTabs
+            persona={selected}
+            accent={AGENT_COLORS[selected.avatar?.color ?? ''] ?? C.accent}
+            projects={projects}
+            role={personaRole(selected, projects)}
+            isMobile={isMobile}
+            tabs={SECTION_TABS}
+            activeTab={section}
+            // Стрип показывает только SECTION_TABS — приходящий id всегда PersonaTab
+            onActiveTab={id => setSection(id as PersonaTab)}
+          />
+        );
+      }
       return (
         <PersonaProfile
           persona={selected}

@@ -1235,6 +1235,62 @@ public class TeamBlockerResolveTests : IDisposable
             $"интервью={interview}, карточкаБюджета={budgetCard}, ходСПричиной={reasonTurn}");
     }
 
+    // I1 (обязательный пункт R-AR1): закрытая волна + нерозданный остаток плана
+    // (под-задача без TaskId) — «Разрешить» НЕ входит в перепланирование: эту форму
+    // (закрытая волна + остаток) обслуживают раздача и гейт, предикат у них общий —
+    // WaveStartPendingAfterDecision. Иначе текущий план погасился бы как заменённый,
+    // а остаток потерялся. Первый вызов штатной кнопки: решение записано (true),
+    // фаза НЕ Interview, карточки NeedsClarification нет.
+    // Мутация «restPending = false» (TeamDecisionService.cs:1081-1082) → красный:
+    // ветка уходит в перепланирование, фаза становится Interview.
+    [Fact]
+    public async Task Разрешить_ЗакрытаяВолнаСНерозданнымОстатком_НеВходитВПерепланирование()
+    {
+        var stab = await MakeIdleStabAsync("allow-rest-pending");
+        var epic = _tasks.GetById(stab.TeamImplement!.FeatureId!)!;
+        // Закрытая волна: единственная step-задача Done (так её закрывает drop) —
+        // ReadWave даёт WaveNumber=1, HasOpenWave=false.
+        var step = _tasks.Create(stab.ProjectId, UserId, new CreateTaskRequest(
+            Title: "Шаг закрытой волны", Role: TaskRoles.Step, FeatureId: epic.Id,
+            SourceSessionId: stab.Id, CreatedByHuman: false));
+        _tasks.Update(step.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        // План с нерозданным остатком: первая под-задача роздана (та самая закрытая
+        // задача), вторая ещё не создана (TaskId == null).
+        var plan = new TeamImplementPlan
+        {
+            Request = "Тест нерозданного остатка",
+            Subtasks =
+            [
+                new TeamImplementSubtask { Title = "Первый шаг", Wave = 1, TaskId = step.Id },
+                new TeamImplementSubtask { Title = "Второй шаг", Wave = 2 },
+            ],
+        };
+        await ((ITeamHistoryStore)_sessions).SavePlanCardAsync(stab.Id,
+            new PlanCardWriteRequest(plan, Resolved: false, Approved: null, SupersededBy: null));
+        ((ITeamRunState)_sessions).WithTeamState(stab.Id, t => { t.PlanCardId = plan.Id; return true; });
+
+        // Arrange: форма предиката, на котором стоит проверяемая ветка
+        var waveNow = TeamStageReader.ReadWave(stab.Id, stab.TeamImplement, _tasks);
+        waveNow.HasOpenWave.Should().BeFalse("arrange: волна закрыта");
+        waveNow.WaveNumber.Should().Be(1, "arrange: одна закрытая step-задача");
+        (await ((ITeamHistoryStore)_sessions).GetTeamPlanAsync(stab.Id, plan.Id))
+            .Should().NotBeNull("план сохранён в истории и перечитывается по PlanCardId");
+        TeamDecisionService.WaveStartPendingAfterDecision(plan, waveNow)
+            .Should().BeTrue("arrange: форма проверяемой ветки собрана");
+
+        var card = await PublishPlanDeviationCardAsync(stab);
+
+        var ok = await _sessions.RespondTeamEscalationAsync(stab.Id, card.Id, "allow", userId: UserId);
+
+        ok.Should().BeTrue("решение по карточке записано (CAS)");
+        _sessions.GetById(stab.Id)!.TeamImplement!.Phase.Should().NotBe(TeamImplementPhase.Interview,
+            "закрытая волна с нерозданным остатком — форма раздачи и гейта, не перепланирование: " +
+            "вход здесь погасил бы текущий план как заменённый и потерял остаток");
+        (await _sessions.ListOpenEscalationsAsync(stab.Id))
+            .Should().NotContain(c => c.Kind == TeamEscalationKind.NeedsClarification,
+            "вход в перепланирование поднял бы карточку уточнений, а форма не под него");
+    }
+
     // I2: интервью уже идёт — повторный вход не поднимает вторую карточку и второй ход
     // (идемпотентность alreadyInterview в EnterInterviewAsync).
     [Fact]

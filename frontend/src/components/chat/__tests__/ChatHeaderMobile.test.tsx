@@ -432,6 +432,24 @@ describe('Ч1: мобильная шапка чата', () => {
     expect(n, 'шторка (role=dialog), а не карточка у кнопки').toBeGreaterThan(0);
     act(() => { root.unmount(); });
   });
+  it('к10 · планшет 768: «Теги чата» из шторки «⋯» открываются шторкой (role=dialog) с содержимым меню тегов', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 768;
+    const { root, container } = mountHeader({ isMobile: false, project, persona: null, pocket: pocketData });
+    clickOn(findNodeByAttr(container, 'aria-label', 'Ещё действия'));
+    expect(bodyText(), '«⋯» на планшете открыта').toContain('Теги чата');
+    const body = (globalThis as any).document.body;
+    clickOn(findByText(body, 'Теги чата'));
+    const tagDialog = (x: any): boolean => {
+      if (x.nodeType === 1 && x.attributes?.role === 'dialog') {
+        let hit = false; const f = (y: any): void => { if (y.nodeType === 3 && String(y.textContent).includes('Тегов пока нет')) hit = true; for (const c of y.childNodes ?? []) f(c); }; f(x);
+        if (hit) return true;
+      }
+      return Array.from(x.childNodes ?? []).some((c: any) => tagDialog(c));
+    };
+    expect(bodyText(), 'меню тегов открыто').toContain('Тегов пока нет');
+    expect(tagDialog(body), 'меню тегов — шторка (role=dialog) с содержимым тегов, а не карточка у строки').toBe(true);
+    act(() => { root.unmount(); });
+  });
   it('к5 · «Удалить чат» из шторки «⋯»: двойной тап «Удалить» в диалоге — один запрос', async () => {
     // onChatDeleted обязателен: без него гейт headerActionAvailable.delete
     // выкидывает действие из шторки ещё до рендера

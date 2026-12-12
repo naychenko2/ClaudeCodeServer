@@ -36,6 +36,12 @@ export function handleMenuEscape(e: { key: string; defaultPrevented: boolean; pr
 // Вне Menu (и в десктопной карточке) — false: десктопный пункт не меняется.
 const MenuMobileContext = createContext(false);
 
+// Режим «шторка/карточка» для ВСЕХ Menu поддерева, когда у хозяина свой порог мобильности
+// (шапка чата: планшет ≤1199 — шторка, kit знает только 600). Явный isMobile у Menu главнее,
+// без провайдера (undefined) работает детект экрана. Так меню шапки не зависят от того,
+// что кто-то забыл пробросить проп (R-МОБ-6-д2: «Теги чата» — третий такой случай).
+export const MenuModeContext = createContext<boolean | undefined>(undefined);
+
 // Высота строки пункта в мобильной шторке (тач-цель, primitives.md «Селект»)
 export const MENU_ITEM_MOBILE_MIN_HEIGHT = 44;
 
@@ -126,7 +132,8 @@ export function Menu({ onClose, align = 'right', top = 30, bottom, minWidth = 20
   // явный проп главнее — без пропа берётся детект экрана (тот же хук/порог,
   // lib/breakpoints).
   const detected = useIsMobile();
-  const mobile = isMobile ?? detected;
+  const ctxMode = useContext(MenuModeContext);
+  const mobile = isMobile ?? ctxMode ?? detected;
   const opener = useRef<Element | null>(typeof document !== 'undefined' ? document.activeElement : null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;

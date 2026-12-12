@@ -278,9 +278,14 @@ public class SpecialtiesController(
     // Текущая картинка специальности: переопределение, если задано. Без параметра size
     // отдаётся основной файл (комплект штатных картинок — 320×320, миниатюр нет).
     // Кэш долгий и immutable: имя файла меняется при каждой смене аватара
-    // (прецедент — GET {id}/avatar персоны, PersonasController)
+    // (прецедент — GET {id}/avatar персоны, PersonasController).
+    // Контракт ?v=<file> (эпик 95956633, хвосты плана v2): запрос с версией-именем
+    // файла отдаёт ЭТОТ файл — кэш-бастинг после смены аватара, пока браузер ещё
+    // держит immutable-ответ на URL без параметра. URL без параметра работает как
+    // прежде. Черновики (original-*) через ?v не отдаются: исходник — admin-ручка
+    // GET {key}/avatar/original, кандидаты — GET {key}/avatar/candidate/{file}
     [HttpGet("{key}/avatar")]
-    public IActionResult GetAvatar(string key)
+    public IActionResult GetAvatar(string key, [FromQuery] string? v = null)
     {
         if (!TryResolveAvatarKey(key, out var normalized, out _, out _))
             return NotFound(new { error = $"Неизвестная специальность: {key}" });
@@ -288,9 +293,21 @@ public class SpecialtiesController(
         var state = avatars?.StateOf(normalized);
         if (state is null || string.IsNullOrEmpty(state.ImageFile)) return NotFound();
 
-        var full = SafePath.Join(avatars!.AssetsRoot, Path.Combine(normalized, state.ImageFile));
+        var file = state.ImageFile;
+        if (!string.IsNullOrWhiteSpace(v))
+        {
+            // Имя — последний сегмент пути (защита от path-traversal, как у кандидата
+            // персоны); «.»/«..» отбрасываются явно — Path.GetFileName их сохраняет
+            file = Path.GetFileName(v!.Trim());
+            if (string.IsNullOrEmpty(file) || file is "." or "..") return NotFound();
+            if (file.StartsWith("original-", StringComparison.Ordinal)) return NotFound();
+        }
+
+        var full = SafePath.Join(avatars!.AssetsRoot, Path.Combine(normalized, file));
         if (!System.IO.File.Exists(full)) return NotFound();
 
+        // Имя файла уникально для содержимого (GUID при каждой записи) — ответ
+        // кэшируется тем же заголовком, что и без параметра
         Response.Headers.CacheControl = "private, max-age=604800, immutable";
         return ImageAssetHelper.PhysicalFileByExt(full);
     }

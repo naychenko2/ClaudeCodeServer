@@ -428,8 +428,10 @@ public class PersonasController(
             boundProjectId = req.ProjectId;
         }
         var (initiator, actor) = CallerSpendAttribution();
+        // Источники наследования (эпик 95956633): wire-поле запроса — дефолт по
+        // зоне применяет менеджер, здесь его только пробрасывают как есть
         return Displayed(await _crud.CreateAsync(tenant, req, CallerSessionId(), initiator, actor,
-            callerRole: callerRole, projectId: boundProjectId));
+            callerRole: callerRole, projectId: boundProjectId, inheritance: req.Inheritance));
     }
 
     [HttpPut("{id}")]
@@ -459,8 +461,10 @@ public class PersonasController(
         var callerIsCuratorOfSubject = scope.Role == ProjectRole.Editor && ChildSubjectProjectOf(current) is not null;
         if (scope.Role != ProjectRole.Owner && ChangesOwnerSettings(current, req, callerIsCuratorOfSubject))
             return StatusCode(403, new { error = "Настройки персоны выбирает её владелец", code = OwnerSettingsGate.ErrorCode });
+        // Источники наследования (эпик 95956633): null — не менять, патч мержится
+        // пофлагово в менеджере
         return Displayed(await _crud.UpdateAsync(scope.TenantOwnerId, id, req, CallerSessionId(),
-            callerIsOwner: scope.Role == ProjectRole.Owner));
+            callerIsOwner: scope.Role == ProjectRole.Owner, inheritance: req.Inheritance));
     }
 
     // Гейт тела «только владелец» (не право двери) — два класса полей, ADR-041 ред. 72 (КП-Б1):
@@ -2513,7 +2517,13 @@ public record CreatePersonaRequest(
     // каталога /api/specialties/prompt-sections; неизвестный id или текст сверх 1024 символов —
     // 400 (нормализация PersonaManager, P1b), персона при этом не создана. null — «своих
     // секций нет», всё как у специальности (поведение прежних вызовов не меняется)
-    List<Services.Llm.PromptSectionOverride>? PromptSections = null);
+    List<Services.Llm.PromptSectionOverride>? PromptSections = null,
+    // Источники наследования роли и аватара (эпик 95956633, хвосты плана v2):
+    // {"role": true|false, "avatar": true|false} — каждый источник либо «как у
+    // специальности», либо своё. null — дефолт по зоне в PersonaManager.Create
+    // (проектная персона наследует оба источника, личные и сферные — свои
+    // значения); поведение вызовов без поля не меняется
+    Models.PersonaInheritance? Inheritance = null);
 
 public record UpdatePersonaRequest(
     string? Name,
@@ -2570,7 +2580,12 @@ public record UpdatePersonaRequest(
     // нормализация и отказ 400 — в PersonaManager); пустой список — явный сброс к «всё как у
     // специальности». При РЕАЛЬНОЙ смене specialty слой сбрасывается сам (§2.3), и ответ
     // несёт об этом строку notice (§2.3, P1d)
-    List<Services.Llm.PromptSectionOverride>? PromptSections = null);
+    List<Services.Llm.PromptSectionOverride>? PromptSections = null,
+    // Источники наследования роли и аватара (эпик 95956633, хвосты плана v2):
+    // null — не менять; объект — патч, мерж пофлаговый в PersonaManager.Update:
+    // независимые источники не трогают друг друга. Явная смена role/аватара
+    // снимает соответствующий флаг (504d81771)
+    Models.PersonaInheritance? Inheritance = null);
 
 // Private: чат создаётся приватным сразу (W4-B1b) — только для общего проекта, иначе 409
 // not_shared_project; тот же смысл и тот же отказ, что у тумблера и у POST /api/projects/{pid}/sessions

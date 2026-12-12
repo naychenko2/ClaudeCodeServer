@@ -227,6 +227,67 @@ public class SpecialtyAvatarEndpointsTests : IClassFixture<SpecialtyAvatarEndpoi
         finally { await CleanupCustomAsync(key); }
     }
 
+    // Контракт ?v=<file> (эпик 95956633, хвосты плана v2): запрос с версией-именем
+    // отдаёт именно этот файл — кэш-бастинг на смене аватара; URL без параметра
+    // работает как прежде. Черновики (original-*) через ?v не отдаются.
+    [Fact]
+    public async Task GetAvatar_SParametromV_OtdayotUkazannyyFile_IBezParametraNeLomaetsya()
+    {
+        var key = await CreateCustomAsync();
+        try
+        {
+            var first = await _admin.PostAsync($"/api/specialties/{key}/avatar/upload",
+                UploadForm(FakePng(), FakePng()));
+            first.StatusCode.Should().Be(HttpStatusCode.OK);
+            var file1 = (await first.Content.ReadFromJsonAsync<JsonElement>())
+                .GetProperty("file").GetString()!;
+
+            // URL без параметра — как раньше: файл и тот же кэш-заголовок
+            var plain = await _user.GetAsync($"/api/specialties/{key}/avatar");
+            plain.StatusCode.Should().Be(HttpStatusCode.OK);
+            plain.Headers.CacheControl!.ToString().Should().Contain("immutable",
+                "ответ кэшируется как и прежде");
+            var plainBytes = await plain.Content.ReadAsByteArrayAsync();
+
+            // ?v=<текущий файл> — тот же файл, не-админу доступен
+            var withV = await _user.GetAsync($"/api/specialties/{key}/avatar?v={Uri.EscapeDataString(file1)}");
+            withV.StatusCode.Should().Be(HttpStatusCode.OK);
+            (await withV.Content.ReadAsByteArrayAsync()).Should().Equal(plainBytes);
+
+            // Смена аватара: старый файл удалён — ?v=старый 404, ?v=новый отдаёт свежий
+            var tail = FakePng();
+            tail[^1] = 42;
+            var second = await _admin.PostAsync($"/api/specialties/{key}/avatar/upload",
+                UploadForm(tail, tail));
+            var file2 = (await second.Content.ReadFromJsonAsync<JsonElement>())
+                .GetProperty("file").GetString()!;
+            file2.Should().NotBe(file1, "имя файла уникально для содержимого");
+
+            var fresh = await _user.GetAsync($"/api/specialties/{key}/avatar?v={Uri.EscapeDataString(file2)}");
+            fresh.StatusCode.Should().Be(HttpStatusCode.OK);
+            (await fresh.Content.ReadAsByteArrayAsync()).Should().Equal(tail);
+
+            (await _user.GetAsync($"/api/specialties/{key}/avatar?v={Uri.EscapeDataString(file1)}")).StatusCode
+                .Should().Be(HttpStatusCode.NotFound, "старый файл при смене удалён");
+
+            // URL без параметра после смены — текущий файл (поведение не сломано)
+            var plainAfter = await _user.GetAsync($"/api/specialties/{key}/avatar");
+            (await plainAfter.Content.ReadAsByteArrayAsync()).Should().Equal(tail);
+
+            // Черновик редактора через ?v не выдаётся: original-* живёт за admin-ручкой
+            var originalName = Directory.EnumerateFiles(AvatarDir(key))
+                .Select(Path.GetFileName)
+                .Single(n => n!.StartsWith("original-", StringComparison.Ordinal))!;
+            (await _user.GetAsync($"/api/specialties/{key}/avatar?v={Uri.EscapeDataString(originalName)}"))
+                .StatusCode.Should().Be(HttpStatusCode.NotFound, "исходник — admin-ручка GET avatar/original");
+
+            // path-traversal и мусорное имя — 404, ничего не открывают
+            (await _user.GetAsync($"/api/specialties/{key}/avatar?v=..")).StatusCode
+                .Should().Be(HttpStatusCode.NotFound);
+        }
+        finally { await CleanupCustomAsync(key); }
+    }
+
     [Fact]
     public async Task GetAvatarOriginal_ИCandidate_ТолькоAdmin()
     {

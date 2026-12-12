@@ -26,31 +26,44 @@ public sealed class PersonaPromptBuilder(LlmProviderRegistry providers,
         string? teamMechanicsBlock = null, bool voiceMode = false, string? voiceStyle = null,
         bool childSafety = false) =>
         BuildCore(persona, providers.ProviderKey(model), switched, greeted, teamMechanicsBlock,
-            voiceMode, voiceStyle, childSafety, SpecialtyContractOf(persona));
+            voiceMode, voiceStyle, childSafety, SpecialtyContractOf(persona), DisplayRole(persona));
 
     // Промпт файлового сабагента: модель исполнения неизвестна на этапе генерации
     // (.md общий для чатов всех провайдеров, сабагент бежит на модели сессии) —
     // вместо провайдерного слоя универсальный набор дисциплины.
     public string BuildForSubagent(Persona persona) =>
         BuildCore(persona, SubagentProviderKey, switched: false, greeted: false,
-            specialtyContract: SpecialtyContractOf(persona));
+            specialtyContract: SpecialtyContractOf(persona), displayRole: DisplayRole(persona));
 
     // Контракт специальности персоны из реестра (B1a2): ключ реестра даёт свой контракт,
     // встроенные — null (наследования нет). Persona.Contract здесь не гидрируется.
     private PersonaContract? SpecialtyContractOf(Persona persona) =>
         specialtyRegistry?.Resolve(persona).Contract;
 
+    // Отображаемая роль для строки идентичности (эпик 95956633, хвосты плана v2):
+    // унаследованная роль берётся у специальности через ЕДИНУЮ точку расчёта
+    // PersonaDisplayResolver (те же значения, что REST и MCP отдают). Без признака
+    // наследования — null: BuildCore берёт собственный Role персоны, поведение
+    // записей без флага не меняется.
+    private string? DisplayRole(Persona persona) =>
+        persona.Inheritance?.InheritsRole == true
+            ? PersonaDisplayResolver.Resolve(persona, specialtyRegistry).Role
+            : null;
+
     internal const string SubagentProviderKey = "subagent";
 
     internal static string BuildCore(Persona persona, string providerKey, bool switched, bool greeted,
         string? teamMechanicsBlock = null, bool voiceMode = false, string? voiceStyle = null,
-        bool childSafety = false, PersonaContract? specialtyContract = null)
+        bool childSafety = false, PersonaContract? specialtyContract = null, string? displayRole = null)
     {
         var sb = new StringBuilder();
 
-        // 1. Идентичность: роль — главная («Ты — Дизайнер по имени Светлана»); без роли — имя
-        if (!string.IsNullOrWhiteSpace(persona.Role))
-            sb.Append($"Ты — {persona.Role.Trim()} по имени {persona.Name}");
+        // 1. Идентичность: роль — главная («Ты — Дизайнер по имени Светлана»); без роли — имя.
+        // displayRole — отображаемая роль (эпик 95956633): унаследованная роль проектной
+        // персоны в промпте хода — подпись специальности; null — собственный Role персоны
+        var role = displayRole ?? persona.Role;
+        if (!string.IsNullOrWhiteSpace(role))
+            sb.Append($"Ты — {role.Trim()} по имени {persona.Name}");
         else
             sb.Append($"Ты — {persona.Name}");
         if (!string.IsNullOrWhiteSpace(persona.Description))

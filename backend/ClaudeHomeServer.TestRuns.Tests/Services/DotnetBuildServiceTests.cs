@@ -236,6 +236,7 @@ public class DotnetBuildServiceTests : IDisposable
         launcher.Specs.Should().ContainSingle().Which.Should().Match<ProcessSpec>(s =>
             s.Heavy && s.PrivateBuildNodes && s.Track && s.TurnId!.Length == 12 && s.Args[0] == "build" && s.Args[1] == "Alpha.App/Alpha.App.csproj"
             && s.Env!["DOTNET_CLI_UI_LANGUAGE"] == "en");
+        launcher.Specs.Single().Args.Should().Equal("build", "Alpha.App/Alpha.App.csproj", "-m:6");
         gate.Available.Should().Be(1, "слот освобождается по концу сборки");
         File.Exists(Path.Combine(_root, cold.ArtifactsPath!, "console.log")).Should().BeTrue();
         File.Exists(MemoryPath()).Should().BeTrue("успешная сборка помнит M и веса");

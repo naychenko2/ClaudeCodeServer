@@ -427,6 +427,23 @@ public static class ClaudeRuntimeSettings
                     return True
                 if head == "npx" and first_word(toks[1:]) == "vitest":
                     return True
+                if head == "npm" and len(toks) >= 3 and toks[1] in ("run", "run-script"):
+                    script = first_word(toks[2:]) or ""
+                    if script == "build" or script.startswith("build:"):
+                        return True
+                # Исполняемый файл или скрипт Python, но не текст в echo и не генерация slnx.
+                args = toks
+                if re.fullmatch(r"python(?:3(?:\.\d+)?)?", head):
+                    args = toks[1:]
+                    while args and args[0] in ("-I", "-u", "-B", "-O", "--"):
+                        args = args[1:]
+                if len(args) > 1:
+                    script = os.path.basename(args[0])
+                    if script == "pregate-affected.py" and args[1] in ("build", "fast"):
+                        return True
+                    if script == "test-shards.py" and any(
+                            t.partition("=")[0] in ("--run", "--run-fast") for t in args[1:]):
+                        return True
                 if head in SHELLS and depth < 2:
                     for k, t in enumerate(toks[1:-1], 1):
                         if re.fullmatch(r"-[a-z]*c[a-z]*", t) and runs_build(toks[k + 1], depth + 1):
@@ -443,8 +460,8 @@ public static class ClaudeRuntimeSettings
 
         if blocked:
             sys.stderr.write(
-                "Заблокировано: dotnet test, dotnet build и npx vitest из Bash в чате-исполнителе задачи "
-                "запрещены — такой прогон идёт мимо общей очереди сборок и давит память ccs-agents.slice. "
+                "Заблокировано: сборка или тесты через Bash в чате-исполнителе идут мимо общей очереди "
+                "и давят память ccs-agents.slice. Для предгейта шага используй mcp__tests__pregate. "
                 "Используй инструменты: mcp__tests__run_tests (kind=dotnet|vitest|playwright, target "
                 "обязателен) и mcp__dev__build (kind=dotnet|npm). Собираешь в своём worktree — передай "
                 "его полный путь в tree (worktree проекта из git worktree list): разные деревья друг друга "

@@ -355,7 +355,7 @@ public sealed class PregateService : ITaskPregate
             TurnId = turnId,
             SessionId = request.SessionId,
         };
-        using var slot = await _pipeline.AcquireAsync(spec, _ => { }, limit);
+        using var slot = await _pipeline.AcquireAsync(spec, _ => { }, limit, "pregate-" + LaneKey(check.Lane));
         if (slot is null) return null;
 
         // Отпечаток — ДО старта процесса (сборка внутри него) и под слотом: правка во время

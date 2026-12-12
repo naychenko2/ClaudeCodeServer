@@ -986,8 +986,9 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         {
             var fid = s.TeamImplement!.FeatureId!;
             var step1 = CreateStep(s.ProjectId!, fid, s.Id, "шаг волны 1");
-            CreateStep(s.ProjectId!, fid, s.Id, "шаг волны 2", after: step1.Id);
-            return Task.CompletedTask;
+            var step2 = CreateStep(s.ProjectId!, fid, s.Id, "шаг волны 2", after: step1.Id);
+            // R-SA1 M1: хук отдаёт ФАКТИЧЕСКИ созданные задачи волны.
+            return Task.FromResult<IReadOnlyList<TaskItem>>([step1, step2]);
         };
 
         var updated = await _sut.RespondTeamPlanAsync(session.Id, plan!.Id, TeamPlanDecision.Run,
@@ -1013,7 +1014,7 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         var (plan, _) = await _sut.CreateTeamPlanAsync(session.Id, "Экспорт", TestUserId);
         // Хук раздачи (в бою его вешает TeamWaveService — цикл DI разорван им же)
         TeamImplementPlan? handed = null;
-        _sut.TeamHandlers.WaveStarter = (_, p, _) => { handed = p; return Task.CompletedTask; };
+        _sut.TeamHandlers.WaveStarter = (_, p, _) => { handed = p; return Task.FromResult<IReadOnlyList<TaskItem>>([]); };
 
         await _sut.RespondTeamPlanAsync(session.Id, plan!.Id, TeamPlanDecision.Run, userId: TestUserId);
 
@@ -1027,7 +1028,7 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         SetPlannerAnswer(backend, frontend);
         var (plan, _) = await _sut.CreateTeamPlanAsync(session.Id, "Экспорт", TestUserId);
         var called = false;
-        _sut.TeamHandlers.WaveStarter = (_, _, _) => { called = true; return Task.CompletedTask; };
+        _sut.TeamHandlers.WaveStarter = (_, _, _) => { called = true; return Task.FromResult<IReadOnlyList<TaskItem>>([]); };
 
         await _sut.RespondTeamPlanAsync(session.Id, plan!.Id, TeamPlanDecision.Cancel, userId: TestUserId);
 
@@ -1088,8 +1089,8 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
             // C1c (I5): волна вычисляется — раздача создаёт step-задачу, стадия Wave
             // считается проекцией (правило 5), а не записанной стадией.
             var fid = s.TeamImplement!.FeatureId!;
-            CreateStep(s.ProjectId!, fid, s.Id, "шаг волны");
-            return Task.CompletedTask;
+            // R-SA1 M1: хук отдаёт ФАКТИЧЕСКИ созданные задачи волны.
+            return Task.FromResult<IReadOnlyList<TaskItem>>([CreateStep(s.ProjectId!, fid, s.Id, "шаг волны")]);
         };
 
         var updated = await _sut.RespondTeamPlanAsync(session.Id, plan.Id, TeamPlanDecision.Run,

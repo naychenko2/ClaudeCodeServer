@@ -97,18 +97,38 @@ public class HygieneController(
     }
 
     /// <summary>
-    /// Ручной план: те же кандидаты, что собирает ночной проход, ничего не удаляет.
-    /// Опциональное сужение projectIds — поверх белого списка OnlyProjects конфига.
+    /// Ручной план: кандидаты из готового снимка инвентаря (дефект «Почистить не даёт
+    /// отклика»: полный обход парка ~2000 объектов на каждый клик шёл десятками секунд).
+    /// Снимок собирается сканами (ночь/кнопка/старт) и лежит в data/hygiene/inventory.json;
+    /// решения снимка перепроверяются свежо на clean (RecheckCandidateAsync) — тяжёлый git-
+    /// этап в план не входит. Снимка нет (инвентарь никогда не собирался) — откат к полному
+    /// сбору. Опциональное сужение projectIds — поверх белого списка OnlyProjects конфига.
     /// Ответ несёт scope (охват: «все проекты» / «белый список» / «выбранные») —
     /// панель показывает его в подтверждении чистки; при охвате «все проекты»
     /// подтверждение явное (хвост R-S17-д, п.1: ручная чистка — осознанное
-    /// действие, гейт автоматических проходов — S17).
+    /// действие, гейт автоматических проходов — S17). source/scannedAt — откуда план
+    /// («snapshot» — из снимка инвентаря, «collect» — полный обход) и возраст снимка.
     /// </summary>
     [HttpPost("plan")]
     public async Task<IActionResult> Plan([FromBody] PlanRequest? request, CancellationToken ct)
     {
         var options = CurrentOptions();
-        var candidates = await hygiene.CollectCandidatesAsync(options, request?.ProjectIds, ct);
+        // Быстрый путь: план строится по снимку инвентаря — без повторного обхода проектов
+        var snapshot = inventoryStore.Load(hygiene.InventoryPath());
+        IReadOnlyList<HygieneCandidate> candidates;
+        var source = "collect";
+        DateTime? scannedAt = null;
+        if (snapshot is not null)
+        {
+            candidates = hygiene.CandidatesFromSnapshot(snapshot, options, request?.ProjectIds);
+            source = "snapshot";
+            scannedAt = snapshot.ScannedAt;
+        }
+        else
+        {
+            // Снимка ещё нет (инвентарь не собирался) — прежний полный сбор
+            candidates = await hygiene.CollectCandidatesAsync(options, request?.ProjectIds, ct);
+        }
         var items = candidates.Select(c => new HygienePlanItem(
             c.ProjectId, c.OwnerId, c.RootPath, c.TreePath, c.Head, c.Action, c.Reason)).ToList();
         var plan = plans.Create(items);
@@ -116,6 +136,7 @@ public class HygieneController(
         return Ok(new
         {
             planId = plan.PlanId, createdAt = plan.CreatedAtUtc,
+            source, scannedAt,
             scope = new { kind = scope.Kind, projects = scope.Projects },
             items = plan.Items.Select(i => new
             {

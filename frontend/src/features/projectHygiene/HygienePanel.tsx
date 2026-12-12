@@ -473,12 +473,14 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
               <RefreshCw size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
               {scanning ? 'Сканируем…' : 'Сканировать'}
             </Button>
+            {/* Видимая загрузка построения плана (дефект «Почистить не даёт отклика»):
+                пока POST /plan в полёте, кнопка — со спиннером и текстом ожидания */}
             <Button
-              variant="ghost" size={isMobile ? 'md' : 'sm'} disabled={busyPlan}
+              variant="ghost" size={isMobile ? 'md' : 'sm'} loading={busyPlan}
               onClick={() => { void doPlan(false); }}
             >
               <FlaskConical size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
-              Показать план уборки
+              {busyPlan ? 'Составляю план…' : 'Показать план уборки'}
             </Button>
             {/* Опасное действие — отдельный блок через воздух. Подпись подчиняется
                 контракту бэка: ручная чистка работает только при Mode=On, поэтому
@@ -493,15 +495,19 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
               }}>
                 Опасное действие
               </span>
+              {/* Видимая загрузка: план строится на бэке, пока запрос в полёте —
+                  кнопка со спиннером и текстом «Составляю план…» (дефект «Почистить
+                  не даёт отклика»: раньше нажатие выглядело безрезультатным) */}
               <Button
                 variant="danger" size={isMobile ? 'md' : 'sm'} fullWidth
-                disabled={busyPlan || busyClean || scanning || !cleanAllowed}
+                loading={busyPlan}
+                disabled={busyClean || scanning || !cleanAllowed}
                 title={cleanAllowed ? undefined
                   : snapshot.mode === 'DryRun' ? 'В сухом прогоне удаления нет' : 'Уборка выключена'}
                 dataTestId="hygiene-clean-btn"
                 onClick={() => { if (cleanAllowed) void doPlan(true); }}
               >
-                Почистить
+                {busyPlan ? 'Составляю план…' : 'Почистить'}
               </Button>
               <span style={{ fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.4 }}>
                 {cleanAllowed
@@ -870,10 +876,11 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
             />
           }
         >
-          {/* Объём в диалоге не показываем: план (POST /plan) несёт пути и решения,
-              но не размеры — врать цифрой нельзя */}
-          <div style={{ fontSize: FS.sm, color: C.textSecondary }}>
-            {cleanDialog.items.length} деревьев
+          {/* Объём — из снимка инвентаря (категории 1, 2: те же числа, что плитка
+              «Освободить»): план «Почистить» строится по этому же снимку, «≈» —
+              оценка обхода диска (бюджет скана мог истечь) */}
+          <div data-testid="hygiene-clean-volume" style={{ fontSize: FS.sm, color: C.textSecondary }}>
+            {cleanDialog.items.length} деревьев · ≈ {formatBytes(plan.bytes)}
           </div>
           {/* Охват плана (хвост R-S17-д, п.1): план может идти по всему парку —
               человек видит это до чистки, а не после */}
@@ -936,8 +943,18 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
           onClose={() => setCleanResult(null)}
           footer={<Button variant="primary" size="md" onClick={() => setCleanResult(null)}>Закрыть</Button>}
         >
+          {/* Честный итог (дефект «Почистить… молчит»): если не удалено ничего —
+              прямая строка «Ничего не удалено», а не нули в счётчиках; cleaned —
+              очищенные артефакты (дерево живо), поле могло не прийти — Optional */}
+          {cleanResult.removed.length === 0 && (cleanResult.cleaned ?? []).length === 0 && (
+            <div data-testid="hygiene-clean-nothing" style={{
+              fontSize: FS.sm, color: C.warningText, marginBottom: SP.sm,
+            }}>
+              Ничего не удалено — все объекты пропущены перед сносом{cleanResult.aborted ? '' : ' (причины ниже)'}
+            </div>
+          )}
           <div style={{ fontSize: FS.base, color: C.textPrimary }}>
-            Удалено {cleanResult.removed.length} ·{' '}
+            Удалено {cleanResult.removed.length} · очищено {(cleanResult.cleaned ?? []).length} ·{' '}
             <span style={{ ...mono, color: C.successText }}>освобождено {formatBytes(cleanResult.freedBytes)}</span> ·{' '}
             пропущено {cleanResult.skipped.length}
           </div>

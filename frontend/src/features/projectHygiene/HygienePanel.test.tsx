@@ -619,6 +619,56 @@ describe('HygienePanel: действия', () => {
     } finally { unmount(); }
   });
 
+  // Дефект «Почистить не даёт отклика»: нажатие без индикации выглядело провалом.
+  // Мутации, на которые тесты краснеют: «убрать loading/текст ожидания с кнопки»,
+  // «убрать объём из диалога подтверждения», «прятать честную строку «Ничего не удалено»».
+  it('«Почистить» во время POST /plan показывает «Составляю план…», затем диалог с объёмом', async () => {
+    let resolvePlan!: (v: unknown) => void;
+    m.plan.mockImplementationOnce(() => new Promise(res => { resolvePlan = res; }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLButtonElement;
+      await act(async () => { btn.click(); await Promise.resolve(); });
+      // Видимый отклик сразу: спиннер + текст ожидания, кнопка заблокирована
+      expect(btn.textContent).toContain('Составляю план…');
+      expect(btn.disabled).toBe(true);
+      // Ответ сервера — диалог подтверждения с числом объектов и объёмом
+      await act(async () => {
+        resolvePlan({
+          planId: 'plan-1', createdAt: '2026-12-07T12:00:00Z',
+          items: [{ projectId: 'p1', ownerId: 'u1', rootPath: '/home/an/Sources/ccs', treePath: '/home/an/Sources/ccs-curator', head: 'feat/curator-console', action: 'RemoveWorktree', reason: 'ветка влита, дерево чистое' }],
+        });
+        await Promise.resolve(); await Promise.resolve();
+      });
+      expect(doc.body.textContent).toContain('Почистить хвосты?');
+      const vol = doc.body.querySelector('[data-testid="hygiene-clean-volume"]');
+      expect(vol).toBeTruthy();
+      // Объём — из снимка (категории 1, 2 фикстуры: 2,3 ГБ)
+      expect(vol!.textContent).toContain('1 деревьев');
+      expect(vol!.textContent).toContain('≈ 2,3 ГБ');
+      // Кнопка вернулась в исходное состояние
+      expect(btn.textContent).toContain('Почистить');
+      expect(btn.disabled).toBe(false);
+    } finally { unmount(); }
+  });
+
+  it('итог «ничего не удалено»: честная строка и причины пропусков', async () => {
+    m.clean.mockResolvedValue({
+      removed: [], cleaned: [], skipped: [{ path: '/home/an/Sources/ccs-x', reason: 'занят процессом' }],
+      aborted: null, freedBytes: 0, planId: 'plan-1',
+    });
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      const nothing = doc.body.querySelector('[data-testid="hygiene-clean-nothing"]');
+      expect(nothing).toBeTruthy();
+      expect(nothing!.textContent).toContain('Ничего не удалено');
+      expect(doc.body.textContent).toContain('занят процессом');
+    } finally { unmount(); }
+  });
+
   it('в подтверждении .cc-attachments — жёлтая плашка про картинки', async () => {
     m.plan.mockResolvedValue({
       planId: 'plan-2', createdAt: '2026-12-07T12:00:00Z',

@@ -639,6 +639,44 @@ public class HygieneService(
             : candidates;
     }
 
+    // Быстрый ручной план (дефект «Почистить не даёт отклика»): кандидаты берутся из готового
+    // снимка инвентаря (data/hygiene/inventory.json, обновляется сканами), а НЕ повторным
+    // полным обходом всех проектов (CollectCoreAsync на парке ~2000 объектов шёл десятками
+    // секунд — человек не видел ни загрузки, ни диалога). Решения снимка — утверждения на
+    // момент скана: тяжёлую перепроверку гейтов (процессы, держатели, влитость, чистота,
+    // ignored) оставляет clean — RecheckCandidateAsync перепроверяет каждый объект свежо
+    // перед сносом. Проекты, исчезнувшие со скана, и не-серверные (G10) исключаются:
+    // кандидат без OwnerId/RootPath не строится. projectIds — сужение ПОВЕРХ белого списка
+    // OnlyProjects (те же семантика и порядок, что у CollectCandidatesAsync): белый список
+    // сверяется с ТЕКУЩИМ конфигом — снимок мог быть собран до его изменения.
+    public IReadOnlyList<HygieneCandidate> CandidatesFromSnapshot(
+        InventorySnapshot snapshot, HygieneOptions options, IReadOnlyList<string>? projectIds)
+    {
+        var byId = new Dictionary<string, Project>(StringComparer.Ordinal);
+        foreach (var p in ProjectsProvider?.Invoke() ?? projects.GetAll()) byId[p.Id] = p;
+        var idSet = projectIds is { Count: > 0 } ids ? ids.ToHashSet(StringComparer.Ordinal) : null;
+        var result = new List<HygieneCandidate>();
+        foreach (var pe in snapshot.Projects)
+        {
+            // Проект с ошибкой скана: решений по деревьям в снимке нет (Trees пуст)
+            if (pe.Error is not null) continue;
+            // Проект исчез со скана (удалён/переехал) — RootPath/OwnerId неизвестны
+            if (!byId.TryGetValue(pe.ProjectId, out var project)) continue;
+            if (!ProjectCapabilities.FilesOnServer(project) || string.IsNullOrEmpty(project.RootPath)) continue;
+            if (options.OnlyProjects is { Count: > 0 } only
+                && !only.Contains(project.Id, StringComparer.Ordinal)) continue;
+            if (idSet is not null && !idSet.Contains(project.Id)) continue;
+            foreach (var t in pe.Trees)
+            {
+                if (!Enum.TryParse<HygieneAction>(t.Decision, out var action)
+                    || action is not (HygieneAction.RemoveWorktree or HygieneAction.CleanArtifacts)) continue;
+                result.Add(new HygieneCandidate(project.Id, project.OwnerId, project.RootPath,
+                    t.Path, t.Head, action, t.Reason));
+            }
+        }
+        return result;
+    }
+
     // Охват ручного плана (хвост R-S17-д, п.1): что именно покрывает план.
     // «all» — весь парк (OnlyProjects пуст): панель требует явного подтверждения
     // перед чисткой; «whitelist» — белый список конфига; «selected» — сужение

@@ -1077,6 +1077,18 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             && t.Description?.Contains(PlanTaskMarkerPrefix, StringComparison.Ordinal) == true
             && t.StageDecision?.State == StageDecisionStates.Pending);
 
+    // SA1: plan-задача режима task в ЛЮБОМ состоянии решения (FindTaskModePlan фильтрует
+    // по pending). Нужна хаб-ветке «Запустить» (TeamDecisionService): кнопка обязана
+    // раздавать волну и после того, как решение по plan-задаче уже записано — REST-дверь
+    // «Согласовать» могла записать его, а раздача волны при этом упала (повторный клик —
+    // штатный путь восстановления). Снятые (withdrawn) plan-задачи игнорируются: замена
+    // решением новой plan-задачей не возвращает волну по старой.
+    public TaskItem? FindTaskModePlanAny(string featureId) =>
+        _tasks.Values.FirstOrDefault(t => t.FeatureId == featureId
+            && t.Role == TaskRoles.Plan
+            && t.Verification?.Verdict != TaskVerdicts.Withdrawn
+            && t.Description?.Contains(PlanTaskMarkerPrefix, StringComparison.Ordinal) == true);
+
     // ─── Маршрут процесса фичи (разрез workflow §1, §3, §4) ──────────────────────────
     // Замок маршрута: чтение epic.Workflow в Create и запись в ConfirmWorkflow/SetWorkflowProposal —
     // секции под одним листовым замком, шаг видит либо старый, либо новый маршрут целиком.

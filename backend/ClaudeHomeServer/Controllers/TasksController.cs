@@ -16,6 +16,9 @@ using ClaudeHomeServer.Services.Notes;
 using ClaudeHomeServer.Services.Spend;
 using ClaudeHomeServer.Services.Spheres;
 using ClaudeHomeServer.Services.Tasks;
+// SA1: PlanContinuation* и доступ к продолжению после согласования плана (Services.Team —
+// та же сборка, новый шов не заводится).
+using ClaudeHomeServer.Services.Team;
 using ClaudeHomeServer.Services.Tasks.Journal;
 using ClaudeHomeServer.Services.Tasks.Projector;
 using Microsoft.AspNetCore.Authorization;
@@ -2385,6 +2388,34 @@ public class TasksController(
                 senderUserId: UserId);
         }
 
+        // SA1 (дефект Д1): «Согласовать» plan-задачу штаб-фичи режима task — то же решение
+        // человека по версии плана, что и «Запустить» на карточке (хаб): продолжение
+        // выполняет ОДНА функция TeamDecisionService.ContinueAfterPlanApprovedAsync —
+        // гасит карточку, ставит ApprovedPlanVersion, расширяет бюджет M1, раздаёт волну
+        // под claim'ом «чат+версия» (I1: не больше одного раза на версию; Applied — первый
+        // клик, Unchanged — повтор после сбоя раздачи либо проигравшая гонка дверей).
+        // Исход — поля continuation/continuationReason (поля task/outcome прежние);
+        // Stale отсеялся выше (409), здесь продолжения нет. Фича без штаба — none/no_staff
+        // (один ход в ключевой чат делает SA2); не plan-артефакт — none/not_plan (внутрь
+        // функции функция и классифицирует, дверь ищет только штаб, чтобы не звать её зря).
+        var continuation = PlanContinuationOutcomes.None;
+        string? continuationReason = (string?)null;
+        if (decision == StageDecisionStates.Approved
+            && applied.Outcome is TaskManager.StageDecisionOutcomes.Applied
+                or TaskManager.StageDecisionOutcomes.Unchanged)
+        {
+            var stab = FindStaffSessionForTask(applied.Task);
+            if (stab is null)
+                continuationReason = PlanContinuationReasons.NoStaff;
+            else
+            {
+                var cont = await sessions.ContinueAfterPlanApprovedAsync(
+                    stab.Id, applied.Task.Id, req.Version, actorUserId: UserId);
+                continuation = cont.Outcome;
+                continuationReason = cont.Reason;
+            }
+        }
+
         await broadcaster.ToTaskBoard(UserId, applied.Task.ProjectId,
             new TaskChangedMessage("updated", applied.Task), sessions, projects);
         return Ok(new
@@ -2392,7 +2423,22 @@ public class TasksController(
             task = TaskView.MaskForeignChats(TaskView.ForWrite(applied.Task, UserId),
                 sessions, projects, ChatAudience.Viewer(UserId)),
             outcome = applied.Outcome,
+            continuation,
+            continuationReason,
         });
+    }
+
+    // SA1: чат-штаб фичи задачи — тот же предикат, что у TeamWaveService.FindStabForFeature:
+    // источник — чат-источник задачи (координатор заводит plan-задачу из своего чата),
+    // фолбэк — обход штабов по FeatureId. null — у фичи нет штаба (SA2: ход в ключевой чат).
+    private Session? FindStaffSessionForTask(TaskItem task)
+    {
+        if (task.FeatureId is null) return null;
+        if (task.SourceSessionId is { } stabId && sessions.GetById(stabId) is { } stab
+            && stab.TeamImplement?.FeatureId == task.FeatureId)
+            return stab;
+        return sessions.GetTeamImplementSessions()
+            .FirstOrDefault(s => s.TeamImplement?.FeatureId == task.FeatureId);
     }
 
     // Б20d (разрез §14.4): ребёнку — только его задачи (созданные им); чужая — 403. Порядок тот же,

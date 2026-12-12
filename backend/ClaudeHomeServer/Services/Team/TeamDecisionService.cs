@@ -585,6 +585,26 @@ internal sealed class TeamDecisionService
         else
             plan.Approved = decision == TeamPlanDecision.Run;
 
+        // SA1 (P2-6, режим task): «Запустить» на карточке — это и есть решение человека
+        // по версии плана, и вся Run-ветка целиком отдаётся ОДНОЙ функции продолжения
+        // (общей с REST-дверью «Согласовать», ContinueAfterPlanApprovedAsync): гашение
+        // карточки, ApprovedPlanVersion, бюджет M1, решение, волна под claim'ом. Исход
+        // функция переводит внутрь себя (логи); ответ штаба — прежняя карточка. Plan-задача
+        // ищется в ЛЮБОМ состоянии решения (FindTaskModePlanAny): кнопка обязана работать
+        // и после записанного REST-решения — повторный клик после сбоя раздачи штатный
+        // путь восстановления. Plan-задача не найдена (патология — маркер адаптера не
+        // записан) — падением ниже по общему пути: поведение прежнее.
+        if (decision == TeamPlanDecision.Run
+            && _tasks is not null
+            && session.TeamImplement?.FeatureId is { } saFeatureId
+            && TeamPlanService.PlanLedByTask(_tasks, saFeatureId)
+            && _tasks.FindTaskModePlanAny(saFeatureId) is { } saPlanTask
+            && saPlanTask.ResultVersion is int saVersion)
+        {
+            await ContinueAfterPlanApprovedAsync(sessionId, saPlanTask.Id, saVersion, userId);
+            return plan;
+        }
+
         var resolved = decision != TeamPlanDecision.Reassign;
         // Развилка «активный аккумулятор против диска» спрятана внутри ядра
         // (ApplyPlanDecisionAsync в SessionManager): вертикаль не получает ни SessionEntry,
@@ -703,6 +723,208 @@ internal sealed class TeamDecisionService
             }
         }
         return plan;
+    }
+
+    // ─── SA1: единое продолжение после согласования плана (дефект Д1) ────────────────
+    //
+    // «Запустить» на карточке (RespondTeamPlanAsync, Run) и «Согласовать» по plan-задаче
+    // (REST-дверь POST api/tasks/{id}/stage-decision, TasksController.DecideStage) — одно
+    // решение человека по той же версии плана, и продолжать реализацию они обязаны одинаково:
+    // погасить карточку, поставить ApprovedPlanVersion, расширить бюджет M1, записать
+    // решение и раздать волну. До SA1 REST-дверь писала только решение, и волну не звал
+    // никто — чат стоял, пока человек не напишет «продолжай».
+    //
+    // Исход (REST-поля continuation/continuationReason — wire-контракт):
+    //   started  — волна роздана этим вызовом;
+    //   already  — параллельная дверь уже начала раздачу этой версии (claim чат+версия);
+    //   refused  — stopped (практика на паузе), budget (волна сама подняла карточку
+    //              BudgetExhausted), failed (WaveStarter бросил либо карточка/план отсутствуют;
+    //              необработанное исключение наружу не выходит — лог + failed);
+    //   none     — not_plan (задача не plan-артефакт штаб-фичи режима task) или no_staff
+    //              (у фичи нет штаба — ход в ключевой чат делает SA2).
+    // route_gate не выдаётся: FeatureRouteLaunchRefusal — гейт ЗАПУСКА step-задач (волна
+    // создаёт их, запуск отрезается гейтом — отказ виден человеку на задаче), исход волны
+    // этот отказ не наблюдает; значение остаётся в wire-контракте на будущее.
+    //
+    // Однократность (I1): claim «раздача версии N начата» берётся атомарно под локом
+    // состояния штаба (ITeamRunState.TryClaimTeamWave — рантайм-метка по ключу чат+версия
+    // на записи чата, не по экземпляру сервиса); проигравший получает already и WaveStarter
+    // не зовёт. Успех claim держит; любой другой исход снимает (finally) — решение человека
+    // сохранено, следующий клик раздачу дожимает (I2: решение пишется ДО раздачи, сбой
+    // раздачи его не откатывает и не превращает ответ в 500).
+    public async Task<PlanContinuation> ContinueAfterPlanApprovedAsync(
+        string sessionId, string planTaskId, int version, string? actorUserId)
+    {
+        try
+        {
+            return await ContinueAfterPlanApprovedCoreAsync(sessionId, planTaskId, version, actorUserId);
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Продолжение после согласования плана не удалось " +
+                "(чат {SessionId}, plan-задача {TaskId}, v{Version})", sessionId, planTaskId, version);
+            return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+        }
+    }
+
+    private async Task<PlanContinuation> ContinueAfterPlanApprovedCoreAsync(
+        string sessionId, string planTaskId, int version, string? actorUserId)
+    {
+        // Предусловия: штаб фичи и plan-задача режима task. Фича без штаба (и без подсистемы
+        // задач) — none/no_staff; не plan-артефакт штаб-фичи режима task — none/not_plan.
+        if (_sessions.GetById(sessionId) is not { } session
+            || session.TeamImplement is not { } team
+            || _tasks is null)
+            return new PlanContinuation(PlanContinuationOutcomes.None, PlanContinuationReasons.NoStaff);
+        if (_tasks.GetById(planTaskId) is not { } planTask
+            || planTask.Role != TaskRoles.Plan
+            || planTask.FeatureId is not { } featureId
+            || featureId != team.FeatureId
+            || planTask.Description?.Contains(TaskManager.PlanTaskMarkerPrefix, StringComparison.Ordinal) != true
+            || !TeamPlanService.PlanLedByTask(_tasks, featureId))
+            return new PlanContinuation(PlanContinuationOutcomes.None, PlanContinuationReasons.NotPlan);
+
+        // Устаревший вызов: решение уже записано для НОВОЙ версии (pending/approved) —
+        // раздачи нет. Двери устаревшую версию не пропускают (DecideStageResult → Stale/409
+        // на REST, гард устаревшей карточки на хабe); это защитный гард на гонку «решение
+        // изменилось между дверью и вызовом».
+        if (planTask.StageDecision is { } decided && decided.Version > version)
+        {
+            _log.LogInformation("Продолжение после согласования плана (чат {SessionId}, plan-задача {TaskId}, v{Version}) пропущено: уже записано более новое решение v{Current}",
+                sessionId, planTaskId, version, decided.Version);
+            return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+        }
+
+        // Claim «раздача версии N начата» — ДО первой записи: проигравший из двух
+        // параллельных дверей получает already и не трогает ни карточку, ни состояние,
+        // ни волну. Ключ — чат+версия (рантайм-метка под локом состояния штаба), не
+        // экземпляр сервиса: гонку мерят пара «чат+версия» (I1).
+        if (!_run.TryClaimTeamWave(sessionId, version))
+        {
+            _log.LogInformation("Волна по плану v{Version} (чат {SessionId}) повторно не раздаётся: раздача уже начата другим вызовом",
+                version, sessionId);
+            return new PlanContinuation(PlanContinuationOutcomes.Already, null);
+        }
+
+        var started = false;
+        try
+        {
+            // Карточка плана: читается швом, ВКЛЮЧАЯ разрешённую — повторная раздача после
+            // сбоя находит карточку, погашенную первым вызовом (REST-дверь объект карточки
+            // не имеет, хаб передаёт только id/версию; FindActivePlanAsync разрешённую
+            // не отдаёт — поэтому GetTeamPlanAsync).
+            if (team.PlanCardId is not { } planCardId)
+            {
+                _log.LogInformation("Продолжение после согласования плана (чат {SessionId}, plan-задача {TaskId}, v{Version}) пропущено: у штаба нет карточки плана",
+                    sessionId, planTaskId, version);
+                return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+            }
+            var plan = await _history.GetTeamPlanAsync(sessionId, planCardId);
+            if (plan is null)
+            {
+                _log.LogInformation("Продолжение после согласования плана (чат {SessionId}, plan-задача {TaskId}, v{Version}) пропущено: карточка {PlanId} не найдена",
+                    sessionId, planTaskId, version, planCardId);
+                return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+            }
+
+            // 1. Гасим карточку тем же ApplyPlanDecisionAsync, что и хаб. Идемпотентно:
+            // false — карточку уже погасил первый вызов, продолжаем (повторный клик после
+            // сбоя — штатный путь, см. FindTaskModePlanAny).
+            plan.Approved = true;
+            await _sessions.ApplyPlanDecisionAsync(sessionId, planCardId, plan, resolved: true);
+
+            // 2. Э8 (ApprovedPlanVersion — волна стартует только по этой версии) + M1
+            // (расширение бюджета до недобора плана) + RestoreUserMode + персист +
+            // бродкаст — те же транзакции, что и Run-ветка хаба. Дельта считается от
+            // остатка (PlanShortfall — единая точка с FillAfterBudgetAsync): повторный
+            // вызов потолки дважды не поднимает (недобор уже нулевой).
+            _run.WithTeamState(sessionId, t =>
+            {
+                t.Phase = TeamImplementPhase.None;
+                t.ApprovedPlanVersion = plan.Version;
+                t.Budget.MaxTasks += TeamImplementBudget.PlanShortfall(
+                    t.Budget.MaxTasks, t.Budget.TasksUsed, plan.Subtasks.Count);
+                t.Budget.MaxWaves += TeamImplementBudget.PlanShortfall(
+                    t.Budget.MaxWaves, t.Budget.WavesUsed, plan.WaveCount);
+                t.Budget.MaxRuns += TeamImplementBudget.PlanShortfall(
+                    t.Budget.MaxRuns, t.Budget.RunsUsed, plan.Subtasks.Count);
+                return true;
+            });
+            _state.RestoreUserMode(sessionId);
+            session.UpdatedAt = DateTime.UtcNow;
+            _dir.Persist();
+            await _state.BroadcastTeamImplementAsync(sessionId, session);
+            await _sessions.BroadcastAsync(sessionId,
+                new TeamPlanMessage(planCardId, plan, true, true));
+
+            // 3. Решение (если ещё pending) — ДО раздачи (I2): сбой раздачи не теряет
+            // решение человека. На REST-пути дверь обычно уже записала его
+            // (Applied/Unchanged) — здесь это no-op.
+            if (planTask.StageDecision?.State == StageDecisionStates.Pending)
+            {
+                try
+                {
+                    _tasks.DecideStageResult(planTask.Id, version,
+                        StageDecisionStates.Approved, null, actorUserId ?? "staff");
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning(ex, "Утверждение plan-задачи {TaskId} (фича {FeatureId}) не записано — раздача волны продолжается",
+                        planTask.Id, featureId);
+                }
+            }
+
+            // 4. Пауза: решение записано, волна не раздана. Гард внутри волны не
+            // дублируется — проверка стоит здесь, чтобы WaveStarter НЕ вызывался вовсе;
+            // claim снят (finally), после «Продолжить» следующий клик раздаст.
+            if (team.Stopped)
+            {
+                _log.LogInformation("Волна по плану {PlanId} (чат {SessionId}) не раздана: практика остановлена человеком — решение сохранено",
+                    planCardId, sessionId);
+                return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Stopped);
+            }
+
+            if (_sessions.TeamHandlers.WaveStarter is not { } starter)
+            {
+                _log.LogWarning("Волна по плану {PlanId} (чат {SessionId}) не раздана: TeamWaveService не собран (WaveStarter не привязан)",
+                    planCardId, sessionId);
+                return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+            }
+
+            // Снимок бюджетных карточек ДО волны: карточку BudgetExhausted поднимает сама
+            // волна (свой гейт TeamWaveService) — функция проверки не дублирует, а
+            // наблюдает исход волны (новая карточка = волна не влезла в бюджет).
+            var budgetBefore = (await _history.GetOpenTeamEscalationsAsync(sessionId))
+                .Where(e => e.Kind == TeamEscalationKind.BudgetExhausted)
+                .Select(e => e.Id)
+                .ToHashSet(StringComparer.Ordinal);
+
+            // 5. Волна. Повод UserCommand: явное решение человека (кнопка/согласование) —
+            // гейт авто-волн не нужен, как и у «Запустить» на карточке.
+            await starter(session, plan, TeamWaveTrigger.UserCommand);
+
+            var budgetRaised = (await _history.GetOpenTeamEscalationsAsync(sessionId))
+                .Any(e => e.Kind == TeamEscalationKind.BudgetExhausted && !budgetBefore.Contains(e.Id));
+            if (budgetRaised)
+            {
+                _log.LogInformation("Волна по плану {PlanId} (чат {SessionId}) не стартовала: бюджет исчерпан (карточку подняла волна)",
+                    planCardId, sessionId);
+                return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Budget);
+            }
+
+            // started: раздача исполнена этим вызовом и не бросила. Молчаливые отказы
+            // гардов самой волны (held/пусто) по замыслу молчаливы — карточка уже висит
+            // в ленте; гонку с «Остановить» закрывает собственный гард волны.
+            started = true;
+            return new PlanContinuation(PlanContinuationOutcomes.Started, null);
+        }
+        finally
+        {
+            // Claim снимается при ЛЮБОМ исходе, кроме успешной раздачи: при сбое следующий
+            // клик раздачу дожимает, при паузе/бюджете — после устранения причины. Успех
+            // claim держит: повтор той же версии вторую волну не поднимет (I1).
+            if (!started) _run.RollbackTeamWaveClaim(sessionId, version);
+        }
     }
 
     // Ход доработки в LinkedSessionId plan-задачи (P2-6, доработка, пункт 2; образец —
@@ -1340,4 +1562,42 @@ internal sealed class TeamDecisionService
             _log.LogWarning(e, "Ожидание человека: не удалось снять гашением блокера по задаче {TaskId}", taskId);
         }
     }
+}
+
+// Исход продолжения после согласования плана (SA1): REST-поля continuation /
+// continuationReason двери POST api/tasks/{id}/stage-decision — wire-контракт (значения
+// те же, что возвращает TeamDecisionService.ContinueAfterPlanApprovedAsync). Поля task и
+// outcome прежнего ответа не меняются.
+internal sealed record PlanContinuation(string Outcome, string? Reason);
+
+internal static class PlanContinuationOutcomes
+{
+    // Волна роздана этим вызовом.
+    public const string Started = "started";
+    // Параллельная дверь уже начала раздачу этой версии (claim чат+версия) — WaveStarter
+    // не вызывался.
+    public const string Already = "already";
+    // Продолжение не состоялось по исходу гардов: см. PlanContinuationReasons.
+    public const string Refused = "refused";
+    // Задача не plan-артефакт штаб-фичи режима task / у фичи нет штаба (SA2).
+    public const string None = "none";
+}
+
+internal static class PlanContinuationReasons
+{
+    // Практика на паузе (team.Stopped): решение записано, волна не раздана.
+    public const string Stopped = "stopped";
+    // Бюджет сверх M1: волна сама подняла карточку BudgetExhausted (она не подавлена).
+    public const string Budget = "budget";
+    // Отказ гейта запуска маршрута (FeatureRouteLaunchRefusal) — в SA1 не выдаётся:
+    // это гейт ЗАПУСКА step-задач, исход волны его не наблюдает (см. комментарий к
+    // ContinueAfterPlanApprovedAsync). Значение закреплено за wire-контрактом.
+    public const string RouteGate = "route_gate";
+    // Задача не plan-артефакт штаб-фичи режима task.
+    public const string NotPlan = "not_plan";
+    // У фичи нет штаба — один ход в ключевой чат делает SA2.
+    public const string NoStaff = "no_staff";
+    // Сбой продолжения: WaveStarter бросил (решение сохранено, claim снят — следующий
+    // клик раздаёт), либо карточка/план отсутствуют, либо устаревший вызов.
+    public const string Failed = "failed";
 }

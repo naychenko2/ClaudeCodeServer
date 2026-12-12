@@ -123,4 +123,38 @@ public class StageDecisionRestDoorTests : IClassFixture<TestWebApplicationFactor
         after.StageDecision!.State.Should().Be(StageDecisionStates.Returned);
         after.Status.Should().Be(TaskItemStatus.InProgress);
     }
+
+    // === SA1: поле продолжения в ответе двери ===
+    //
+    // Фича БЕЗ штаба (у артефакта нет SourceSessionId и штабов по FeatureId нет):
+    // continuation=none/no_staff — один ход в ключевой чат делает SA2. Поля task/outcome
+    // прежние. Мутация «убрать вычисление continuation из ответа» красит оба теста.
+    [Fact]
+    public async Task Soglasovanie_PlanArtefaktBezShtaba_ContinuationNoneNoStaff()
+    {
+        var artifact = PendingPlanArtifact();
+        var resp = await _client.PostAsJsonAsync($"/api/tasks/{artifact.Id}/stage-decision",
+            new { version = 1, decision = "approved" });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("outcome").GetString().Should().Be("applied");
+        body.GetProperty("continuation").GetString().Should().Be("none");
+        body.GetProperty("continuationReason").GetString().Should().Be("no_staff");
+        Tasks.GetById(artifact.Id)!.StageDecision!.State.Should().Be(StageDecisionStates.Approved);
+    }
+
+    // Возврат на доработку — продолжение не задумывалось: none без причины.
+    [Fact]
+    public async Task ВозвратРешения_ContinuationNone()
+    {
+        var artifact = PendingPlanArtifact();
+        var resp = await _client.PostAsJsonAsync($"/api/tasks/{artifact.Id}/stage-decision",
+            new { version = 1, decision = "returned", comment = "переделать план" });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("outcome").GetString().Should().Be("applied");
+        body.GetProperty("continuation").GetString().Should().Be("none");
+        body.GetProperty("continuationReason").ValueKind
+            .Should().Be(JsonValueKind.Null, "у none без plan-контекста причины нет");
+    }
 }

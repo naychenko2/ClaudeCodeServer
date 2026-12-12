@@ -1838,6 +1838,14 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         _teamDecision.RespondTeamPlanAsync(sessionId, planId, decision, subtaskId,
             executorPersonaId, userId, feedback);
 
+    // SA1: продолжение после согласования плана версии N — ОДНА функция на обе двери
+    // (хаб «Запустить» и REST-дверь «Согласовать»); тело в TeamDecisionService.
+    // Обёртка — существующий доступ Main → Services/Team (как RespondTeamPlanAsync выше):
+    // TasksController (та же сборка) зовёт её, новый шов не заводится.
+    internal Task<PlanContinuation> ContinueAfterPlanApprovedAsync(string sessionId,
+        string planTaskId, int version, string? actorUserId) =>
+        _teamDecision.ContinueAfterPlanApprovedAsync(sessionId, planTaskId, version, actorUserId);
+
     // Гасим устаревшую карточку и объясняем человеку, почему решение по ней не сработало.
     // Тело — в TeamPlanService (волна В). Обёртка сохранена ради сигнатуры и единого
     // канала: RespondTeamPlanAsync вызывает её в той же ветке, что и раньше.
@@ -2734,6 +2742,14 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
 
     bool ITeamRunState.RollbackTeamPlanningClaim(string sessionId) =>
         _teamRunState.RollbackTeamPlanningClaim(sessionId);
+
+    // SA1: резерв «раздача волны версии N начата» — делегирование тому же SessionStore
+    // (ключ чат+версия; образцы — клейма тишины и входа в планирование выше).
+    bool ITeamRunState.TryClaimTeamWave(string sessionId, int version) =>
+        _teamRunState.TryClaimTeamWave(sessionId, version);
+
+    bool ITeamRunState.RollbackTeamWaveClaim(string sessionId, int version) =>
+        _teamRunState.RollbackTeamWaveClaim(sessionId, version);
 
     bool ITeamNotifier.IsSessionBusy(string sessionId)
     {

@@ -1255,4 +1255,27 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
             return true;
         });
     }
+
+    // Атомарный захват «раздача волны версии N начата» (SA1, I1 — волна версии N не более
+    // одного раза; две двери — хаб «Запустить» и REST «Согласовать»). Под WithTeamState
+    // (тот же лок, что у TryClaimTeamPlanning): метки версии нет — ставим и возвращаем true;
+    // метка есть — false (параллельная дверь уже зарезервировала). Ключ — чат+версия
+    // (HashSet на записи чата): гонка мерится парой «чат+версия», разные чаты не мешают.
+    // Случай «чат удалён» — ранний return БЕЗ исключения (метка живёт до удаления записи —
+    // как у клейма тишины и входа в планирование).
+    bool ITeamRunState.TryClaimTeamWave(string sessionId, int version)
+    {
+        if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+        return WithTeamState(sessionId, _ => entry.TeamWaveDispatchClaimed.Add(version));
+    }
+
+    // Снятие резерва раздачи при ЛЮБОМ исходе продолжения КРОМЕ успешной раздачи: сбой
+    // WaveStarter/пауза/бюджет — решение человека сохранено, следующий клик раздачу
+    // дожимает. Успешная раздача метку держит: повтор той же версии вторую волну не поднимет.
+    // Под тем же локом WithTeamState, что и сам claim.
+    bool ITeamRunState.RollbackTeamWaveClaim(string sessionId, int version)
+    {
+        if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+        return WithTeamState(sessionId, _ => entry.TeamWaveDispatchClaimed.Remove(version));
+    }
 }

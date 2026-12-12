@@ -21,19 +21,24 @@ public sealed class TeamMemoryConsolidationService : BackgroundService
     private readonly Llm.ICheapTextRunner _cheap;
     private readonly IConfiguration _config;
     private readonly ILogger<TeamMemoryConsolidationService> _log;
+    private readonly IProjectManager? _projects;
 
     // Заявки «пора консолидировать» ((owner, project) → 0) — ставит autolearn при переполнении
     private readonly ConcurrentDictionary<(string Owner, string Project), byte> _pending = new();
 
+    // projects (B5, фича «Запрещённые провайдеры в локальных проектах») — опциональный стор
+    // проектов: по projectId выставляется признак локального проекта в вызов раннера. Без
+    // него (ручная сборка в тестах) поведение как до фичи.
     public TeamMemoryConsolidationService(TeamMemoryService memory, Llm.ICheapTextRunner cheap,
         IConfiguration config, ILogger<TeamMemoryConsolidationService> log,
-        SphereMemoryService? spheres = null)
+        SphereMemoryService? spheres = null, IProjectManager? projects = null)
     {
         _memory = memory;
         _spheres = spheres;
         _cheap = cheap;
         _config = config;
         _log = log;
+        _projects = projects;
     }
 
     private int MaxEntries => int.TryParse(_config["TeamMemory:MaxEntries"], out var v) && v > 0 ? v : 200;
@@ -103,9 +108,15 @@ public sealed class TeamMemoryConsolidationService : BackgroundService
         var entries = list(ownerId, projectId);
         if (entries.Count <= SoftLimit) return;   // софт-порог: мало записей — не трогаем
 
-        // Шаг 1: LLM-merge (невалидный/пустой ответ = no-op)
+        // Шаг 1: LLM-merge (невалидный/пустой ответ = no-op). B5: реплики локального проекта
+        // — шаг запрещённого провайдера в цепочке пропускается. В sphere-ветке сюда приходит
+        // sphereId: GetById его не находит → признак false, поведение как до фичи.
+        var localProject = !sphereShelf && _projects is not null
+            && _projects.GetById(projectId) is { } project
+            && ProjectCapabilities.IsDeviceBound(project);
         var raw = await _cheap.RunAsync(Llm.LocalActionCatalog.TeamMemoryConsolidate,
-            BuildPrompt(entries), _config["Notes:AiModel"] ?? "haiku", ownerId, ct: ct);
+            BuildPrompt(entries), _config["Notes:AiModel"] ?? "haiku", ownerId,
+            jsonFormat: null, localProject: localProject, ct: ct);
         var ops = FilterOps(ParseOps(raw), entries);
         var merged = ops.Count > 0 ? apply(ownerId, projectId, ops) : 0;
 

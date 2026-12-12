@@ -19,8 +19,14 @@ public sealed class PersonaAskService(
     ILogger<PersonaAskService> log,
     ModelAssignmentResolver? assignments = null)
 {
+    // localProject (B5, фича «Запрещённые провайдеры в локальных проектах»): контекст
+    // вопроса пришёл из ЛОКАЛЬНОГО проекта — модель персоны с провайдером
+    // HiddenInLocalProjects деградирует в дефолт CLI, вызов не достигает запрещённого
+    // провайдера. Ставят вызывающие, у которых есть проектный контекст (MCP-тулсет,
+    // контроллер), через ProjectCapabilities.IsDeviceBound. Дефолт false — серверный
+    // проект, поведение как до фичи.
     public async Task<string> AskAsync(string ownerId, Persona persona, string question,
-        string? context, CancellationToken ct, bool callerIsPrivate)
+        string? context, CancellationToken ct, bool callerIsPrivate, bool localProject = false)
     {
         // Модель вызова резолвится ДО сборки промпта: дисциплинарная обвязка
         // (PersonaPromptBuilder.DisciplineFor) берётся по провайдеру модели, а persona.Model
@@ -78,7 +84,8 @@ public sealed class PersonaAskService(
         // Только именованные: ownerId и effort — соседние string?, и позиционный effort
         // молча вставал на место владельца — ход уходил в локальную среду мимо песочницы
         var answer = await oneShot.RunAsync(sb.ToString(), runModel,
-            timeout: timeout, ct: ct, ownerId: ownerId, effort: routeEffort);
+            timeout: timeout, ct: ct, ownerId: ownerId, effort: routeEffort,
+            label: null, localProject: localProject);
         if (string.IsNullOrWhiteSpace(answer))
             throw new InvalidOperationException("Персона не ответила (пустой ответ модели)");
 

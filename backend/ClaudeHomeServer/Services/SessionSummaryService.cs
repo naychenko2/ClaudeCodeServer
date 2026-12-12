@@ -92,10 +92,16 @@ public class SessionSummaryService(
             string summary;
             try
             {
+                // B5 (фича «Запрещённые провайдеры в локальных проектах»): локальный ли
+                // проект чата — шаг запрещённого провайдера в цепочке раннера пропускается
+                var localProject = session.ProjectId is { } pid
+                    && projects.GetById(pid) is { } project
+                    && ProjectCapabilities.IsDeviceBound(project);
                 summary = await cheap.RunAsync(
                     Llm.LocalActionCatalog.SessionSummary,
                     BuildPrompt(session.Name, transcript),
-                    config["Notes:SummaryModel"] ?? config["Notes:AiModel"] ?? "haiku", ownerId, ct: ct);
+                    config["Notes:SummaryModel"] ?? config["Notes:AiModel"] ?? "haiku", ownerId,
+                    jsonFormat: null, localProject: localProject, ct: ct);
             }
             catch (InvalidOperationException ex)
             {

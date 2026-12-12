@@ -1451,7 +1451,9 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
 
         var summarize = typeof(PersonaAutomationService).GetMethod("TrySummarizeLastReplyAsync",
             BindingFlags.NonPublic | BindingFlags.Instance)!;
-        var result = await (Task<string?>)summarize.Invoke(automation, [session.Id, TestUserId])!;
+        // Третий аргумент — признак локального проекта (B5): здесь маршрут не локальный,
+        // признак false — поведение как до фичи
+        var result = await (Task<string?>)summarize.Invoke(automation, [session.Id, TestUserId, false])!;
 
         result.Should().Be("Обновил конфиг и перезапустил сервис.",
             "суть уведомления обязана строиться по маршруту места notification-summary, не только на локали");

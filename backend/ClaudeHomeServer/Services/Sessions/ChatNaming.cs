@@ -196,6 +196,15 @@ public sealed class ChatNaming
         return list;
     }
 
+    // B5 (фича «Запрещённые провайдеры в локальных проектах»): локальный ли проект чата —
+    // признак one-shot-раннера (в цепочке шаг запрещённого провайдера пропускается).
+    // Локальность — только через ProjectCapabilities ( сторож G10): инлайновых проверок
+    // DeviceId != null не заводим. Серверный проект или чат вне проекта → false,
+    // поведение как до фичи.
+    private bool IsLocalProject(string? projectId) =>
+        projectId is { } pid && _projects.GetById(pid) is { } p
+        && ProjectCapabilities.IsDeviceBound(p);
+
     // Уточнение авто-заголовка чата (действие chat-title) по маршруту, назначенному месту в
     // «Поставщиках моделей» (локаль/direct-модель/слот — решает CheapTextRunner.RunAsync).
     // Best-effort: молчим при любой проблеме, не трогаем имя, переименованное вручную.
@@ -208,8 +217,13 @@ public sealed class ChatNaming
                 "Придумай короткий заголовок (3-6 слов, по-русски, без кавычек и точки в конце) для чата " +
                 "по первому сообщению пользователя. " + Llm.TitleExtraction.JsonHintWithIcon + "\n\n" +
                 (firstMessage.Length > 1500 ? firstMessage[..1500] : firstMessage);
+            // B5: проект чата известен до вызова — шаг запрещённого провайдера в цепочке
+            // пропускается для локального проекта
+            var local = _store.Sessions.TryGetValue(sessionId, out var before)
+                && IsLocalProject(before.Info.ProjectId);
             var raw = await _cheap.RunAsync(Llm.LocalActionCatalog.ChatTitle, prompt,
-                ownerId: ownerId, jsonFormat: Llm.TitleExtraction.SchemaWithIcon);
+                fallbackModel: null, ownerId: ownerId, jsonFormat: Llm.TitleExtraction.SchemaWithIcon,
+                localProject: local, ct: default);
             var line = Llm.TitleExtraction.Extract(raw);
             if (line is null || line.Length > 80) return;
             // Значок темы — имя lucide-компонента (PascalCase): имя остаётся чистым текстом,
@@ -251,8 +265,10 @@ public sealed class ChatNaming
         var prompt =
             "Ниже — переписка чата. Придумай короткое название (3-6 слов, по-русски, без кавычек и точки в конце), " +
             "отражающее суть текущего разговора. " + Llm.TitleExtraction.JsonHint + "\n\n" + transcript;
+        // B5: признак локального проекта — шаг запрещённого провайдера в цепочке пропускается
         var raw = await _cheap.RunAsync(Llm.LocalActionCatalog.ChatRetitle, prompt,
-            _config["Notes:AiModel"] ?? "haiku", userId, jsonFormat: Llm.TitleExtraction.Schema, ct: ct);
+            _config["Notes:AiModel"] ?? "haiku", userId, jsonFormat: Llm.TitleExtraction.Schema,
+            localProject: IsLocalProject(session.ProjectId), ct: ct);
         var line = Llm.TitleExtraction.Extract(raw);
         if (line is null || line.Length > 80)
             throw new InvalidOperationException("Модель вернула пустое название");
@@ -284,8 +300,10 @@ public sealed class ChatNaming
         if (string.IsNullOrWhiteSpace(transcript)) return null;
 
         var prompt = Llm.TitleExtraction.IconHint + "\n\n" + transcript;
+        // B5: признак локального проекта — шаг запрещённого провайдера в цепочке пропускается
         var raw = await _cheap.RunAsync(Llm.LocalActionCatalog.ChatTitle, prompt,
-            ownerId: userId, jsonFormat: Llm.TitleExtraction.SchemaIcon, ct: ct);
+            fallbackModel: null, ownerId: userId, jsonFormat: Llm.TitleExtraction.SchemaIcon,
+            localProject: IsLocalProject(session.ProjectId), ct: ct);
         var iconName = Llm.TitleExtraction.ExtractIconName(raw);
         if (iconName is null)
         {

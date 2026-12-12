@@ -811,6 +811,89 @@ describe('M2-E2 · projectEntryRace: два тапа и запоздалый о�
     expect(pushCount, 'записей ровно одна (B)').toBe(1);
   });
 
+  // E2д (доработка 8da717ee): #/chats/{id} асинхронен без сверки — клик A, затем B,
+  // A резолвится последним: без намерения (chatLinkIntentRef) последним применяется A
+  // и на экране чат A при последнем намерении B. Мутация: убрать сверку намерения
+  // в ветке #/chats/{id} (App.openNotificationUrl) → кейс «поздний A» краснеет.
+  it('E2д: A и B запрошены подряд, A резолвится последним — на экране B (сверка намерения)', async () => {
+    // Оба чата проектные (A → p1, B → p2), чтобы применение шло через routeProjectChat
+    // и запись истории была видна. A и B ждут в ОТДЕЛЬНЫХ отложенных промисах:
+    // B разрешается ПЕРВОЙ, A — ПОСЛЕДНЕЙ (порядок разрешения перевёрнут к порядку кликов)
+    let resolveGetA: ((v: unknown) => void) | null = null;
+    let resolveGetB: ((v: unknown) => void) | null = null;
+    const getA = new Promise(res => { resolveGetA = res; });
+    const getB = new Promise(res => { resolveGetB = res; });
+    m.getChat.mockImplementation((id: string) =>
+      (id === 'chatP1' ? getA : id === 'chatP2' ? getB : Promise.resolve(null)));
+    await mountApp();
+    const pushBefore = pushCount;
+    // Клик по уведомлению A, затем B — в полёте два запроса
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/chats/chatP1' } }));
+    });
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/chats/chatP2' } }));
+    });
+    await flush();
+    // B резолвится первым — применяется (намерение = B)
+    resolveGetB?.(projectP2Chat);
+    await flush();
+    expect(getNav()?.project?.id, 'B применён по приходу').toBe('p2');
+    // A резолвится последним — на текущем коде именно он применяется вторым и
+    // перерисовывает экран на A
+    resolveGetA?.(projectChatP1);
+    await flush();
+    // КЛЮЧЕВОЕ (E2д): запоздалый A отброшен сверкой намерения — на экране B
+    expect(getNav()?.project?.id, 'побеждает последнее намерение B').toBe('p2');
+    expect(getNav()?.chatId).toBe('chatP2');
+    // Запись истории ровно одна — на B; A не кладёт вторую
+    expect(pushCount - pushBefore, 'записей ровно одна (B)').toBe(1);
+    // Личной подмены нет: A отброшен, B проектный — cc_open_chat не пишется
+    expect(store.get('cc_open_chat') ?? null).toBeNull();
+  });
+
+  it('E2д: повтор того же #/chats/{id} в полёте — второй запрос не порождается', async () => {
+    m.getChat.mockClear();
+    m.getChat.mockImplementation(async (id: string) => (id === 'chatP1' ? projectChatP1 : null));
+    await mountApp();
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/chats/chatP1' } }));
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/chats/chatP1' } }));
+    });
+    await flush();
+    // Один полёт на один id: дедуп намерения не даёт второму клику свой fetch
+    expect(m.getChat.mock.calls.filter(c => c[0] === 'chatP1')).toHaveLength(1);
+    expect(getNav()?.project?.id, 'переход всё же состоялся').toBe('p1');
+  });
+
+  it('E2д: отказ не оставляет висящего намерения — повтор того же id возможен, 0 записей', async () => {
+    // Первый запрос падает (офлайн/чат удалён): catch сверяет намерение, снимает
+    // его и ведёт в безопасный список — без записей истории. Повтор того же id
+    // проходит (намерение не зависло и не блокирует новый полёт)
+    let fail = true;
+    m.getChat.mockClear();
+    m.getChat.mockImplementation(async (id: string) => {
+      if (fail && id === 'chatP1') throw new Error('offline');
+      return id === 'chatP1' ? projectChatP1 : null;
+    });
+    await mountApp();
+    const pushBefore = pushCount;
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/chats/chatP1' } }));
+    });
+    await flush();
+    // Отказ: безопасный раздел, записей истории нет
+    expect(pushCount - pushBefore, 'отказ без записей истории').toBe(0);
+    // Повтор: список снова работает — тот же id проходит
+    fail = false;
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/chats/chatP1' } }));
+    });
+    await flush();
+    expect(getNav()?.project?.id, 'повтор после отказа открыл проект').toBe('p1');
+    expect(pushCount - pushBefore, 'ноль на отказе + одна на успехе').toBe(1);
+  });
+
   it('отказ списка не очищает ввод и не сжигает повтор', async () => {
     drafts.setDraft('chatA', 'Черновик при отказе');
     m.projectsFail = true;

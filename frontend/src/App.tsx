@@ -1064,6 +1064,12 @@ export default function App() {
   // — отказ (офлайн, проекта нет в списке — отзыв прав) ссылку не сжигает:
   //   указатель снимается, повтор возможен; ввод (черновики) не очищается.
   const projectChatEntryRef = useRef<{ pid: string; chatId: string } | null>(null)
+  // Намерение асинхронной ссылки #/chats/{id} — тот же приём projectEntryRace,
+  // другой канал: до прихода api.chats.get пара «проект/чат» ещё неизвестна,
+  // поэтому хранится последний ЗАПРОШЕННЫЙ id. Клик по другому уведомлению
+  // заменяет намерение; запоздалый ответ старого id перед применением
+  // отбрасывается (побеждает последний клик); повтор того же id в полёте — no-op
+  const chatLinkIntentRef = useRef<string | null>(null)
   const routeProjectChat = (pid: string, chatId: string) => {
     // Чат уже открыт этим владельцем (повтор адреса / «вперёд»): второй переход
     // не кладётся — история не растёт, чат не переоткрывается
@@ -1362,8 +1368,18 @@ export default function App() {
     // список без личной подмены: без cc_open_chat и без записей обещленного чата
     if (target?.screen === 'chats' && target.chatId) {
       const chatId = target.chatId
+      // Повтор того же id в полёте — no-op: один полёт, один переход
+      if (chatLinkIntentRef.current === chatId) return
+      // Намерение = последний запрошенный id (projectEntryRace): клик по другому
+      // уведомлению заменяет его, пока первый запрос ещё летит
+      chatLinkIntentRef.current = chatId
       api.chats.get(chatId)
         .then(chat => {
+          // Актуальность ПЕРЕД применением (projectEntryRace): пока chats.get летел,
+          // пришёл клик по другому чату — запоздалый ответ отбрасывается,
+          // побеждает последнее намерение
+          if (chatLinkIntentRef.current !== chatId) return
+          chatLinkIntentRef.current = null
           if (chat?.projectId) { routeProjectChat(chat.projectId, chat.id); return }
           localStorage.setItem('cc_open_chat', chatId)
           if (effectiveHubTab === 'chats') {
@@ -1373,6 +1389,9 @@ export default function App() {
           }
         })
         .catch(() => {
+          // Отказ тоже сверяется: провал запроса СТАРОГО id не тревожит новое намерение
+          if (chatLinkIntentRef.current !== chatId) return
+          chatLinkIntentRef.current = null
           // Чат не найден (удалён) или запрос упал — переход в безопасный список
           // раздела: чат не обещаем, личную подмену не делаем
           switchHubTab('chats')

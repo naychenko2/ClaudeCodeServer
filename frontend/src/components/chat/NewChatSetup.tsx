@@ -13,8 +13,8 @@ import { DossierOptOutRow } from './DossierOptOutRow';
 import { TagPickerBody } from '../TagChip';
 import { PersonaPickSheet } from './PersonaPickSheet';
 import { COMPANION_LOCKED_HINT } from '../CompanionSelector';
-import { personaLabel, personaTitleLines } from '../../lib/personas';
-import { PersonaAvatar } from '../../features/personas/PersonaAvatar';
+import { buildPersonaNumbers, personaLabel, personaTitleLines } from '../../lib/personaDisplay';
+import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
 import { C, R, SP, FS, FONT, SHADOW, GROUP_COLORS } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 
@@ -308,6 +308,9 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
     return list;
   }, [ordered, personas, isMobile, expanded, selectedPersonaId]);
 
+  // Номер внутри группы одинаковых ролей — по полному ряду, а не по срезу «первых пяти»
+  const personaNumbers = useMemo(() => buildPersonaNumbers(ordered), [ordered]);
+
   const pick = (p: Persona) => {
     // Первый ход стартовал — выбор устарел: сервер бы отказал, запрос не уходит
     if (turnRef.current) return;
@@ -371,6 +374,8 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center', maxWidth: 480 }}>
         {faces.map(p => {
           const marked = p.id === selectedPersonaId;
+          const number = personaNumbers.get(p.id);
+          const lines = personaTitleLines(p, number);
           return (
             <button
               key={p.id}
@@ -380,7 +385,7 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
               data-persona-id={p.id}
               aria-pressed={marked}
               aria-busy={pickingId === p.id || undefined}
-              title={locked ? COMPANION_LOCKED_HINT : `Поговорить с «${personaLabel(p)}»`}
+              title={locked ? COMPANION_LOCKED_HINT : `Поговорить с «${personaLabel(p, number)}»`}
               onClick={() => pick(p)}
               style={{
                 display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4,
@@ -420,9 +425,9 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
                   </span>
                 )}
               </span>
-              <span style={faceNameStyle}>{personaTitleLines(p).primary}</span>
-              {personaTitleLines(p).secondary && (
-                <span style={faceNameStyle}>{personaTitleLines(p).secondary}</span>
+              <span style={faceNameStyle}>{lines.primary}</span>
+              {lines.secondary && (
+                <span style={faceNameStyle}>{lines.secondary}</span>
               )}
             </button>
           );

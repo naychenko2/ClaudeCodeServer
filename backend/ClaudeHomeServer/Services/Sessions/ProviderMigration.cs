@@ -31,7 +31,7 @@ public sealed class ProviderMigration
     private readonly LlmProviderRegistry _llmProviders;
     private readonly ClaudeSubscriptionPool _subscriptionPool;
     // Локальность проекта чата (B3): флаг HiddenInLocalProjects действует только у проектов,
-    // привязанных к устройству (Project.DeviceId != null, ADR-016)
+    // привязанных к устройству (ADR-016)
     private readonly ProjectManager _projects;
     // Единый предикат допуска B1 (LlmProviderAvailability.IsAllowedInProject): пути записи
     // спрашивают его явно (хвост ревью B2, канд.9) — правило в потребителях не дублируется.

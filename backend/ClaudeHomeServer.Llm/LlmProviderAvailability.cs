@@ -42,18 +42,32 @@ public class LlmProviderAvailability(LlmProviderRegistry providers, ClaudeSubscr
         return providers.GetByKey(providerKey) is { Enabled: true };
     }
 
+    // Несёт ли провайдер флаг «скрыт в локальных проектах» (B1-флаг
+    // LlmProviderConfig.HiddenInLocalProjects). ПРАВИЛО ФЛАГА — ЕДИНАЯ точка: предикат
+    // IsAllowedInProject построен над этим методом, и проекционная фильтрация каталога
+    // (шаг B4, GET /api/models?projectId=) зовёт его же. Отдельный метод — потому что
+    // фильтру выдачи нельзя смешивать с доступностью: /api/models отдаёт ВСЕХ провайдеров
+    // включая ненастроенных (available=false — легальное значение строки), а запрещённая
+    // строка в локальном ответе УДАЛЯЕТСЯ целиком (решение 12.12), не помечается.
+    // Регистр ключа не важен: реестр хранит ключи в OrdinalIgnoreCase-словаре (GetByKey).
+    // В серверных проектах флаг не действует (локальность проекта — ADR-016, проект,
+    // привязанный к устройству). Не смешивать с признаком локального провайдера
+    // (LlmProviderConfig): там — где жив движок провайдера, здесь — в каких проектах
+    // он запрещён. Два независимых признака.
+    public bool IsHiddenInProject(string? providerKey, bool isLocalProject) =>
+        isLocalProject && providers.GetByKey(providerKey) is { HiddenInLocalProjects: true };
+
     // Допустим ли провайдер в контексте проекта (фича «Запрещённые провайдеры в локальных
     // проектах», 12.12.2026) — ЕДИНЫЙ проектный предикат запрета по ключу. Флаг
     // LlmProviderConfig.HiddenInLocalProjects запрещает провайдера только в локальных
-    // проектах (Project.DeviceId != null, ADR-016); в серверных проектах флаг не действует.
+    // проектах (проект привязан к устройству, ADR-016); в серверных проектах флаг
+    // не действует.
     // Глобальная проверка доступности (IsAvailable) сохраняется как есть: предикат её ни
     // не ослабляет, ни усиливает — у настроенного ключа результат совпадает.
     // Регистр ключа не важен: реестр хранит ключи в OrdinalIgnoreCase-словаре (GetByKey).
     // Незнакомый ключ — false, как у IsAvailable: провести ход нечем.
-    // Не смешивать с IsLocal: это признак провайдера (где жив движок), а не проекта.
     public bool IsAllowedInProject(string? providerKey, bool isLocalProject) =>
-        IsAvailable(providerKey)
-        && (!isLocalProject || providers.GetByKey(providerKey) is not { HiddenInLocalProjects: true });
+        IsAvailable(providerKey) && !IsHiddenInProject(providerKey, isLocalProject);
 
     // Кто из провайдеров исчерпан по лимиту прямо сейчас: ключ → самый ранний срок сброса
     // (null — срок неизвестен). Единственная точка правила для строк моделей композера.

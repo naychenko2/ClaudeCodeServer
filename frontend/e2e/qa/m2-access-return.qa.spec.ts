@@ -14,8 +14,8 @@ import { api, collectConsoleErrors, login, type Api } from './helpers';
 
 const THEMES = ['light', 'dark'] as const;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-// Q0-2: свой каталог снимков — прошлый круг не затираем
-const SHOTS = path.resolve(HERE, '../../../.cc-attachments/qa-m2q0-2');
+// Q0-3: свой каталог снимков — прошлый круг не затираем
+const SHOTS = path.resolve(HERE, '../../../.cc-attachments/qa-m2q0-3');
 const FIXTURE = '/tmp/qa-m2q0-fixture.json';
 
 interface Fixture {
@@ -329,6 +329,7 @@ test('3б. Плашка возврата на экране файла: видн�
 test('3в. Цели шторки в режиме заполнения: ручка и крестик ≥40 на 360 и 390 в обеих темах', async ({ page }) => {
   test.setTimeout(150_000);
   const small: string[] = [];
+  const measured: string[] = [];
   const vps = [{ width: 360, height: 840 }, { width: 390, height: 844 }];
   for (const theme of THEMES) {
     for (const vp of vps) {
@@ -347,8 +348,11 @@ test('3в. Цели шторки в режиме заполнения: ручк�
         const loc = page.getByRole('button', { name, exact: true }).filter({ visible: true });
         await expect(loc, `цель «${name}» есть в шторке (${at})`).toHaveCount(1);
         const bs = await loc.first().boundingBox();
-        if (!bs || bs.width < 40 || bs.height < 40) {
-          small.push(`${at}: «${name}» ${bs ? `${Math.round(bs.width)}x${Math.round(bs.height)}` : 'нет bbox'}`);
+        const w = bs ? bs.width : NaN;
+        const h = bs ? bs.height : NaN;
+        measured.push(`${at}: «${name}» ${bs ? `${w.toFixed(2)}x${h.toFixed(2)}` : 'нет bbox'}`);
+        if (!bs || w < 40 || h < 40) {
+          small.push(`${at}: «${name}» ${bs ? `${w.toFixed(2)}x${h.toFixed(2)}` : 'нет bbox'}`);
         }
       }
       await page.screenshot({ path: path.join(SHOTS, `3v-sheet-${theme}-${vp.width}.png`) });
@@ -356,6 +360,7 @@ test('3в. Цели шторки в режиме заполнения: ручк�
     }
   }
   test.info().annotations.push({ type: 'sheet-targets', description: `цели<40: ${small.join('; ') || 'нет'}` });
+  test.info().annotations.push({ type: 'sheet-targets-raw', description: measured.join('; ') });
   expect(small, 'цели шторки в режиме заполнения ≥40').toEqual([]);
 });
 
@@ -463,4 +468,76 @@ test('5. Размеры 360 и 390, обе темы: цели ≥40, нет пе
   expect(overflows, 'горизонтальных переполнений нет').toEqual([]);
   expect(small, 'все цели ≥40').toEqual([]);
   expect(errors.filter(e => !/favicon|ResizeObserver/.test(e)), 'ошибки консоли').toEqual([]);
+});
+
+// 3г. Выделение ВНЕ ленты: не превращается в ложный возврат и не снимается само.
+test('3г. Выделение вне ленты не прилипает как ложный возврат и не снимается', async ({ page }) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/#/project/${projectId}/chat/${chatId}`);
+  await expect(page.locator('[data-testid="chat-feed"]')).toBeVisible({ timeout: 20_000 });
+
+  // Текстовый узел ВНЕ ленты (шапка/заголовок) — это и есть «выделение не из ленты».
+  const pickOutside = `(() => {
+    const feed = document.querySelector('[data-testid="chat-feed"]');
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      const el = node.parentElement;
+      const text = node.textContent || '';
+      const ok = el && !feed?.contains(el) && el.offsetParent !== null
+        && text.trim().length >= 10
+        && !['SCRIPT', 'STYLE', 'TEXTAREA', 'INPUT', 'OPTION'].includes(el.tagName);
+      if (ok) {
+        const range = document.createRange();
+        range.setStart(node, 0);
+        range.setEnd(node, Math.min(12, text.length));
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        return sel.toString();
+      }
+      node = walker.nextNode();
+    }
+    return '';
+  })()`;
+
+  const outside = await page.evaluate(pickOutside) as string;
+  expect(outside.length, 'выделение вне ленты установлено').toBeGreaterThan(4);
+  await page.screenshot({ path: path.join(SHOTS, '3g-selection-outside.png') });
+
+  // Уход в файл и возврат: выделение вне ленты не должно стать «выделением ленты».
+  await openFileFromChatPanel(page);
+  await page.goBack();
+  await expect(page.locator('[data-testid="chat-panel"]'), 'вернулись в чат').toBeVisible({ timeout: 15_000 });
+  const afterReturn = await page.evaluate(readSelection) as string;
+  const feedText = await page.evaluate(`(() => {
+    const feed = document.querySelector('[data-testid="chat-feed"]');
+    return feed ? (feed.innerText || '').slice(0, 400) : '';
+  })()`) as string;
+  await page.screenshot({ path: path.join(SHOTS, '3g-after-return.png') });
+
+  expect.soft(afterReturn.includes(outside), 'выделение вне ленты не прилипло как возврат').toBe(false);
+  expect.soft(afterReturn.length, 'после возврата без выделения в ленте пусто').toBe(0);
+  expect.soft(
+    feedText.length > 0 && afterReturn.length > 0 && feedText.includes(afterReturn.slice(0, 20)),
+    'прилипло выделение из ленты, которого не выделяли',
+  ).toBe(false);
+  // В поле ввода выделение не появилось само.
+  const taSel = await page.evaluate(`(() => {
+    const ta = document.querySelector('textarea.cc-composer-input');
+    return ta ? { s: ta.selectionStart, e: ta.selectionEnd, v: ta.value } : null;
+  })()`) as { s: number; e: number; v: string } | null;
+  expect.soft(taSel?.s, 'в поле ввода нет выделения').toBe(taSel?.e ?? -1);
+
+  // Живое выделение вне ленты после возврата не снимается само.
+  const again = await page.evaluate(pickOutside) as string;
+  expect(again.length, 'выделение вне ленты ставится снова').toBeGreaterThan(4);
+  await page.waitForTimeout(800);
+  const kept = await page.evaluate(readSelection) as string;
+  expect(kept, 'выделение вне ленты пережило возврат без снятия').toBe(again);
+
+  // Шторку панелей закрываем за собой: оставленный слой иначе ловит следующий
+  // тест (на замерах целей шторки уже видели: 3в краснел после 3г).
+  if (await page.locator('.cc-overlay').count()) await closeSheet(page);
 });

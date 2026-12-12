@@ -247,8 +247,20 @@ def filter_split_args(extra, projects):
     return out
 
 
+# Без опций fast должен оставаться быстрым. Совпадение с Pregate:Checks проверяет тест.
+FAST_DEFAULTS = {
+    "--filter": "Category!=Host&Category!=Slow&Category!=Integration&Category!=Node&Category!=Bench",
+    "--split": "backend/ClaudeHomeServer.Tests=3,backend/ClaudeHomeServer.Llm.Tests=2",
+}
+
+
 def cmd_fast(slnx_path, out_path, extra):
     fallback, projects = prepare(slnx_path, out_path)
+    # Нормализуем и --split=… до сужения списка: чужой проект нельзя запускать с --no-build.
+    extra = [part for arg in extra for part in (arg.split("=", 1) if arg.startswith("--split=") else [arg])]
+    for option, value in FAST_DEFAULTS.items():
+        if not any(arg == option or arg.startswith(option + "=") for arg in extra):
+            extra.extend([option, value])
     # В фолбэке цель — источник (весь набор): --split не фильтруем, он и так весь в деле
     target = slnx_path if fallback else out_path
     if not fallback:

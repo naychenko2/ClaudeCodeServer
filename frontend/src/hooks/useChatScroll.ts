@@ -315,6 +315,16 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
     const done = window.setTimeout(() => {
       const el = scrollRef.current;
       const t = returnPendingRef.current;
+      // Часы отсчитывают ожидание ВИДИМОЙ геометрии (S1д3), а не время от выдачи:
+      // контейнер скрыт — гасить билет нельзя (позиция потеряется), но и оставить
+      // часы истёкшими тоже нельзя: после возврата билет остался бы без потолка
+      // навсегда, applyReturn ждал бы несуществующий якорь до перезагрузки, и лента
+      // переставала следовать за новыми сообщениями. Перевзвод от текущего момента
+      // с тем же fire; отмену держит тот же ref — идёт по-прежнему один потолок
+      if (t != null && el != null && el.clientHeight === 0) {
+        returnCeilingStopRef.current = startReturnCeiling(fire);
+        return;
+      }
       if (t != null && el != null && el.clientHeight > 0) {
         consumeReturnTicket(t);
         returnPendingRef.current = null;

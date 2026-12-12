@@ -336,6 +336,40 @@ describe('K5 · потолок билета из подписки (S1д2)', () =
     expect(top()).toBe(GEOM.scrollHeight);
   });
 
+  // Проба ревьюера A2 (S1д3): потолок из выдачи истекает, пока чат скрыт, —
+  // страж видимой геометрии гасит билет только при живой геометрии, и часы
+  // сгорают вхолостую. Без перевзвода после возврата билет остаётся без потолка:
+  // applyReturn ждёт несуществующий якорь вечно, лента стоит стеной до перезагрузки
+  it('часы, истёкшие вхолостую в скрытом чате, перевзводятся: после возврата билет погашен, лента следует за хвостом', async () => {
+    const root = await render({ sessionId: 's1', count: 3 });
+    expect(top()).toBe(GEOM.scrollHeight);
+    // Уход в ридер: билет с якорем, которого в ленте нет (999), — подхват подпиской, часы идут
+    cr.issueReturnTicket({ sessionId: 's1', scope: 'project:p1', source: 'project', anchorMessageId: '999', scrollOffset: 120 });
+    // Хозяин спрятал контейнер: геометрия 0×0, scrollTop браузер сбросил
+    const sc = scroller() as unknown as Record<string, number>;
+    sc.__scrollHeight = 0;
+    sc.__clientHeight = 0;
+    sc.__scrollTop = 0;
+    fireContentRO();
+    expect(cr.findReturnTicket('s1'), 'пока чат спрятан — билет цел').not.toBeNull();
+    // Чат спрятан дольше потолка: часы истекают вхолостую — при верном коде
+    // перевзвод держит билет живым, при прежнем потолок сгорает именно здесь
+    await act(async () => { advanceTimers(6000); });
+    expect(cr.findReturnTicket('s1'), 'скрытый чат дольше потолка — билет цел').not.toBeNull();
+    // Возврат: геометрия живая, но якорь 999 в ленте не появится — потолок должен погасить
+    sc.__scrollHeight = GEOM.scrollHeight;
+    sc.__clientHeight = GEOM.clientHeight;
+    fireContentRO();
+    expect(top(), 'применения нет: якоря в ленте нет').toBe(0);
+    // Перевзведённый потолок: ещё 5 с — билет погашен, ленту ведём в конец
+    await act(async () => { advanceTimers(5200); });
+    expect(cr.findReturnTicket('s1'), 'билет погашен перевзведённым потолком').toBeNull();
+    // Новые сообщения: лента снова следует за хвостом (стоящий returnPendingRef
+    // блокирует прилипание в layout-эффекте — до перезагрузки)
+    await reroot(root, { sessionId: 's1', count: 4 });
+    expect(top(), 'лента в конце, а не на 0').toBe(GEOM.scrollHeight);
+  });
+
   it('скрытый чат дольше потолка: билет цел, возврат встаёт на записанную позицию', async () => {
     await render({ sessionId: 's1', count: 3 });
     cr.issueReturnTicket({ sessionId: 's1', scope: 'project:p1', source: 'project', anchorMessageId: '1', scrollOffset: 120 });

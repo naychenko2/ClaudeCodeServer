@@ -31,7 +31,13 @@ namespace ClaudeHomeServer.Tests.Services;
 //   остаются зелёными: без события их и так нет);
 // • убрать фолбэк FindEpicInFeatureKeyChat (возврат null из HandleHumanMessage) —
 //   краснеют «КлючевойЧатФичи_*» (ожидание эпика без привязки к сессиям ответом
-//   в ключевом чате не снимается — прод-дефект a8c8ac5d).
+//   в ключевом чате не снимается — прод-дефект a8c8ac5d);
+// • убрать проверку цепочки FeatureKeyChain.Of (условие Contains(sessionId) в
+//   фолбэке) — краснеет ровно «ОтветВнеЦепочки_ОжиданийДвухФичНеТрогает»
+//   (инвариант «ответ вне цепочки не снимает ожидание», ревью d1fe55e5);
+// • убрать детерминированную сортировку выбора (OrderBy AwaitingHumanSince) —
+//   краснеют «ОбщийЧатДвухФич_*»: без правила выбор цели снова зависит от
+//   порядка обхода стора.
 //
 // Фолбэк (эпохи без привязки сессии): ответ человека в ключевом чате фичи
 // (звено FeatureKeyChain) снимает AwaitingHumanSince ЭПИКА — тот же клир
@@ -242,6 +248,108 @@ public class AwaitingHumanAnswerSubscriberTests : IDisposable
             "ожидание на другой задаче фичи ответом в ключевой чат не снимается");
         _tasks.GetById(epic.Id)!.AwaitingHumanSince.Should().BeNull("эпик и не ждал");
         _board.OwnerCalls.Should().BeEmpty("нет снятого ожидания — нет события доски");
+    }
+
+    // ─── Две фичи, один оркестраторский чат → побеждает самое давнее ожидание ───────
+    // Ревью d1fe55e5 (Major): оркестраторский чат — most-frequent звено
+    // (ExecutorLaunchedBySessionId) шагов НЕСКОЛЬКИХ фич сразу, поэтому ответ в него
+    // «попадает» в цепочки нескольких ждущих эпиков. Прежний фолбэк брал ПЕРВЫЙ
+    // эпик из порядка GetAll(), порядок не гарантирован — выбор цели был
+    // недетерминирован. Правило: самый ранний AwaitingHumanSince; при равенстве —
+    // лексикографически меньший Id (ordinal).
+
+    // Фича с ожиданием на ЭПИКЕ, у которой шаги запущены из оркестраторского чата
+    // (его ExecutorLaunchedBySessionId — most-frequent звено цепочки; LinkedSessionId
+    // шага к оркестраторскому чату не привязан).
+    private (TaskItem Epic, TaskItem Step) CreateAwaitingEpicWithOrchSteps(string orchSession)
+    {
+        var epic = _tasks.Create(null, "u", new CreateTaskRequest("эпик", Role: TaskRoles.Feature));
+        var step = _tasks.Create(null, "u", new CreateTaskRequest("шаг",
+            FeatureId: epic.Id, Role: TaskRoles.Step, StepRef: "E1", Lane: "бэк"));
+        _tasks.Update(step.Id, new UpdateTaskRequest(ExecutorLaunchedBySessionId: orchSession));
+        _tasks.SetAwaitingHuman(epic.Id, "ждём ответа в оркестраторском чате");
+        return (epic, step);
+    }
+
+    [Fact]
+    public async Task ОбщийЧатДвухФич_СнимаетсяСамоеРаннееОжидание()
+    {
+        var (epic1, _) = CreateAwaitingEpicWithOrchSteps("orch");
+        var (epic2, _) = CreateAwaitingEpicWithOrchSteps("orch");
+        // Разносим ожидания: epic2 ждёт ДАЛЬШЕ epic1.
+        _tasks.GetById(epic2.Id)!.AwaitingHumanSince = DateTime.UtcNow.AddMinutes(-10);
+        _tasks.GetById(epic1.Id)!.AwaitingHumanSince = DateTime.UtcNow.AddMinutes(-1);
+        // Прод-условие: ни одной задачи, привязанной к оркестраторскому чату, нет —
+        // работает только фолбэк по цепочкам.
+        _tasks.GetBySession("orch").Should().BeNull();
+
+        await _bus.PublishAsync(Answer("orch"));
+
+        _tasks.GetById(epic2.Id)!.AwaitingHumanSince.Should().BeNull(
+            "самый давний эпик — цель ответа: побеждает самый ранний AwaitingHumanSince");
+        _tasks.GetById(epic1.Id)!.AwaitingHumanSince.Should().NotBeNull(
+            "позднее ожидание осталось: выбор не зависит от порядка обхода стора");
+    }
+
+    [Fact]
+    public async Task ОбщийЧатДвухФич_РавныеОжидания_ПобеждаетМеньшийId()
+    {
+        var (a, _) = CreateAwaitingEpicWithOrchSteps("orch");
+        var (b, _) = CreateAwaitingEpicWithOrchSteps("orch");
+        var moment = DateTime.UtcNow.AddMinutes(-5);
+        _tasks.GetById(a.Id)!.AwaitingHumanSince = moment;
+        _tasks.GetById(b.Id)!.AwaitingHumanSince = moment;
+
+        await _bus.PublishAsync(Answer("orch"));
+
+        var winner = string.CompareOrdinal(a.Id, b.Id) <= 0 ? a : b;
+        var loser = ReferenceEquals(winner, a) ? b : a;
+        _tasks.GetById(winner.Id)!.AwaitingHumanSince.Should().BeNull(
+            "равные ожидания: побеждает лексикографически меньший Id — правило детерминировано");
+        _tasks.GetById(loser.Id)!.AwaitingHumanSince.Should().NotBeNull(
+            "проигравший эпик не тронут: снимается РОВНО ОДНО ожидание");
+    }
+
+    // ─── Ответ вне цепочки → ожидание ни одной фичи не снимается ─────────────────────
+    // Ревью d1fe55e5 (Major): инвариант не был покрыт — мутация «убрать проверку
+    // FeatureKeyChain.Of» проходила 14/14. Две НЕЗАВИСИМЫЕ фичи: у F1 ждёт эпик
+    // (ключевой чат — "key-X"), у F2 — свой ("key-Y"). Ответ в чат "Y" не входит ни
+    // в одну цепочку (звено F2 — "key-Y", а не "Y"). Мутация «убрать проверку
+    // цепочки» красит ровно этот тест.
+
+    [Fact]
+    public async Task ОтветВнеЦепочки_ОжиданийДвухФичНеТрогает()
+    {
+        var (epic1, _) = CreateAwaitingEpic("key-X");
+        var (epic2, _) = CreateAwaitingEpic("key-Y");
+
+        await _bus.PublishAsync(Answer("Y"));
+
+        _tasks.GetById(epic1.Id)!.AwaitingHumanSince.Should().NotBeNull(
+            "чат вне цепочек: ожидание F1 не снимается");
+        _tasks.GetById(epic2.Id)!.AwaitingHumanSince.Should().NotBeNull(
+            "чат вне цепочек: ожидание F2 не снимается");
+        _board.OwnerCalls.Should().BeEmpty("ничего не снято — событий доски нет");
+    }
+
+    // ─── Привязанная задача ждёт И эпик ждёт → ответ снимает ТОЛЬКО привязанную ───────
+    // Решение по ревью d1fe55e5 (п. 4): один ответ снимает ровно одно ожидание.
+    // Фолбэк не запускается (привязанная задача — цель ответа), ожидание ЭПИКА не
+    // снимается: вопрос эпика — отдельный, и снятие без ответа увело бы фичу в
+    // работу с неотвеченным вопросом. Поведение закреплено этим тестом.
+
+    [Fact]
+    public async Task ПривязаннаяЗадачаЖдёт_ОтветСнимаетТолькоЕё_ОжиданиеЭпикаНеСнимает()
+    {
+        var (epic, step) = CreateAwaitingStep("sess-1");
+        _tasks.SetAwaitingHuman(epic.Id, "эпик тоже ждёт ответа");
+
+        await _bus.PublishAsync(Answer("sess-1"));
+
+        _tasks.GetById(step.Id)!.AwaitingHumanSince.Should().BeNull(
+            "привязанная задача — цель ответа: её ожидание снято");
+        _tasks.GetById(epic.Id)!.AwaitingHumanSince.Should().NotBeNull(
+            "ожидание эпика осталось: один ответ снимает ровно одно ожидание");
     }
 
     // ─── Чат без задачи → ничего не делать ──────────────────────────────────────────

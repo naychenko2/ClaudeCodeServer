@@ -18,7 +18,11 @@ namespace ClaudeHomeServer.Services.Tasks.Journal;
 //   идут доклады фичи и там человек отвечает. Если привязанной задачи с ожиданием нет —
 //   фолбэк: эпик фичи (Role=feature, скоуп владельца) с AwaitingHumanSince != null,
 //   у которого sessionId входит в цепочку FeatureKeyChain. Чат, не входящий ни в одну
-//   цепочку, и чужого владельца — не трогаем.
+//   цепочку, и чужого владельца — не трогаем. Если чат входит в цепочки НЕСКОЛЬКИХ
+//   ждущих эпиков (оркестраторский чат — звено нескольких фич), снимается ожидание
+//   эпика с самым РАННИМ AwaitingHumanSince, при равенстве — лексикографически
+//   меньший Id: порядок обхода стора не гарантирован, без tiebreaker'а выбор цели
+//   был бы недетерминирован (ревью d1fe55e5, Major).
 // - Ключ владельца — из события: задачу ЧУЖОГО владельца не трогаем даже при совпадении
 //   SessionId (per-owner изоляция; TurnContext.OwnerId — единственный достоверный
 //   источник вне HTTP-запроса).
@@ -83,6 +87,11 @@ public sealed class AwaitingHumanAnswerSubscriber : IHostedService
 
             // Привязанной задачи нет или она не ждёт человека — чат может быть ключевым
             // чатом фичи, ожидание которой висит на ЭПИКЕ (LinkedSessionId у эпика null).
+            // Если привязанная задача САМА ждёт — ответ снимает ТОЛЬКО её, ожидание
+            // эпика вместе с ней не снимается: один ответ снимает одно ожидание,
+            // вопрос эпика — отдельный и без ответа на него фича не должна уходить
+            // в работу (ревью d1fe55e5, п. 4; закреплено тестом
+            // ПривязаннаяЗадачаЖдёт_ОтветСнимаетТолькоЕё_ОжиданиеЭпикаНеСнимает).
             if (task is null || task.AwaitingHumanSince is null)
                 task = FindEpicInFeatureKeyChat(sessionId, ownerId);
             if (task is null) return;
@@ -111,20 +120,26 @@ public sealed class AwaitingHumanAnswerSubscriber : IHostedService
     // (FeatureKeyChain.Of: чат-запускающий исполнителей → epic.SourceSessionId →
     // epic.ExecutorLaunchedBySessionId) и который ждёт человека. Скоуп владельца —
     // из события: эпики чужих владельцев не рассматриваем (per-owner, как и у основной
-    // ветки). Ожидание снимается тем же ClearAwaitingHuman(id, answeredAt) — сторж
-    // «Since <= answeredAt» и запись waiting_cleared в журнале живут в сторе.
-    // Дочерние задачи для most-frequent-звена берём из полного списка стора.
+    // ветки); список берём из owner-индекса (GetByOwner), чтобы не читать чужих
+    // владельцев на каждое сообщение (ревью d1fe55e5, Minor).
+    // Выбор цели (ревью d1fe55e5, Major): оркестраторский чат по цепочке
+    // most-frequent входит сразу в несколько фич, поэтому из ВСЕХ подходящих
+    // ждущих эпиков берём одного — с самым ранним AwaitingHumanSince (самое
+    // давнее ожидание), при равенстве — лексикографически меньший Id. Результат
+    // предсказуем и не зависит от порядка обхода стора.
     private TaskItem? FindEpicInFeatureKeyChat(string sessionId, string ownerId)
     {
-        var all = _tasks.GetAll();
-        foreach (var epic in all.Where(t => t.Role == TaskRoles.Feature
-                                            && t.OwnerId == ownerId
-                                            && t.AwaitingHumanSince is not null))
-        {
-            var featureTasks = all.Where(t => t.FeatureId == epic.Id && t.OwnerId == ownerId).ToList();
-            if (FeatureKeyChain.Of(epic, featureTasks).Contains(sessionId))
-                return epic;
-        }
-        return null;
+        var own = _tasks.GetByOwner(ownerId);
+        return own
+            .Where(t => t.Role == TaskRoles.Feature && t.AwaitingHumanSince is not null)
+            .Where(epic =>
+            {
+                var featureTasks = own.Where(t => t.FeatureId == epic.Id).ToList();
+                return FeatureKeyChain.Of(epic, featureTasks).Contains(sessionId);
+            })
+            // Ordinal-компаратор: порядок id не должен зависеть от культуры.
+            .OrderBy(epic => epic.AwaitingHumanSince)
+            .ThenBy(epic => epic.Id, StringComparer.Ordinal)
+            .FirstOrDefault();
     }
 }

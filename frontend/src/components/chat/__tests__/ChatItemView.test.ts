@@ -753,6 +753,27 @@ describe('ChatItemView: turn_start_phase', () => {
       expect(html, 'строка фазы стала кликабельной (cursor:pointer)').not.toContain('cursor:pointer');
       expect(html, 'строка фазы стала кнопкой (role=button)').not.toContain('role="button"');
     });
+
+  // Заглушка (tombstone, дефект 6bf8053c): после done строка фазы не снимается из ленты,
+  // а прячется visibility:hidden — высота строки в ленте сохраняется, текст фазы для
+  // человека невидим. Мутация задания: убрать visibility у retired-ветки — кейсы краснеют.
+  it('retired-заглушка: та же строка, спрятана visibility:hidden, не для скринридера', () => {
+    const live = renderItem({ kind: 'turn_start_phase', phase: 'waiting' });
+    const retired = renderItem({ kind: 'turn_start_phase', phase: 'waiting', retired: true });
+    const liveTag = live.match(/<div[^>]*data-testid="turn-start-status"[^>]*>/)?.[0] ?? '';
+    const retiredTag = retired.match(/<div[^>]*data-testid="turn-start-status"[^>]*>/)?.[0] ?? '';
+    expect(liveTag, 'живая строка статуса не найдена').toBeTruthy();
+    expect(retiredTag, 'retired-заглушка потерялась из ленты — высота схлопнулась').toBeTruthy();
+    expect(retiredTag, 'заглушка не спрятана — лента дёрнется в момент «статус → текст»')
+      .toContain('visibility:hidden');
+    expect(retiredTag, 'заглушка видна скринридеру').toContain('aria-hidden="true"');
+    expect(retiredTag, 'заглушка не помечена data-retired').toContain('data-retired=""');
+    expect(liveTag, 'живая строка статуса не должна быть спрятана').not.toContain('visibility:hidden');
+    // Типографика и отступы заглушки — те же, что у живой строки: высота блока совпадает
+    const rStyle = retiredTag.match(/style="([^"]*)"/)?.[1] ?? '';
+    expect(rStyle, 'у заглушки иная типографика — высота разъедется с живой строкой').toContain('font-size:11px');
+    expect(rStyle).toContain('padding:2px 0');
+  });
 });
 
 // Стабильная высота строки «Размышления» (дефект «лента дёргается при исчезновении

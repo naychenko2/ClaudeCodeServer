@@ -1404,11 +1404,22 @@ export function applyServerMessage<S extends ChatState>(prev: S, msg: ServerMess
     }
 
     case 'turn_start_phase': {
-      // Статус старта хода: живёт, пока от хода нет событий ответа. «done» (первое событие)
-      // снимает строку; смена фазы обновляет стоящую, а не плодит новую. Конец хода снимает
-      // её failsafe-ом (dropLocalTurnQueue).
+      // Статус старта хода: живёт, пока от хода нет событий ответа. Смена фазы обновляет
+      // стоящую, а не плодит новую. «done» (первое событие ответа) НЕ снимает строку, а
+      // превращает её в невидимую заглушку (retired, visibility:hidden): место в ленте
+      // зарезервировано, высота на переходе «статус → текст» не меняется — лента не дёргается
+      // (дефект 6bf8053c). Настоящее удаление — конец хода (dropLocalTurnQueue) или смена
+      // чата; новая фаза следующего хода оживляет заглушку живой строкой.
       const at = prev.items.findLastIndex(it => it.kind === 'turn_start_phase');
-      if (msg.phase === 'done') return at >= 0 ? withItems(prev.items.filter(it => it.kind !== 'turn_start_phase')) : prev;
+      if (msg.phase === 'done') {
+        const it = at >= 0 ? prev.items[at] : null;
+        if (!it || it.kind !== 'turn_start_phase') return prev;
+        // Заглушка уже стоит: повторный done не будит подписчиков и ничего не меняет
+        if (it.retired === true) return prev;
+        const items = prev.items.slice();
+        items[at] = { ...it, retired: true };
+        return withItems(items);
+      }
       if (!KNOWN_START_PHASES.has(msg.phase)) return prev; // неизвестная фаза — лента остаётся как есть
       const phase = msg.phase as StartPhase;
       if (at >= 0) {

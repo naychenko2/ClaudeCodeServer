@@ -1057,8 +1057,12 @@ export type ChatItem =
   // position — позиция в очереди (1-based), active/limit — «заняты N из M». Live-only:
   // событие эфемерное, в историю не пишется; снимается position=0 или концом хода (редьюсер).
   | { kind: 'local_turn_queue'; position: number; active: number; limit: number }
-  // Строка статуса старта хода (событие turn_start_phase). Live-only; снимается первым событием ответа или концом хода.
-  | { kind: 'turn_start_phase'; phase: StartPhase }
+  // Строка статуса старта хода (событие turn_start_phase). Live-only. Первое событие ответа
+  // (done) не снимает строку, а помечает её заглушкой (retired): место в ленте сохраняется
+  // (visibility:hidden), подпись невидима — лента не дёргается на переходе «статус → текст»
+  // (дефект 6bf8053c). Настоящее удаление — конец хода (dropLocalTurnQueue) или смена чата;
+  // новая фаза следующего хода оживляет заглушку живой строкой.
+  | { kind: 'turn_start_phase'; phase: StartPhase; retired?: boolean }
   // details — сырой технический текст сбоя за человекочитаемым text (см. wire-событие error).
   // action — признак предлагаемого действия под карточкой: сейчас только "window-1m-drop"
   // (кнопка «Продолжить в стандартном окне» под карточкой отказа Window1MUnavailable).

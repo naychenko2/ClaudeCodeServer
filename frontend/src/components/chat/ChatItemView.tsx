@@ -2303,7 +2303,9 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
     }
 
     case 'turn_start_phase':
-      return <TurnStartStatus phase={item.phase} />;
+      // Заглушка (retired) — та же разметка с visibility:hidden: место в ленте зарезервировано,
+      // подпись невидима (дефект 6bf8053c)
+      return <TurnStartStatus phase={item.phase} retired={item.retired} />;
 
     case 'local_turn_queue': {
       // Ход ждёт свободный слот локальной модели (гейт допуска). Янтарная предупреждающая

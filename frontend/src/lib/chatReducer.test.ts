@@ -583,8 +583,10 @@ describe('context_usage: живое заполнение контекста по
   });
 });
 
-// Строка статуса старта хода: фазы приходят событием turn_start_phase, первое событие ответа
-// (бэк шлёт done) снимает строку.
+// Строка статуса старта хода: фазы приходят событием turn_start_phase. Первое событие ответа
+// (бэк шлёт done) превращает строку в невидимую заглушку (retired): место в ленте
+// зарезервировано, подписание не меняется (дефект 6bf8053c — лента дёргалась, когда
+// строка снималась в момент прихода текста). Снимает заглушку только конец хода.
 describe('applyServerMessage: turn_start_phase — статус старта хода', () => {
   const phases = (s: ChatState) => s.items.filter(i => i.kind === 'turn_start_phase');
 
@@ -598,11 +600,45 @@ describe('applyServerMessage: turn_start_phase — статус старта х�
     }
   });
 
-  it('done снимает строку; без строки состояние не трогает', () => {
+  // Дефект 6bf8053c: раньше done снимал строку из ленты ЦЕЛИКОМ — лента теряла её высоту
+  // и дёргалась в момент прихода первого текста. Теперь done ставит заглушку (retired):
+  // элемент остаётся в items (высота строки в ленте сохраняется), текст фазы для человека
+  // невидим (visibility:hidden в рендере). Мутация задания: вернуть filter по done —
+  // кейсы краснеют.
+  it('done превращает строку в заглушку: элемент остаётся, фаза сохранена, retired=true', () => {
     const shown = feed(initialChatState(), { type: 'turn_start_phase', phase: 'waiting' });
-    const gone = applyServerMessage(shown, { sessionId: SID, type: 'turn_start_phase', phase: 'done' } as ServerMessage);
-    expect(phases(gone)).toHaveLength(0);
-    expect(applyServerMessage(gone, { sessionId: SID, type: 'turn_start_phase', phase: 'done' } as ServerMessage)).toBe(gone);
+    const done = applyServerMessage(shown, { sessionId: SID, type: 'turn_start_phase', phase: 'done' } as ServerMessage);
+    expect(phases(done)).toEqual([{ kind: 'turn_start_phase', phase: 'waiting', retired: true }]);
+  });
+
+  it('повторный done заглушку не будит: состояние то же по ссылке', () => {
+    const shown = feed(initialChatState(), { type: 'turn_start_phase', phase: 'waiting' });
+    const done = applyServerMessage(shown, { sessionId: SID, type: 'turn_start_phase', phase: 'done' } as ServerMessage);
+    expect(applyServerMessage(done, { sessionId: SID, type: 'turn_start_phase', phase: 'done' } as ServerMessage)).toBe(done);
+  });
+
+  it('done без строки состояние не трогает', () => {
+    const empty = initialChatState();
+    expect(applyServerMessage(empty, { sessionId: SID, type: 'turn_start_phase', phase: 'done' } as ServerMessage)).toBe(empty);
+  });
+
+  it('заглушка живёт до конца хода: конец хода снимает её целиком', () => {
+    const shown = feed(initialChatState(), { type: 'turn_start_phase', phase: 'waiting' });
+    const done = applyServerMessage(shown, { sessionId: SID, type: 'turn_start_phase', phase: 'done' } as ServerMessage);
+    for (const end of [
+      { type: 'error', text: 'сбой' },
+      { type: 'result', subtype: 'success', durationMs: 1, numTurns: 1 },
+    ]) {
+      const s = applyServerMessage(done, { sessionId: SID, ...end } as ServerMessage);
+      expect(phases(s), `конец хода ${end.type} не снял заглушку`).toHaveLength(0);
+    }
+  });
+
+  it('новая фаза следующего хода оживляет заглушку живой строкой (без retired)', () => {
+    const shown = feed(initialChatState(), { type: 'turn_start_phase', phase: 'waiting' });
+    const done = applyServerMessage(shown, { sessionId: SID, type: 'turn_start_phase', phase: 'done' } as ServerMessage);
+    const next = applyServerMessage(done, { sessionId: SID, type: 'turn_start_phase', phase: 'context' } as ServerMessage);
+    expect(phases(next)).toEqual([{ kind: 'turn_start_phase', phase: 'context' }]);
   });
 
   it('строка своей фазы не переживает ход: result и error её снимают', () => {

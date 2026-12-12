@@ -726,6 +726,12 @@ public sealed class ChatHistorySegmentCache
     // Разбор сегмента поэлементно, как в истории: одна битая запись не должна стоить всего
     // чтения; но число записей обязано сойтись с манифестом (иначе индексная модель курсора
     // разъедется — такой кэш не читается).
+    // Нормализация холодных карточек (доработка B1-2, вердикт 36eacca2 канд.3): поколения,
+    // собранные ДО коммита нормализации, несут легаси-открытые карточки BudgetExhausted —
+    // оконный путь обязан видеть их погашенными, как LoadAsync/LoadSync. Нормализация —
+    // при разборе, ДО PutSegment: кэш получает погашенный снимок (та же семантика, что у
+    // монолитного снимка — нормализованный список публикуется читателям). Идемпотентно:
+    // сегменты свежих поколений уже записаны нормализованными.
     private static List<StoredMessage>? ParseSegment(byte[] bytes)
     {
         var messages = new List<StoredMessage>();
@@ -744,6 +750,7 @@ public sealed class ChatHistorySegmentCache
             }
         }
         catch (JsonException) { return null; }
+        ChatHistoryService.NormalizeColdCards(messages);
         return messages;
     }
 

@@ -42,6 +42,19 @@ public class LlmProviderAvailability(LlmProviderRegistry providers, ClaudeSubscr
         return providers.GetByKey(providerKey) is { Enabled: true };
     }
 
+    // Допустим ли провайдер в контексте проекта (фича «Запрещённые провайдеры в локальных
+    // проектах», 12.12.2026) — ЕДИНЫЙ проектный предикат запрета по ключу. Флаг
+    // LlmProviderConfig.HiddenInLocalProjects запрещает провайдера только в локальных
+    // проектах (Project.DeviceId != null, ADR-016); в серверных проектах флаг не действует.
+    // Глобальная проверка доступности (IsAvailable) сохраняется как есть: предикат её ни
+    // не ослабляет, ни усиливает — у настроенного ключа результат совпадает.
+    // Регистр ключа не важен: реестр хранит ключи в OrdinalIgnoreCase-словаре (GetByKey).
+    // Незнакомый ключ — false, как у IsAvailable: провести ход нечем.
+    // Не смешивать с IsLocal: это признак провайдера (где жив движок), а не проекта.
+    public bool IsAllowedInProject(string? providerKey, bool isLocalProject) =>
+        IsAvailable(providerKey)
+        && (!isLocalProject || providers.GetByKey(providerKey) is not { HiddenInLocalProjects: true });
+
     // Кто из провайдеров исчерпан по лимиту прямо сейчас: ключ → самый ранний срок сброса
     // (null — срок неизвестен). Единственная точка правила для строк моделей композера.
     //

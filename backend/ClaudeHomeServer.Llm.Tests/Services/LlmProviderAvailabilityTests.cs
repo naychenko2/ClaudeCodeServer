@@ -164,6 +164,116 @@ public class LlmProviderAvailabilityTests : IDisposable
         svc.IsAvailable("local-qwen").Should().BeTrue();
     }
 
+    // --- Матрица проектного допуска: HiddenInLocalProjects (фича «Запрещённые провайдеры
+    // в локальных проектах») ---
+
+    // Конфиг с запрещённым провайдером: флаг заводится через РЕАЛЬНУЮ привязку секции
+    // LlmProviders:<key> в реестре (ctor LlmProviderRegistry читает дочерние секции),
+    // а не через создание объекта конфига. Второй провайдер без флага — контрольный.
+    private LlmProviderAvailability CreateWithHiddenProvider()
+        => Create(new()
+        {
+            ["LlmProviders:acme:DisplayName"] = "Acme",
+            ["LlmProviders:acme:ApiKey"] = "acme-key",
+            ["LlmProviders:acme:AnthropicBaseUrl"] = "https://acme.example.com/anthropic",
+            ["LlmProviders:acme:HiddenInLocalProjects"] = "true",
+            ["LlmProviders:other:DisplayName"] = "Other",
+            ["LlmProviders:other:ApiKey"] = "other-key",
+            ["LlmProviders:other:AnthropicBaseUrl"] = "https://other.example.com/anthropic",
+        });
+
+    [Theory]
+    [InlineData(null)]  // флаг пропущен — провайдер как у всех
+    [InlineData("false")]
+    public void ProjectPolicyMatrix_ФлагПропущенИлиFalse_НеЗапрещает(string? hidden)
+    {
+        var settings = new Dictionary<string, string?>
+        {
+            ["LlmProviders:acme:ApiKey"] = "acme-key",
+            ["LlmProviders:acme:AnthropicBaseUrl"] = "https://acme.example.com/anthropic",
+        };
+        if (hidden is not null)
+            settings["LlmProviders:acme:HiddenInLocalProjects"] = hidden;
+        var svc = Create(settings);
+
+        // Разрешён и в серверном, и в локальном проекте
+        svc.IsAllowedInProject("acme", isLocalProject: false).Should().BeTrue();
+        svc.IsAllowedInProject("acme", isLocalProject: true).Should().BeTrue();
+    }
+
+    [Fact]
+    public void ProjectPolicyMatrix_ФлагTrue_ЗапрещаетТолькоВЛокальномПроекте()
+    {
+        var svc = CreateWithHiddenProvider();
+
+        // Серверный проект — разрешён: флаг до него не доходит
+        svc.IsAllowedInProject("acme", isLocalProject: false).Should().BeTrue();
+        // Локальный проект — запрещён
+        svc.IsAllowedInProject("acme", isLocalProject: true).Should().BeFalse();
+        // Второй провайдер без флага в том же локальном проекте не затронут
+        svc.IsAllowedInProject("other", isLocalProject: true).Should().BeTrue();
+        // Незнакомый ключ — false в обеих половинах, как у IsAvailable
+        svc.IsAllowedInProject("no-such-provider", isLocalProject: false).Should().BeFalse();
+        svc.IsAllowedInProject("no-such-provider", isLocalProject: true).Should().BeFalse();
+    }
+
+    [Fact]
+    public void ProjectPolicyMatrix_ФлагTrue_ИнойРегистрКлюча_ВсёРавноЗапрещает()
+    {
+        // Реестр хранит ключи в OrdinalIgnoreCase-словаре: предикат не зависит от регистра
+        // переданного ключа (образец: GetByKey без учёта регистра)
+        var svc = CreateWithHiddenProvider();
+        svc.IsAllowedInProject("ACME", isLocalProject: true).Should().BeFalse();
+        svc.IsAllowedInProject("AcMe", isLocalProject: false).Should().BeTrue();
+    }
+
+    [Fact]
+    public void ProjectPolicyMatrix_ФлагЧитаетсяИзСекцииРеестром()
+    {
+        // Проверка привязки секции LlmProviders:<key> (ctor LlmProviderRegistry →
+        // child.Get<LlmProviderConfig>()): флаг доезжает до конфига реестра
+        var config = TestConfig.Build(new Dictionary<string, string?>
+        {
+            ["DataPath"] = Path.Combine(_tempDir, "projects.json"),
+            ["ClaudeUserProfileDir"] = Path.Combine(_tempDir, "no-profile"),
+            ["LlmProviders:acme:ApiKey"] = "acme-key",
+            ["LlmProviders:acme:AnthropicBaseUrl"] = "https://acme.example.com/anthropic",
+            ["LlmProviders:acme:HiddenInLocalProjects"] = "true",
+            ["LlmProviders:other:ApiKey"] = "other-key",
+            ["LlmProviders:other:AnthropicBaseUrl"] = "https://other.example.com/anthropic",
+        });
+        var registry = new LlmProviderRegistry(config);
+        registry.GetByKey("acme")!.HiddenInLocalProjects.Should().BeTrue();
+        // Провайдер без флага: дефолт false
+        registry.GetByKey("other")!.HiddenInLocalProjects.Should().BeFalse();
+    }
+
+    [Fact]
+    public void ProjectPolicyMatrix_ГлобальныйIsAvailableПроектнойПроверкойНеМеняется()
+    {
+        var svc = CreateWithHiddenProvider();
+
+        // Настроенный ключ: глобальная доступность не изменилась (true) — до и после
+        // проектной проверки на серверном проекте
+        svc.IsAvailable("acme").Should().BeTrue();
+        svc.IsAllowedInProject("acme", isLocalProject: false)
+            .Should().Be(svc.IsAvailable("acme"));
+        // Запрет в локальном проекте — только проектная половина, глобальную не двигает
+        svc.IsAllowedInProject("acme", isLocalProject: true).Should().BeFalse();
+        svc.IsAvailable("acme").Should().BeTrue();
+
+        // Незнакомый ключ: предикат не ослабляет IsAvailable
+        svc.IsAllowedInProject("no-such-provider", isLocalProject: false)
+            .Should().Be(svc.IsAvailable("no-such-provider"));
+
+        // claude (ключа в реестре нет): флаг неприменим, предикат равен глобальной
+        // доступности в обеих половинах; здесь claude недоступен (пустой пул и профиль)
+        svc.IsAllowedInProject("claude", isLocalProject: true)
+            .Should().Be(svc.IsAvailable("claude"));
+        svc.IsAllowedInProject("claude", isLocalProject: false)
+            .Should().Be(svc.IsAvailable("claude"));
+    }
+
     // --- Кэш ветки claude: результат живёт CacheTtl (60 с), как кэш каталога ---
 
     [Fact]

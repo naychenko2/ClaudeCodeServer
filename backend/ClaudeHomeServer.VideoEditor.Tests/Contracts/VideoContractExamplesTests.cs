@@ -2,6 +2,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.VideoEditor;
+using ClaudeHomeServer.Services.VideoEditor.Catalog;
 using ClaudeHomeServer.Services.VideoEditor.Contracts;
 using FluentAssertions;
 using Xunit;
@@ -102,6 +105,41 @@ public sealed class VideoContractExamplesTests
     public void В_ADR_нет_примеров_без_типа()
     {
         ReadExamples().Keys.Should().BeSubsetOf(Covered.Keys);
+    }
+
+    // TextOnly (каталог ADR-022): признак получают только модели без первого кадра (Caps.FirstFrame=false);
+    // у остальных поле не пишется. Модели — тестовые стабы, проверка независима от каталогов поставщиков
+    [Fact]
+    public void Каталог_выдаёт_textOnly_для_модели_без_кадра()
+    {
+        var models = VideoCatalogView.Build([new StubEngine()], new VideoEditScope("s", new Project { Id = "p", RootPath = "/p" }))
+            .Providers.Single().Models;
+
+        models.Single(m => m.Id == "text").TextOnly.Should().BeTrue();
+        models.Single(m => m.Id == "frame").TextOnly.Should().BeNull();
+
+        var json = JsonSerializer.SerializeToNode(models.Single(m => m.Id == "text"), Options)!;
+        json["textOnly"]!.GetValue<bool>().Should().BeTrue("при FirstFrame=false сериализуется textOnly:true");
+        JsonSerializer.SerializeToNode(models.Single(m => m.Id == "frame"), Options)!.AsObject()
+            .ContainsKey("textOnly").Should().BeFalse("у старых моделей формат сохранён: null-поле не пишется");
+        File.ReadAllText(FindAdr()).Should().Contain("\"textOnly\": true", "пример ADR-022 показывает поле у текстовой модели");
+    }
+
+    // Поставщик-стаб с двумя тестовыми моделями: «text» (кадров не берёт) и «frame» (обычная)
+    private sealed class StubEngine : IVideoEngine
+    {
+        public string Key => "local";
+        public string Label => "Локальные модели";
+        public string PriceUnit => VideoPriceUnits.Free;
+        public bool Enabled => true;
+        public IReadOnlyList<VideoModelInfo> Models { get; } =
+        [
+            new("text", "Текстовая", new VideoCaps([5], ["16:9"], true, false, VideoLicense.NotStated, VideoPriceUnits.Free, FirstFrame: false)),
+            new("frame", "С кадром", new VideoCaps([5], ["16:9"], true, false, VideoLicense.NotStated, VideoPriceUnits.Free)),
+        ];
+        public Task<VideoResult> RunAsync(VideoRequest req, IProgress<VideoProgress> progress, CancellationToken ct) =>
+            throw new NotSupportedException();
+        public Task<bool> CancelRemoteAsync(string remoteId, CancellationToken ct) => Task.FromResult(false);
     }
 
     private static Dictionary<string, string> ReadExamples()

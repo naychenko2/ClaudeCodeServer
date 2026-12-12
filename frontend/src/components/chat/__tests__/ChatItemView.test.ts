@@ -755,6 +755,34 @@ describe('ChatItemView: turn_start_phase', () => {
     });
 });
 
+// Стабильная высота строки «Размышления» (дефект «лента дёргается при исчезновении
+// строки статуса хода», 6bf8053c): ряд точек (стриминг без текста) и строка-триггер
+// «Размышление» — одной высоты, на переходе «точки → текст» лента не теряет пиксели.
+// Мутация задания: убрать height у триггера или развести константы — кейсы краснеют.
+describe('ChatItemView: thinking — высота строки не меняется на переходе «точки → текст»', () => {
+  const styleOfTag = (tag: string): string => tag.match(/style="([^"]*)"/)?.[1] ?? '';
+
+  it('ряд точек (стриминг, текст не накоплен) — помечен и высоты 24px', () => {
+    const html = renderFeedItem({ kind: 'thinking', text: '', expanded: false } as ChatItem, { streaming: true });
+    const tag = html.match(/<div[^>]*data-thinking-dots[^>]*>/)?.[0];
+    expect(tag, 'ряд точек потерян из разметки').toBeTruthy();
+    expect(styleOfTag(tag!), 'у ряда точек нет фиксированной высоты').toContain('height:24px');
+  });
+
+  it('строка-триггер «Размышление» — той же высоты, что и ряд точек', () => {
+    const dots = renderFeedItem({ kind: 'thinking', text: '', expanded: false } as ChatItem, { streaming: true });
+    const trigger = renderFeedItem({ kind: 'thinking', text: 'думаю', expanded: false } as ChatItem);
+    const dotsTag = dots.match(/<div[^>]*data-thinking-dots[^>]*>/)?.[0] ?? '';
+    const trigTag = trigger.match(/<div[^>]*cursor:pointer[^>]*>/)?.[0] ?? '';
+    expect(trigTag, 'строка-триггер «Размышление» не найдена').toBeTruthy();
+    const dotsH = styleOfTag(dotsTag).match(/(?:^|;)height:([\d.]+)px/)?.[1];
+    const trigH = styleOfTag(trigTag).match(/(?:^|;)height:([\d.]+)px/)?.[1];
+    expect(dotsH, 'у ряда точек нет фиксированной высоты').toBeTruthy();
+    expect(trigH, 'у строки-триггера нет фиксированной высоты — переход «точки → текст» роняет ленту').toBeTruthy();
+    expect(trigH, 'высота триггера разъехалась с высотой ряда точек').toBe(dotsH);
+  });
+});
+
 // ═══════ Ш2 · лента: примитивы, время, плотность на 360 ═══════
 // Находки аудита 1.5 п.3 / 1.6 п.1-4 / 1.8 п.1: карточка ошибки и пилюли — Notice/Button
 // вместо самодельных кнопок; неизвестный подтип ошибки — без сырого ключа в тексте;

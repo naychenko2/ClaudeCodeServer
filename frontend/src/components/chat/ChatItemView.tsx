@@ -74,6 +74,12 @@ import { missReasonLabel } from '../../lib/promptCache';
 // чтобы правый край строки не заходил под плавающий аватар (FAB) на 4 px.
 const PILL_ROW_RIGHT_PAD = TB.iconHitMobile;
 
+// Единая высота строки «Размышления» (дефект «лента дёргается при исчезновении строки
+// статуса хода», 6bf8053c): ряд точек (стриминг, текст ещё не накоплен) и строка-триггер
+// «Размышление» всегда одной высоты — переход «точки → текст» не меняет высоту ленты,
+// и в этот момент лента не теряет пиксели.
+const THINKING_ROW_H = 24;
+
 // Подвал хода: подтверждение в подсказке к строке про промах кэша (шаг F-2, кэш промпта). Формулировка — польза, не техника: человек понимает, что кэш
 // пересобирается сам и следующий ход снова тёплый — промах не поломка. Ключи —
 // те же причины, что в карте подписей lib/promptCache; незнакомая — общий текст.
@@ -1587,10 +1593,12 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
       // Завершён без текста — не рендерить
       if (!streaming && !hasText) return null;
 
-      // Стриминг, текст ещё не накоплен — тихий индикатор «клод думает»
+      // Стриминг, текст ещё не накоплен — тихий индикатор «клод думает».
+      // Высота — THINKING_ROW_H, как у строки-триггера ниже: на переходе «точки → текст»
+      // лента не меняет высоту (6bf8053c). Атрибут — якорь тестов и замера высоты.
       if (streaming && !hasText) {
         return (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 5, height: 24, paddingLeft: 2 }}>
+          <div data-thinking-dots style={{ display: 'flex', alignItems: 'center', gap: 5, height: THINKING_ROW_H, paddingLeft: 2 }}>
             {[0, 1, 2].map(i => (
               <span
                 key={i}
@@ -1608,12 +1616,15 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
       // Есть текст (стриминг или завершён) — компактная collapsible строка
       return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
-          {/* Триггер-строка — одна строчка, без фона/рамки */}
+          {/* Триггер-строка — одна строчка, без фона/рамки. Высота зафиксирована
+              (THINKING_ROW_H): строка точек до накопления текста — той же высоты,
+              переход «точки → текст» не роняет ленту (6bf8053c) */}
           <div
             style={{
               display: 'inline-flex', alignItems: 'center', gap: 5,
               cursor: 'pointer', userSelect: 'none',
               padding: '2px 0',
+              height: THINKING_ROW_H, boxSizing: 'border-box',
               width: 'fit-content',
             }}
             onClick={() => onToggleThinking(index)}

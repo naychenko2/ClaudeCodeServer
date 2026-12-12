@@ -346,32 +346,47 @@ describe('StageResultCard — исход продолжения (SA3)', () => {
     expect(allText(container)).toContain('ждёт согласования');
   });
 
-  it('Лента принесла approved v2 — строка v1-решения под неё не показывается', async () => {
-    // Строка привязана к версии: под карточкой v2 (решение пришло с другой поверхности)
-    // строка вчерашнего согласования v1 — чужая
-    mockApi.stageImpl = () => approvedRes({ continuation: 'started' });
+  // c2: после approved-решения vN+1 (пришло с ленты, например со страницы фичи)
+  // запоздалый отказ vN не меняет ни решение, ни строку vN+1. Мутация
+  // «снять проверку версии» (StageResultCard: view.version === continuation.version)
+  // красит этот тест: строка v1 вылезла бы под чужую карточку v2
+  it('Запоздалый refused/failed для v1 под approved v2 не меняет ни решение, ни строку', async () => {
+    let resolveFirst!: (v: unknown) => void;
+    mockApi.stageImpl = () => new Promise(res => { resolveFirst = res; });
     const { root, container } = mount(createElement(StageResultCard, { item: item() }));
-    await approveAndFlush(container);
-    expect(findNodeByAttr(container, 'data-testid', 'stage-result-continuation')).not.toBeNull();
-    // Лента: v2 уже согласовано (снимок ответа остаётся на v1 — гард версий его не применяет)
+    click('stage-result-approve', container);
+    // Лента: v2 уже согласовано (другая поверхность)
     act(() => {
       root.render(createElement(StageResultCard, {
         item: item({ id: 'stage-result:t1:v2', version: 2, state: 'approved', decidedBy: 'Андрей' }),
       }));
     });
+    // Запоздалый отказ по v1
+    await act(async () => {
+      resolveFirst({
+        task: { id: 't1', resultVersion: 1, stageDecision: { version: 1, state: 'approved', by: 'u1', at: '2026-12-10T12:00:00Z' } },
+        outcome: 'applied',
+        continuation: 'refused', continuationReason: 'failed',
+      });
+    });
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    // Решение v2 не тронуто, строка v1 под него не вылезла
     expect(allText(container)).toContain('согласовано');
     expect(findNodeByAttr(container, 'data-testid', 'stage-result-continuation')).toBeNull();
+    expect(allText(container)).not.toContain('продолжить не удалось');
   });
 
-  it('Два быстрых клика одной версии: повтор (already) не откатывает решение, строка — последний актуальный ответ', async () => {
-    // Первый клик висит (promise в руках теста), второй (already) разрешается раньше
-    let resolveFirst!: (v: unknown) => void;
+  // c2: два быстрых клика одной версии, ответы приходят последовательно
+  // started → already: остаётся approved и ОДНА строка для already
+  it('Два быстрых клика одной версии: started → already — остаётся approved и строка already', async () => {
+    let resolve1!: (v: unknown) => void;
+    let resolve2!: (v: unknown) => void;
     let calls = 0;
     mockApi.stageImpl = () => {
       calls++;
       return calls === 1
-        ? new Promise(res => { resolveFirst = res; })
-        : approvedRes({ continuation: 'already' });
+        ? new Promise(res => { resolve1 = res; })
+        : new Promise(res => { resolve2 = res; });
     };
     const { container } = mount(createElement(StageResultCard, { item: item() }));
     // Два клика до перерисовки — реальный двойной клик: гард busy ещё не успел
@@ -382,17 +397,24 @@ describe('StageResultCard — исход продолжения (SA3)', () => {
     });
     await act(async () => { await new Promise(r => setTimeout(r, 0)); });
     expect(mockApi.stageCalls).toHaveLength(2);
-    // Строка — ответ ПОСЛЕДНЕГО запроса; решение не откатано
-    expect(allText(container)).toContain('Решение сохранено, работа уже идёт');
-    expect(allText(container)).toContain('согласовано');
-    // Поздний первый ответ (started) строку последнего не перекрашивает
-    await act(async () => { resolveFirst({
+    // Первый ответ: started
+    await act(async () => { resolve1({
       task: { id: 't1', resultVersion: 1, stageDecision: { version: 1, state: 'approved', by: 'u1', at: '2026-12-10T12:00:00Z' } },
       outcome: 'applied',
       continuation: 'started',
     }); });
+    expect(allText(container)).toContain('Решение сохранено, работа продолжена');
+    // Второй ответ той же версии: already — строка одна, текст уже идёт
+    await act(async () => { resolve2({
+      task: { id: 't1', resultVersion: 1, stageDecision: { version: 1, state: 'approved', by: 'u1', at: '2026-12-10T12:00:00Z' } },
+      outcome: 'applied',
+      continuation: 'already',
+    }); });
     expect(allText(container)).toContain('Решение сохранено, работа уже идёт');
     expect(allText(container)).not.toContain('работа продолжена');
+    // Решение не откатано, кнопок по-прежнему нет
+    expect(allText(container)).toContain('согласовано');
+    expect(findNodeByAttr(container, 'data-testid', 'stage-result-approve')).toBeNull();
   });
 });
 

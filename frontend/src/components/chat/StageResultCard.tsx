@@ -21,7 +21,7 @@
 // Read-only план — только TeamPlanView (второго вида нет): карточка план не рендерит,
 // у неё выжимка и ссылки; подтверждение маршрута и ревью — другие компоненты.
 
-import { useContext, useMemo, useRef, useState } from 'react';
+import { useContext, useMemo, useState } from 'react';
 import { ArrowRight, Check, RotateCcw, Info } from 'lucide-react';
 import type { ChatItem } from '../../types';
 import type { Task } from '../../features/tasks/types';
@@ -119,12 +119,8 @@ export function StageResultCard({ item, online = true }: {
   // approved-карточкой только своей версии. Версию несёт сам снимок: поздний ответ для
   // vN не рисует строку на vN+1 (сравнение по версии, не по порядку прихода);
   // повтор (already/unchanged) той же версии обновляет строку — она отражает
-  // последний актуальный ответ.
+  // последний ПРИШЕДШИЙ ответ (при уже сохранённом решении это не откатывает ничего)
   const [continuation, setContinuation] = useState<{ version: number; line: string | null } | null>(null);
-  // Номер запроса строки продолжения: внутри одной версии строку обновляет только
-  // ответ на ПОСЛЕДНИЙ запрос — поздний ответ первого из двух быстрых кликов
-  // (его волна claim'ом уже занята, пришёл бы started) не перекрашивает already
-  const lastLineReq = useRef(0);
 
   // Эффективное состояние: лента — база, снимок задачи (ответ или стор) накладывается
   // через гард версий. Ответ свежее стора — он и берётся, когда есть.
@@ -154,7 +150,6 @@ export function StageResultCard({ item, online = true }: {
   const decide = async (decision: 'approved' | 'returned') => {
     if (!canDecide) return;
     if (decision === 'returned' && !commentValid) return;
-    const lineReq = ++lastLineReq.current;
     setBusy(true);
     setError(null);
     const res = await submitStageDecision(item.taskId, {
@@ -169,9 +164,8 @@ export function StageResultCard({ item, online = true }: {
       setReturnForm(false);
       setComment('');
       // SA3: исход продолжения — только у «Согласовать», привязан к версии запроса
-      // (той же, что ушла в теле POST): поздний ответ v1 не тронет строку v2.
-      // Внутри версии — только ответ на последний запрос (lastLineReq)
-      if (decision === 'approved' && lineReq === lastLineReq.current)
+      // (той же, что ушла в теле POST): поздний ответ v1 не тронет строку v2
+      if (decision === 'approved')
         setContinuation({
           version: view.version,
           line: continuationLine(res.continuation, res.continuationReason),

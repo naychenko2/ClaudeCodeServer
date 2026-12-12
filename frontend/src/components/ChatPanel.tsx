@@ -23,6 +23,7 @@ import { agentDotColor } from './AgentSelector';
 import { PersonaGreeting } from '../features/personas/PersonaGreeting';
 import { computeTodoBatches } from '../hooks/useSessionArtifacts';
 import { useChatScroll } from '../hooks/useChatScroll';
+import { issueReturnTicket } from '../lib/chatReturn';
 import { useOnline } from '../hooks/useOnline';
 import { api, setGitSessionContext } from '../lib/api';
 import { ensureGit, loadUnpushedLog } from '../lib/git';
@@ -340,7 +341,7 @@ function userRequestHistory(items: ChatItem[]): string[] {
     .map((it) => it.text);
 }
 
-export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader, onOpenTaskAside, pendingMessage, onPendingMessageSent, onSessionUpdated, onProjectUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader, pocket, onOpenPanels, panelsBadge, onBranchChat }: Props) {
+export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader: onOpenReaderProp, onOpenTaskAside: onTaskAsideProp, pendingMessage, onPendingMessageSent, onSessionUpdated, onProjectUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader, pocket, onOpenPanels, panelsBadge, onBranchChat }: Props) {
   const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
   // Участник общего проекта не запускает ходы и не отвечает агенту (бэк откажет): все входы
   // вне композера идут через гейт в точке отправки, а не каждый со своей проверкой
@@ -374,10 +375,36 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // ширине) не трогаем — фокус поднимает экранную клавиатуру поверх ленты; стену тоже
   // (embedded): там курсор забирает только активная колонка, сигналом composerFocusSignal.
   const isTouch = useIsTouch();
-  // Все пути открытия файла из ленты несут id этого чата (дерево задачи чата)
+  // K5 (билет возврата): функция выдачи собирается ПОСЛЕ useChatScroll — ей нужен
+  // scrollRef ленты. До этого момента ref пуст, обёртки ниже просто не выдают
+  // билет. Присвоение при рендере — по тому же образцу, что projectRef выше:
+  // вызывается она только по клику, то есть после завершения рендера
+  const issueReturnRef = useRef<(() => void) | null>(null);
+  // Все пути открытия файла из ленты несут id этого чата (дерево задачи чата).
+  // Уход в экран файла сначала выдаёт билет возврата (K5): «я в том же чате,
+  // на том же ответе» — спецификация мобильной итерации 2
   const onOpenFile = useMemo(
-    () => (onOpenFileProp ? (path: string) => onOpenFileProp(path, session.id) : undefined),
+    () => (onOpenFileProp ? (path: string) => {
+      issueReturnRef.current?.();
+      onOpenFileProp(path, session.id);
+    } : undefined),
     [onOpenFileProp, session.id],
+  );
+  // Ридер (документ по ссылке) и задача рядом с лентой — тоже уходы из чата:
+  // билет тот же, возврат по колбэку хозяина экрана
+  const onOpenReader = useMemo(
+    () => (onOpenReaderProp ? (url: string) => {
+      issueReturnRef.current?.();
+      onOpenReaderProp(url);
+    } : undefined),
+    [onOpenReaderProp],
+  );
+  const onOpenTaskAside = useMemo(
+    () => (onTaskAsideProp ? (task: Task) => {
+      issueReturnRef.current?.();
+      onTaskAsideProp(task);
+    } : undefined),
+    [onTaskAsideProp],
   );
   const [emptyChatFocus, setEmptyChatFocus] = useState(0);
   // M2: главное действие плашки фичи, когда ждут В ЭТОМ чате — фокус в композер
@@ -1061,6 +1088,36 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     bottomRef, scrollRef, contentRef, composerWrapRef, composerH,
     showScrollDown, scrolled, atBottomRef, handleMessagesScroll, scrollToBottom, scrollByUserRef,
   } = useChatScroll(session.id, items, isHistoryLoading, online, earlierActive);
+  // K5: выдача билета возврата в момент ухода из чата. Якорь — data-feed-index
+  // верхнего видимого элемента ленты (у записей чата нет стабильного id; индекс
+  // стабилен, пока реплики добавляются в хвост). Сбой измерения не роняет уход:
+  // билет без якоря — при возвращении чат просто откроется в конце ленты
+  issueReturnRef.current = () => {
+    const el = scrollRef.current;
+    let anchor: string | undefined;
+    let top: number | undefined;
+    if (el) {
+      try {
+        top = el.scrollTop;
+        const rootTop = el.getBoundingClientRect().top;
+        const nodes = el.querySelectorAll('[data-feed-index]');
+        for (let i = 0; i < nodes.length; i++) {
+          const n = nodes[i] as HTMLElement;
+          if (n.getBoundingClientRect().top >= rootTop - 1) {
+            anchor = n.getAttribute('data-feed-index') ?? undefined;
+            break;
+          }
+        }
+      } catch { /* лента ещё не измерима — билет без якоря и смещения */ }
+    }
+    issueReturnTicket({
+      sessionId: session.id,
+      scope: project != null && project.id != null ? `project:${project.id}` : 'personal',
+      source: project != null ? 'project' : 'hub',
+      anchorMessageId: anchor,
+      scrollOffset: top,
+    });
+  };
   // Взведён ли сентинел авто-догрузки: снимается первой же автодокачкой и взводится только
   // после выхода сентинела из вьюпорта (lib/chatFeedWindow.sentinelFireGate, A3-3)
   const sentinelArmedRef = useRef(true);

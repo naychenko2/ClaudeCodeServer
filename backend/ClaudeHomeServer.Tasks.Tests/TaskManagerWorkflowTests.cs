@@ -273,6 +273,23 @@ public class TaskManagerWorkflowTests : IDisposable
         step.Assignee.Should().Be(TaskItemAssignee.Claude);
     }
 
+    // Ячейки effort этапа копируются в слепок при создании задачи (BuildStageSnapshot).
+    [Fact]
+    public void Create_СлепокНесётEffortЯчейкиЭтапа()
+    {
+        var tpl = Template();
+        var stepStage = tpl.Stages.First(s => s.Role == TaskRoles.Step);
+        stepStage.EffortStrong = "xhigh";
+        stepStage.EffortWeak = " low ";
+        var saved = _store.Save(tpl, WorkflowTemplateScope.Global);
+
+        var step = Step(Epic(saved));
+
+        step.Stage!.EffortStrong.Should().Be("xhigh");
+        step.Stage.EffortWeak.Should().Be("low", "стор нормализует ячейку ещё до слепка");
+        step.Stage.EffortMedium.Should().BeNull("ячейка не задана");
+    }
+
     [Fact]
     public void Create_ПереданныйPersonaId_НеПерезаписываетсяЭтапом()
     {

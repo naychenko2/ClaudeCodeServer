@@ -9,7 +9,7 @@ import { useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import { Button, Checkbox, Chip, Field, InlineSegmented, PillSwitch, Select, TextArea, TextField, Toggle } from '../../components/ui';
+import { Button, Checkbox, Chip, EffortPicker, Field, InlineSegmented, PillSwitch, Select, TextArea, TextField, Toggle } from '../../components/ui';
 import { RoutePicker } from '../../components/RoutePicker';
 import { useModels } from '../../lib/models';
 import { usePresets, routeDisplayLabel } from '../../lib/presets';
@@ -416,19 +416,21 @@ function StageGatesFields({ stage, readOnly, patch }: {
 }
 
 // Три колонки Strong/Medium/Weak: пустая — «как у специальности · модель слота», своя — подпись «своя».
+// Под каждой моделью — EffortPicker (та же пара «модель + усилие», что у специальности и персоны):
+// усилие этапа закрепляется за тиром и применяется, даже если ячейка модели пуста.
 function ModelCells({ stage, readOnly, patch }: { stage: WorkflowStage; readOnly: boolean; patch: Patch }): React.ReactElement {
   const isMobile = useIsMobile();
   const models = useModels();
   const presets = usePresets();
   const slots = useTierModels();
   const chainCtx = { tierModels: {} as Record<ModelTierKey, string>, ollamaModel: undefined };
-  const cells: Array<{ tier: ModelTierKey; value: string; key: 'tierStrong' | 'tierMedium' | 'tierWeak' }> = [
-    { tier: 'strong', value: stage.tierStrong ?? '', key: 'tierStrong' },
-    { tier: 'medium', value: stage.tierMedium ?? '', key: 'tierMedium' },
-    { tier: 'weak', value: stage.tierWeak ?? '', key: 'tierWeak' },
+  const cells: Array<{ tier: ModelTierKey; value: string; effort: string; key: 'tierStrong' | 'tierMedium' | 'tierWeak'; effortKey: 'effortStrong' | 'effortMedium' | 'effortWeak' }> = [
+    { tier: 'strong', value: stage.tierStrong ?? '', effort: stage.effortStrong ?? '', key: 'tierStrong', effortKey: 'effortStrong' },
+    { tier: 'medium', value: stage.tierMedium ?? '', effort: stage.effortMedium ?? '', key: 'tierMedium', effortKey: 'effortMedium' },
+    { tier: 'weak', value: stage.tierWeak ?? '', effort: stage.effortWeak ?? '', key: 'tierWeak', effortKey: 'effortWeak' },
   ];
   return (
-    <Field label="Модели" hint="Пустая ячейка — как у исполнителя (специальность и персона).">
+    <Field label="Модели" hint="Пустая ячейка — как у исполнителя (специальность и персона). Усилие этапа применяется к выбранному тир, даже если ячейка модели пуста.">
       <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, minmax(0, 1fr))', gap: SP.sm }}>
         {cells.map(c => {
           const own = c.value !== '';
@@ -451,6 +453,16 @@ function ModelCells({ stage, readOnly, patch }: { stage: WorkflowStage; readOnly
                 fullWidth
                 dashed={!own}
                 cardTitle={TIER_TITLE[c.tier]}
+              />
+              <EffortPicker
+                value={c.effort}
+                onChange={v => patch({ [c.effortKey]: v || null })}
+                inheritedLabel="не задано"
+                inheritLabel="Не задано (как сейчас)"
+                inheritHint="Усилие берётся у исполнителя — персона, специальность"
+                ariaLabel={`Усилие этапа для уровня «${TIER_CELL_TITLE[c.tier]}»`}
+                disabled={readOnly}
+                isMobile={isMobile}
               />
             </div>
           );

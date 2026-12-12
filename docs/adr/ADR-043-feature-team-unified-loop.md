@@ -129,10 +129,11 @@ TeamStageProjection.Of(phase, openDecisionCards, planningInFlight, featureTasks)
 ### 3. Директива оркестратора — в системном слое, на одном предикате с гейтом
 
 - **Текст — одна точка:** `ClaudeHomeServer.Core/Services/Prompts/OrchestratorDirective.cs`
-  (как `VoicePrompts`). Три правила плюс «что делать вместо»: любая работа — задача
-  (`tasks_create` / `tasks_start_feature`, исполнитель — `tasks_run_executor`); сам проект не
-  меняешь ни одним путём; субагент и механика-одноходовка — не способ сделать работу мимо
-  трекера; разведка — консультацией персоны или задачей разведки.
+  (как `VoicePrompts`). Четыре правила плюс «что делать вместо»: любая работа — задача
+  (`tasks_create` / `tasks_start_feature`, исполнитель — `tasks_run_executor`); поручения не
+  идут через Agent/Task/Workflow и механики-одноходовки; сам проект не меняешь ни одним
+  путём; при запрете запуска — сообщить о препятствии, не обходить; разведка — консультацией
+  персоны или задачей разведки.
 - **Предикат — один:** `OrchestratorRole = session.PersonaId != null && (IsFeatureCoordinatorChat
   || session.TeamImplement != null)`. Считается **один раз** в `TurnLaunchContextFactory`
   (сейчас стр. 235–237 — там же, где `featureCoordinator`/`coordinatorNoCode`) и передаётся

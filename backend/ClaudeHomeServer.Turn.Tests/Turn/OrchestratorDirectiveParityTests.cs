@@ -67,10 +67,12 @@ public class OrchestratorDirectiveParityTests
     }
 
     [Fact]
-    public void Текст_СодержитТриПравилаИЧтоВместо()
+    public void Текст_СодержитЧетыреПравилаИЧтоВместо()
     {
-        // Три правила + «что делать вместо» (ADR-043 §3): работа — задачей, проект не меняешь,
-        // субагент/механика — не обход трекера; вместо — задача/консультация/ASK-эскалация.
+        // Четыре правила + «что делать вместо» (ADR-043 §3): работа — задачей, поручения
+        // только через трекер (не через Agent/Task/Workflow), проект не меняешь, при запрете
+        // запуска — не обходить; вместо — задача/разведка/ASK-эскалация.
+        OrchestratorDirective.SectionText.Should().Contain("Четыре правила");
         OrchestratorDirective.SectionText.Should().Contain("tasks_create");
         OrchestratorDirective.SectionText.Should().Contain("не меняешь ни одним путём");
         OrchestratorDirective.SectionText.Should().Contain("мимо трекера");

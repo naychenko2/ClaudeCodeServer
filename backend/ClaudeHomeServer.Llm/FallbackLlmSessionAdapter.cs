@@ -779,6 +779,21 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         // Освобождается по концу попытки, перед переходом на следующую пару и в finally.
         IDisposable? attemptSlot = null;
 
+        // «Стоп» во время await-окна стартовых блоков (проба CheckAsync и StepLocalDownAsync
+        // в поисковых циклах (0)/(а1)/(б)/(в)): Interrupt() лишь ставит флаг и окно доезжает
+        // до конца, поэтому проверка нужна ПРЯМО ПЕРЕД побочными эффектами (перенос
+        // транскрипта, запись Info.Model/Provider, маркер provider_switched) — иначе
+        // отменённый ход исполняет их и завершается interrupted уже после. Возвращает true,
+        // если ход прерван в окне: outcome выставлен и учёт не доказанных попыток сделан —
+        // осталось осадить held и выйти.
+        bool InterruptedInAwaitWindow()
+        {
+            if (!_userInterrupted) return false;
+            turnOutcome = "interrupted";
+            MarkUnprovenCancelled(turn);
+            return true;
+        }
+
         try
         {
             // «Стоп» ДО блоков побочных эффектов (хвост ревью B2, п.2): блоки (0) и стартовых
@@ -830,6 +845,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     forbIdx = i; forbKey = k; break;
                 }
                 if (forbIdx < 0 && cooledForbIdx >= 0) { forbIdx = cooledForbIdx; forbKey = cooledForbKey; }
+
+                // «Стоп», пришедший пока шли await-пробы цикла выше: перенос и маркер ниже —
+                // побочные эффекты, отменённый ход их не оставляет (хвост ревью B2, п.2).
+                if (InterruptedInAwaitWindow()) { await SettleAsync(turn); return; }
 
                 // Перенос транскрипта ДО подмены (инвариант ADR-007 §4.1). Провал fail-CLOSED
                 // (как у пробы): исходная пара заведомо не может — запускать её значило бы
@@ -898,6 +917,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                             if (await StepLocalDownAsync(k)) continue;
                             if (!StepUnavailable(k)) { startIdx = i; startKey = k; break; }
                         }
+                        // «Стоп», пришедший пока шла await-проба выше (CheckAsync) и await-пробы
+                        // цикла поиска шага: перенос и маркер ниже — побочные эффекты, отменённый
+                        // ход их не оставляет (хвост ревью B2, п.2).
+                        if (InterruptedInAwaitWindow()) { await SettleAsync(turn); return; }
                         // Перенос транскрипта ДО подмены (инвариант ADR-007 §4.1). Провал здесь
                         // fail-CLOSED, в отличие от стартовой подмены по кулдауну: исходная пара
                         // заведомо не может, а старт на шаге без транскрипта потерял бы --resume;
@@ -975,6 +998,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     if (await StepLocalDownAsync(k)) continue;
                     if (!StepUnavailable(k)) { stepIdx = i; stepKeyFound = k; break; }
                 }
+                // «Стоп», пришедший пока шли await-пробы цикла поиска шага: ниже побочные
+                // эффекты (перенос, запись Info, маркер) — отменённый ход их не оставляет.
+                if (InterruptedInAwaitWindow()) { await SettleAsync(turn); return; }
                 if (stepIdx > 0)
                 {
                     var stepModel = chain[stepIdx];
@@ -1065,6 +1091,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     winIdx = i; winKey = k; break;
                 }
                 if (winIdx < 0 && cooledWinIdx >= 0) { winIdx = cooledWinIdx; winKey = cooledWinKey; }
+
+                // «Стоп», пришедший пока шли await-пробы цикла поиска шага: перенос и маркер
+                // ниже — побочные эффекты, отменённый ход их не оставляет.
+                if (InterruptedInAwaitWindow()) { await SettleAsync(turn); return; }
 
                 // Перенос транскрипта ДО подмены (инвариант ADR-007 §4.1). Провал переноса здесь
                 // fail-CLOSED, в отличие от стартовой подмены по кулдауну: там «остаться на

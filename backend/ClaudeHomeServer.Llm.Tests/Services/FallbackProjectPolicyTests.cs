@@ -107,6 +107,24 @@ public class FallbackProjectPolicyTests
         public void Invalidate(string providerKey) { }
     }
 
+    // Проба с управляемым окном: CheckAsync по gated-ключу ставит флаг входа и висит до
+    // результата из TCS — реальное await-окно для «Стопа» (Blocker 2 ревью B3). Не-gated
+    // ключи отдают NotApplicable, чтобы StepLocalDownAsync в поисковом цикле адаптера
+    // не завис на gate (не-локальные шаги должны считаться живыми).
+    private sealed class GatedLocalProbe(string gatedKey,
+        TaskCompletionSource<LocalProbeOutcome> gate) : ILocalEndpointProbe
+    {
+        public volatile bool Entered;
+        public Task<LocalProbeOutcome> CheckAsync(LlmProviderConfig provider, CancellationToken ct = default)
+        {
+            if (provider.Key != gatedKey) return Task.FromResult(LocalProbeOutcome.NotApplicable);
+            Entered = true;
+            return gate.Task;
+        }
+        public bool TryGetKnownContextWindow(string providerKey, out int window) { window = 0; return false; }
+        public void Invalidate(string providerKey) { }
+    }
+
     // Предикат B1 через НАСТОЯЩИЙ LlmProviderAvailability (тот же шов, что строит
     // LlmSessionAdapterFactory.Create в DI): для локального проекта замыкание активно,
     // для серверного — null (проверок нет).
@@ -553,6 +571,58 @@ public class FallbackProjectPolicyTests
             // Пара чата нетронута: ни перенос, ни подмена, ни восстановление не сработали зря
             inner.Info.Model.Should().Be("acme-model");
             inner.Info.Provider.Should().Be("acme");
+        }
+        finally { Directory.Delete(tmp, recursive: true); }
+    }
+
+    // Blocker 2 ревью B3: существующий тест выше ловит «Стоп» в СИНХРОННОМ policy-хуке —
+    // момент, которого в проде нет. Interrupt() лишь ставит флаг (_cts не отменяет), поэтому
+    // await-окна стартовых блоков (проба CheckAsync, StepLocalDownAsync в поисковых циклах)
+    // доезжают до конца: отменённый ход успевал исполнить побочные эффекты — перенос
+    // транскрипта, запись Info.Model/Provider, маркер provider_switched. Здесь «Стоп»
+    // приходит ПОКА проба висит в CheckAsync (реальный await, как в проде): после открытия
+    // проба вернёт Down, адаптер найдёт живой шаг цепочки и ДО переносов и маркера обязан
+    // выйти interrupted. Мутация «убрать проверку после await-окна блока (а1)» краснит тест.
+    [Fact]
+    public async Task ПроектныйЗапрет_СтопВРеальномAwaitОкнеПробы_БезМаркераБезМиграции()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "ccs-forbidden-cancel-await-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            var providers = BuildProviders(Path.Combine(tmp, "data", "projects.json"));
+            var profiles = Path.Combine(tmp, "data", "claude-profiles");
+            // Транскрипт в профиле источника (local-qwen): без проверки ход перенёс бы его
+            // в профиль glm на пути к подмене — тест видит и миграцию, и маркер
+            var srcDir = Path.Combine(profiles, "local-qwen", "projects", "flat-cwd");
+            Directory.CreateDirectory(srcDir);
+            var csid = "csid-0001";
+            File.WriteAllText(Path.Combine(srcDir, csid + ".jsonl"), "{\"type\":\"user\"}\n");
+
+            var pool = BuildPool("acc-a");
+            var gate = new TaskCompletionSource<LocalProbeOutcome>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var probe = new GatedLocalProbe("local-qwen", gate);
+            var chain = new[] { "qwen38-27b", "glm-5.2" };
+            var (sut, inner) = BuildSut(pool, providers, isLocalProject: true,
+                provider: "local-qwen", model: "qwen38-27b", chain: chain, claudeSessionId: csid,
+                localProbe: probe);
+
+            await sut.SendMessageAsync("сделай что-нибудь");
+            await WaitForAsync(() => probe.Entered, "проба висит в CheckAsync (await-окно)");
+            sut.Interrupt();
+            gate.TrySetResult(LocalProbeOutcome.Down);
+            await WaitForAsync(() => !sut.FallbackTurnActive, "оркестрация завершилась");
+
+            inner.Attempts.Should().BeEmpty("отменённый ход не запускается");
+            Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty(
+                "отменённый ход не оставляет маркер provider_switched (Blocker 2)");
+            var glmProjects = Path.Combine(profiles, "glm", "projects");
+            Directory.Exists(glmProjects).Should().BeFalse(
+                "отменённый ход не мигрирует транскрипт в профиль шага (Blocker 2)");
+            // Пара чата нетронута: ни перенос, ни подмена, ни восстановление не сработали зря
+            inner.Info.Model.Should().Be("qwen38-27b");
+            inner.Info.Provider.Should().Be("local-qwen");
         }
         finally { Directory.Delete(tmp, recursive: true); }
     }

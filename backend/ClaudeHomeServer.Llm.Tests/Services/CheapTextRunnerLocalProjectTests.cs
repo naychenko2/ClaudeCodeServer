@@ -90,10 +90,12 @@ public class CheapTextRunnerLocalProjectTests
     // --- ревью B5: direct-ветка шага 1 и страховка движка ---
 
     // Облако со счётчиком запросов: «0 вызовов» доказуемо, а не «ответ пустой»
-    // (образец — CheapTextRunnerLocalEngineTests).
+    // (образец — CheapTextRunnerLocalEngineTests). Модели из тел ушедших запросов —
+    // предметный детектор запрета: модель провайдера не должна уходить в HTTP-тело.
     private sealed class CountingHttpFactory : IHttpClientFactory
     {
         public int Requests;
+        public List<string> RequestedModels { get; } = [];
         public HttpClient CreateClient(string name) => new(new CountingHandler(this));
     }
 
@@ -102,6 +104,14 @@ public class CheapTextRunnerLocalProjectTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             owner.Requests++;
+            var body = request.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+            try
+            {
+                using var json = System.Text.Json.JsonDocument.Parse(body ?? "");
+                if (json.RootElement.TryGetProperty("model", out var m) && m.GetString() is { } id)
+                    owner.RequestedModels.Add(id);
+            }
+            catch { /* тело не JSON — модели нет */ }
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             { Content = new StringContent("{}") });
         }
@@ -409,15 +419,23 @@ public class CheapTextRunnerLocalProjectTests
     // Конфиг стенда расхождения: каталога моделей у glm нет вовсе, модель HTTP-источника
     // glm — теневая. Резолв по реестру теневую модель не находит (ни FindModel по каталогу,
     // ни по префиксам EffectiveModelPrefixes), диспетч ResolveSource — находит.
+    //
+    // Порядок HTTP-источников — ЛЕКСИЧЕСКИЙ по имени секции конфига (ConfigurationSection
+    // сортирует ключи секций), а не порядок записи словаря: фолбэк ResolveSource «первый
+    // настроенный источник» управляется именами ключей. Имена с номерами фиксируют порядок
+    // явно и одинаково для запретного теста и серверного контроля (тот же стенд):
+    // 0-glm — первый настроенный источник, он же запрещённый — его берёт фолбэк
+    // (обход из ревью круг 2, п.1). Привязка теста к алфавиту имён снята: переименование
+    // другого источника порядок не меняет.
     private static Dictionary<string, string?> ShadowConfigDict() =>
         new(ProviderConfigDict().Where(kv => kv.Key != "LlmProviders:glm:Models:0:Id"))
         {
             ["LlmProviders:glm:ApiBaseUrl"] = "https://glm.example.com/v1",
             ["LlmProviders:other:ApiBaseUrl"] = "https://other.example.com/v1",
-            ["CheapHttpSources:glm:Provider"] = "glm",
-            ["CheapHttpSources:glm:Models:0:Id"] = ShadowModel,
-            ["CheapHttpSources:other:Provider"] = "other",
-            ["CheapHttpSources:other:Models:0:Id"] = PlainModel,
+            ["CheapHttpSources:0-glm:Provider"] = "glm",
+            ["CheapHttpSources:0-glm:Models:0:Id"] = ShadowModel,
+            ["CheapHttpSources:1-other:Provider"] = "other",
+            ["CheapHttpSources:1-other:Models:0:Id"] = PlainModel,
         };
 
     // Стенд direct-ветки шага 1 на теневой модели: маршрут места direct:<модель> (теневая)
@@ -472,7 +490,9 @@ public class CheapTextRunnerLocalProjectTests
 
         // Модель известна только источнику glm: гвард по ResolveSource блокирует — вызова нет
         http.Requests.Should().Be(0);
-        oneShot.Models.Should().NotContain(ShadowModel);
+        // и модель не ушла в тело HTTP-запроса (предметная проверка запрета; прежнее
+        // NotContain по oneShot.Models было вакуумным — ревью B5 круг 2, п.5)
+        http.RequestedModels.Should().NotContain(ShadowModel);
         text.Should().NotBeNullOrWhiteSpace();
     }
 
@@ -502,7 +522,9 @@ public class CheapTextRunnerLocalProjectTests
 
         // Гвард резолвит как диспетч: фолбэк ведёт на запрещённый источник — блок
         http.Requests.Should().Be(0);
-        oneShot.Models.Should().NotContain(GhostModel);
+        // и модель-призрак не ушла в тело HTTP-запроса (предметная проверка запрета;
+        // прежнее NotContain по oneShot.Models было вакуумным — ревью B5 круг 2, п.5)
+        http.RequestedModels.Should().NotContain(GhostModel);
         text.Should().NotBeNullOrWhiteSpace();
     }
 
@@ -516,6 +538,9 @@ public class CheapTextRunnerLocalProjectTests
             localProject: false, CancellationToken.None);
 
         http.Requests.Should().Be(1);
+        // Модель-призрак ушла в тело запроса на первый настроенный (запрещённый) источник —
+        // симметрия с запретным тестом: детектор предмета запрета живой с обеих сторон
+        http.RequestedModels.Should().Contain(GhostModel);
         text.Should().NotBeNullOrWhiteSpace();
     }
 

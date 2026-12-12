@@ -189,9 +189,10 @@ public sealed class CheapTextRunner(
     // цепочки модель провайдера в контексте локального проекта. Предикат — единый из B1
     // (LlmProviderAvailability.IsAllowedInProject); в него передаётся КЛЮЧ ПРОВАЙДЕРА.
     // direct-модели (шаг 1 и страховка движка) резолвятся тем же способом, что и у
-    // диспетча HTTP-вызова — CloudCheapClient.ResolveSource(StripPrefix(model))?.ProviderKey
+    // диспетча HTTP-вызова — CloudCheapClient.ResolveSource(model)?.ProviderKey
     // (Source несёт ProviderKey): те же списки источников и тот же фолбэк на первый
-    // настроенный. Резолв по реестру (ResolveByModel) с диспетчем расходился: модель,
+    // настроенный. Префикс «direct:» снимает ResolveSource сам — единая точка знания
+    // о префиксе для резолва. Резолв по реестру (ResolveByModel) с диспетчем расходился: модель,
     // известная только списку источника запрещённого провайдера (ResolveByModel молчит),
     // и модель вне каталога (фолбэк ResolveSource на первый настроенный источник) проходили
     // гвард и делали HTTP-вызов запрещённому провайдеру из локального проекта (ревью B5
@@ -207,9 +208,22 @@ public sealed class CheapTextRunner(
         if (providers is null) return true;
         if (CloudCheapClient.IsDirectRoute(model))
         {
-            // Гвард direct-вызова связан с диспетчем: провайдер — по резолву источника
+            // Гвард direct-вызова связан с диспетчем: провайдер — по резолву источника,
+            // префикс снимает ResolveSource сам (единая точка знания о «direct:»).
+            // Критерий запрета — единый проектный предикат B1 (IsAllowedInProject), как на
+            // CLI-ветке ниже и на шаге 3; его IsAvailable (Enabled/AnthropicBaseUrl) —
+            // прежний критерий «может ли провайдер провести ход». С критерием диспетча
+            // (Source.Configured = ApiBaseUrl + ApiKey) он расходится только на неполно
+            // настроенном провайдере — в appsettings.json таких нет; направление
+            // расхождения — только лишний блок шага РАЗРЕШЁННОГО провайдера: запрещённый
+            // (HiddenInLocalProjects) не проходит предикат безусловно, вне зависимости от
+            // IsAvailable, а вызов диспетч делает лишь при готовом источнике. Сузить гвард
+            // до одного флага не делаем: это вторая семантика запрета рядом с единым
+            // предикатом B1. Намеренно с B1, зафиксировано по ревью B5 круг 2, п.1.
             if (availability is null) return true;
-            if (cloud.ResolveSource(CloudCheapClient.StripPrefix(model!)) is not { } source) return true;
+            // Паритет с диспетчем: не готовый к HTTP-вызову источник (нет ApiBaseUrl или
+            // ApiKey — диспетч вернёт null и шаг недаст ответа) шаг не блокирует
+            if (cloud.ResolveSource(model!) is not { } source || !source.Configured) return true;
             return availability.IsAllowedInProject(
                 ClaudeHomeServer.Models.LlmProviderConfig.ProviderKeyOf(source.ProviderKey),
                 isLocalProject: true);

@@ -55,7 +55,7 @@ public sealed class FeatureWatchService(
     FeatureJournalStore journal,
     IServiceProvider services,
     IConfiguration config,
-    ILogger<FeatureWatchService> log) : BackgroundService, IFeatureStallActionHandler
+    ILogger<FeatureWatchService> log) : BackgroundService, IFeatureStallActionHandler, IFeatureWakeBudget
 {
     // Тестовый шов: подмена источников, которых в тесте нет в DI
     internal IKeyChatCardSender? Sender;
@@ -570,6 +570,32 @@ public sealed class FeatureWatchService(
         return true;
     }
 
+
+    // Доработка B2 (ревью 0c86cb0d, пункт 1): шов IFeatureWakeBudget — TeamEnableService
+    // зовёт при ПЕРЕКЛЮЧЕНИИ режима штаба (true→false и false→true; повторное включение
+    // поверх активного режима — M4, не переключение, — не зовёт). Смысл: накопительный
+    // счётчик всю штабную жизнь копился скрыто (продвижением не сбрасывался), и выключение
+    // режима возвращало гейт к нему — у бывшей штабной фичи немедленная карточка «исчерпано»
+    // и остановка пробуждений до «Продолжить». Сброс под тем же замком, что у тика и
+    // кнопок: переключение режима и тик не могут уйти вдвоём. Серию без продвижения
+    // сбрасываем той же семантикой, что у кнопки «Продолжить» (HandleAsync): переключение
+    // режима — явное действие человека, автосбросов у бюджета нет.
+    public async Task ResetAsync(string ownerId, string featureId)
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            var states = States ??= new FeatureWatchStateStore(config, log);
+            var state = states.Load(ownerId);
+            state.WakesUsed[featureId] = 0;
+            state.WakesSinceProgress[featureId] = 0;
+            states.Save(ownerId, state);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
 
     // Одна точка учёта пробуждения фичи (C2C3): кулдаун, окно потолка владельца и бюджет.
     // Счётчик безрезультатных (Unproductive) сюда не входит: он растёт только на напоминаниях

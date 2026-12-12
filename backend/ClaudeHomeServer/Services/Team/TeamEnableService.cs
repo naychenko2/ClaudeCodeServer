@@ -218,8 +218,38 @@ internal sealed class TeamEnableService
                     : null;
             }
         }
+        // Снимок ДО ApplyMode: переключение режима — true→false или false→true (не M4:
+        // повторное включение поверх активного режима — правка настроек, бюджет не сбрасывает).
+        var wasTeamImplement = session.TeamImplement;
         if (enabled) _dir.WriteUnlessPrivate(sessionId, ApplyMode);
         else ApplyMode();
+
+        // Доработка B2 (ревью 0c86cb0d, пункт 1): переключение режима — явное действие
+        // человека, сбрасывающее бюджет пробуждений фичи (IFeatureWakeBudget →
+        // FeatureWatchService.ResetAsync). Накопительный счётчик всю штабную жизнь копился
+        // скрыто (продвижением не сбрасывался): выключение режима (true→false) возвращало
+        // гейт сторожа к WakesUsed — у бывшей штабной фичи немедленная карточка «исчерпано»
+        // и остановка пробуждений до «Продолжить»; false→true унаследовала бы старую серию.
+        // Шов null (Tasks не прогрета) — сброса нет, поведение прежнее; сбой сброса не фатален
+        // для переключения: лог и дальше. Легаси-штаб без фичи (FeatureId=null) не сбрасываем:
+        // счётчика у такой фичи в стороже нет.
+        var budgetFeatureId = wasTeamImplement?.FeatureId ?? featureId;
+        if (enabled != (wasTeamImplement is not null) && budgetFeatureId is not null)
+        {
+            var wakeBudget = _sessions.TeamHandlers.WakeBudget;
+            if (wakeBudget is not null)
+            {
+                try
+                {
+                    await wakeBudget.ResetAsync(_sessions.ResolveOwnerId(session) ?? "", budgetFeatureId);
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning(ex, "Сброс бюджета пробуждений фичи {Feature} при переключении режима не удался",
+                        budgetFeatureId);
+                }
+            }
+        }
         // P2-2 (пункт 1): этап интервью входит в работу — создаётся interview-задача
         // (идемпотентна по маркеру эпика+этапа: повторное включение режима её не дублирует).
         // S-IVS: старт — единым телом FeatureInterviewStarter.TryStart (то же тело зовёт

@@ -72,6 +72,13 @@ internal sealed class TeamCoordinator
     // Вешает FeatureEscalationChannel при прогреве (StartupWarmup), читает TeamDecisionService.
     internal IFeatureStallActionHandler? FeatureStallHandler { get; set; }
 
+    // Сброс бюджета пробуждений фичи (доработка B2, ревью 0c86cb0d, пункт 1): вертикаль
+    // Tasks (реализация IFeatureWakeBudget — FeatureWatchService) сбрасывает накопительный
+    // счётчик и серию без продвижения при переключении режима штаба. Вешает
+    // FeatureEscalationChannel при прогреве (тот же узел, что FeatureStallHandler),
+    // читает TeamEnableService.
+    internal IFeatureWakeBudget? WakeBudget { get; set; }
+
     // Текст причины отказа для карточки (по Failure): разные советы под разные корни —
     // обрыв по токенам не то же, что «уточните задачу», и таймаут не вина человека.
     public static string PlannerFailureReason(TeamPlanningService.Failure f) => f switch

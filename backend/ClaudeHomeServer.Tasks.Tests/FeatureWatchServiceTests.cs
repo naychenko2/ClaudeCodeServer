@@ -1209,6 +1209,46 @@ public class FeatureWatchServiceTests : IDisposable
         _kit.Sender.Sent.Should().ContainSingle("пинок оркестратору уходит сразу");
     }
 
+    // Доработка B2 (ревью 0c86cb0d, пункт 1): сброс бюджета при переключении режима штаба.
+    // Накопительный счётчик, накопленный за штабную жизнь (продвижением не сбрасывался),
+    // не должен становиться порогом бывшей штабной фичи: выключение режима (TeamEnableService
+    // зовёт IFeatureWakeBudget.ResetAsync) обнуляет счётчик и серию — немедленной карточки
+    // «исчерпано» нет, пробуждение доставляется.
+    // Мутация «не обнулять WakesUsed в ResetAsync» → тест красный на карточке
+    // «Бюджет пробуждений исчерпан» после тика.
+    [Fact]
+    public async Task СбросБюджетаПриСменеРежима_БывшаяШтабнаяФичаБезКарточкиИсчерпано()
+    {
+        var epic = Arrange();
+        _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "2";
+        // Состояние как после штабной жизни: накопительный счётчик за потолком, серия ненулевая.
+        new FeatureWatchStateStore(_kit.StateDir).Save(LocalExecutorFlowKit.Owner,
+            new FeatureWatchOwnerState
+            {
+                WakesUsed = { [epic.Id] = 5 },
+                WakesSinceProgress = { [epic.Id] = 2 },
+            });
+        var sut = Sut();
+
+        // Тело сброса при выключении режима (TeamEnableService → ResetAsync).
+        await sut.ResetAsync(LocalExecutorFlowKit.Owner, epic.Id);
+
+        var store = new FeatureWatchStateStore(_kit.StateDir);
+        store.Load(LocalExecutorFlowKit.Owner).WakesUsed[epic.Id]
+            .Should().Be(0, "переключение режима — действие человека, сбрасывает бюджет");
+        store.Load(LocalExecutorFlowKit.Owner).WakesSinceProgress[epic.Id]
+            .Should().Be(0, "серию без продвижения — той же семантикой, что у «Продолжить»");
+
+        // Тик по бывшей штабной фиче: карточки «исчерпано» нет — пробуждение доставляется.
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().NotContain("Бюджет пробуждений");
+        _kit.Channel.Published.Should().BeEmpty("карточка эскалации не появлялась");
+        store.Load(LocalExecutorFlowKit.Owner).WakesUsed[epic.Id]
+            .Should().Be(1, "доставленное пробуждение растит свежий счётчик");
+    }
+
     // === ADR-043 §4 (поправка 2026-12-12, решение 12.12): штабная фича — серия без
     // продвижения вместо накопительного предела ===
 

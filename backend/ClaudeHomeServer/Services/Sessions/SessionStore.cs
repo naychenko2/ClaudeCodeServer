@@ -1255,4 +1255,21 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
             return true;
         });
     }
+
+    // Видимый отказ маркера работы (AR1, пункт б): true — в этом чате отказ в ТЕКУЩЕЙ
+    // стадии первый (сторож шлёт ход), false — подряд идущий в той же стадии (ход уже был).
+    // Ключ чат+стадия — в метке хранится стадия последнего уведомления, поэтому смена
+    // стадии сбрасывает право на ход без отдельного сброса. Под тем же локом WithTeamState,
+    // что у клейм выше: два параллельных отказа сериализуются — ход уходит один.
+    bool ITeamRunState.TryNotifyMarkerRejection(string sessionId, TeamImplementStage stage)
+    {
+        if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+        var token = stage.ToString();
+        return WithTeamState(sessionId, _ =>
+        {
+            if (entry.MarkerRejectionNotifiedStage == token) return false;
+            entry.MarkerRejectionNotifiedStage = token;
+            return true;
+        });
+    }
 }

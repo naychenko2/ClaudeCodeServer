@@ -176,6 +176,34 @@ public static class TeamImplementPrompts
         "Сначала задай человеку вопросы инструментом AskUserQuestion (до 2 раундов), а после ответов " +
         "дай маркер работы: бриф интервью запишется сам, команда построит план по вводной и ответам.";
 
+    // Реплика координатору при ОТКАЗЕ маркера <team:work> гардом стадии (AR1, пункт б):
+    // до этого отказ жил одной записью в логе (StartTeamWorkAsync), и человек не видел,
+    // почему перепланирование не началось (прод 2026-12, чат фичи 95956633). Тот же ход
+    // отвечает на кнопку «Разрешить» по карточке PlanDeviation, когда штаб остановлен:
+    // входа в перепланирование там тоже не бывает. Отказ по занятому входу
+    // (TryClaimTeamPlanning) остаётся тихим: планирование уже идёт, ход был бы ложным.
+    // От петли ход защищён меткой чат+стадия (ITeamRunState.TryNotifyMarkerRejection):
+    // не больше одного такого хода на подряд идущие отказы одной стадии.
+    public static string WorkMarkerRejectedTurn(TeamImplementStage stage, bool stopped) =>
+        "[Режим «Командная реализация»] Маркер работы не принят: стадия " + StageLabel(stage)
+        + (stopped ? ", штаб остановлен" : "")
+        + ". Перепланирование не начато. Скажи человеку причину одной строкой; "
+        + "повторять маркер в этой стадии не нужно.";
+
+    // Стадия по-русски для человеческих текстов режима (в промптах — только она,
+    // wire-токены — для фронта, TeamImplementStageExtensions.ToWireToken).
+    private static string StageLabel(TeamImplementStage stage) => stage switch
+    {
+        TeamImplementStage.Interview => "интервью",
+        TeamImplementStage.Planning => "планирование",
+        TeamImplementStage.Confirming => "ожидание подтверждения плана",
+        TeamImplementStage.Wave => "волна",
+        TeamImplementStage.AwaitingDecision => "ожидание решения человека",
+        TeamImplementStage.Checking => "проверка",
+        TeamImplementStage.Idle => "ожидание вводной",
+        _ => stage.ToString(),
+    };
+
     // Оговорка про план-режим стадий интервью и планирования (Э8): режим прав здесь наш,
     // а не выбор человека, и выходить из него штатным путём нельзя.
     public const string PlanPhaseNote =

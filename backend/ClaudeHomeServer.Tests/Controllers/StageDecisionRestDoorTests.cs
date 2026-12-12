@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Tasks;
 using ClaudeHomeServer.Tests.Helpers;
@@ -156,5 +157,146 @@ public class StageDecisionRestDoorTests : IClassFixture<TestWebApplicationFactor
         body.GetProperty("continuation").GetString().Should().Be("none");
         body.GetProperty("continuationReason").ValueKind
             .Should().Be(JsonValueKind.Null, "у none без plan-контекста причины нет");
+    }
+
+    // === SA2: фича без штаба — один ход в ключевой чат после согласования плана vN ===
+    //
+    // Фикстура NoStaffFeatureAsync: у эпика есть чат-источник (личный чат БЕЗ TeamImplement —
+    // штаба у фичи нет, FindStaffSessionForTask == null), маршрут с plan-этапом (Approval=true)
+    // и plan-задача, доведённая до Done (решение pending). Проект не участвует: чат и эпик
+    // оба вне проектов — сверка «тот же проект либо оба вне проектов» (образец
+    // FeatureWorkflowReportService) при этой фикстуре удовлетворена.
+    //
+    // Мутации: «убрать ветку без штаба» (stab == null → прежний none/no_staff) красит
+    // РовноОдинХод; «отправлять ход без проверки результата AppendStoredOnceAsync» —
+    // ДваОдновременныхЗапроса (ходов ≥2).
+
+    private SessionManager Sessions => _factory.Services.GetRequiredService<SessionManager>();
+
+    private async Task<(string EpicId, string PlanId, string ChatId)> NoStaffFeatureAsync()
+    {
+        var chatId = (await Sessions.CreateChatAsync(OwnerId, ClaudeMode.AcceptEdits, name: "ключевой")).Id;
+        var epic = Tasks.Create(null, OwnerId, new CreateTaskRequest(
+            Title: "Фича " + Guid.NewGuid().ToString("N")[..8],
+            Role: TaskRoles.Feature, SourceSessionId: chatId, CreatedByHuman: false));
+        Tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
+        {
+            TemplateId = "test-stage-no-staff",
+            Scope = "global",
+            Stages =
+            [
+                new RouteStage { Id = "plan", Role = TaskRoles.Plan, Title = "План", Approval = true },
+                new RouteStage { Id = "step", Role = TaskRoles.Step, Title = "Шаги", After = ["plan"] },
+            ],
+            ConfirmedVersion = 1,
+            ConfirmedAt = DateTime.UtcNow,
+        }, onlyIfUnconfirmed: false, source: WorkflowConfirmationSources.Human);
+        var plan = Tasks.Create(null, OwnerId, new CreateTaskRequest(
+            Title: "План фичи", Role: TaskRoles.Plan, FeatureId: epic.Id, StageId: "plan"));
+        Tasks.Update(plan.Id, new UpdateTaskRequest { Status = TaskItemStatus.Done });
+        return (epic.Id, plan.Id, chatId);
+    }
+
+    // Отметки продолжения в истории ключевого чата — структурный счёт (DelegationTaskId
+    // == plan-задача): у хода SendOrEnqueue его нет, у отметки — есть.
+    private async Task<int> MarkerCountAsync(string chatId, string planId) =>
+        (await Sessions.GetHistoryAsync(chatId)).Count(m =>
+            m is StoredUserMessage u && u.DelegationTaskId == planId);
+
+    // Счётчик ходов продолжения в чат (адаптер стаба): текст хода содержит «раздавай шаги».
+    private int ContinuationTurnCount(string chatId) =>
+        _factory.LlmAdapters.Adapters[chatId].SentMessages.Count(m => m.Contains("раздавай шаги по плану"));
+
+    [Fact]
+    public async Task Soglasovanie_PlanBezShtaba_RovnoOdinHodVKluchevoyChat()
+    {
+        var (_, planId, chatId) = await NoStaffFeatureAsync();
+        var resp = await _client.PostAsJsonAsync($"/api/tasks/{planId}/stage-decision",
+            new { version = 1, decision = "approved" });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("outcome").GetString().Should().Be("applied");
+        body.GetProperty("continuation").GetString().Should().Be("started");
+        body.GetProperty("continuationReason").ValueKind
+            .Should().Be(JsonValueKind.Null, "у started причины нет");
+        // Ровно один ход в ключевой чат, текст — по контракту SA2.
+        ContinuationTurnCount(chatId).Should().Be(1, "в ключевой чат уходит ровно один ход");
+        _factory.LlmAdapters.Adapters[chatId].SentMessages
+            .Should().Contain(m => m.Contains("План «План фичи» версии 1 согласован владельцем"));
+        // В истории — ровно одна отметка на эту plan-задачу.
+        (await MarkerCountAsync(chatId, planId)).Should().Be(1);
+
+        // Повторный клик: решение записано (unchanged), ход НЕ повторяется.
+        var repeat = await _client.PostAsJsonAsync($"/api/tasks/{planId}/stage-decision",
+            new { version = 1, decision = "approved" });
+        repeat.StatusCode.Should().Be(HttpStatusCode.OK);
+        var repeatBody = await repeat.Content.ReadFromJsonAsync<JsonElement>();
+        repeatBody.GetProperty("continuation").GetString().Should().Be("already");
+        ContinuationTurnCount(chatId).Should().Be(1, "повтор клика не даёт второго хода");
+    }
+
+    [Fact]
+    public async Task DvaOdnomennomennyhZaprosaITretiyPovtor_HodOdinOstalnyeAlready()
+    {
+        var (_, planId, chatId) = await NoStaffFeatureAsync();
+        // Два одновременных запроса одной версии + третий повторный после их конца.
+        var first = _client.PostAsJsonAsync($"/api/tasks/{planId}/stage-decision",
+            new { version = 1, decision = "approved" });
+        var second = _client.PostAsJsonAsync($"/api/tasks/{planId}/stage-decision",
+            new { version = 1, decision = "approved" });
+        var pair = await Task.WhenAll(first, second);
+        var third = await _client.PostAsJsonAsync($"/api/tasks/{planId}/stage-decision",
+            new { version = 1, decision = "approved" });
+
+        var continuations = new List<string>();
+        foreach (var r in pair.Concat([third]))
+        {
+            r.StatusCode.Should().Be(HttpStatusCode.OK, "сбой продолжения — не 500");
+            var b = await r.Content.ReadFromJsonAsync<JsonElement>();
+            continuations.Add(b.GetProperty("continuation").GetString()!);
+        }
+        continuations.Should().Contain("started");
+        continuations.Count(c => c == "started").Should().Be(1,
+            "ровно один победитель дедупа — ход уходит один раз");
+        continuations.Count(c => c == "already").Should().Be(2,
+            "проигравшие гонки и повтор получают already");
+        (await MarkerCountAsync(chatId, planId)).Should().Be(1);
+        ContinuationTurnCount(chatId).Should().Be(1, "два одновременных запроса — один ход");
+    }
+
+    [Fact]
+    public async Task KluchevoyChatUdalen_ContinuationNoneNoChat_ReshenieSohraneno()
+    {
+        var (_, planId, chatId) = await NoStaffFeatureAsync();
+        await Sessions.DeleteAsync(chatId);
+        var resp = await _client.PostAsJsonAsync($"/api/tasks/{planId}/stage-decision",
+            new { version = 1, decision = "approved" });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK, "решение записано — 500 нет");
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("continuation").GetString().Should().Be("none");
+        body.GetProperty("continuationReason").GetString().Should().Be("no_chat");
+        Tasks.GetById(planId)!.StageDecision!.State.Should().Be(StageDecisionStates.Approved);
+    }
+
+    [Fact]
+    public async Task SboyOtpravkiHoda_RefusedFailed_ReshenieIOtmetkaOstalis()
+    {
+        var (_, planId, chatId) = await NoStaffFeatureAsync();
+        // Сбой доставки хода: стаб адаптера бросает (прецедент ClearHold_*-тестов).
+        _factory.LlmAdapters.Adapters[chatId].FailOnSend = true;
+        var resp = await _client.PostAsJsonAsync($"/api/tasks/{planId}/stage-decision",
+            new { version = 1, decision = "approved" });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK, "решение записано — 500 нет");
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("continuation").GetString().Should().Be("refused");
+        body.GetProperty("continuationReason").GetString().Should().Be("failed");
+        Tasks.GetById(planId)!.StageDecision!.State.Should().Be(StageDecisionStates.Approved);
+        // Отметка записана: повторный ход в этом шаге не делается — повтор получает already.
+        (await MarkerCountAsync(chatId, planId)).Should().Be(1);
+        var repeat = await _client.PostAsJsonAsync($"/api/tasks/{planId}/stage-decision",
+            new { version = 1, decision = "approved" });
+        var repeatBody = await repeat.Content.ReadFromJsonAsync<JsonElement>();
+        repeatBody.GetProperty("continuation").GetString().Should().Be("already");
+        ContinuationTurnCount(chatId).Should().Be(0, "после сбоя повторного хода нет");
     }
 }

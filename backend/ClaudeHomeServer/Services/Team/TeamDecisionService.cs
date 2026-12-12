@@ -1705,7 +1705,8 @@ internal static class PlanContinuationOutcomes
     public const string Already = "already";
     // Продолжение не состоялось по исходу гардов: см. PlanContinuationReasons.
     public const string Refused = "refused";
-    // Задача не plan-артефакт штаб-фичи режима task / у фичи нет штаба (SA2).
+    // Задача не plan-артефакт / у фичи нет ключевого чата для продолжения (SA2) —
+    // причина в PlanContinuationReasons.
     public const string None = "none";
 }
 
@@ -1717,8 +1718,12 @@ internal static class PlanContinuationReasons
     public const string Budget = "budget";
     // Задача не plan-артефакт штаб-фичи режима task / не принадлежит нажатой карточке (M3).
     public const string NotPlan = "not_plan";
-    // У фичи нет штаба — один ход в ключевой чат делает SA2.
+    // У фичи нет штаба, но продолжать нечем (SA2): задача не plan-артефакт или у эпика
+    // нет чата-источника — будить ключевой чат не по чему.
     public const string NoStaff = "no_staff";
+    // Ключевой чат фичи (чат-источник эпика) удалён, не принадлежит владельцу фичи
+    // или другого проекта (SA2).
+    public const string NoChat = "no_chat";
     // Сбой продолжения: WaveStarter бросил (решение сохранено, claim снят — следующий
     // клик раздаёт), либо карточка/план отсутствуют, либо устаревший вызов, либо
     // версия решения не равна версии карточки (M3), либо волна не вернула задач (M1).

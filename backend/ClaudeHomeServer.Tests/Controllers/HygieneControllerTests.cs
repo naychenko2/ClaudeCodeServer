@@ -1174,3 +1174,56 @@ public class HygieneControllerOnlyProjectsGuardWithListTests : IClassFixture<Hyg
         }
     }
 }
+
+// S26: WorktreeCleanup:AllowAllProjects=true в конфиге — осознанное разрешение
+// уборки по всем серверным проектам при пустом белом списке: PUT mode=on
+// разрешён (200), POST /plan отдаёт охват «all» (панель показывает его и требует
+// галку — без правок фронта). Состояние (c) — флаг false + пустой список → 409 —
+// покрыто HygieneControllerOnlyProjectsGuardTests (дефолт конфига: флаг выключен).
+// Мутация «выключить учёт флага в гейте PUT» краснит первый тест (409 вместо 200).
+[Trait("Category", "Host")]
+public class HygieneControllerAllowAllProjectsTests : IClassFixture<HygieneControllerAllowAllProjectsTests.AllowAllFactory>
+{
+    public sealed class AllowAllFactory : TestWebApplicationFactory
+    {
+        public AllowAllFactory() => ExtraConfig["WorktreeCleanup:AllowAllProjects"] = "true";
+    }
+
+    private readonly AllowAllFactory _factory;
+
+    public HygieneControllerAllowAllProjectsTests(AllowAllFactory factory) => _factory = factory;
+
+    [Fact]
+    public async Task Put_on_СПорднымФлагом_200_РежимOn()
+    {
+        var client = _factory.CreateAuthenticatedClient();
+        try
+        {
+            var put = await client.PutAsJsonAsync("/api/admin/hygiene/settings", new { mode = "on" });
+            put.EnsureSuccessStatusCode();
+
+            var get = await client.GetAsync("/api/admin/hygiene");
+            get.EnsureSuccessStatusCode();
+            var status = JsonDocument.Parse(await get.Content.ReadAsStringAsync()).RootElement;
+            status.GetProperty("mode").GetString().Should().Be("On");
+            status.GetProperty("modeSource").GetString().Should().Be("panel");
+        }
+        finally
+        {
+            // Не протекать в соседние тесты класса: сброс на конфиг
+            await client.DeleteAsync("/api/admin/hygiene/settings");
+        }
+    }
+
+    [Fact]
+    public async Task План_ПустойСписокСФлагом_ОхватAll()
+    {
+        var client = _factory.CreateAuthenticatedClient();
+        var plan = await client.PostAsJsonAsync("/api/admin/hygiene/plan", new { });
+        plan.EnsureSuccessStatusCode();
+        var body = JsonDocument.Parse(await plan.Content.ReadAsStringAsync()).RootElement;
+        var scope = body.GetProperty("scope");
+        scope.GetProperty("kind").GetString().Should().Be("all",
+            "OnlyProjects пуст + AllowAllProjects: план покрывает весь парк — панель требует галку");
+    }
+}

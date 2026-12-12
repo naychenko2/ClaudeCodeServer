@@ -66,7 +66,7 @@ public class HygieneExecutorTests : IAsyncLifetime
     private HygieneExecutor MakeExecutor() => new(_git, NullLogger<HygieneExecutor>.Instance);
 
     private static HygieneOptions Options(int maxRemovals = 50, int budgetMinutes = 45,
-        IReadOnlyList<string>? onlyProjects = null) => new()
+        IReadOnlyList<string>? onlyProjects = null, bool allowAll = false) => new()
     {
         Mode = HygieneMode.On,
         MaxRemovalsPerPass = maxRemovals,
@@ -74,8 +74,10 @@ public class HygieneExecutorTests : IAsyncLifetime
         NightFromHour = 23,
         NightToHour = 23,
         // S23: событийный проход прикрыт гейтом белого списка — скоуп-тесты передают
-        // список (в проде OnlyProjects задан); пустой список — отдельный тест-сторож
+        // список (в проде OnlyProjects задан); пустой список — отдельный тест-сторож.
+        // S26: allowAll — осознанное разрешение уборки по всем проектам (флаг конфига)
         OnlyProjects = onlyProjects,
+        AllowAllProjects = allowAll,
     };
 
     private static HygieneCandidate Cand(string projectId, string root, string tree, HygieneAction action = HygieneAction.RemoveWorktree) =>
@@ -460,6 +462,78 @@ public class HygieneExecutorTests : IAsyncLifetime
             Options(onlyProjects: ["p1"]), CancellationToken.None);
         allowed.Removed.Should().Be(1, "белый список задан — событийный проход чистит хвосты своего проекта");
         Directory.Exists(wt).Should().BeFalse();
+    }
+
+    // === S26: флаг AllowAllProjects — три состояния гейта белого списка ===
+    // (a) флаг true + пустой список — проход идёт; (b) флаг true + список задан —
+    // только список; (c) флаг false + пустой список — заблокировано (S17).
+    // Мутация «выключить учёт флага в BlockedByEmptyWhitelist» краснит тест (a):
+    // Removed == 0, дерево живо.
+
+    private async Task<(string Repo, string Wt)> MakeMergedCleanTreeAsync(string name)
+    {
+        var old = DateTime.UtcNow.AddDays(-40).ToString("yyyy-MM-ddTHH:mm:ssZ");
+        var repo = Path.Combine(_root, "repo-" + name);
+        Directory.CreateDirectory(repo);
+        await _git.InitAsync(null, repo);
+        CommitOld(repo, "base.txt", "a", old);
+        var wt = Path.Combine(_root, "wt-" + name);
+        await _git.WorktreeAddAsync(null, repo, wt, "feat/" + name);
+        CommitOld(repo, "later.txt", "b", old); // main шагнула вперёд: ветка — строгий предок
+        AgeTree(wt, TimeSpan.FromDays(40));
+        return (repo, wt);
+    }
+
+    [Fact]
+    public async Task СкоупПроход_ФлагAllowAll_ПустойСписокСносит()
+    {
+        var (repo, wt) = await MakeMergedCleanTreeAsync("s26-allow-all");
+
+        var svc = MakeScopedService(_git, ("p1", repo));
+        var report = await svc.RunScopedPassAsync(
+            new HygieneRequest("p1", "t1", HygieneTrigger.FeatureClosed, DateTime.UtcNow),
+            Options(onlyProjects: null, allowAll: true), CancellationToken.None);
+
+        report.Removed.Should().Be(1,
+            "AllowAllProjects: true — осознанное разрешение уборки при пустом списке (S26)");
+        Directory.Exists(wt).Should().BeFalse("дерево снесено общими гейтами (влито, чисто, простаивает)");
+    }
+
+    [Fact]
+    public async Task СкоупПроход_ФлагAllowAll_СписокЗадан_ЧиститсяТолькоСписок()
+    {
+        var (repoP1, wtP1) = await MakeMergedCleanTreeAsync("s26-p1");
+        var (repoP2, wtP2) = await MakeMergedCleanTreeAsync("s26-p2");
+        var svc = MakeScopedService(_git, ("p1", repoP1), ("p2", repoP2));
+
+        // p1 ВНЕ белого списка: флаг не расширяет охват — событие по p1 ничего не сносит
+        var outside = await svc.RunScopedPassAsync(
+            new HygieneRequest("p1", "t1", HygieneTrigger.FeatureClosed, DateTime.UtcNow),
+            Options(onlyProjects: ["p2"], allowAll: true), CancellationToken.None);
+        outside.Removed.Should().Be(0, "проект вне белого списка не чистится даже с AllowAllProjects");
+        Directory.Exists(wtP1).Should().BeTrue();
+
+        // p2 В белом списке: его событие сносит дерево
+        var inside = await svc.RunScopedPassAsync(
+            new HygieneRequest("p2", "t2", HygieneTrigger.FeatureClosed, DateTime.UtcNow),
+            Options(onlyProjects: ["p2"], allowAll: true), CancellationToken.None);
+        inside.Removed.Should().Be(1, "флаг true + заданный список: чистится участник списка");
+        Directory.Exists(wtP2).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task СкоупПроход_ФлагAllowAllВыключен_ПустойСписокНеСносит()
+    {
+        var (repo, wt) = await MakeMergedCleanTreeAsync("s26-flag-off");
+
+        var svc = MakeScopedService(_git, ("p1", repo));
+        var report = await svc.RunScopedPassAsync(
+            new HygieneRequest("p1", "t1", HygieneTrigger.FeatureClosed, DateTime.UtcNow),
+            Options(), CancellationToken.None); // allowAll по умолчанию false
+
+        report.Removed.Should().Be(0, "флаг false + пустой список — блокировка S17 (S26 состояние (c))");
+        report.Aborted.Should().NotBeNull("подсказка про флаг доходит до отчёта прохода");
+        Directory.Exists(wt).Should().BeTrue("дерево выжило — гейт заблокировал проход");
     }
 
     // S11 (c3): свежий коммит в основном checkout не держит влитое чистое простаивающее

@@ -242,6 +242,160 @@ describe('StageResultCard — право решения до первого кл
   });
 });
 
+// === SA3: исход продолжения после «Согласовать» ===
+// Строка состояния под approved-карточкой отдельно от факта решения. Покрывается
+// моком api.tasks.stageDecision: wire-поля continuation/continuationReason.
+describe('StageResultCard — исход продолжения (SA3)', () => {
+  const approvedRes = (extra: Record<string, unknown> = {}) => Promise.resolve({
+    task: { id: 't1', resultVersion: 1, stageDecision: { version: 1, state: 'approved', by: 'u1', at: '2026-12-10T12:00:00Z' } },
+    outcome: 'applied',
+    ...extra,
+  });
+
+  async function approveAndFlush(container: FNode) {
+    click('stage-result-approve', container);
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+  }
+
+  const cases: [Record<string, unknown>, string][] = [
+    [{ continuation: 'started', continuationReason: null }, 'Решение сохранено, работа продолжена'],
+    [{ continuation: 'already', continuationReason: null }, 'Решение сохранено, работа уже идёт'],
+    [{ continuation: 'refused', continuationReason: 'stopped' }, 'Решение сохранено, продолжение не начато: штаб остановлен'],
+    [{ continuation: 'refused', continuationReason: 'budget' }, 'Решение сохранено, продолжение не начато: исчерпан бюджет'],
+    [{ continuation: 'refused', continuationReason: 'failed' }, 'Решение сохранено, продолжить работу не удалось. Напишите в чат'],
+    [{ continuation: 'refused', continuationReason: 'неведано' }, 'Решение сохранено, продолжить работу не удалось. Напишите в чат'],
+    [{ continuation: 'none', continuationReason: 'no_chat' }, 'Решение сохранено, продолжение не начато: ключевой чат недоступен'],
+  ];
+  for (const [extra, line] of cases) {
+    it(`«Согласовать» → ${line}`, async () => {
+      mockApi.stageImpl = () => approvedRes(extra);
+      const { container } = mount(createElement(StageResultCard, { item: item() }));
+      await approveAndFlush(container);
+      expect(findNodeByAttr(container, 'data-testid', 'stage-result-continuation')).not.toBeNull();
+      expect(allText(container)).toContain(line);
+      // Строка не заменяет решение: карточка в approved, кнопок нет
+      expect(allText(container)).toContain('согласовано');
+      expect(findNodeByAttr(container, 'data-testid', 'stage-result-approve')).toBeNull();
+    });
+  }
+
+  const silent: [string, Record<string, unknown>][] = [
+    ['старый сервер без полей continuation', {}],
+    ['обычный none без причины', { continuation: 'none', continuationReason: null }],
+    ['none/not_plan', { continuation: 'none', continuationReason: 'not_plan' }],
+    ['none/no_staff', { continuation: 'none', continuationReason: 'no_staff' }],
+    ['неизвестное значение continuation', { continuation: 'что-то', continuationReason: 'stopped' }],
+    ['пустое continuation', { continuation: '' }],
+    // Явную пару none/no_chat отличаем: одиночная причина без continuation — не пара
+    ['одна причина без continuation (полуответ)', { continuationReason: 'no_chat' }],
+  ];
+  for (const [name, extra] of silent) {
+    it(`${name} — строка не показывается, решение засчитано`, async () => {
+      mockApi.stageImpl = () => approvedRes(extra);
+      const { container } = mount(createElement(StageResultCard, { item: item() }));
+      await approveAndFlush(container);
+      expect(findNodeByAttr(container, 'data-testid', 'stage-result-continuation')).toBeNull();
+      expect(allText(container)).toContain('согласовано');
+    });
+  }
+
+  it('«На доработку» строку продолжения не получает', async () => {
+    mockApi.stageImpl = () => Promise.resolve({
+      task: { id: 't1', resultVersion: 1, stageDecision: { version: 1, state: 'returned', by: 'u1', at: '2026-12-10T12:00:00Z', comment: 'ок' } },
+      outcome: 'applied',
+      continuation: 'started',
+    });
+    const { container } = mount(createElement(StageResultCard, { item: item() }));
+    click('stage-result-rework', container);
+    const ta = findNodeByAttr(container, 'data-testid', 'stage-result-comment');
+    act(() => { reactProps(ta!)!.onChange?.({ target: { value: 'Верните кнопку' } } as never); });
+    click('stage-result-submit-return', container);
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    expect(findNodeByAttr(container, 'data-testid', 'stage-result-continuation')).toBeNull();
+    expect(allText(container)).toContain('возвращено');
+  });
+
+  it('Ошибка сети: прежнее сообщение, строки нет, решение на экране не меняется', async () => {
+    mockApi.stageImpl = () => Promise.reject(new Error('Сеть отвалилась'));
+    const { container } = mount(createElement(StageResultCard, { item: item() }));
+    await approveAndFlush(container);
+    expect(allText(container)).toContain('Сеть отвалилась');
+    expect(findNodeByAttr(container, 'data-testid', 'stage-result-continuation')).toBeNull();
+    expect(allText(container)).toContain('ждёт согласования');
+  });
+
+  it('Поздний ответ для v1 не рисует строку на v2 (сравнение по версии карточки)', async () => {
+    let resolvePost!: (v: unknown) => void;
+    mockApi.stageImpl = () => new Promise(res => { resolvePost = res; });
+    const { root, container } = mount(createElement(StageResultCard, { item: item() }));
+    click('stage-result-approve', container);
+    // Лента доставила v2, пока ответ по v1 в пути
+    act(() => {
+      root.render(createElement(StageResultCard, {
+        item: item({ id: 'stage-result:t1:v2', version: 2, state: 'pending' }),
+      }));
+    });
+    await act(async () => { resolvePost({
+      task: { id: 't1', resultVersion: 1, stageDecision: { version: 1, state: 'approved', by: 'u1', at: '2026-12-10T12:00:00Z' } },
+      outcome: 'applied',
+      continuation: 'started',
+    }); });
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    // Карточка осталась на v2 (pending) — строка v1 сюда не пришла
+    expect(findNodeByAttr(container, 'data-testid', 'stage-result-continuation')).toBeNull();
+    expect(allText(container)).toContain('ждёт согласования');
+  });
+
+  it('Лента принесла approved v2 — строка v1-решения под неё не показывается', async () => {
+    // Строка привязана к версии: под карточкой v2 (решение пришло с другой поверхности)
+    // строка вчерашнего согласования v1 — чужая
+    mockApi.stageImpl = () => approvedRes({ continuation: 'started' });
+    const { root, container } = mount(createElement(StageResultCard, { item: item() }));
+    await approveAndFlush(container);
+    expect(findNodeByAttr(container, 'data-testid', 'stage-result-continuation')).not.toBeNull();
+    // Лента: v2 уже согласовано (снимок ответа остаётся на v1 — гард версий его не применяет)
+    act(() => {
+      root.render(createElement(StageResultCard, {
+        item: item({ id: 'stage-result:t1:v2', version: 2, state: 'approved', decidedBy: 'Андрей' }),
+      }));
+    });
+    expect(allText(container)).toContain('согласовано');
+    expect(findNodeByAttr(container, 'data-testid', 'stage-result-continuation')).toBeNull();
+  });
+
+  it('Два быстрых клика одной версии: повтор (already) не откатывает решение, строка — последний актуальный ответ', async () => {
+    // Первый клик висит (promise в руках теста), второй (already) разрешается раньше
+    let resolveFirst!: (v: unknown) => void;
+    let calls = 0;
+    mockApi.stageImpl = () => {
+      calls++;
+      return calls === 1
+        ? new Promise(res => { resolveFirst = res; })
+        : approvedRes({ continuation: 'already' });
+    };
+    const { container } = mount(createElement(StageResultCard, { item: item() }));
+    // Два клика до перерисовки — реальный двойной клик: гард busy ещё не успел
+    const btn = findNodeByAttr(container, 'data-testid', 'stage-result-approve')!;
+    act(() => {
+      reactProps(btn)!.onClick?.({} as never);
+      reactProps(btn)!.onClick?.({} as never);
+    });
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    expect(mockApi.stageCalls).toHaveLength(2);
+    // Строка — ответ ПОСЛЕДНЕГО запроса; решение не откатано
+    expect(allText(container)).toContain('Решение сохранено, работа уже идёт');
+    expect(allText(container)).toContain('согласовано');
+    // Поздний первый ответ (started) строку последнего не перекрашивает
+    await act(async () => { resolveFirst({
+      task: { id: 't1', resultVersion: 1, stageDecision: { version: 1, state: 'approved', by: 'u1', at: '2026-12-10T12:00:00Z' } },
+      outcome: 'applied',
+      continuation: 'started',
+    }); });
+    expect(allText(container)).toContain('Решение сохранено, работа уже идёт');
+    expect(allText(container)).not.toContain('работа продолжена');
+  });
+});
+
 describe('StageResultCard — конкурентность', () => {
   it('deferred-ответ v1 разрешается после stage_result v2 → карточка показывает v2', async () => {
     // POST v1 отложен: ответ придёт позже, когда в ленте уже есть v2

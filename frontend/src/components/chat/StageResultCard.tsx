@@ -21,7 +21,7 @@
 // Read-only план — только TeamPlanView (второго вида нет): карточка план не рендерит,
 // у неё выжимка и ссылки; подтверждение маршрута и ревью — другие компоненты.
 
-import { useContext, useMemo, useState } from 'react';
+import { useContext, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Check, RotateCcw, Info } from 'lucide-react';
 import type { ChatItem } from '../../types';
 import type { Task } from '../../features/tasks/types';
@@ -37,7 +37,10 @@ import {
   STAGE_PENDING, STAGE_APPROVED, STAGE_RETURNED, STAGE_SUPERSEDED,
   stageDecisionSnapshotOf, resolveCardState,
 } from '../../lib/stageDecision';
-import { submitStageDecision, fetchStageTask } from '../../lib/stageDecisionApi';
+import {
+  submitStageDecision, fetchStageTask,
+  type StageContinuation, type StageContinuationReason,
+} from '../../lib/stageDecisionApi';
 import { isParticipant } from '../../features/projects/members/participantGate';
 
 type StageResultItem = Extract<ChatItem, { kind: 'stage_result' }>;
@@ -66,6 +69,32 @@ const STATE_ACCENT: Record<string, string> = {
 const COMMENT_MIN = 1;
 const COMMENT_MAX = 4000;
 
+// SA3: исход продолжения после «Согласовать» — ОДНА строка состояния отдельно от факта
+// сохранения решения (started — раздача задач волны, не подтверждение запуска
+// исполнителей; штатный отказ при запуске виден на карточке step-задачи, не здесь).
+// Обычный none — в том числе none/not_plan, none/no_staff и ответ старого сервера
+// без полей (парсер гасит их в none без причины) — строки не даёт; явную пару
+// none/no_chat (SA2) отличаем от такого ответа по причине. Отказ с незнакомой причиной
+// трактуем как failed: «продолжить не удалось» — честная формулировка любого
+// нераспознанного исхода отказа.
+function continuationLine(
+  continuation: StageContinuation,
+  reason: StageContinuationReason | null,
+): string | null {
+  switch (continuation) {
+    case 'started': return 'Решение сохранено, работа продолжена';
+    case 'already': return 'Решение сохранено, работа уже идёт';
+    case 'refused':
+      if (reason === 'stopped') return 'Решение сохранено, продолжение не начато: штаб остановлен';
+      if (reason === 'budget') return 'Решение сохранено, продолжение не начато: исчерпан бюджет';
+      return 'Решение сохранено, продолжить работу не удалось. Напишите в чат';
+    case 'none':
+      return reason === 'no_chat'
+        ? 'Решение сохранено, продолжение не начато: ключевой чат недоступен'
+        : null;
+  }
+}
+
 export function StageResultCard({ item, online = true }: {
   item: StageResultItem;
   online?: boolean;
@@ -86,6 +115,16 @@ export function StageResultCard({ item, online = true }: {
   const [busy, setBusy] = useState(false);
   const [returnForm, setReturnForm] = useState(false);
   const [comment, setComment] = useState('');
+  // SA3: исход продолжения, привязанный к ВЕРСИИ карточки — строка показывается под
+  // approved-карточкой только своей версии. Версию несёт сам снимок: поздний ответ для
+  // vN не рисует строку на vN+1 (сравнение по версии, не по порядку прихода);
+  // повтор (already/unchanged) той же версии обновляет строку — она отражает
+  // последний актуальный ответ.
+  const [continuation, setContinuation] = useState<{ version: number; line: string | null } | null>(null);
+  // Номер запроса строки продолжения: внутри одной версии строку обновляет только
+  // ответ на ПОСЛЕДНИЙ запрос — поздний ответ первого из двух быстрых кликов
+  // (его волна claim'ом уже занята, пришёл бы started) не перекрашивает already
+  const lastLineReq = useRef(0);
 
   // Эффективное состояние: лента — база, снимок задачи (ответ или стор) накладывается
   // через гард версий. Ответ свежее стора — он и берётся, когда есть.
@@ -115,6 +154,7 @@ export function StageResultCard({ item, online = true }: {
   const decide = async (decision: 'approved' | 'returned') => {
     if (!canDecide) return;
     if (decision === 'returned' && !commentValid) return;
+    const lineReq = ++lastLineReq.current;
     setBusy(true);
     setError(null);
     const res = await submitStageDecision(item.taskId, {
@@ -128,6 +168,14 @@ export function StageResultCard({ item, online = true }: {
       setResponseTask(res.task);
       setReturnForm(false);
       setComment('');
+      // SA3: исход продолжения — только у «Согласовать», привязан к версии запроса
+      // (той же, что ушла в теле POST): поздний ответ v1 не тронет строку v2.
+      // Внутри версии — только ответ на последний запрос (lastLineReq)
+      if (decision === 'approved' && lineReq === lastLineReq.current)
+        setContinuation({
+          version: view.version,
+          line: continuationLine(res.continuation, res.continuationReason),
+        });
     } else if (res.kind === 'stale') {
       // Версия устарела: сверяемся с задачей и перерисовываемся (карточка покажет
       // текущую версию/решение); GET не удался — показываем текст, состояние прежнее
@@ -231,6 +279,18 @@ export function StageResultCard({ item, online = true }: {
             Согласовано владельцем проекта
             {view.decidedBy ? ` · ${view.decidedBy}` : ''}. Следующие зависимые этапы могут стартовать.
           </span>
+        </div>
+      )}
+
+      {/* SA3: исход продолжения — отдельная строка под фактом решения, не более одной.
+          Показываем только версии, к которой привязан снимок (гард по версии, не по
+          порядку прихода), и только у approved */}
+      {view.state === STAGE_APPROVED && continuation && continuation.line != null
+        && view.version === continuation.version && (
+        <div data-testid="stage-result-continuation" style={{
+          fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.45, minWidth: 0,
+        }}>
+          {continuation.line}
         </div>
       )}
 

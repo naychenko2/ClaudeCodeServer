@@ -73,6 +73,11 @@ public sealed class LocalMediaOptions
     public bool IdeogramNf4Enabled { get; set; }
     public bool Ben3Enabled { get; set; }
 
+    // SANA-Video 2.5 (SANA-2, экспериментальная): узел ComfyUI-SANA-Video-2.5 и веса из закреплённого
+    // каталога /home/an/sana25-254b252d/assets ставятся на стенд отдельно (ведомость — manifest.json эталона SANA-1).
+    // Съёмка только по тексту: 1344×768, 5 с, 24 кадра/с, 4 шага
+    public bool Sana25Enabled { get; set; }
+
     public bool CleanupEnabled => !string.IsNullOrWhiteSpace(ComfyInputDir) && !string.IsNullOrWhiteSpace(ComfyOutputDir);
 
     public static LocalMediaOptions Read(IConfiguration config)

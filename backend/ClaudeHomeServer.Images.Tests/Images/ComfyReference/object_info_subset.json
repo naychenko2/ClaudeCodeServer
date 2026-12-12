@@ -6947,5 +6947,292 @@
   "output_node": false,
   "has_intermediate_output": false,
   "search_aliases": []
+ },
+ "SANAVideo25ModelLoader": {
+  "input": {
+   "required": {
+    "model_name": [
+     [
+      "sana_video_2.5_fewstep_yebisu_w6a8.safetensors",
+      "Kandinsky-6.0-Lite-distill-5s-Diffusers/transformer/diffusion_pytorch_model.safetensors",
+      "acestep_v1.5_xl_sft_bf16.safetensors",
+      "fibo2_dev_int8_convrot.safetensors",
+      "fibo2_edit_turbo_int8_convrot.safetensors",
+      "flux3-image-klein-base-bf16.safetensors",
+      "flux3-image-klein-base-int8-convrot.safetensors",
+      "flux3-image-klein-bf16.safetensors",
+      "flux3-image-klein-int8-convrot.safetensors",
+      "krea2_turbo_int8_convrot.safetensors",
+      "ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors",
+      "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+      "minimax_h3_image_pruned_int8_convrot.safetensors",
+      "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "minimax_music3_dit_fp16.safetensors",
+      "moss_image_sft_int8_convrot.safetensors",
+      "qwen_image_2.1_bf16.safetensors",
+      "qwen_image_2.1_int8_convrot.safetensors",
+      "qwen_image_2.1_turbo_int8_convrot.safetensors",
+      "relayvsr_x2_lightx2v_int8_convrot.safetensors",
+      "relayvsr_x4_int8_convrot.safetensors"
+     ]
+    ],
+    "offload_mode": [
+     [
+      "auto",
+      "block_offload",
+      "gpu_resident"
+     ],
+     {
+      "default": "auto"
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "model_name",
+    "offload_mode"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "SANA25_MODEL"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "sana25_model"
+  ],
+  "name": "SANAVideo25ModelLoader",
+  "display_name": "SANA-Video 2.5 Model Loader (Yebisu FineQuant)",
+  "description": "",
+  "python_module": "custom_nodes.ComfyUI-SANA-Video-2.5",
+  "category": "video/SANA-Video-2.5",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "search_aliases": []
+ },
+ "SANAVideo25TextEncode": {
+  "input": {
+   "required": {
+    "text_encoder_name": [
+     [
+      "qwen3_vl_4b_sana25_yebisu_int8.safetensors",
+      "clip_l.safetensors",
+      "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors",
+      "gemma4_e2b_it_int8_convrot.safetensors",
+      "minimax_music3_text_encoder_pruned_int8_convrot.safetensors",
+      "qwen3.5_9b_flux3_prompt_upsampler_int8_convrot.safetensors",
+      "qwen3.5_9b_int8_convrot.safetensors",
+      "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "qwen3vl_4b_bf16.safetensors",
+      "qwen3vl_4b_int8_convrot.safetensors",
+      "qwen3vl_8b_bf16.safetensors",
+      "qwen3vl_8b_int8_convrot.safetensors",
+      "qwen_0.6b_ace15.safetensors",
+      "qwen_2.5_vl_7b.safetensors",
+      "qwen_4b_ace15.safetensors"
+     ]
+    ],
+    "prompt": [
+     "STRING",
+     {
+      "multiline": true,
+      "default": "integrated_multimodal_description: [Shot 1] Live-action, cinematic, a medium-wide shot at dusk frames a cobblestone square illuminated by flickering torches casting warm orange flames. A fire dancer performs graceful spins as fire rings trace spiraling arcs in the air.\n\noverall_soundscape: The crackle of torches and rhythmic whoosh of fire rings in open air.\n\nnon_diegetic_music: N/A"
+     }
+    ]
+   },
+   "optional": {
+    "max_length": [
+     "INT",
+     {
+      "default": 1024,
+      "min": 64,
+      "max": 1024,
+      "step": 64
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "text_encoder_name",
+    "prompt"
+   ],
+   "optional": [
+    "max_length"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "SANA25_COND"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "cond"
+  ],
+  "name": "SANAVideo25TextEncode",
+  "display_name": "SANA-Video 2.5 Text Encode (Qwen3-VL-4B)",
+  "description": "",
+  "python_module": "custom_nodes.ComfyUI-SANA-Video-2.5",
+  "category": "video/SANA-Video-2.5",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "search_aliases": []
+ },
+ "SANAVideo25Sampler": {
+  "input": {
+   "required": {
+    "sana25_model": [
+     "SANA25_MODEL"
+    ],
+    "cond": [
+     "SANA25_COND"
+    ],
+    "width": [
+     "INT",
+     {
+      "default": 1344,
+      "min": 256,
+      "max": 2048,
+      "step": 32
+     }
+    ],
+    "height": [
+     "INT",
+     {
+      "default": 768,
+      "min": 256,
+      "max": 2048,
+      "step": 32
+     }
+    ],
+    "duration": [
+     "INT",
+     {
+      "default": 5,
+      "min": 5,
+      "max": 15,
+      "step": 5
+     }
+    ],
+    "fps": [
+     "INT",
+     {
+      "default": 24,
+      "min": 8,
+      "max": 30,
+      "step": 1
+     }
+    ],
+    "steps": [
+     [
+      8,
+      4
+     ],
+     {
+      "default": 8
+     }
+    ],
+    "seed": [
+     "INT",
+     {
+      "default": 42,
+      "min": 0,
+      "max": 18446744073709551615,
+      "control_after_generate": true
+     }
+    ],
+    "audio_vae_source": [
+     "STRING",
+     {
+      "default": "MiniMaxAI/MiniMax-H3"
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "sana25_model",
+    "cond",
+    "width",
+    "height",
+    "duration",
+    "fps",
+    "steps",
+    "seed",
+    "audio_vae_source"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "LATENT",
+   "AUDIO"
+  ],
+  "output_is_list": [
+   false,
+   false
+  ],
+  "output_name": [
+   "video_latent",
+   "audio"
+  ],
+  "name": "SANAVideo25Sampler",
+  "display_name": "SANA-Video 2.5 Audio-Video Sampler",
+  "description": "",
+  "python_module": "custom_nodes.ComfyUI-SANA-Video-2.5",
+  "category": "video/SANA-Video-2.5",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "search_aliases": []
+ },
+ "SANAVideo25VAEDecode": {
+  "input": {
+   "required": {
+    "video_latent": [
+     "LATENT"
+    ],
+    "video_vae_source": [
+     "STRING",
+     {
+      "default": "Efficient-Large-Model/LTX-2.3-Diffusers"
+     }
+    ],
+    "tiled": [
+     "BOOLEAN",
+     {
+      "default": true
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "video_latent",
+    "video_vae_source",
+    "tiled"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "IMAGE"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "images"
+  ],
+  "name": "SANAVideo25VAEDecode",
+  "display_name": "SANA-Video 2.5 LTX-2.3 VAE Decode",
+  "description": "",
+  "python_module": "custom_nodes.ComfyUI-SANA-Video-2.5",
+  "category": "video/SANA-Video-2.5",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "search_aliases": []
  }
 }

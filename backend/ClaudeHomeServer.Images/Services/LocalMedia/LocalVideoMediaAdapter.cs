@@ -157,6 +157,7 @@ public sealed partial class LocalVideoMediaAdapter(
         if (LocalVideoModels.IsKandinsky(request.Model)) return KandinskyEta(request);
         if (LocalVideoModels.IsLtx(request.Model)) return LtxEta(request);
         if (LocalVideoModels.IsPiH3(request.Model)) return PiH3Eta(request);
+        if (LocalVideoModels.IsSana25(request.Model)) return SanaEta(request);
         var shape = Shape(request, LocalMediaOptions.Read(config));
         return shape is null ? null : LocalMediaService.ImageToVideoEta(shape.Value.Size, shape.Value.Seconds, shape.Value.Fast);
     }
@@ -177,6 +178,7 @@ public sealed partial class LocalVideoMediaAdapter(
         if (LocalVideoModels.IsKandinsky(request.Model)) return await SubmitKandinskyAsync(request, options, ct);
         if (LocalVideoModels.IsLtx(request.Model)) return await SubmitLtxAsync(request, options, ct);
         if (LocalVideoModels.IsPiH3(request.Model)) return await SubmitPiH3Async(request, options, ct);
+        if (LocalVideoModels.IsSana25(request.Model)) return await SubmitSana25Async(request, options, ct);
 
         Run plan;
         try
@@ -337,7 +339,9 @@ public sealed partial class LocalVideoMediaAdapter(
 
     public int? UpscaleEtaSeconds(LocalVideoRequest request)
     {
-        if (LocalVideoModels.IsKandinsky(request.Model) || LocalVideoModels.IsLtx(request.Model)) return null;
+        // У SANA-Video 2.5 латентов нет вовсе — «Макс» ей не показываем
+        if (LocalVideoModels.IsKandinsky(request.Model) || LocalVideoModels.IsLtx(request.Model)
+            || LocalVideoModels.IsSana25(request.Model)) return null;
         var options = LocalMediaOptions.Read(config);
         var shape = Shape(request, options);
         return shape is null ? null : LocalMediaService.Upscale1440Eta(ComfyWorkflows.FramesFor(shape.Value.Seconds), options.Upscale1440Tiled);

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using ClaudeHomeServer.Services.Images.LocalMedia;
 using ClaudeHomeServer.Services.ImageEditor;
 using ClaudeHomeServer.Services.Media;
@@ -30,6 +31,7 @@ public class LocalManualModelsLiveTests
         {
             ["LocalMedia:Enabled"] = "true", ["LocalMedia:ComfyUrl"] = Url,
             ["LocalMedia:PiH3Enabled"] = "true", ["LocalMedia:IdeogramNf4Enabled"] = "true", ["LocalMedia:Ben3Enabled"] = "true",
+            ["LocalMedia:Sana25Enabled"] = "true",
         }).Build();
         var client = new ComfyClient(new Http(Url!), config);
         var images = new LocalImageMediaAdapter(client, config, NullLogger<LocalImageMediaAdapter>.Instance);
@@ -95,6 +97,46 @@ public class LocalManualModelsLiveTests
         Log("pi-h3", $"eta={submitted.EtaSeconds} real={sw.Elapsed.TotalSeconds:0.0}s bytes={poll.File.Bytes.Length} probe={probe.Replace('\n', ' ')}");
         poll.File.HasSound.Should().BeTrue();
         probe.Should().Contain("video,1344,768").And.Contain("audio");
+    }
+
+    // SANA-Video 2.5 (SANA-2): съёмка только по тексту против изолированного стенда /home/an/sana25-comfy
+    // (порт :8191). Аренду арбитра GPU берёт тот, кто запускает прогон; перед заданием — выгрузка кэша
+    // ComfyUI (/free): узел грузит модель сам, мимо model_management, пик ~23 ГиБ из 24 (R-SANA-1)
+    [Fact]
+    public async Task Живой_SANA_по_тексту_со_звуком()
+    {
+        if (string.IsNullOrEmpty(Url)) return;
+        Directory.CreateDirectory(OutDir);
+        using (var free = new HttpClient { BaseAddress = new Uri(Url.TrimEnd('/') + "/"), Timeout = TimeSpan.FromSeconds(30) })
+            await free.PostAsync("free", new StringContent("{}", Encoding.UTF8, "application/json"));
+        var (_, video) = Build();
+        var sw = Stopwatch.StartNew();
+        // Промпт — эталонный из SANA-1 (маятник), seed 42: время сопоставимо с замером 66,75/73,7 с
+        var submitted = await video.SubmitAsync(new LocalVideoRequest(
+            "integrated_multimodal_description: [Shot 1] A stationary camera frames a wooden pendulum clock. "
+            + "Its polished brass pendulum swings in a steady rhythm.\n\noverall_soundscape: A clearly audible "
+            + "mechanical tick at the end of each swing, alternating tick and tock.\n\nnon_diegetic_music: N/A",
+            [], null, 5, "full", null, 42, Model: LocalVideoModels.Sana25), default);
+        submitted.Error.Should().BeNull(submitted.Ticket);
+
+        LocalVideoPoll poll;
+        do
+        {
+            await Task.Delay(3000);
+            poll = await video.PollAsync(submitted.Ticket!, default);
+        } while (poll.State is LocalVideoState.Queued or LocalVideoState.Running && sw.Elapsed < TimeSpan.FromMinutes(8));
+
+        poll.State.Should().Be(LocalVideoState.Completed, poll.Error);
+        var dst = Path.Combine(OutDir, "sana25.mp4");
+        await File.WriteAllBytesAsync(dst, poll.File!.Bytes);
+        var probe = await Run("ffprobe", "-v", "error",
+            "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate:format=duration", "-of", "csv=p=0", dst);
+        Log("sana25", $"eta={submitted.EtaSeconds} real={sw.Elapsed.TotalSeconds:0.0}s bytes={poll.File.Bytes.Length} probe={probe.Replace('\n', ' ')}");
+        poll.File.HasSound.Should().BeTrue();
+        // ffprobe печатает поля в своём порядке (codec_name,codec_type,...): проверяем содержимое, не порядок
+        probe.Should().Contain("h264").And.Contain("1344,768").And.Contain("24/1").And.Contain("aac").And.Contain("5.000000");
+        // Холодная оценка Sana25Eta с запасом: ориентир 75 с (замер SANA-1: 66,75 с исполнения, 73,7 с от отправки)
+        submitted.EtaSeconds.Should().BeGreaterThanOrEqualTo(75);
     }
 
     [Fact]

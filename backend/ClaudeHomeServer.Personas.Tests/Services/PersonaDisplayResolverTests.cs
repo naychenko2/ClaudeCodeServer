@@ -73,6 +73,29 @@ public class PersonaDisplayResolverTests
     }
 
     [Fact]
+    public void ФлагСнят_РезолверОтдаётСвоиЗначенияКакЕсть()
+    {
+        // Контракт «явное значение побеждает наследование» (доработка шага 2, ревью
+        // карточки c3aa96b3): персона с снятыми флагами (Role=false, Avatar=false) при
+        // доступном источнике (специальность есть) — отображение отдаёт её собственную
+        // роль и собственную картинку (kind/imageFile как есть), а не подпись
+        // специальности и не фолбэк «инициалы». Источники наследования тут НЕ нужны:
+        // явное действие человека снимает наследование, отображение следует за записью.
+        var p = Persona(x => x.Inheritance = new PersonaInheritance { Role = false, Avatar = false });
+
+        var display = PersonaDisplayResolver.Resolve(p);
+        display.Role.Should().Be("Своя роль", "флаг false — своя роль, а не «Дизайнер» из каталога");
+        display.Avatar.Should().BeSameAs(p.Avatar, "картинка своя: тот же экземпляр, не фолбэк специальности");
+        display.Avatar.Kind.Should().Be(PersonaAvatarKind.Image);
+        display.Avatar.ImageFile.Should().Be("avatar-own.png");
+        display.RoleInherited.Should().BeFalse();
+        display.AvatarInherited.Should().BeFalse();
+
+        // Проекция в ответ: возвращается сама запись, копия не создаётся
+        PersonaDisplayResolver.ApplyToCopy(p).Should().BeSameAs(p);
+    }
+
+    [Fact]
     public void УнаследованнаяРоль_БерётсяИзКаталогаСпециальности()
     {
         var p = Persona(x => x.Inheritance = new PersonaInheritance { Role = true });

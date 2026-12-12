@@ -8,6 +8,7 @@ using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -86,10 +87,47 @@ public class PersonaDisplayNotificationEnrichTests : IDisposable
     }
 
     [Fact]
+    public async Task ФлагСнят_СвоиЗначения_АтрибуцияОтдаётИх()
+    {
+        // Кросс-канальный контракт «явное значение побеждает наследование» (доработка
+        // шага 2, ревью карточки c3aa96b3): после явного действия человека (своя роль +
+        // своя картинка, флаги сняты) атрибуция уведомления отдаёт СОБСТВЕННЫЕ значения —
+        // не подпись специальности и не фолбэк «инициалы».
+        var persona = _personas.Create(Owner, "Майя", null, null, null, null, null,
+            PersonaScope.Project, "p-1", null, null, true,
+            specialty: PersonaSpecialty.Designer);
+
+        // Явное действие человека: своя роль + своя картинка, флаги наследования сняты
+        _personas.Update(persona.Id, Owner, null, "Своя роль", null, null, null, null, null, null,
+            null, null, null,
+            inheritance: new PersonaInheritance { Role = false, Avatar = false });
+        _personas.SetAvatarImage(persona.Id, Owner, "avatar-own.png");
+
+        await _sut.SendAsync(Owner, new CreateNotificationRequest
+        {
+            Kind = "claude",
+            Title = "Новое сообщение",
+            Body = "проверка",
+            PersonaId = persona.Id,
+        });
+
+        var msg = _broadcaster.Last.Should().BeOfType<NotificationMessage>().Subject;
+        msg.PersonaName.Should().Be("Майя");
+        msg.PersonaRole.Should().Be("Своя роль",
+            "флаг снят — атрибуция отдаёт явное значение, а не «Дизайнер» из каталога");
+        msg.PersonaHasAvatar.Should().BeTrue(
+            "своя картинка (kind=image + файл) видна в атрибуции, не фолбэк «инициалы»");
+    }
+
+    [Fact]
     public async Task ЛичнаяПерсонаБезПризнака_АтрибуцияПрежняя()
     {
         var persona = _personas.Create(Owner, "Личная", "Свой автор", null, null, null, null,
             PersonaScope.Global, null, null, null, true);
+
+        // Legacy-запись (признака нет): собственная картинка видна в атрибуции —
+        // тот же контракт для записей без поля
+        _personas.SetAvatarImage(persona.Id, Owner, "avatar-legacy.png");
 
         await _sut.SendAsync(Owner, new CreateNotificationRequest
         {
@@ -101,6 +139,7 @@ public class PersonaDisplayNotificationEnrichTests : IDisposable
 
         var msg = _broadcaster.Last.Should().BeOfType<NotificationMessage>().Subject;
         msg.PersonaRole.Should().Be("Свой автор", "запись без признака — собственные значения, поведение прежнее");
+        msg.PersonaHasAvatar.Should().BeTrue("своя картинка legacy-записи видна в атрибуции");
     }
 }
 
@@ -143,19 +182,34 @@ public class PersonaDisplayToolsetTests : IDisposable
         return (projectId, personaId, sessionId);
     }
 
-    private async Task<JsonElement> CallAsync(string sessionId, string tool, object args)
+    // asCaller — заголовок X-Caller-Session-Id (как у настоящего CLI-вызова из чата):
+    // без него CallerSessionId неизвестен и рамка хода fail-closed Narrow — глобальные
+    // персоны при ней закрыты DESIGN'ом тулсета, не темой этих тестов
+    private async Task<JsonElement> CallAsync(string sessionId, string tool, object args, bool asCaller = false)
     {
-        var resp = await _factory.CreateAuthenticatedClient().PostAsync($"/mcp/personas/{sessionId}",
-            new StringContent(JsonSerializer.Serialize(new
+        var request = new HttpRequestMessage(HttpMethod.Post, $"/mcp/personas/{sessionId}")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new
             {
                 jsonrpc = "2.0", id = 1, method = "tools/call",
                 @params = new { name = tool, arguments = args },
-            }), Encoding.UTF8, "application/json"));
+            }), Encoding.UTF8, "application/json"),
+        };
+        if (asCaller) request.Headers.TryAddWithoutValidation("X-Caller-Session-Id", sessionId);
+        var resp = await _factory.CreateAuthenticatedClient().SendAsync(request);
         resp.EnsureSuccessStatusCode();
         var body = JsonSerializer.Deserialize<JsonElement>(await resp.Content.ReadAsStringAsync());
         var text = body.GetProperty("result").GetProperty("content").EnumerateArray()
             .First().GetProperty("text").GetString()!;
-        return JsonSerializer.Deserialize<JsonElement>(text);
+        try
+        {
+            return JsonSerializer.Deserialize<JsonElement>(text);
+        }
+        catch (JsonException ex)
+        {
+            // Не-JSON ответ тулсета — это текстовый отказ (Deny): показываем его в падении
+            throw new InvalidOperationException($"Тулсет {tool} вернул не JSON: {text}", ex);
+        }
     }
 
     [Fact]
@@ -175,5 +229,89 @@ public class PersonaDisplayToolsetTests : IDisposable
         var fromList = list.EnumerateArray()
             .Single(p => p.GetProperty("id").GetString() == personaId);
         fromList.GetProperty("role").GetString().Should().Be("Дизайнер");
+    }
+
+    private (string OwnerId, PersonaManager Personas) ArrangeOwner()
+    {
+        var ownerId = _factory.Services.GetRequiredService<UserStore>()
+            .FindByUsername(TestWebApplicationFactory.TestUsername)!.Id;
+        return (ownerId, _factory.Services.GetRequiredService<PersonaManager>());
+    }
+
+    [Fact]
+    public async Task ToolsetGetList_ФлагСнят_ОтдаётСвоиЗначенияКакRest()
+    {
+        // Kestrel-MCP-половина контракта «явное значение побеждает наследование»
+        // (доработка шага 2, ревью карточки c3aa96b3): после явного действия человека
+        // (своя роль + своя картинка, флаги сняты) personas_get/personas_list отдают
+        // те же собственные значения, что REST. Upload-пробу не дублирую — её пишет
+        // параллельная доработка шага 1; здесь — get/list: avatar.kind=image и тот же
+        // imageFile (симметрично для роли).
+        var client = _factory.CreateAuthenticatedClient();
+        var (_, personaId, sessionId) = await ArrangeAsync(client);
+        var (ownerId, personas) = ArrangeOwner();
+
+        personas.Update(personaId, ownerId, null, "Своя роль", null, null, null, null, null, null,
+            null, null, null,
+            inheritance: new PersonaInheritance { Role = false, Avatar = false });
+        personas.SetAvatarImage(personaId, ownerId, "avatar-own.png");
+
+        // Опорная точка REST: GET отдаёт свои значения
+        var rest = await client.GetAsync($"/api/personas/{personaId}");
+        rest.EnsureSuccessStatusCode();
+        using var restDoc = JsonDocument.Parse(await rest.Content.ReadAsStringAsync());
+        restDoc.RootElement.GetProperty("role").GetString().Should().Be("Своя роль");
+        restDoc.RootElement.GetProperty("avatar").GetProperty("imageFile").GetString()
+            .Should().Be("avatar-own.png");
+
+        // personas_get: то же, что REST
+        var got = await CallAsync(sessionId, "personas_get", new { id = personaId });
+        got.GetProperty("role").GetString().Should().Be("Своя роль",
+            "флаг снят — MCP отдаёт явное значение, а не подпись специальности");
+        got.GetProperty("avatar").GetProperty("kind").GetString().Should().Be("image");
+        got.GetProperty("avatar").GetProperty("imageFile").GetString().Should().Be("avatar-own.png");
+
+        // personas_list scope=project: то же
+        var list = await CallAsync(sessionId, "personas_list", new { scope = "project" });
+        var fromList = list.EnumerateArray()
+            .Single(p => p.GetProperty("id").GetString() == personaId);
+        fromList.GetProperty("role").GetString().Should().Be("Своя роль");
+        fromList.GetProperty("avatar").GetProperty("kind").GetString().Should().Be("image");
+        fromList.GetProperty("avatar").GetProperty("imageFile").GetString().Should().Be("avatar-own.png");
+    }
+
+    [Fact]
+    public async Task ToolsetGetList_LegacyЗаписьБезПризнака_ОтдаётСвоиЗначения()
+    {
+        // Запись БЕЗ признака наследования (legacy): собственные роль и картинка
+        // видны через Kestrel-MCP согласованно с REST — та же проба, что у контроллера
+        var client = _factory.CreateAuthenticatedClient();
+        var (_, _, sessionId) = await ArrangeAsync(client);
+        var (ownerId, personas) = ArrangeOwner();
+
+        var created = await client.PostAsJsonAsync("/api/personas", new
+        {
+            name = "Личная",
+            role = "Свой автор",
+            autoBindings = false,
+        });
+        created.EnsureSuccessStatusCode();
+        var personaId = JsonSerializer.Deserialize<JsonElement>(await created.Content.ReadAsStringAsync())
+            .GetProperty("id").GetString()!;
+        personas.SetAvatarImage(personaId, ownerId, "avatar-legacy.png");
+
+        // Вызов из чата (заголовок вызывающей сессии): личная глобальная персона —
+        // Wide-рамка, как у настоящего CLI-клиента
+        var got = await CallAsync(sessionId, "personas_get", new { id = personaId }, asCaller: true);
+        got.GetProperty("role").GetString().Should().Be("Свой автор");
+        got.GetProperty("avatar").GetProperty("kind").GetString().Should().Be("image");
+        got.GetProperty("avatar").GetProperty("imageFile").GetString().Should().Be("avatar-legacy.png");
+
+        var list = await CallAsync(sessionId, "personas_list", new { scope = "all" }, asCaller: true);
+        var fromList = list.EnumerateArray()
+            .Single(p => p.GetProperty("id").GetString() == personaId);
+        fromList.GetProperty("role").GetString().Should().Be("Свой автор");
+        fromList.GetProperty("avatar").GetProperty("kind").GetString().Should().Be("image");
+        fromList.GetProperty("avatar").GetProperty("imageFile").GetString().Should().Be("avatar-legacy.png");
     }
 }

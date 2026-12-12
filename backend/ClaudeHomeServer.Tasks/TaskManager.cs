@@ -1749,6 +1749,8 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // Одобрение заявки человеком: применяет ЕЁ сразу (разрез §2): источник human, в журнале
     // RequestId; цель строится из полей заявки тем же WorkflowRouteBuilder, что и confirm (Г1).
     // CAS по отпечатку базы заявки: маршрут сменился с подачи — отказ route_changed (409 на REST).
+    // Финал M3: дополнительно сверяется отпечаток ЦЕЛИ (request.Fingerprint) с целью,
+    // перестроенной по текущей версии шаблона, — правка шаблона после подачи не проходит.
     public WorkflowChangeResult ApproveRequest(string epicId, string requestId)
     {
         var epic = GetById(epicId);
@@ -1791,6 +1793,19 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 ConfirmedVersion = done.Entry.Template.Version,
                 ConfirmedAt = DateTime.UtcNow,
             };
+            // Финал M3 (вердикт 2408ee6c §1): одобрение применяет ровно ту цель, отпечаток
+            // которой зафиксирован при подаче заявки. Цель перестроена по ТЕКУЩЕЙ версии
+            // шаблона; ConfirmedVersion входит в отпечаток, поэтому любая правка шаблона
+            // (включая переписывание без final/merge) даёт расхождение → отказ route_changed
+            // (409 на REST), ничего не применяем. Пустой отпечаток (заявка без цели) тоже
+            // не подтверждён: доказать «ровно её» нечем — тот же отказ.
+            if (!string.Equals(WorkflowChangeRules.Fingerprint(target), request.Fingerprint,
+                    StringComparison.Ordinal))
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.RouteChanged, Epic = epic,
+                    Error = "Шаблон переписан с момента подачи заявки: цель одобрения не совпадает.",
+                };
             // Запись — тем же ConfirmCore (И7): CAS по базе заявки повторётся под замком;
             // в журнале Change.RequestId → запись approved, Previous — текущий маршрут.
             return ConfirmCore(epicId, target, false, WorkflowConfirmationSources.Human, false,

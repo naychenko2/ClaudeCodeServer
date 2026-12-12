@@ -523,6 +523,52 @@ public class TaskManagerWorkflowChangeTests : IDisposable
         _tasks.ApproveRequest(epic.Id, request.Id).Code.Should().Be(WorkflowChangeCodes.NotPending);
     }
 
+    // Финал M3 (вердикт 2408ee6c §1, проба Александра с инвертированным ожиданием): заявка
+    // на TplB (с final/merge) подана и §4 прошла; ПОСЛЕ подачи шаблон переписан без final/merge
+    // (новая версия). До правки ApproveRequest перестраивал цель по текущей версии шаблона и
+    // применял её (Applied=true, в маршруте нет final). Теперь: отпечаток цели не совпал с
+    // request.Fingerprint — отказ route_changed (409 на REST), маршрут не тронут, заявка
+    // остаётся pending. Мутация «убрать сверку» (ApproveRequest) краснит именно этот тест.
+    [Fact]
+    public void ApproveRequest_ShablonPerepisanBezFinal_OTkazRouteChanged_MarshrutNePrimenen()
+    {
+        var (epic, tplA, route) = ConfirmedEpic();
+        var tplB = _tplB;
+        var request = new FeatureWorkflowChangeRequest
+        {
+            TemplateId = tplB.Id, Scope = "global", Skipped = [], Reason = "прошу сменить",
+            BaseFingerprint = WorkflowChangeRules.Fingerprint(route),
+            Fingerprint = WorkflowChangeRules.Fingerprint(BuildRoute(epic, tplB)),
+            ActorUserId = "actor", BySessionId = "session",
+        };
+        _tasks.SubmitWorkflowChangeRequest(epic.Id, request).Applied.Should().BeTrue();
+
+        // Шаблон переписан после подачи: final и merge удалены — версия bumped.
+        var rewritten = _store.Save(new WorkflowTemplate
+        {
+            Id = tplB.Id,
+            Name = "B",
+            Stages =
+            [
+                new() { Role = TaskRoles.Plan },
+                new() { Role = TaskRoles.Step },
+                new() { Role = TaskRoles.Review },
+            ],
+        }, WorkflowTemplateScope.Global);
+        rewritten.Version.Should().Be(tplB.Version + 1, "правка шаблона — новая версия");
+
+        var result = _tasks.ApproveRequest(epic.Id, request.Id);
+
+        result.Applied.Should().BeFalse("цель перестроена уже без final/merge — не то, что одобрил человек");
+        result.Code.Should().Be(WorkflowChangeCodes.RouteChanged);
+        var after = _tasks.GetById(epic.Id)!;
+        after.Workflow!.TemplateId.Should().Be(tplA.Id, "маршрут не применён");
+        WorkflowChangeRules.Fingerprint(after.Workflow).Should()
+            .Be(WorkflowChangeRules.Fingerprint(route), "маршрут не изменился");
+        after.WorkflowChangeRequest!.State.Should().Be(FeatureWorkflowChangeRequestStates.Pending,
+            "отказ не переводит заявку в терминальное состояние");
+    }
+
     // ─── Откат ───────────────────────────────────────────────────────────────────────
 
     // c4: Rollback восстанавливает Previous ЦЕЛИКОМ (Gates включительно): отпечаток до смены

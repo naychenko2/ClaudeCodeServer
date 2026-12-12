@@ -100,7 +100,9 @@ public class TaskWorkflowMandateTests : IClassFixture<TaskWorkflowMandateTests.H
     }
 
     /// <summary>Заявка агента — через сервис (REST-двери подачи нет, она у MCP, шаг M4):
-    /// BaseFingerprint — отпечаток маршрута на момент подачи, как ставит его вызывающий слой.</summary>
+    /// BaseFingerprint — отпечаток маршрута на момент подачи, как ставит его вызывающий слой.
+    /// Fingerprint цели — тоже обязательная часть заявки (TasksToolset ставит её всегда):
+    /// финал M3 (вердикт 2408ee6c §1) сверяет его с целью при одобрении.</summary>
     private string SubmitRequest(string epicId, string templateId, string[] skipped)
     {
         var request = new FeatureWorkflowChangeRequest
@@ -110,6 +112,7 @@ public class TaskWorkflowMandateTests : IClassFixture<TaskWorkflowMandateTests.H
             Skipped = [.. skipped],
             Reason = "прошу сменить маршрут",
             BaseFingerprint = Fp(epicId),
+            Fingerprint = WorkflowChangeRules.Fingerprint(BuildTarget(epicId, templateId, skipped)),
         };
         Tasks.SubmitWorkflowChangeRequest(epicId, request).Applied.Should().BeTrue();
         return request.Id;

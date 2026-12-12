@@ -6,7 +6,7 @@
 // озвучки, вход в «Разговор без рук»).
 // M2-B2: раздел «Действия» между «В сообщение» и «Ход» — «Быстрые фразы» (пояснение
 // немедленной отправки), «Команды» (каталог скиллов через «/»), «Отдельное дерево»
-// (переключение через onToggleWorktree, подтверждение — на стороне Composer) и
+// (переключение через onToggleWorktree, подтверждение — на стороне ChatPanel) и
 // «Настроить кнопки» (шторка MobileButtonsConfigSheet). Видимость и порядок записей
 // «Действия» — мобильный стор lib/mobileComposerActions.ts, отдельно от десктопа.
 // У цикла при включении — подпись «Цикл включён».
@@ -116,13 +116,11 @@ export interface ComposerPlusSheetProps {
   onOpenPhrases?: () => void;
   // «Команды»: вставка «/» в поле и каталог скиллов (прежняя slashButton)
   onOpenCommands?: () => void;
-  // «Отдельное дерево»: имя ветки (null — чат в проекте); обработчик — подтверждение
-  // перехода живёт у вызывающего. worktreeBlockedReason — строка выключена с причиной;
-  // worktreeBusy — запрос в полёте: строка активна (замок держит вызывающий), подпись
-  // «Переключаем…»
+  // «Отдельное дерево»: имя ветки (null — чат в проекте). onToggleWorktree — тот же
+  // обработчик, что жмёт десктопная кнопка (контракт ChatPanel: () => void, подтверждение
+  // в обе стороны — модалка ChatPanel). worktreeBlockedReason — строка выключена с причиной
   worktreeBranch?: string | null;
   worktreeBlockedReason?: string | null;
-  worktreeBusy?: boolean;
   onToggleWorktree?: () => void;
   // «Настроить кнопки» — шторка настройки видимости и порядка «Действия»
   onOpenCustomize?: () => void;
@@ -132,7 +130,7 @@ export interface ComposerPlusSheetProps {
 export function ComposerPlusSheet({
   projectId, loopActive, onToggleLoop, onAttach, onPickPhoto, onPickProjectFile,
   mode, modeLocked, planAvailable, onModePick, onOpenGeneration, onOpenVoice,
-  onOpenPhrases, onOpenCommands, worktreeBranch, worktreeBlockedReason, worktreeBusy,
+  onOpenPhrases, onOpenCommands, worktreeBranch, worktreeBlockedReason,
   onToggleWorktree, onOpenCustomize, onClose,
 }: ComposerPlusSheetProps) {
   // Скрытый input «Фото или камера»: accept="image/*" + multiple — системный пикер
@@ -175,11 +173,9 @@ export function ComposerPlusSheet({
         dataAttr="data-plus-worktree"
         icon={<FolderGit2 size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
         label="Отдельное дерево"
-        sub={worktreeBlockedReason ?? (worktreeBusy
-          ? 'Переключаем дерево…'
-          : worktreeBranch
-            ? `Включено · ${worktreeBranch}`
-            : 'Чат в изолированном git worktree')}
+        sub={worktreeBlockedReason ?? (worktreeBranch
+          ? `Включено · ${worktreeBranch}`
+          : 'Чат в изолированном git worktree')}
         disabled={!!worktreeBlockedReason}
         onClick={onToggleWorktree}
       />

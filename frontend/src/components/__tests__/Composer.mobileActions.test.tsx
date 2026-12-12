@@ -1,5 +1,5 @@
-// M2-B2: раздел «Действия» мобильной шторки «+», гейт и конкурентность
-// переключения дерева, мобильная настройка кнопок.
+// M2-B2: раздел «Действия» мобильной шторки «+», гейт и проброс переключения
+// дерева, мобильная настройка кнопок.
 // Окружение — node + linkedom (шимы как у Composer.plusMenu / Composer.history):
 // Selection API в linkedom нет — шим на прототипе (selectionStart/End/setSelectionRange),
 // иначе нельзя ни задать каретку, ни проверить «фокус вернулся к аргументу».
@@ -164,14 +164,6 @@ async function openPlus() {
   return q('[data-plus-attach]') !== null;
 }
 
-// Отложенный промис: тест сам решает, когда ответит «сервер»
-function deferred() {
-  let resolve!: () => void;
-  let reject!: (e: Error) => void;
-  const promise = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
-}
-
 const ta = () => doc.querySelector('textarea') as unknown as {
   value: string; dispatchEvent: (e: unknown) => void; _sel?: [number, number];
 };
@@ -319,113 +311,52 @@ describe('treeGate: переключение дерева', () => {
     expect(toggles).toBe(0);
   });
 
-  it('доступный проект: одно переключение на направление, только после подтверждения', async () => {
+  it('доступный проект: тап по строке зовёт обработчик, своего подтверждения нет', async () => {
     let toggles = 0;
     const on = () => { toggles += 1; };
     render({ sessionId: 't4', onToggleWorktree: on });
     await openPlus();
     await click(q('[data-plus-worktree]')!);
-    // До подтверждения — ни одного вызова; диалог обещает перенос
-    expect(toggles).toBe(0);
-    expect(confirmBtn('Перенести')).toBeTruthy();
-    await click(confirmBtn('Перенести')!);
+    // ЕДИНСТВЕННОЕ окно подтверждения живёт в вызывающем (ChatPanel, поле «Ветка»).
+    // Своего ConfirmDialog у композера быть не должно — иначе второе окно поверх
+    // модалки ChatPanel. Контракт обработчика в бою — () => void, тап зовёт его сразу
     expect(toggles).toBe(1);
+    expect(confirmBtn('Перенести')).toBeNull();
+    // Шторка закрылась: обработчик вызван, шторка уступила место модалке ChatPanel
+    expect(q('[data-plus-worktree]')).toBeNull();
 
-    // Второе направление (чат уже в дереве): подтверждение «Вернуть» — снова 1 вызов
+    // Второе направление (чат уже в дереве): подпись «Включено», тап — второй вызов,
+    // подтверждения у композера по-прежнему нет
     rerender({ sessionId: 't4', onToggleWorktree: on, worktreeBranch: 'feat/x' });
     await openPlus();
     const row = q('[data-plus-worktree]');
     expect((row!.textContent ?? '')).toContain('Включено · feat/x');
     await click(row!);
-    expect(toggles).toBe(1); // до подтверждения по-прежнему 1
-    expect(confirmBtn('Вернуть')).toBeTruthy();
-    await click(confirmBtn('Вернуть')!);
     expect(toggles).toBe(2);
+    expect(confirmBtn('Вернуть')).toBeNull();
   });
 });
 
-describe('plusRace: конкурентность переключения', () => {
-  it('двойное подтверждение в полёте первого запроса даёт 1 вызов', async () => {
+describe('mobileWorktree: проброс обработчика как есть', () => {
+  it('тап: 1 вызов по контракту () => void, черновик цел, тостов нет', async () => {
+    // Реальный контракт ChatPanel.onToggleWorktree — () => void. Раньше тест мокал
+    // функцию, возвращающую промис, — контракт, которого в бою нет. Конкурентность
+    // (риск двойного вызова в полёте запроса) живёт в модалке ChatPanel — не здесь
     let toggles = 0;
-    const gate = deferred();
-    const on = () => { toggles += 1; return gate.promise; };
-    render({ sessionId: 'r1', onToggleWorktree: on });
-    await openPlus();
-    await click(q('[data-plus-worktree]')!);
-    await click(confirmBtn('Перенести')!);
-    expect(toggles).toBe(1);
-    // Первое подтверждение ещё в полёте: шторка и диалог открываются снова,
-    // но второй тап отклоняется замком
-    await openPlus();
-    await click(q('[data-plus-worktree]')!);
-    await click(confirmBtn('Перенести')!);
-    expect(toggles).toBe(1);
-    gate.resolve();
-    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
-  });
-
-  it('поздний ответ A в B: 0 изменений в чате B, его переключение работает', async () => {
-    let togglesA = 0;
-    let togglesB = 0;
-    const gateA = deferred();
-    render({
-      sessionId: 'A',
-      onToggleWorktree: () => { togglesA += 1; return gateA.promise; },
-    });
-    await openPlus();
-    await click(q('[data-plus-worktree]')!);
-    await click(confirmBtn('Перенести')!);
-    expect(togglesA).toBe(1);
-    // Смена чата: B не наследует замок A — строка активна, подпись своя,
-    // и переключение в B проходит, пока запрос A ещё в полёте
-    rerender({
-      sessionId: 'B',
-      onToggleWorktree: () => { togglesB += 1; return Promise.resolve(); },
-    });
-    await openPlus();
-    const rowB = q('[data-plus-worktree]');
-    expect(rowB!.hasAttribute('disabled')).toBe(false);
-    expect((rowB!.textContent ?? '')).toContain('Чат в изолированном git worktree');
-    await click(rowB);
-    await click(confirmBtn('Перенести')!);
-    expect(togglesB).toBe(1);
-    expect(togglesA).toBe(1);
-    // Поздний ответ A приходит, пока человек в B: состояние B не меняется
-    gateA.resolve();
-    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
-    expect(calls.length).toBe(0); // ни тостов, ни отказов от чужого чата
-    await openPlus();
-    expect((q('[data-plus-worktree]')!.textContent ?? '')).toContain('Чат в изолированном git worktree');
-  });
-
-  it('отказ: тост, черновик цел, замок снят — повторное подтверждение проходит', async () => {
-    let toggles = 0;
-    const gate = deferred();
-    const on = () => { toggles += 1; return gate.promise; };
-    render({ sessionId: 'r2', onToggleWorktree: on });
+    const on = () => { toggles += 1; };
+    render({ sessionId: 'w1', onToggleWorktree: on });
     await typeInto('важный черновик');
     await openPlus();
     await click(q('[data-plus-worktree]')!);
-    await click(confirmBtn('Перенести')!);
-    // Отказ без необработанного исключения: тост и сохранённый ввод
-    await act(async () => {
-      gate.reject(new Error('нет сети'));
-      await new Promise(r => setTimeout(r, 0));
-    });
-    expect(calls.filter(c => c.startsWith('toast:Не удалось переключить дерево'))).toHaveLength(1);
+    expect(toggles).toBe(1);
+    // Поле ввода не касались; тосты показывает ChatPanel при реальном отказе,
+    // композер — нет
     expect(field()).toBe('важный черновик');
-    // Замок снят: строка снова активна, повторное подтверждение — второй вызов
-    await openPlus();
-    const row = q('[data-plus-worktree]');
-    expect(row!.hasAttribute('disabled')).toBe(false);
-    const gate2 = deferred();
-    rerender({ sessionId: 'r2', onToggleWorktree: () => { toggles += 1; return gate2.promise; } });
+    expect(calls.length).toBe(0);
+    // Повторное открытие шторки — новый тап, новый вызов (замок у композера удалён)
     await openPlus();
     await click(q('[data-plus-worktree]')!);
-    await click(confirmBtn('Перенести')!);
     expect(toggles).toBe(2);
-    gate2.resolve();
-    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
   });
 });
 

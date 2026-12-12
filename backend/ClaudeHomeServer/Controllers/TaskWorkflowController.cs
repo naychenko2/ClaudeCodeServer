@@ -189,12 +189,211 @@ public class TaskWorkflowController(
         return Ok(new { workflow = written.Workflow, confirmed = ConfirmedDto(written), templateUpdate = TemplateUpdate(written), updateAvailable = TemplateUpdate(written) is not null });
     }
 
+    // ─── M3 (разрез 6fa30f10 §2): мандат, заявки, откат ─────────────────────────────────
+    // Тонкие ручки над методами M2 (TaskManager.IssueMandate/RevokeMandate/ApproveRequest/
+    // RejectRequest/Rollback): логики правил здесь нет — только вызов сервиса, построение цели
+    // тем же WorkflowRouteBuilder (Г1) и маппинг кодов отказа в HTTP. Каждая ручка: EpicOfCaller
+    // (чужой/нет-фича — 404, существование не раскрываем), затем 403 сервисному токену: мандат,
+    // решение по заявке и откат — только руками человека (инвариант: svc-токен не пишет маршрут
+    // и мандат через REST; MCP-пути выдачи нет — M4).
+
+    // Тело выдачи мандата. templateId — целевой шаблон (null/пусто — тот же шаблон, что в
+    // подтверждённом маршруте: разрешены только пропуски). skipped — этапы, которые человек
+    // РАЗРЕШАЕТ снять агенту (AllowedSkips): цель строится со всеми ними (максимальный случай),
+    // агент вправе взять подмножество (WorkflowChangeRules.Covers). expiresInHours 1..168,
+    // по умолчанию 24; reason ≤200 — текст человека.
+    public record MandateRequest(string? TemplateId, List<string>? Skipped, int? ExpiresInHours, string? Reason);
+
+    public record RejectReasonRequest(string? Reason);
+
+    public record RollbackRequest(string? ChangeId);
+
+    // POST /api/tasks/{id}/workflow/mandate — выдача мандата агентской смены маршрута.
+    // Отказы (маппинг кодов M2): 409 route_not_confirmed, 409 feature_closed, 400 — нарушение
+    // правил цели (WorkflowChangeRules.Check при выдаче), 409 route_changed — если маршрут
+    // сменился между чтением эпика выше и замком сервиса (CAS отпечатка внутри IssueMandate).
+    [HttpPost("mandate")]
+    public async Task<IActionResult> IssueMandate(string taskId, [FromBody] MandateRequest? req)
+    {
+        if (EpicOfCaller(taskId) is not { } epic) return NotFound(new { error = "Фича не найдена" });
+        if (IsServiceToken)
+            return StatusCode(403, new { error = "Мандат выдаёт только человек" });
+
+        var hours = req?.ExpiresInHours ?? 24;
+        if (hours is < 1 or > 168)
+            return BadRequest(new { error = "expiresInHours должен быть целым от 1 до 168 часов." });
+        var reason = req?.Reason?.Trim();
+        if (reason is { Length: > 200 })
+            return BadRequest(new { error = "reason — не длиннее 200 символов." });
+
+        // Предусловия построения цели (коды те же, что вернёт IssueMandate под замком — порядок
+        // проверок сервиса повторён, чтобы отказ не зависел от того, успел ли кто-то записать).
+        if (epic.Status == TaskItemStatus.Done)
+            return Conflict(new { error = WorkflowChangeCodes.FeatureClosed, message = "Фича закрыта: мандат не выдаётся." });
+        if (epic.Workflow is not { } wf)
+            return Conflict(new { error = WorkflowChangeCodes.RouteNotConfirmed,
+                message = "Маршрут не подтверждён: мандат выдаётся на подтверждённый маршрут." });
+
+        // Пустой templateId — тот же шаблон, что в маршруте (TargetTemplateId остаётся null).
+        var templateId = req?.TemplateId?.Trim() ?? "";
+        var route = WorkflowRouteBuilder.Build(templates, epic,
+            templateId.Length == 0 ? wf.TemplateId : templateId, req?.Skipped, null);
+        if (route is WorkflowRouteBuilder.Result.Fail fail)
+            return BadRequest(new { error = fail.Error });
+        var built = (WorkflowRouteBuilder.Result.Done)route;
+
+        // Цель проверки §4 — маршрут со ВСМИ разрешёнными пропусками (максимальный случай:
+        // если он проходит правила, любое подмножество пропусков агента тем более проходит).
+        var target = new FeatureWorkflow
+        {
+            TemplateId = built.Entry.Template.Id,
+            Scope = built.Entry.Scope == WorkflowTemplateScope.Project ? "project" : "global",
+            Stages = built.Stages,
+            Skipped = built.Skipped,
+            Gates = built.AppliedGates,
+            ConfirmedVersion = built.Entry.Template.Version,
+            ConfirmedAt = DateTime.UtcNow,
+        };
+
+        var mandate = new FeatureWorkflowMandate
+        {
+            IssuedAt = DateTime.UtcNow,
+            IssuedByUserId = UserId,
+            ExpiresAt = DateTime.UtcNow.AddHours(hours),
+            BaseFingerprint = WorkflowChangeRules.Fingerprint(wf),
+            TargetTemplateId = templateId.Length == 0 ? null : built.Entry.Template.Id,
+            TargetScope = templateId.Length == 0
+                ? null
+                : built.Entry.Scope == WorkflowTemplateScope.Project ? "project" : "global",
+            AllowedSkips = built.Skipped,
+            Reason = reason,
+        };
+
+        var result = tasks.IssueMandate(taskId, target, mandate);
+        if (!result.Applied) return Failure(result);
+        await TaskBoardAsync(result.Epic!);
+        return Ok(new { mandate = result.Epic!.WorkflowMandate });
+    }
+
+    // DELETE /api/tasks/{id}/workflow/mandate — отзыв активного мандата (revoked). Идемпотентен:
+    // отзыва не было — тот же 200 с mandate=null; used/revoked не трогаются (сервис).
+    [HttpDelete("mandate")]
+    public async Task<IActionResult> RevokeMandate(string taskId)
+    {
+        if (EpicOfCaller(taskId) is not { }) return NotFound(new { error = "Фича не найдена" });
+        if (IsServiceToken)
+            return StatusCode(403, new { error = "Мандат отзывает только человек" });
+
+        var updated = tasks.RevokeMandate(taskId);
+        if (updated is null) return NotFound(new { error = "Фича не найдена" });
+        await TaskBoardAsync(updated);
+        return Ok(new { mandate = (object?)null });
+    }
+
+    // POST /api/tasks/{id}/workflow/requests/{rid}/approve — одобрение заявки человеком: сервис
+    // применяет ЕЁ (source human, RequestId в журнале), CAS по BaseFingerprint заявки внутри
+    // замка. Проигравший гонку с подтверждением человека получает 409 route_changed; заявка не
+    // pending (решена/вытеснена) — 409 not_pending; цель уже не строится — 400 invalid_target.
+    [HttpPost("requests/{rid}/approve")]
+    public async Task<IActionResult> ApproveRequest(string taskId, string rid)
+    {
+        if (EpicOfCaller(taskId) is not { }) return NotFound(new { error = "Фича не найдена" });
+        if (IsServiceToken)
+            return StatusCode(403, new { error = "Заявку рассматривает только человек" });
+
+        var result = tasks.ApproveRequest(taskId, rid);
+        if (!result.Applied) return Failure(result);
+        await TaskBoardAsync(result.Epic!);
+        return Ok(new { workflow = result.Epic!.Workflow, changeId = result.ChangeId });
+    }
+
+    // POST /api/tasks/{id}/workflow/requests/{rid}/reject { reason? } — отклонение заявки.
+    // Reason человека в модели не хранится (поле Reason заявки — недоверенный текст агента,
+    // M2): принимается и проверяется по бюджету, но не записывается. Заявка не pending — 409.
+    [HttpPost("requests/{rid}/reject")]
+    public async Task<IActionResult> RejectRequest(string taskId, string rid, [FromBody] RejectReasonRequest? req)
+    {
+        if (EpicOfCaller(taskId) is not { }) return NotFound(new { error = "Фича не найдена" });
+        if (IsServiceToken)
+            return StatusCode(403, new { error = "Заявку рассматривает только человек" });
+
+        var reason = req?.Reason?.Trim();
+        if (reason is { Length: > 200 })
+            return BadRequest(new { error = "reason — не длиннее 200 символов." });
+
+        var updated = tasks.RejectRequest(taskId, rid);
+        if (updated is null) return NotFound(new { error = "Фича не найдена" });
+        // Отказ «не pending» сервис не различает (пишет только pending → rejected), поэтому
+        // состояние читается после вызова: не та заявка/уже решена — 409, запись не менялась.
+        if (updated.WorkflowChangeRequest is not { State: FeatureWorkflowChangeRequestStates.Rejected } rejected
+            || rejected.Id != rid)
+            return Conflict(new { error = WorkflowChangeCodes.NotPending,
+                message = "Заявка не найдена или уже не ожидает решения." });
+        await TaskBoardAsync(updated);
+        return Ok(new { request = updated.WorkflowChangeRequest });
+    }
+
+    // POST /api/tasks/{id}/workflow/rollback { changeId } — откат к последнему маршруту из
+    // журнала: только ПОСЛЕДНЯЯ запись (иначе 409 not_last_change — маршрут после неё менялся);
+    // восстанавливает Previous целиком, Gates включительно. Откат — действие человека, §4-запреты
+    // к нему не применяются (сервис, разрез §6).
+    [HttpPost("rollback")]
+    public async Task<IActionResult> Rollback(string taskId, [FromBody] RollbackRequest? req)
+    {
+        if (EpicOfCaller(taskId) is not { }) return NotFound(new { error = "Фича не найдена" });
+        if (IsServiceToken)
+            return StatusCode(403, new { error = "Откат выполняет только человек" });
+
+        var changeId = req?.ChangeId?.Trim() ?? "";
+        if (changeId.Length == 0)
+            return BadRequest(new { error = "Нужен changeId откатываемой записи журнала." });
+
+        var result = tasks.Rollback(taskId, changeId);
+        if (!result.Applied) return Failure(result);
+        await TaskBoardAsync(result.Epic!);
+        return Ok(new { workflow = result.Epic!.Workflow, changeId = result.ChangeId });
+    }
+
+    // Маппинг кодов отказа M2 в HTTP (разрез §2): только коды таблицы, без 500. Состояния
+    // конфликтуют с текущим маршрутом/журналом — 409; нарушение правил и невалидная цель — 400;
+    // «не найдено» — 404. Неизвестный код защищённо становится 400: 500 наружу не выходит.
+    // (Все коды таблицы разрез §2 перечислены явно; ветка по умолчанию — страховка, не путь.)
+    private IActionResult Failure(WorkflowChangeResult result)
+    {
+        var body = new { error = result.Code, message = result.Error };
+        return result.Code switch
+        {
+            WorkflowChangeCodes.NotFound => NotFound(new { error = "Фича не найдена" }),
+            WorkflowChangeCodes.RouteNotConfirmed or WorkflowChangeCodes.FeatureClosed
+                or WorkflowChangeCodes.RouteChanged or WorkflowChangeCodes.NotPending
+                or WorkflowChangeCodes.NotLastChange => Conflict(body),
+            _ => BadRequest(body),
+        };
+    }
+
+    // ─── GET: аддитивные поля смена-механизма (M3, разрез §2) ─────────────────────────────
+
+    // pendingRequest — только актуальная pending-заявка (решённые/вытесненные не отдаём).
+    private static object? PendingRequestDto(TaskItem? epic) =>
+        epic?.WorkflowChangeRequest is { State: FeatureWorkflowChangeRequestStates.Pending } r ? r : null;
+
+    // Журнал — НОВЫЕ ПЕРВЫМИ (контракт GET-поля); в сторе порядок обратный (старшие — в начале).
+    // Глубина ≤10 держится записью (WorkflowChangeRules.MaxHistoryEntries), здесь не режем.
+    private static List<FeatureWorkflowChange> HistoryNewestFirst(TaskItem? epic) =>
+        epic?.WorkflowHistory is { Count: > 0 } h ? [.. h.AsEnumerable().Reverse()] : [];
+
+    private static FeatureWorkflowChange? LastChange(TaskItem? epic) =>
+        epic?.WorkflowHistory is { Count: > 0 } h ? h[^1] : null;
+
     // Тело ответа подбора и GET: предложение и подтверждённый маршрут. proposal — только у
     // неподтверждённого эпика (state proposed | none c reason), у подтверждённого — null.
     private object WorkflowState(TaskItem? epic, string? reason)
     {
+        // M3: поля механизма смены маршрута аддитивны — добавлены во все три ветки ответа.
         if (epic?.Workflow is not null)
-            return new { proposal = (object?)null, confirmed = ConfirmedDto(epic), templateUpdate = TemplateUpdate(epic), updateAvailable = TemplateUpdate(epic) is not null };
+            return new { proposal = (object?)null, confirmed = ConfirmedDto(epic), templateUpdate = TemplateUpdate(epic), updateAvailable = TemplateUpdate(epic) is not null,
+                mandate = (object?)epic?.WorkflowMandate, pendingRequest = PendingRequestDto(epic),
+                history = HistoryNewestFirst(epic), lastChange = (object?)LastChange(epic) };
         if (epic?.WorkflowProposal is { } p)
             return new
             {
@@ -208,11 +407,15 @@ public class TaskWorkflowController(
                     stageReasons = p.StageReasons,
                 },
                 confirmed = (object?)null, templateUpdate = (object?)null, updateAvailable = false,
+                mandate = (object?)epic?.WorkflowMandate, pendingRequest = PendingRequestDto(epic),
+                history = HistoryNewestFirst(epic), lastChange = (object?)LastChange(epic),
             };
         return new
         {
             proposal = new { state = "none", reason = reason ?? WorkflowRecommender.ReasonNoAnswer },
             confirmed = (object?)null, templateUpdate = (object?)null, updateAvailable = false,
+            mandate = (object?)epic?.WorkflowMandate, pendingRequest = PendingRequestDto(epic),
+            history = HistoryNewestFirst(epic), lastChange = (object?)LastChange(epic),
         };
     }
 

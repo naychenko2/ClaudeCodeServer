@@ -781,6 +781,12 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
 
         try
         {
+            // «Стоп» ДО блоков побочных эффектов (хвост ревью B2, п.2): блоки (0) и стартовых
+            // подмен ((а1)/(б)/(в)) переносят транскрипт и пишут маркер provider_switched —
+            // отменённый ход не должен оставлять ни того, ни другого. Финал тот же, что у
+            // проверки наверху цикла: нейтральный исход, без фолбэка.
+            if (_userInterrupted) { turnOutcome = "interrupted"; MarkUnprovenCancelled(turn); await SettleAsync(turn); return; }
+
             // (0) Проектный допуск (фича «Запрещённые провайдеры в локальных проектах», B2):
             // пара запрещена (провайдер с HiddenInLocalProjects в локальном проекте) — НЕ
             // стартует, даже без health, пробы и цепочки: запрет проверяется ДО всех веток
@@ -796,6 +802,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
             // ревью B1): снятие кулдауна не должно «оживлять» запрещённый провайдер.
             if (ProviderForbidden(currentKey))
             {
+                // «Стоп», пришедший пока читался запрет (проверка наверху try была раньше):
+                // перенос и маркер ниже — побочные эффекты, отменённый ход их не оставляет
+                // (хвост ревью B2, п.2).
+                if (_userInterrupted) { turnOutcome = "interrupted"; MarkUnprovenCancelled(turn); await SettleAsync(turn); return; }
                 var forbIdx = -1;
                 string? forbKey = null;
                 // Остывший РАЗРЕШЁННЫЙ кандидат — в очередь fail-open (кулдаун — наблюдение)

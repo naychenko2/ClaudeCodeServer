@@ -381,6 +381,16 @@ public sealed class ChatCreation
         var project = _projects.GetById(projectId)
             ?? throw new KeyNotFoundException($"Проект не найден: {projectId}");
 
+        // B3: явный выбор модели/поставщика спрашивает предикат допуска B1 ДО побочных
+        // эффектов — сессия не создаётся, процесс не стартует (REST → 400, chats_create →
+        // ошибка инструмента; 0 новых сессий и 0 частичных изменений). ПРОВЕРЯЕТСЯ СЫРОЙ
+        // ЯВНЫЙ аргумент, не резолв дефолта: назначение места и модель персоны — неявные,
+        // их запуск прикрывает B2 (адаптер, блоки (0)/(а1)/(б)/(в)). Проверка живёт в
+        // роли миграции (единый предикат) — через настройки чата, прямой зависимости у
+        // фабрики нет.
+        _settings.EnsureExplicitModelAllowed(project.Id, model);
+        _settings.EnsureProjectAdmission(project.Id, providerKey);
+
         var defaultModel = _route.ResolveDefaultModel(CliRoute.UsageKeyFor(taskExecution, taskId, personaId),
             model, resumeSessionId, project.OwnerId);
         var session = new Session

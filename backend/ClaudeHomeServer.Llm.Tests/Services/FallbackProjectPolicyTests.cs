@@ -68,7 +68,8 @@ public class FallbackProjectPolicyTests
     }
 
     // Реестр: acme и minimax — запрещены в локальных проектах (HiddenInLocalProjects=true,
-    // привязка через секцию LlmProviders:<key>), glm и deepseek — без флага (контроль).
+    // привязка через секцию LlmProviders:<key>), glm и deepseek — без флага (контроль),
+    // local-qwen — ЛОКАЛЬНЫЙ провайдер (IsLocal) для pre-flight пробы (хвосты ревью B2).
     private static LlmProviderRegistry BuildProviders(string? dataPath = null)
     {
         var dict = new Dictionary<string, string?>
@@ -89,9 +90,21 @@ public class FallbackProjectPolicyTests
             ["LlmProviders:deepseek:ApiKey"] = "ds-key",
             ["LlmProviders:deepseek:AnthropicBaseUrl"] = "https://ds.example.com",
             ["LlmProviders:deepseek:Models:0:Id"] = "deepseek-chat",
+            ["LlmProviders:local-qwen:AnthropicBaseUrl"] = "http://127.0.0.1:8080",
+            ["LlmProviders:local-qwen:IsLocal"] = "true",
+            ["LlmProviders:local-qwen:Models:0:Id"] = "qwen38-27b",
         };
         if (dataPath is not null) dict["DataPath"] = dataPath;
         return new LlmProviderRegistry(new ConfigurationBuilder().AddInMemoryCollection(dict).Build());
+    }
+
+    // Проба локального эндпоинта с фиксированным исходом (образец — FallbackLocalDownTests)
+    private sealed class FakeLocalProbe(LocalProbeOutcome outcome) : ILocalEndpointProbe
+    {
+        public Task<LocalProbeOutcome> CheckAsync(LlmProviderConfig provider, CancellationToken ct = default)
+            => Task.FromResult(outcome);
+        public bool TryGetKnownContextWindow(string providerKey, out int window) { window = 0; return false; }
+        public void Invalidate(string providerKey) { }
     }
 
     // Предикат B1 через НАСТОЯЩИЙ LlmProviderAvailability (тот же шов, что строит
@@ -109,7 +122,8 @@ public class FallbackProjectPolicyTests
         ClaudeSubscriptionPool pool, LlmProviderRegistry providers,
         bool isLocalProject, string provider = "acme", string model = "acme-model",
         string[]? chain = null, ProviderHealthRegistry? health = null,
-        string? claudeSessionId = null, Action? persist = null)
+        string? claudeSessionId = null, Action? persist = null,
+        ILocalEndpointProbe? localProbe = null, Func<string?, bool>? policyOverride = null)
     {
         var session = new Session
         {
@@ -127,8 +141,10 @@ public class FallbackProjectPolicyTests
             health: health,
             egressRetryDelay: TimeSpan.FromMilliseconds(10),
             persist: persist,
-            // Тот же шов, что строит LlmSessionAdapterFactory.Create (шаг B2)
-            projectPolicy: BuildPolicy(isLocalProject, providers, pool));
+            localProbe: localProbe,
+            // Тот же шов, что строит LlmSessionAdapterFactory.Create (шаг B2); policyOverride —
+            // хук тестов «Стоп» внутри первого запроса предиката (хвост ревью B2, п.2)
+            projectPolicy: policyOverride ?? BuildPolicy(isLocalProject, providers, pool));
         inner.Sink = sut.HandleMessageAsync;
         return (sut, inner);
     }
@@ -408,5 +424,136 @@ public class FallbackProjectPolicyTests
         inner.Attempts.Should().BeEmpty("аккаунтный ключ запрещённого провайдера не обходит запрет (B1 review tail)");
         Downstream().OfType<ErrorMessage>().Single().Text.Should().Be(TurnFailureText.ProviderForbiddenInProject);
         Downstream().OfType<ResultMessage>().Single().Subtype.Should().Be("error");
+    }
+
+    // --- Хвосты ревью B2 (Ника): слабые тесты мутаций A/B и отменённый ход блока (0) ---
+
+    // Мутация A (убрать ProviderKeyOf в ProviderForbidden): предыдущий тест зелёный и без
+    // конверсии — CurrentProviderKey резолвит РЕЗОЛВНУЮ модель через ResolveByModel и сам
+    // приходит в ключ провайдера, ветка конвертации не проходит. Здесь модель НЕ резолвится
+    // («mystery-model» не начинается ни с одного ключа провайдера — ни точный id, ни
+    // префиксный резолв): ключ пары берётся из Info.Provider как есть — «acme#2»,
+    // и ТОЛЬКО ProviderKeyOf превращает его в ключ провайдера. Без конвертации пара стартует.
+    [Fact]
+    public async Task ПроектныйЗапрет_АккаунтныйКлючНерезолвленнаяМодельНеОбходитКонверсию()
+    {
+        var pool = BuildPool("acc-a");
+        var providers = BuildProviders();
+        var (sut, inner) = BuildSut(pool, providers, isLocalProject: true,
+            provider: "acme#2", model: "mystery-model");
+        inner.Scripts.Enqueue(() => inner.Emit(new ResultMessage("success", 10, 1, null, null)));
+
+        await sut.SendMessageAsync("сделай что-нибудь");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+
+        inner.Attempts.Should().BeEmpty(
+            "аккаунтный ключ «acme#2» при нерезолвленной модели конвертируется через ProviderKeyOf (мутация A)");
+        Downstream().OfType<ErrorMessage>().Single().Text.Should().Be(TurnFailureText.ProviderForbiddenInProject);
+        Downstream().OfType<ResultMessage>().Single().Subtype.Should().Be("error");
+    }
+
+    // Мутация B на пропуске :886 (проба Down, обход стартовой подмены): «мёртвая локаль +
+    // запрещённый шаг» — без жёсткого пропуска запрещённого minimax стартовой точкой становится
+    // именно он (он настроен, не локаль, не в кулдауне) — ход стартует на запрещённом провайдере.
+    [Fact]
+    public async Task ПроектныйЗапрет_МёртваяЛокаль_ЗапрещённыйШагНеСтартоваяТочка()
+    {
+        var pool = BuildPool("acc-a");
+        var providers = BuildProviders();
+        var probe = new FakeLocalProbe(LocalProbeOutcome.Down);
+        var chain = new[] { "qwen38-27b", "minimax-model", "glm-5.2" };
+        var (sut, inner) = BuildSut(pool, providers, isLocalProject: true,
+            provider: "local-qwen", model: "qwen38-27b", chain: chain, localProbe: probe);
+        inner.Scripts.Enqueue(() => inner.Emit(new ResultMessage("success", 10, 1, null, null)));
+
+        await sut.SendMessageAsync("сделай что-нибудь");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+
+        inner.Attempts.Should().ContainSingle("запрещённый шаг попытку не получает — старт на живом разрешённом (мутация B, :886)")
+            .Which.Should().Be(("glm", "glm-5.2"));
+        var switched = Downstream().OfType<ProviderSwitchedMessage>().Single();
+        switched.Provider.Should().Be("glm", "минимакс запрещён — минувшего шага в стартовой точке нет");
+        Downstream().OfType<ErrorMessage>().Should().BeEmpty();
+        Downstream().OfType<ResultMessage>().Single().Subtype.Should().Be("success");
+    }
+
+    // Мутация B на пропуске :1045 (окно 1M): «окно 1M + скрытый шаг» — без жёсткого пропуска
+    // запрещённого minimaxwinIdx=1, fail-open окна увёл бы ход на запрещённую пару.
+    // Пул: единственная подписка без 1M-плана — стартовая пара «opus[1m]» не может стартовать.
+    [Fact]
+    public async Task ПроектныйЗапрет_Окно1M_ЗапрещённыйШагНеБерётсяFailOpen()
+    {
+        var pool = new ClaudeSubscriptionPool(new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?>
+            {
+                ["ClaudeSubscriptions:acc-a:OAuthToken"] = "token-acc-a",
+                ["ClaudeSubscriptions:acc-a:Supports1M"] = "false",
+            }).Build());
+        var providers = BuildProviders();
+        var chain = new[] { "opus[1m]", "minimax-model", "glm-5.2" };
+        var (sut, inner) = BuildSut(pool, providers, isLocalProject: true,
+            provider: "acc-a", model: "opus[1m]", chain: chain);
+        inner.Scripts.Enqueue(() => inner.Emit(new ResultMessage("success", 10, 1, null, null)));
+
+        await sut.SendMessageAsync("сделай что-нибудь");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+
+        inner.Attempts.Should().ContainSingle("окно 1M не берёт запрещённый шаг даже через fail-open (мутация B, :1045)")
+            .Which.Should().Be(("glm", "glm-5.2"));
+        var switched = Downstream().OfType<ProviderSwitchedMessage>().Single();
+        switched.Provider.Should().Be("glm");
+        Downstream().OfType<ErrorMessage>().Should().BeEmpty();
+        Downstream().OfType<ResultMessage>().Single().Subtype.Should().Be("success");
+    }
+
+    // Хвост ревью B2, п.2: отменённый «Стоп» ход не оставляет ни маркер provider_switched,
+    // ни копию транскрипта от блока (0) — «Стоп» приходит внутри первого запроса предиката
+    // (в проде: человек жмёт «Стоп» между отправкой и стартовыми ветками хода).
+    [Fact]
+    public async Task ПроектныйЗапрет_ОтменённыйХодНеОставляетМаркерНиМиграции()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "ccs-forbidden-cancel-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            var providers = BuildProviders(Path.Combine(tmp, "data", "projects.json"));
+            var profiles = Path.Combine(tmp, "data", "claude-profiles");
+            // Транскрипт в профиле источника (acme): блок (0) ПЕРЕНЁС бы его в профиль glm
+            var srcDir = Path.Combine(profiles, "acme", "projects", "flat-cwd");
+            Directory.CreateDirectory(srcDir);
+            var csid = "csid-0001";
+            File.WriteAllText(Path.Combine(srcDir, csid + ".jsonl"), "{\"type\":\"user\"}\n");
+
+            var pool = BuildPool("acc-a");
+            var chain = new[] { "acme-model", "glm-5.2" };
+            var availability = new LlmProviderAvailability(providers, pool, new ConfigurationBuilder().Build());
+            var fired = 0;
+            FallbackLlmSessionAdapter? sutRef = null;
+            // Хук политики: первый запрос запрета — момент «Стопа» (до переноса и маркера)
+            Func<string?, bool> policy = key =>
+            {
+                if (Interlocked.Exchange(ref fired, 1) == 0) sutRef?.Interrupt();
+                return availability.IsAllowedInProject(key, isLocalProject: true);
+            };
+            var (sut, inner) = BuildSut(pool, providers, isLocalProject: true,
+                provider: "acme", model: "acme-model", chain: chain, claudeSessionId: csid,
+                policyOverride: policy);
+            sutRef = sut;
+
+            await sut.SendMessageAsync("сделай что-нибудь");
+            await WaitForAsync(() => Volatile.Read(ref fired) == 1, "«Стоп» внутри запроса предиката");
+            await WaitForAsync(() => !sut.FallbackTurnActive, "оркестрация завершилась");
+
+            inner.Attempts.Should().BeEmpty("отменённый ход не запускается");
+            Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty(
+                "отменённый ход не оставляет маркер provider_switched (хвост ревью B2, п.2)");
+            var glmProjects = Path.Combine(profiles, "glm", "projects");
+            Directory.Exists(glmProjects).Should().BeFalse(
+                "отменённый ход не мигрирует транскрипт в профиль шага (хвост ревью B2, п.2)");
+            // Пара чата нетронута: ни перенос, ни подмена, ни восстановление не сработали зря
+            inner.Info.Model.Should().Be("acme-model");
+            inner.Info.Provider.Should().Be("acme");
+        }
+        finally { Directory.Delete(tmp, recursive: true); }
     }
 }

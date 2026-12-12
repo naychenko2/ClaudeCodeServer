@@ -66,7 +66,10 @@ public sealed class ModelAssignmentResolver(
     /// <summary>
     /// Маршрут исполнителя как пара (Model, Effort) (фича tier-effort). Уровень задачи
     /// разворачивается через ModelForWithSource — индекс выигравшей матрицы нужен для
-    /// усилия (Р1). Матрица этапа усилия не несёт: выиграл этап — усилие из Persona.Effort.
+    /// усилия (Р1). Ячейка effort этапа (EffortStrong/Medium/Weak) — ЯВНО заданное усилие
+    /// выбранного тира: применяется прежде остальных матриц и независимо от того, задана ли
+    /// модель в его ячейке; выбор модели настройки этапа не меняют. Без явной ячейки этапа
+    /// — прежний порядок: матрицы (Р1), затем фолбэк Persona.Effort.
     /// </summary>
     public (string? Model, string? Effort) ExecutorRoute(TaskItem task, Persona? persona, string? ownerId)
     {
@@ -74,6 +77,7 @@ public sealed class ModelAssignmentResolver(
         // самая узкая: идёт перед персоной и специальностью. Явная Persona.Model сильнее этапа.
         var stageMatrix = StageMatrixOf(task.Stage);
         var stageTier = task.Stage?.DefaultTier;
+        var stageEfforts = StageEffortsOf(task.Stage);
         if (task.ModelTier is { } taskTier)
         {
             var matrices = new List<TierMatrix>();
@@ -88,8 +92,11 @@ public sealed class ModelAssignmentResolver(
             }
             var cell = userTiers?.ModelForWithSource(taskTier, ownerId, matrices)
                 ?? new TierCellResult(appSettings.TierModel(taskTier), TierCellOrigin.InstanceSlot, -1);
-            var (effort, _) = EffortAcrossMatrices(matrices, cell, taskTier, personaCount,
-                stageMatrix is not null ? 1 : 0);
+            // Усилие этапа — прежде остальных матриц (и независимо от ячейки его модели).
+            var effort = StageEffortOf(stageEfforts, taskTier);
+            if (effort is null)
+                effort = EffortAcrossMatrices(matrices, cell, taskTier, personaCount,
+                    stageMatrix is not null ? 1 : 0).Effort;
             if (effort is null && persona is not null) effort = persona.Effort;
             return (PrimaryOf(cell.Value, ownerId), effort);
         }
@@ -101,15 +108,32 @@ public sealed class ModelAssignmentResolver(
         if (persona is not null)
         {
             var d = PersonaModelDetailed(persona, persona.Specialty, ownerId, placeTier, stageTier,
-                stageMatrix, overrideOrigin: "stage");
+                stageMatrix, overrideOrigin: "stage", stageEfforts: stageEfforts);
             return (d.Model, d.Effort);
         }
         if (stageMatrix is null && stageTier is null) return (null, null);
         var level = stageTier ?? placeTier ?? ModelTier.Strong;
         IReadOnlyList<TierMatrix> onlyStage = stageMatrix is null ? [] : [stageMatrix];
         var stageCell = userTiers?.ModelFor(level, ownerId, onlyStage) ?? appSettings.TierModel(level);
-        // Матрица этапа усилия не несёт, персоны нет — усилие null.
-        return (PrimaryOf(stageCell, ownerId), null);
+        // Усилие — по выбранному уровню (уровень этапа, без него — дефолт места); персоны нет,
+        // фолбэк Persona.Effort не существует.
+        return (PrimaryOf(stageCell, ownerId), StageEffortOf(stageEfforts, level));
+    }
+
+    // Матрица усилий этапа из слепка: null — все ячейки пусты (скажем об усилии этапа
+    // ничего). Слепки до фичи effort-ячеек не содержат — читаются как «не задано».
+    private static TierEfforts? StageEffortsOf(StageSnapshot? stage) =>
+        string.IsNullOrWhiteSpace(stage?.EffortStrong) && string.IsNullOrWhiteSpace(stage?.EffortMedium)
+        && string.IsNullOrWhiteSpace(stage?.EffortWeak)
+            ? null
+            : new TierEfforts(stage?.EffortStrong, stage?.EffortMedium, stage?.EffortWeak);
+
+    // Ячейка effort этапа для выбранного уровня: нижний регистр при резолве (та же
+    // нормализация, что у EffortAcrossMatrices). null — ячейка не задана.
+    private static string? StageEffortOf(TierEfforts? stageEfforts, ModelTier level)
+    {
+        var value = stageEfforts?.For(level);
+        return string.IsNullOrWhiteSpace(value) ? null : value.Trim().ToLowerInvariant();
     }
 
     // Правило Р1 (фича tier-effort): усилие ищется по матрицам от самой узкой до матрицы,
@@ -423,6 +447,7 @@ public sealed class ModelAssignmentResolver(
         public const string PlaceAssignment = "place-assignment";  // назначение админа («Кто что выполняет»)
         public const string ExplicitModel = "explicit";            // явная модель из параметров
         public const string PersonaEffort = "persona-effort";      // Effort персоны (усилие по умолчанию)
+        public const string StageEffort = "stage-effort";          // ячейка effort этапа-слепка (выбранный тир)
     }
 
     // Раскрытие пресета для показа: имя и шаги цепочки, broken=true если ссылка битая
@@ -508,7 +533,8 @@ public sealed class ModelAssignmentResolver(
     // null — выводится из Persona.SpecialtyKey, затем из personaSpecialty.
     private ModelSourceDetail PersonaModelDetailed(Persona persona, PersonaSpecialty personaSpecialty,
         string? ownerId, ModelTier? placeDefaultTier, ModelTier? overrideTier,
-        TierMatrix? stageMatrix = null, string overrideOrigin = "task", string? specialtyKey = null)
+        TierMatrix? stageMatrix = null, string overrideOrigin = "task", string? specialtyKey = null,
+        TierEfforts? stageEfforts = null)
     {
         var key = specialtyKey ?? PersonaKeyOf(personaSpecialty, persona.SpecialtyKey);
         // 1. Явная модель персоны (в т.ч. preset) — сильнее всего. Усилие — Persona.Effort
@@ -548,10 +574,15 @@ public sealed class ModelAssignmentResolver(
             TierCellOrigin.InstanceSlot => ModelSource.InstanceSlot,
             _ => null,
         };
-        // Усилие (Р1): от самой узкой матрицы до выигравшей ВКЛЮЧИТЕЛЬНО; модель дал слот —
-        // по всем матрицам. Матрица этапа усилия не несёт. Фолбэк — Persona.Effort
+        // Усилие: ЯВНО заданная ячейка effort этапа (stageEfforts) для выбранного уровня
+        // применяется прежде остальных матриц и независимо от ячейки его модели. Далее — Р1:
+        // от самой узкой матрицы до выигравшей ВКЛЮЧИТЕЛЬНО; модель дал слот — по всем
+        // матрицам (матрица этапа Efforts=null — отсеивается сама). Фолбэк — Persona.Effort
         // (источник persona-effort).
-        var (effort, effortSource) = EffortAcrossMatrices(matrices, cell, level, personaMatrixCount, stageCount);
+        var stageEffort = StageEffortOf(stageEfforts, level);
+        var (effort, effortSource) = stageEffort is not null
+            ? (stageEffort, ModelSource.StageEffort)
+            : EffortAcrossMatrices(matrices, cell, level, personaMatrixCount, stageCount);
         if (effort is null) { effort = persona.Effort; effortSource = ModelSource.PersonaEffort; }
         return PrimaryDetailed(cell.Value, ownerId, source, level, origin)
             .WithEffort(effort, effortSource);

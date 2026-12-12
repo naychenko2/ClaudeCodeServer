@@ -270,6 +270,149 @@ public class ModelAssignmentResolverEffortTests
         effort.Should().Be("high", "модель дал слот владельца — усилие ищется по всем матрицам");
     }
 
+    // --- Ячейки effort этапа-слепка: явное усилие выбранного тира прежде остальных матриц ---
+
+    [Fact]
+    public void ExecutorRoute_EffortЭтапа_ПреждеОстальныхМатриц()
+    {
+        var (sut, specialty, _) = BuildWithSpecialty();
+        specialty.SetGlobal(new SpecialtySettingsLayer
+        {
+            Specialties = { ["backendExecutor"] = new SpecialtyTemplateSettings
+                { TierStrong = "spec-model", EffortStrong = "high" } },
+        });
+        var persona = new Persona { Specialty = PersonaSpecialty.BackendExecutor, Effort = "low" };
+        // Слепок с effort БЕЗ ячейки модели — усилие всё равно применяется
+        var task = new TaskItem
+        {
+            Title = "t", OwnerId = Owner, ModelTier = ModelTier.Strong,
+            Stage = new StageSnapshot { EffortStrong = "xhigh" },
+        };
+
+        var (model, effort) = sut.ExecutorRoute(task, persona, Owner);
+
+        model.Should().Be("spec-model", "настройки effort этапа не меняют выбор модели");
+        effort.Should().Be("xhigh", "усилие этапа применяется прежде матриц персоны и специальности");
+    }
+
+    [Fact]
+    public void ExecutorRoute_EffortЭтапаДругогоТира_НеПрименяется()
+    {
+        var (sut, specialty, _) = BuildWithSpecialty();
+        specialty.SetGlobal(new SpecialtySettingsLayer
+        {
+            Specialties = { ["backendExecutor"] = new SpecialtyTemplateSettings
+                { TierStrong = "spec-model", EffortStrong = "high" } },
+        });
+        var persona = new Persona { Specialty = PersonaSpecialty.BackendExecutor };
+        // Этап закрепил усилие только за Weak — уровень задачи Strong его не касается
+        var task = new TaskItem
+        {
+            Title = "t", OwnerId = Owner, ModelTier = ModelTier.Strong,
+            Stage = new StageSnapshot { EffortWeak = "xhigh" },
+        };
+
+        var (model, effort) = sut.ExecutorRoute(task, persona, Owner);
+
+        model.Should().Be("spec-model");
+        effort.Should().Be("high", "ячейка effort другого тира не применяется — берётся матрица специальности");
+    }
+
+    [Fact]
+    public void ExecutorRoute_БезУровняЗадачи_EffortЭтапаПоУровнюЭтапа()
+    {
+        var (sut, specialty, _) = BuildWithSpecialty();
+        specialty.SetGlobal(new SpecialtySettingsLayer
+        {
+            Specialties = { ["backendExecutor"] = new SpecialtyTemplateSettings { EffortWeak = "high" } },
+        });
+        var persona = new Persona { Specialty = PersonaSpecialty.BackendExecutor };
+        // Уровень не задан ни задачей, ни персоной: работает уровень этапа (Weak)
+        var task = new TaskItem
+        {
+            Title = "t", OwnerId = Owner,
+            Stage = new StageSnapshot { DefaultTier = ModelTier.Weak, EffortWeak = "medium" },
+        };
+
+        var (model, effort) = sut.ExecutorRoute(task, persona, Owner);
+
+        model.Should().Be("slot-weak", "ячеек модели нет — разворот падает на слот инстанса");
+        effort.Should().Be("medium", "усилие этапа (Weak) прежде усилия специальности (Weak)");
+    }
+
+    [Fact]
+    public void ExecutorRoute_БезПерсоны_EffortЭтапаДоезжает()
+    {
+        var (sut, _, _) = BuildWithSpecialty();
+        var task = new TaskItem
+        {
+            Title = "t", OwnerId = Owner,
+            Stage = new StageSnapshot { TierStrong = "stage-model", EffortStrong = "xhigh" },
+        };
+
+        var (model, effort) = sut.ExecutorRoute(task, persona: null, Owner);
+
+        model.Should().Be("stage-model");
+        effort.Should().Be("xhigh", "у исполнителя без персоны усилие берётся только из этапа");
+    }
+
+    [Fact]
+    public void ExecutorRoute_ЭтапТолькоSEffort_ВыборМоделиНеМеняется()
+    {
+        var (sut, specialty, _) = BuildWithSpecialty();
+        specialty.SetGlobal(new SpecialtySettingsLayer
+        {
+            Specialties = { ["backendExecutor"] = new SpecialtyTemplateSettings
+                { TierStrong = "spec-model", EffortStrong = "high" } },
+        });
+        var persona = new Persona { Specialty = PersonaSpecialty.BackendExecutor };
+        // Этап с effort без матрицы модели: модель прежняя, усилие — этапа
+        var task = new TaskItem
+        {
+            Title = "t", OwnerId = Owner, ModelTier = ModelTier.Strong,
+            Stage = new StageSnapshot { EffortStrong = "low" },
+        };
+
+        var (model, effort) = sut.ExecutorRoute(task, persona, Owner);
+
+        model.Should().Be("spec-model", "этап без ячеек модели не участвует в выборе модели");
+        effort.Should().Be("low");
+    }
+
+    [Fact]
+    public void ExecutorRoute_ЯвнаяМодельПерсоны_СемантикаPersonaEffortПрежняя()
+    {
+        var (sut, _, _) = BuildWithSpecialty();
+        var persona = new Persona { Model = "explicit-model", Effort = "high" };
+        var task = new TaskItem
+        {
+            Title = "t", OwnerId = Owner,
+            Stage = new StageSnapshot { EffortStrong = "xhigh" },
+        };
+
+        var (model, effort) = sut.ExecutorRoute(task, persona, Owner);
+
+        model.Should().Be("explicit-model");
+        effort.Should().Be("high",
+            "при явной модели персоны матрицы не участвуют — текущая семантика Persona.Effort сохранена");
+    }
+
+    [Fact]
+    public void ExecutorRoute_ЭтапВерхнимРегистром_ПриводитсяКНижнему()
+    {
+        var (sut, _, _) = BuildWithSpecialty();
+        // Ручная правка JSON слепка в верхнем регистре: та же нормализация, что у матриц
+        var task = new TaskItem
+        {
+            Title = "t", OwnerId = Owner, ModelTier = ModelTier.Strong,
+            Stage = new StageSnapshot { EffortStrong = " XHIGH " },
+        };
+
+        var (_, effort) = sut.ExecutorRoute(task, persona: null, Owner);
+
+        effort.Should().Be("xhigh");
+    }
+
     // --- Пин сабагента ---
 
     [Fact]

@@ -408,4 +408,112 @@ public class WorkflowTemplatesControllerTests : IClassFixture<TestWebApplication
         (await Admin().PostAsync($"/api/workflow-templates/{NewId()}/reset", null))
             .StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
+
+    // ─── Фича 446f75cc: REST-предпросмотр подсказки (разрез §1, c5) ─────────────
+    // Та же OrchestratorReportHint.Build на синтетической задаче; 0 записей, 0 ходов.
+    // Тумблер доставки в конфиге фабрики ВЫКЛЮЧЕН (дефолт false) — и предпросмотр всё равно
+    // отдаёт текст: deliveryEnabled: true внутри эндпоинта (единственная точка обхода).
+
+    private static Task<HttpResponseMessage> PreviewAsync(HttpClient client, object body) =>
+        client.PostAsJsonAsync("/api/workflow-templates/report-hint-preview", body);
+
+    private static object PreviewBody(string role, string sample, string? onReportPrompt = null,
+        string stageId = "step-1", string? title = null, string? lane = null) =>
+        new { role, stageId, title, lane, onReportPrompt, sample };
+
+    [Fact]
+    public async Task Предпросмотр_Авторизованный_ТекстETапаВСинтетическойЗадаче()
+    {
+        var resp = await PreviewAsync(Admin(),
+            PreviewBody("step", "done", "текст этапа", stageId: "review-x", title: "Сборка", lane: "back"));
+
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var text = (await resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("text").GetString()!;
+        text.Should().Contain("### Подсказка по докладу");
+        text.Should().Contain("текст этапа", "секция текста этапа берётся из запроса");
+        text.Should().Contain("Текст этапа (Оркестратору после доклада):");
+        text.Should().Contain("роль: step");
+        text.Should().Contain("этап: review-x");
+        text.Should().Contain("линия: back");
+        text.Should().Contain("Фича предпросмотра");
+        text.Should().Contain("сдача ≠ приёмка", "правило step без вердикта (И4)");
+    }
+
+    [Theory]
+    [InlineData("returned", "ОДНУ доработку")]
+    [InlineData("accepted", "принято: сверь обязательные замечания")]
+    public async Task Предпросмотр_ПримерыПоВердикту_ПравилоРевью(string sample, string expected)
+    {
+        var resp = await PreviewAsync(User(), PreviewBody("review", sample, "проверь доработку"));
+
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var text = (await resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("text").GetString()!;
+        text.Should().Contain(expected);
+        text.Should().Contain("исход: " + (sample == "returned" ? "returned" : "accepted"));
+    }
+
+    [Fact]
+    public async Task Предпросмотр_Поиск_ПравилоПоискаБезSeverityReturnedВердикт()
+    {
+        // И2 (c5): в поисковой подсказке нет слов severity/returned/«вердикт» — только
+        // «проверь тех же целей»; исход поиска — «сдана», суждение не угадывается.
+        var resp = await PreviewAsync(User(), PreviewBody("review", "search", "проверь выборку"));
+
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var text = (await resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("text").GetString()!;
+        text.Should().Contain("передай проверке тех же целей");
+        text.Should().Contain("исход: сдана");
+        var lower = text.ToLowerInvariant();
+        lower.Should().NotContain("severity");
+        lower.Should().NotContain("returned");
+        lower.Should().NotContain("вердикт", "И2: в поисковой подсказке нет суждений (b5504198)");
+    }
+
+    [Theory]
+    [InlineData(600, true)]
+    [InlineData(601, false)]
+    public async Task Предпросмотр_ГраницаДлиныТекста_ЖёсткийЛимит(int len, bool expectedOk)
+    {
+        var resp = await PreviewAsync(Admin(),
+            PreviewBody("step", "done", new string('я', len)));
+
+        resp.StatusCode.Should().Be(expectedOk ? HttpStatusCode.OK : HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task Предпросмотр_MergeSTекстом_400_БезТекста_200()
+    {
+        (await PreviewAsync(Admin(), PreviewBody("merge", "done", "текст"))).StatusCode
+            .Should().Be(HttpStatusCode.BadRequest);
+        (await PreviewAsync(Admin(), PreviewBody("merge", "done"))).StatusCode
+            .Should().Be(HttpStatusCode.OK, "у merge нет адресата реакции, но сам текст пуст — правил нет, база есть");
+    }
+
+    [Fact]
+    public async Task Предпросмотр_НеизвестнаяРольИПример_400()
+    {
+        (await PreviewAsync(User(), PreviewBody("секретарь", "done"))).StatusCode
+            .Should().Be(HttpStatusCode.BadRequest);
+        (await PreviewAsync(User(), PreviewBody("step", "провал"))).StatusCode
+            .Should().Be(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task Предпросмотр_Аноним_401()
+    {
+        (await _factory.CreateClient().PostAsJsonAsync("/api/workflow-templates/report-hint-preview",
+            PreviewBody("step", "done"))).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public async Task Предпросмотр_НичегоНеПишетСписокШтатных()
+    {
+        var beforeCount = (await GetJsonAsync(Admin(), "/api/workflow-templates")).EnumerateArray().Count();
+
+        var resp = await PreviewAsync(Admin(), PreviewBody("step", "done", "текст этапа"));
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var afterCount = (await GetJsonAsync(Admin(), "/api/workflow-templates")).EnumerateArray().Count();
+        afterCount.Should().Be(beforeCount, "предпросмотр — 0 записей: список шаблонов не изменился");
+    }
 }

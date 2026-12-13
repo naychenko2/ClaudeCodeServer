@@ -127,6 +127,11 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     // (Tasks:ExecutorStaleMinutes, дефолт 15). Тем же порогом меряется и второй шаг —
     // молчание ПОСЛЕ напоминания.
     private readonly TimeSpan _staleAfter;
+    // Подсказка оркестратору после доклада (фича 446f75cc, пилот A/B): тумблер
+    // Tasks:ReportHints:Enabled. Значение конфига читается в единственной точке
+    // OrchestratorReportHint.IsDeliveryEnabled при построении; дефолт false до итога пилота.
+    // internal set — шов тестов (c3: флаг OFF — 0 блоков доставки, ON — 1 на прямую сдачу).
+    internal bool ReportHintsEnabled { get; set; }
     // Изолированное дерево ревью: слот на коммите волны вместо живого дерева исполнителя.
     // null — пул не подключён (тесты без него): ревьюер стартует в дереве волны, как раньше.
     private readonly ReviewTreePool? _reviewTrees;
@@ -181,6 +186,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         _reviewTrees = reviewTrees;
         _staleAfter = TimeSpan.FromMinutes(
             int.TryParse(config["Tasks:ExecutorStaleMinutes"], out var stale) && stale > 0 ? stale : 15);
+        ReportHintsEnabled = OrchestratorReportHint.IsDeliveryEnabled(config);
         _subagentRuns = subagentRuns;
         _promptMetrics = promptMetrics;
         _tiers = tiers;
@@ -1784,11 +1790,23 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         string reportsPart = "";
         if (pendingReports.Count > 0)
         {
-            var named = string.Join(", ", pendingReports.Select(t => $"«{t.Task.Title}» (id: {t.Task.Id})"));
-            reportsPart =
-                "\n\nДоклады за паузу без реакции: " + named + ". " +
-                "По каждому прими решение по правилам доклада шага фичи: следующий шаг фичи " +
-                "действием трекера или решение за человеком — awaitingHuman на эпике.";
+            if (ReportHintsEnabled)
+            {
+                // Фича 446f75cc: тот же единственный сборщик, что и у шага 0 будильника
+                // (FeatureWatchService, BuildGroupLines в шаге 0) — формулировки совпадают
+                // по построению (комментарий FeatureWatchService.cs:410). Текст этапа в группу не входит;
+                // откат RestorePendingReports по причинам не тронут — он ниже в SendCardAsync.
+                reportsPart = string.Concat(OrchestratorReportHint.BuildGroupLines(pendingReports));
+            }
+            else
+            {
+                // Флаг OFF — прежняя формулировка (A/B-базис пилота).
+                var named = string.Join(", ", pendingReports.Select(t => $"«{t.Task.Title}» (id: {t.Task.Id})"));
+                reportsPart =
+                    "\n\nДоклады за паузу без реакции: " + named + ". " +
+                    "По каждому прими решение по правилам доклада шага фичи: следующий шаг фичи " +
+                    "действием трекера или решение за человеком — awaitingHuman на эпике.";
+            }
         }
         // Ф2: доставка с откатом — карточка не ушла, пометки вернулись.
         async Task<bool> SendCardAsync(string text)
@@ -3027,8 +3045,34 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // конца, как обычный Agent). Без этого координатор в цикле не увидит доклада до
         // ручного вмешательства: гейт разбора очереди при активном цикле пропускает только
         // User и Report, всё остальное ждёт конца ВСЕГО цикла.
-        var deferred = await _sessions.SendOrEnqueueAsync(targetSessionId,
-            BuildDelegatorReactionPrompt(task, executor),
+        // Подсказка оркестратору после доклада (фича 446f75cc): один блок в хвост реакции;
+        // тумблер Tasks:ReportHints:Enabled проверяется внутри Build (единственная точка,
+        // OFF — 0 блоков доставки). Состояние (эпик, маршрут, цели reviewOf) читается в момент
+        // ОТПРАВКИ: маршрут мог смениться, пока реакция ждала в очереди занятого чата, —
+        // маршрут сверяется до отправки. Текст замораживается на постановке в очередь
+        // (SendOrEnqueueAsync): при выдаче из очереди повторного блока нет. Признак поиска
+        // 61b051c8 (SearchReviewPair.IsSearchStage) в базе отсутствует — нейтральное правило
+        // ревью (контракт 209f7351); после влития передать IsSearchStage(task, epic?.Workflow)
+        // вместо false и повторная сверка интеграции обязательна.
+        var prompt = BuildDelegatorReactionPrompt(task, executor);
+        var hintEpic = task.FeatureId is not null ? _tasks.GetById(task.FeatureId) : null;
+        var hintTargets = task.ReviewOf is { Count: > 0 }
+            ? task.ReviewOf.Select(id => _tasks.GetById(id)).Where(t => t is not null).Cast<TaskItem>().ToList()
+            : null;
+        var hint = OrchestratorReportHint.Build(task, hintEpic, hintEpic?.Workflow,
+            isSearch: false, now: DateTime.UtcNow, deliveryEnabled: ReportHintsEnabled,
+            reviewTargets: hintTargets);
+        if (hint is not null)
+        {
+            prompt += "\n\n" + hint;
+            // След пилота A/B: report_hint (TaskId, StageId, источник, длина) — запись
+            // журнала вне ActivityKinds: report_silent не гасит и продвижение не считает.
+            _tasks.AppendReportHintJournal(task, task.Stage?.StageId,
+                OrchestratorReportHint.ResolveHintSource(task, hintEpic, hintEpic?.Workflow)
+                    ?? OrchestratorReportHint.SourceStale,
+                hint.Length);
+        }
+        var deferred = await _sessions.SendOrEnqueueAsync(targetSessionId, prompt,
             senderPersonaId: delegator?.Id, silent: true, suppressTasksExecute: true,
             staffNote: DelegatorReactionStaffNote,
             kind: Sessions.PendingKind.Report,
@@ -3360,11 +3404,17 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // (б) фича ждёт человека (awaitingHuman на эпике). Одна-две строки решения текстом —
         // всегда: иначе ход остаётся невидимым следом (TurnAccumulator гасит пустой текст),
         // и постановка п.4 пишет report_silent и ставит фичу в «ждёт человека».
+        // Попутная правка базового текста (фича 446f75cc, разрез §1 — обязательна): прежний
+        // п. «а» прямо предлагал оркестратору «ревью шага (tasks_complete по нему с вердиктом)» —
+        // это «назначить себе вердикт», который бриф запрещает. Ревью — ОТДЕЛЬНОЙ задачей review
+        // по маршруту; вердикт ставит исполнитель ревью, а не постановщик по сдаче шага.
+        // Ветку вне фичи правка не трогает — текст байт-в-байт (критерий c2 Ф1).
         return head +
             "Отчёт исполнителя уже показан выше в ленте — пересказывать его не нужно.\n\n" +
             "Реши, что дальше, — молчать нельзя. Ход обязан закончиться одним из двух:\n" +
-            "а) назови следующий шаг фичи и сделай действие трекером: ревью шага (tasks_complete " +
-            "по нему с вердиктом), следующий шаг или доработка (tasks_create, запуск — tasks_run_executor);\n" +
+            "а) назови следующий шаг фичи и сделай действие трекером: ревью — отдельной задачей " +
+            "review по маршруту (tasks_create с ролью review), следующий шаг или доработка " +
+            "(tasks_create, запуск — tasks_run_executor);\n" +
             "б) решение за человеком — tasks_update эпика этой фичи с awaitingHuman {ask} " +
             "и причиной одной строкой.\n" +
             "Всегда напиши одну-две строки решения текстом.";

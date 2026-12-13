@@ -172,6 +172,93 @@ public class WorkflowTemplatesController(
         catch (WorkflowTemplateException ex) { return FromStore(ex); }
     }
 
+    // Предпросмотр подсказки оркестратору (фича 446f75cc, разрез f7f0b82b §1): та же
+    // OrchestratorReportHint.Build на синтетической задаче — как текст этапа «Оркестратору
+    // после доклада» выглядит в хвосте реакции. НИЧЕГО не пишет и не будит (0 записей,
+    // 0 ходов); права прежние: чтение/предпросмотр — любой авторизованный ([Authorize] на
+    // классе), запись шаблонов (POST/PUT/reset) не тронута. Проверка длины и роли — та же,
+    // что у записи шаблона (WorkflowRules): 601 символ → 400, непустое у merge → 400.
+    public class ReportHintPreviewRequest
+    {
+        public string Role { get; set; } = "";
+        public string StageId { get; set; } = "";
+        public string? Title { get; set; }
+        public string? Lane { get; set; }
+        public string? OnReportPrompt { get; set; }
+        // Пример исхода: done | returned | accepted | search.
+        public string Sample { get; set; } = "";
+    }
+
+    [HttpPost("report-hint-preview")]
+    public IActionResult ReportHintPreview([FromBody] ReportHintPreviewRequest? body)
+    {
+        if (body is null) return BadRequest(new { error = "Параметры предпросмотра не заданы." });
+        var role = body.Role?.Trim() ?? "";
+        if (!WorkflowRules.StageRoles.Contains(role))
+            return BadRequest(new
+            {
+                error = $"Неизвестная роль «{role}». Допустимы: {string.Join(", ", WorkflowRules.StageRoles)}.",
+            });
+        var onReportPrompt = string.IsNullOrWhiteSpace(body.OnReportPrompt) ? null : body.OnReportPrompt.Trim();
+        // Те же правила, что у записи шаблона (WorkflowRules.Validate): у merge нет адресата
+        // реакции, длина — жёсткий лимит WorkflowRules.OnReportPromptLimit.
+        if (role == TaskRoles.Merge && onReportPrompt is not null)
+            return BadRequest(new { error = "Текст «Оркестратору после доклада» не допустим у роли merge." });
+        if (onReportPrompt?.Length > WorkflowRules.OnReportPromptLimit)
+            return BadRequest(new { error = $"Текст «Оркестратору после доклада» длиннее {WorkflowRules.OnReportPromptLimit} символов" });
+        var sample = body.Sample?.Trim() ?? "";
+        if (sample is not ("done" or "returned" or "accepted" or "search"))
+            return BadRequest(new { error = "Неизвестный пример. Допустимы: done, returned, accepted, search." });
+
+        var now = DateTime.UtcNow;
+        var stageId = string.IsNullOrWhiteSpace(body.StageId) ? role : body.StageId.Trim();
+        var lane = string.IsNullOrWhiteSpace(body.Lane) ? null : body.Lane.Trim();
+        var title = string.IsNullOrWhiteSpace(body.Title) ? $"Этап предпросмотра {role}" : body.Title.Trim();
+        // Синтетические эпик и маршрут: подсказка строится по ним ровно так же, как по боевым
+        // (задача привязана к «эпику» по FeatureId, этап есть в маршруте — источник stage/base).
+        var route = new FeatureWorkflow
+        {
+            TemplateId = "preview",
+            Stages = [new RouteStage { Id = stageId, Role = role, Lane = lane, Title = title }],
+        };
+        var epic = new TaskItem { Id = "preview-epic", Role = TaskRoles.Feature, Title = "Фича предпросмотра", Workflow = route };
+        var task = new TaskItem
+        {
+            Id = "preview-task",
+            Title = title,
+            Role = role,
+            FeatureId = epic.Id,
+            Lane = lane,
+            Status = TaskItemStatus.Done,
+            Stage = new StageSnapshot
+            {
+                TemplateId = "preview",
+                Role = role,
+                StageId = stageId,
+                Lane = lane,
+                OnReportPrompt = onReportPrompt,
+            },
+        };
+        var isSearch = false;
+        switch (sample)
+        {
+            case "returned":
+                task.Verification = new TaskVerification { VerifiedAt = now, Verdict = TaskVerdicts.Returned };
+                break;
+            case "accepted":
+                task.Verification = new TaskVerification { VerifiedAt = now, Verdict = TaskVerdicts.Accepted };
+                break;
+            case "search":
+                isSearch = true;
+                break;
+            // "done" — сдача без вердикта: правило рабочей задачи.
+        }
+        // deliveryEnabled: true — предпросмотр работает и при выключенной доставке (c5);
+        // это единственная точка, где тумблер обходится намеренно.
+        var text = OrchestratorReportHint.Build(task, epic, route, isSearch, now, deliveryEnabled: true);
+        return Ok(new { text });
+    }
+
     // Область по наличию projectId: нет — глобальная, есть — проектная.
     private static (WorkflowTemplateScope Scope, string? ProjectId) ScopeOf(string? projectId) =>
         string.IsNullOrWhiteSpace(projectId)

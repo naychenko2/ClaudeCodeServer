@@ -1503,6 +1503,58 @@ public class FeatureWatchServiceTests : IDisposable
         _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "0";
         Sut().MaxWakesPerIteration.Should().Be(1, "Math.Max(1, …) — потолок не меньше единицы");
     }
+
+    // ─── Фича 446f75cc: шаг 0 с включённым тумблером — групповые строки ─────────
+
+    // Тот же единственный сборщик, что и у карточки снятия паузы
+    // (OrchestratorReportHint.BuildGroupLines): id+факты+правило, потолок строк,
+    // текст этапа в группу не попадает (c4). При выключенном тумблере — прежний ReportLines
+    // (покрыт тестами выше: ПаузаСнята_ДоставкаПотеряна_ОднаКарточкаСДокладами и др.).
+    [Fact]
+    public async Task ПаузаСнята_ТумблерВкл_КарточкаСГрупповымиСтроками()
+    {
+        _cfg[OrchestratorReportHint.EnabledConfigKey] = "true";
+        var epic = Arrange();
+        var step = _kit.NewStep(epic, "S1", order: 1);
+        step.ReportReactionPendingAt = T0.AddMinutes(-30);
+        step.ReportReactionPendingReason = "feature_paused";
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().Contain("Доклады за паузу без реакции (на момент доклада");
+        card.Text.Should().Contain("• «Шаг S1» (id: " + step.Id + ")");
+        card.Text.Should().Contain("назови существующую карточку");
+    }
+
+    [Fact]
+    public async Task ПаузаСнята_ТумблерВкл_СемьДокладовПятьСтрокIOстальное()
+    {
+        _cfg[OrchestratorReportHint.EnabledConfigKey] = "true";
+        var epic = Arrange();
+        var ids = new List<string>();
+        for (var i = 1; i <= 7; i++)
+        {
+            var s = _kit.NewStep(epic, "T" + i, order: i + 10);
+            ids.Add(s.Id);
+            s.ReportReactionPendingAt = T0.AddMinutes(-30);
+            s.ReportReactionPendingReason = "feature_paused";
+        }
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        // Порядок takes при равном времени не детерминирован — проверяем свойства строк,
+        // а не конкретных задач: ровно 5 построчно, id — подмножество созданных, без дублей.
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        var bullets = card.Text.Split('\n').Where(l => l.StartsWith('•')).ToList();
+        bullets.Should().HaveCount(OrchestratorReportHint.MaxGroupLines, "не больше 5 докладов на группу");
+        var bulletIds = bullets.Select(l => l.Split("(id: ")[1].Split(')')[0]).ToList();
+        bulletIds.Should().OnlyContain(id => ids.Contains(id), "в строках — только id созданных докладов");
+        bulletIds.Distinct().Count().Should().Be(bullets.Count, "каждый доклад — одна строка, без дублей");
+        card.Text.Should().Contain("И ещё 2 — все в карточке эпика.");
+    }
 }
 
 // Подставной шов движка (шаг 2 тика): вердикт задаёт тест, Throw имитирует сбой шва.

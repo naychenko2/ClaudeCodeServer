@@ -454,4 +454,64 @@ public class TaskExecutionServiceStageTests : IDisposable
 
         prompt.Should().Contain("промпт-v1").And.NotContain("промпт-v2");
     }
+
+    // --- И8 (фича 446f75cc): текст «Оркестратору после доклада» исполнителю не идёт ---
+
+    [Fact]
+    public void Промпт_OnReportPromptНеЧитаетсяСекциейЭтап()
+    {
+        // Слепок с ОБОМИМА текстами: BuildPrompt получает только Prompt (секция ЭТАП
+        // не читает OnReportPrompt) — инструкция координатору исполнителю не уходит (c3).
+        var task = new TaskItem
+        {
+            Title = "t",
+            Stage = new StageSnapshot
+            {
+                Role = "step",
+                Prompt = "промпт исполнителю",
+                OnReportPrompt = "текст оркестратору после доклада",
+            },
+        };
+
+        var prompt = TaskExecutionService.BuildPrompt(task, new Persona { Name = "Тимур" });
+
+        prompt.Should().Contain("промпт исполнителю");
+        prompt.Should().NotContain("текст оркестратору",
+            "И8: BuildPrompt не читает OnReportPrompt — текст адресата реакции");
+    }
+
+    // Сквозной вариант: этап шаблона с обоими текстами — слепок задачи копирует оба,
+    // а постановка исполнителя получает только Prompt.
+    [Fact]
+    public void Промпт_СлепокСОбоимиТекстами_ПостановкаТолькоPrompt()
+    {
+        var tpl = _workflows.Save(new WorkflowTemplate
+        {
+            Name = "т",
+            Stages =
+            [
+                new() { Role = TaskRoles.Plan },
+                new()
+                {
+                    Role = TaskRoles.Step, Prompt = "промпт исполнителю",
+                    OnReportPrompt = "текст оркестратору",
+                },
+            ],
+        }, WorkflowTemplateScope.Global);
+        var epic = _tasks.Create(null, Owner, new CreateTaskRequest("фича", Role: TaskRoles.Feature));
+        _tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
+        {
+            TemplateId = tpl.Id, Scope = "global", ConfirmedVersion = tpl.Version, ConfirmedAt = DateTime.UtcNow,
+            Stages = [new() { Id = "plan", Role = TaskRoles.Plan }, new() { Id = "step", Role = TaskRoles.Step, After = ["plan"] }],
+        });
+        var step = _tasks.Create(null, Owner, new CreateTaskRequest("шаг", FeatureId: epic.Id, Role: TaskRoles.Step));
+
+        step.Stage!.Prompt.Should().Be("промпт исполнителю");
+        step.Stage.OnReportPrompt.Should().Be("текст оркестратору", "слепок — копия из шаблона");
+
+        var prompt = TaskExecutionService.BuildPrompt(_tasks.GetById(step.Id)!, new Persona { Name = "Тимур" });
+
+        prompt.Should().Contain("промпт исполнителю");
+        prompt.Should().NotContain("текст оркестратору");
+    }
 }

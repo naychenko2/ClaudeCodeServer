@@ -225,4 +225,28 @@ public class DelegatorReactionSubscriberTests : IDisposable
         DelegatorReactionSubscriber.AskText(step).Should()
             .Be("Оркестратор не принял решения по докладу «шаг с деталями»");
     }
+
+    // ─── report_hint (фича 446f75cc): вне ActivityKinds — след молчания не гасит ───
+
+    [Fact]
+    public async Task ReportHintВОкнеНеГаситReportSilent()
+    {
+        var (epic, step) = CreateFeatureAndStep();
+        var start = DateTime.UtcNow;
+
+        // След доставки подсказки в окне хода-реакции: report_hint — не действие фичи,
+        // в DelegatorReactionSubscriber.ActivityKinds его нет.
+        _tasks.AppendReportHintJournal(step, "step-1", "base", 420);
+
+        await _bus.PublishAsync(Reaction(step, silent: true, start));
+
+        var entries = _journal.Read("u", epic.Id).Entries;
+        entries.Should().ContainSingle(e => e.Kind == "report_silent",
+            "report_hint вне ActivityKinds: молчаливый ход остаётся следом молчания");
+        var hint = entries.Single(e => e.Kind == "report_hint");
+        hint.TaskId.Should().Be(step.Id);
+        hint.Stage.Should().Be("step-1");
+        hint.Reason.Should().Be("base", "источник записи: base/stage/stale");
+        hint.HintLength.Should().Be(420);
+    }
 }

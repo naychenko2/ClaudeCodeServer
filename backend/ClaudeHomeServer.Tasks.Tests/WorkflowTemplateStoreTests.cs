@@ -652,4 +652,93 @@ public class WorkflowTemplateStoreTests : IDisposable
         again.Stages.Count(s => s.Role == TaskRoles.Interview).Should().Be(1);
         store2.List().Count(e => e.Template.BuiltInKey == "full-cycle").Should().Be(1);
     }
+
+    // ─── «Оркестратору после доклада» (фича 446f75cc, разрез f7f0b82b §2.1) ──────
+
+    // Нормализация Save: края обрезаются, пустая строка → null (null не записывается —
+    // WhenWritingNull; формат старых записей и бэкапа не меняется).
+    [Fact]
+    public void OnReportPrompt_Save_ТримПустоеВNull()
+    {
+        var tpl = Custom();
+        tpl.Stages[0].OnReportPrompt = "  текст подсказки  ";
+        tpl.Stages[1].OnReportPrompt = "   ";
+
+        var saved = NewStore().Save(tpl, WorkflowTemplateScope.Global);
+
+        saved.Stages[0].OnReportPrompt.Should().Be("текст подсказки");
+        saved.Stages[1].OnReportPrompt.Should().BeNull("пустая строка → null");
+    }
+
+    [Fact]
+    public void OnReportPrompt_NullВФайлНеПишется()
+    {
+        NewStore().Save(Custom(), WorkflowTemplateScope.Global);
+
+        File.ReadAllText(FilePath).Should().NotContain("onReportPrompt");
+    }
+
+    [Fact]
+    public void OnReportPrompt_ЗначениеЧитаетсяОбратно()
+    {
+        var tpl = Custom();
+        tpl.Stages[0].OnReportPrompt = "текст";
+        var id = NewStore().Save(tpl, WorkflowTemplateScope.Global).Id;
+
+        NewStore().Get(id, WorkflowTemplateScope.Global)!
+            .Stages[0].OnReportPrompt.Should().Be("текст");
+    }
+
+    // Встроенные пресеты v1 — без текста (null): тексты по умолчанию только после пилота,
+    // отдельным решением (разрез f7f0b82b §2.1).
+    [Fact]
+    public void ВстроенныеПресеты_OnReportPromptНеЗадан()
+    {
+        foreach (var e in NewStore().List())
+            e.Template.Stages.Should().OnlyContain(s => s.OnReportPrompt == null, e.Template.Id);
+    }
+
+    // Копия v1 с текстом этапа НЕ совпадает с кодовой v1 (поле вошло в Canonical и
+    // PresetV1Of): EnsureBuiltIns не заменяет её на v2 и не теряет текст молча.
+    [Fact]
+    public void EnsureBuiltIns_КопияV1STекстомЭтапа_НеПеретирается()
+    {
+        WriteV1FileWithHint();
+
+        var t = NewStore().Get("builtin-full-cycle", WorkflowTemplateScope.Global)!;
+
+        t.Version.Should().Be(1, "правленая копия не обновляется автоматически");
+        t.Stages.Single(s => s.Role == TaskRoles.Step).OnReportPrompt
+            .Should().Be("текст администратора", "поле вошло в сравнение v1 — текст сохранён");
+    }
+
+    // Файл стора с кодовой v1 full-cycle и текстом этапа у шага: тот же приём, что у
+    // WriteV1File, но правка именно в новом поле.
+    private void WriteV1FileWithHint()
+    {
+        var v1 = new WorkflowTemplate
+        {
+            Id = "builtin-full-cycle",
+            Name = "Полный цикл",
+            Description = "Все этапы конвейера: нарезка, дизайн и QA — по необходимости.",
+            Version = 1,
+            BuiltInKey = "full-cycle",
+            Stages =
+            [
+                new WorkflowStage { Role = TaskRoles.Cut, Presence = WorkflowStagePresence.On },
+                new WorkflowStage { Role = TaskRoles.Design, Presence = WorkflowStagePresence.Optional },
+                new WorkflowStage { Role = TaskRoles.Plan, Presence = WorkflowStagePresence.On },
+                new WorkflowStage
+                {
+                    Role = TaskRoles.Step, Presence = WorkflowStagePresence.On,
+                    OnReportPrompt = "текст администратора",
+                },
+                new WorkflowStage { Role = TaskRoles.Review, Presence = WorkflowStagePresence.On },
+                new WorkflowStage { Role = TaskRoles.Qa, Presence = WorkflowStagePresence.Optional },
+                new WorkflowStage { Role = TaskRoles.Final, Presence = WorkflowStagePresence.On },
+                new WorkflowStage { Role = TaskRoles.Merge, Presence = WorkflowStagePresence.On },
+            ],
+        };
+        File.WriteAllText(FilePath, JsonSerializer.Serialize(new WorkflowTemplateFile { Version = 1, Global = [v1] }));
+    }
 }

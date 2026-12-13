@@ -431,6 +431,24 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         });
     }
 
+    // След доставки подсказки оркестратору после доклада (фича 446f75cc, пилот A/B): запись
+    // report_hint — TaskId, этап (поле Stage), источник base/stage/stale (поле Reason), длина
+    // текста подсказки (поле HintLength). Kind НЕ входит в DelegatorReactionSubscriber.ActivityKinds:
+    // запись — не действие фичи, след молчания report_silent она не гасит и продвижение не считает.
+    public void AppendReportHintJournal(TaskItem task, string? stageId, string source, int length)
+    {
+        if (task.FeatureId is null || task.Role == TaskRoles.Feature) return;
+        AppendJournal(task.OwnerId ?? "", task.FeatureId, new FeatureJournalEntry
+        {
+            At = DateTime.UtcNow,
+            Kind = "report_hint",
+            TaskId = task.Id,
+            Stage = stageId,
+            Reason = source,
+            HintLength = length,
+        });
+    }
+
     // Каскад: файл журнала фичи удаляется ТОЛЬКО вместе с её ЭПИКОМ (Role=feature,
     // ключ — id самого эпика). У дочерней задачи (шаг/ревью/консультация) эпик жив,
     // поэтому её журнал НЕ сносится — иначе удаление ЛЮБОГО шага стирало бы всю историю
@@ -1251,6 +1269,9 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             Specialty = stage.Specialty,
             PersonaId = Trimmed(stage.PersonaId),
             Prompt = stage.Prompt,
+            // «Оркестратору после доклада» (фича 446f75cc): копируется из ТЕКУЩЕЙ версии шаблона
+            // по id этапа — как Prompt. Ветка «шаблон или этап не найден» выше остаётся без поля.
+            OnReportPrompt = stage.OnReportPrompt,
             TierStrong = stage.TierStrong,
             TierMedium = stage.TierMedium,
             TierWeak = stage.TierWeak,

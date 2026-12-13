@@ -409,4 +409,37 @@ public class TaskExecutionServiceCompletionRecoveryTests : IDisposable
         result.Should().Be(CompletionRecoveryResult.Skipped);
         (await CountAsync(parent.Id)).Should().Be((0, 0));
     }
+
+    // ─── Фича 446f75cc: подсказка приходит сама через общий метод реакции ───────
+    // Сверка не трогает гарды (ReviewAlreadyStarted, pending по ReportTaskId, CAS
+    // CompletionDelivered): подсказку несёт SendDelegatorReactionAsync — тот же метод,
+    // что и у прямой сдачи (разрез §2.2, c2–c4).
+
+    [Fact]
+    public async Task Сверка_ТумблерВкл_РеакцияSTекстомПодсказки()
+    {
+        var (task, parent, epic) = await ArrangeRecoveryFeatureAsync();
+        epic.Workflow = new FeatureWorkflow
+        {
+            TemplateId = "tpl", Scope = "global", ConfirmedVersion = 1, ConfirmedAt = DateTime.UtcNow,
+            Stages = [new RouteStage { Id = "step-1", Role = TaskRoles.Step }],
+        };
+        task.Stage = new StageSnapshot
+        {
+            Role = TaskRoles.Step, StageId = "step-1", OnReportPrompt = "текст этапа",
+        };
+        _sut.ReportHintsEnabled = true;
+
+        var result = await RecoverAsync(task);
+
+        result.Should().Be(CompletionRecoveryResult.Restored);
+        var history = await _sessions.GetHistoryAsync(parent.Id);
+        history.OfType<StoredUserMessage>()
+            .Should().ContainSingle(m => m.StaffNote == TaskExecutionService.DelegatorReactionStaffNote
+                && m.Text.Contains(OrchestratorReportHint.Header)
+                && m.Text.Contains("текст этапа"),
+                "подсказка едет хвостом реакции сверки — общий метод, гарды не тронуты");
+        _journal.Read(task.OwnerId!, epic.Id).Entries
+            .Should().ContainSingle(e => e.Kind == "report_hint", "след пилота пишется и на пути сверки");
+    }
 }

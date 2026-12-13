@@ -663,4 +663,58 @@ public class WorkflowRulesTests
         ValidateOne(stage).Should().ContainSingle()
             .Which.Should().Contain("неизвестный Executor «boss»").And.Contain("этап «plan»");
     }
+
+    // ─── «Оркестратору после доклада» (фича 446f75cc, разрез f7f0b82b §1) ───────
+
+    // Лимит жёсткий и проверяется ДО записи: 600 — граница (проходит), 601 — ошибка.
+    // Рекомендованные 300–500 знаков — подсказка фронта, не отказ.
+    [Fact]
+    public void OnReportPrompt_ГраницаЛимита_600Проходит601Ошибка()
+    {
+        var stage = Stage();
+        stage.OnReportPrompt = new string('т', WorkflowRules.OnReportPromptLimit);
+        ValidateOne(stage).Should().BeEmpty("600 — граница допустимого");
+
+        stage.OnReportPrompt = new string('т', WorkflowRules.OnReportPromptLimit + 1);
+        ValidateOne(stage).Should().ContainSingle()
+            .Which.Should().Contain("длиннее 600");
+    }
+
+    // Поле допустимо у всех ролей КРОМЕ merge: мерж закрывает фичу действием человека,
+    // адресата реакции у него нет.
+    [Theory]
+    [InlineData(TaskRoles.Cut)]
+    [InlineData(TaskRoles.Design)]
+    [InlineData(TaskRoles.Plan)]
+    [InlineData(TaskRoles.Step)]
+    [InlineData(TaskRoles.Review)]
+    [InlineData(TaskRoles.Qa)]
+    [InlineData(TaskRoles.Final)]
+    [InlineData(TaskRoles.Interview)]
+    public void OnReportPrompt_ВсеРолиКромеMerge_Допустимы(string role)
+    {
+        var stage = Stage(role);
+        stage.OnReportPrompt = "сверь критерии сдачи";
+
+        ValidateOne(stage).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void OnReportPrompt_РольMerge_ОтклоненаДоЗаписи()
+    {
+        var stage = Stage(TaskRoles.Merge);
+        stage.OnReportPrompt = "текст";
+
+        ValidateOne(stage).Should().ContainSingle()
+            .Which.Should().Contain("merge");
+    }
+
+    [Fact]
+    public void OnReportPrompt_ПробельнаяСтрока_НеОшибка()
+    {
+        var stage = Stage();
+        stage.OnReportPrompt = "   ";
+
+        ValidateOne(stage).Should().BeEmpty("пусто → null делает Normalize, валидатор не спотыкается");
+    }
 }

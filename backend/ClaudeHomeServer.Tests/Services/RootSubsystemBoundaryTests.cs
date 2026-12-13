@@ -277,6 +277,12 @@ public class RootSubsystemBoundaryTests
         // static-метод из тела метода — аналогично задокументированному шву
         // `Tasks → TaskHubExtensions` (см. комментарий у Tasks allow-list).
         "ClaudeHomeServer.Services.Tasks.TaskSchedulerService",
+        // Фича 446f75cc (подсказки оркестратору после доклада): `TaskExecutionService`
+        // строит блок подсказки и читает тумблер A/B через `Tasks.OrchestratorReportHint`
+        // (статика доставки в хвосте реакции: Build/IsDeliveryEnabled/BuildGroupLines-хелперы).
+        // Тот же паттерн, что у TaskDueCalculator/TaskSchedulerService: статический шов
+        // root→Tasks точечно, префикс `Services.Tasks` не открываем.
+        "ClaudeHomeServer.Services.Tasks.OrchestratorReportHint",
         // Regression-канарейка B3: `TaskExecutionService` создаёт `TaskPromptMetricsEntry`
         // (Core, top-level), а не nested `Spend.TaskPromptMetricsStore+Entry`.
         // ДОЛЖНА ОСТАВАТЬСЯ НЕИСПОЛЬЗУЕМОЙ; если Entry снова станет nested, допуск
@@ -506,6 +512,7 @@ public class RootSubsystemBoundaryTests
                 "ClaudeHomeServer.Services.Docs.DocsIndexService+ScopeFileResult",
                 "ClaudeHomeServer.Services.Docs.DocsIndexService+ScopeFileWriteStatus",
                 "ClaudeHomeServer.Services.Tasks.TaskSchedulerService",
+                "ClaudeHomeServer.Services.Tasks.OrchestratorReportHint",
                 "ClaudeHomeServer.Services.Spend.TaskPromptMetricsStore+Entry",
                 "ClaudeHomeServer.Telemetry.ServerMetrics",
                 "ClaudeHomeServer.Services.Git.GitService",

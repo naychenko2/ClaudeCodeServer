@@ -165,4 +165,17 @@ public class WorkflowTemplateMetaTests : IDisposable
         // полное содержимое, а не этапы.
         WorkflowTemplateMeta.SameStages(v1, renamed).Should().BeTrue();
     }
+
+    // ─── OnReportPrompt в сравнении (фича 446f75cc, разрез f7f0b82b §2.1) ───────
+
+    // Правка только нового поля даёт «отличие от пресета»: поле вошло в Canonical — иначе
+    // правка текста не давала бы «Доступно обновление», а копия v1 молча теряла бы его.
+    [Fact]
+    public void ПравкаOnReportPrompt_ОтличиеОтПресета()
+    {
+        var t = Builtin();
+        t.Stages.First(s => s.Role == TaskRoles.Step).OnReportPrompt = "текст";
+
+        WorkflowTemplateMeta.DiffFromPreset(t).Should().Be(1);
+    }
 }

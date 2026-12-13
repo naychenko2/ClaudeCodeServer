@@ -212,6 +212,9 @@ public sealed class WorkflowTemplateStore
             {
                 Role = s.Role, Id = s.Id, Title = s.Title, After = s.After, Lane = s.Lane,
                 Presence = s.Presence, Specialty = s.Specialty, PersonaId = s.PersonaId, Prompt = s.Prompt,
+                // фича 446f75cc: поле входит в производную v1 — иначе копия v1 молча теряла бы его
+                // при сравнении содержимого (разрез f7f0b82b §2.1).
+                OnReportPrompt = s.OnReportPrompt,
                 TierStrong = s.TierStrong, TierMedium = s.TierMedium, TierWeak = s.TierWeak,
                 EffortStrong = s.EffortStrong, EffortMedium = s.EffortMedium, EffortWeak = s.EffortWeak,
                 DefaultTier = s.DefaultTier, DisallowedTools = s.DisallowedTools, McpAllow = s.McpAllow,
@@ -411,6 +414,9 @@ public sealed class WorkflowTemplateStore
             s.Presence = s.Presence.Trim();
             // Имя этапа (G7): та же нормализация, что проверяет Validate, — «пустая → null».
             s.Title = string.IsNullOrWhiteSpace(s.Title) ? null : s.Title.Trim();
+            // «Оркестратору после доклада» (фича 446f75cc): обрезка краёв, пустая строка → null
+            // (null не записывается — WhenWritingNull на поле; формат старых записей не меняется).
+            s.OnReportPrompt = string.IsNullOrWhiteSpace(s.OnReportPrompt) ? null : s.OnReportPrompt.Trim();
             s.StallPolicy = string.IsNullOrWhiteSpace(s.StallPolicy) ? null : s.StallPolicy.Trim();
             s.StallMinutes = WorkflowRules.NormalizeStall(s.StallMinutes);
             // Ячейки усилия — trim + нижний регистр, пусто → null (та же нормализация,

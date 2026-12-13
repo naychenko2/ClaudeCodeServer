@@ -21,7 +21,7 @@ import { remapSessionAttachedPaths } from '../../hooks/useSession';
 import { ChatVisibilityError } from '../../features/chat/api';
 import { canShowPrivateChatToggle, isPrivateChatTo, PRIVATE_CHAT_NEEDS_EMPTY } from './PrivateChatToggle';
 import { expiresAt, formatTimeLeft, formatExpiryDate } from '../../lib/expiry';
-import { PersonaAvatar } from '../../features/personas/PersonaAvatar';
+import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
 import { PersonaFace } from '../../features/personas/PersonaFace';
 import { GroupParticipantsPopover } from '../../features/personas/GroupParticipantsPopover';
 import { useTitleTone } from '../../lib/projectTone';

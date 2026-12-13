@@ -4,8 +4,9 @@
 
 import { useEffect } from 'react';
 import { C, FONT } from '../../lib/design';
-import { ensurePersonasLoaded, getPersonaById, personaTitleLines, usePersonasVersion } from '../../lib/personas';
-import { PersonaAvatar } from '../personas/PersonaAvatar';
+import { ensurePersonasLoaded, getPersonaById, usePersonasVersion } from '../../lib/personas';
+import { personaLabel, personaTitleLines } from '../../lib/personaDisplay';
+import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
 
 export function TaskPersonaBadge({ personaId, size = 16 }: { personaId: string; size?: number }) {
   usePersonasVersion(); // реактивность на изменения стора персон
@@ -16,9 +17,7 @@ export function TaskPersonaBadge({ personaId, size = 16 }: { personaId: string; 
 
   return (
     <span
-      title={personaTitleLines(persona).secondary
-        ? `${personaTitleLines(persona).primary} (${personaTitleLines(persona).secondary})`
-        : personaTitleLines(persona).primary}
+      title={personaLabel(persona)}
       style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}
     >
       <PersonaAvatar persona={persona} size={size} />

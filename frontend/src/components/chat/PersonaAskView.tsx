@@ -1,8 +1,9 @@
 import { memo, useContext, useEffect, useState } from 'react';
 import type { ChatItem } from '../../types';
 import { C, FONT, FS, SHADOW, SP } from '../../lib/design';
-import { usePersonas, ensurePersonasLoaded, personaLabel } from '../../lib/personas';
-import { PersonaAvatar } from '../../features/personas/PersonaAvatar';
+import { usePersonas, ensurePersonasLoaded } from '../../lib/personas';
+import { personaLabel } from '../../lib/personaDisplay';
+import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
 import { AGENT_COLORS } from '../AgentSelector';
 import { MarkdownContent } from './MarkdownContent';
 import { markdownToPlain } from '../../lib/markdownPlain';

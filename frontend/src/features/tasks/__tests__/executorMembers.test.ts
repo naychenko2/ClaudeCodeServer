@@ -196,6 +196,24 @@ describe('ExecutorPicker: группа «Участники проекта»', (
     expect(call).not.toContain('members=');
     expect(call).not.toContain('assigneeUserId=');
   });
+
+  // Номер персоны — не локальная склейка компонента, а buildPersonaNumbers по списку:
+  // без имени персоны одинаковой роли различаются номером со второго («Дизайнер №2»).
+  // Мутация «не передавать number в PersonaItem» → обе строки «Дизайнер», кейс красный.
+  it('одинаковые роли без имени получают номер со второго — из общего примитива', async () => {
+    m.personas = [
+      { id: 'p-d1', name: '', role: 'Дизайнер', scope: 'project', projectId: 'p1', handle: '@d1' },
+      { id: 'p-d2', name: '', role: 'Дизайнер', scope: 'project', projectId: 'p1', handle: '@d2' },
+    ] as unknown[];
+    const host = newHost();
+    await mount(host, createElement(ExecutorPicker, {
+      assignee: 'me', personaId: null, projectId: 'p1', onChange: () => {},
+    }));
+    await click(host.querySelector('button'));
+    const html = host.innerHTML;
+    expect(html).toContain('Дизайнер №2');
+    expect(html).not.toContain('Дизайнер №1');
+  });
 });
 
 // === Форма правки: состав DTO ===

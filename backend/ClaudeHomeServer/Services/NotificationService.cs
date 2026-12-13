@@ -14,8 +14,19 @@ public class NotificationService(
     PushService push,
     PersonaManager personas,
     ProjectManager projects,
-    ILogger<NotificationService> log)
+    ILogger<NotificationService> log,
+    // Реестр специальностей-данных (эпик 95956633, шаг 2): подпись специальности для
+    // отображаемой роли в атрибуции. Optional — как у PersonasController: без реестра
+    // известны только встроенные ключи каталога
+    ISpecialtyRegistry? specialtyRegistry = null,
+    // Хранилище картинок специальностей (дефект fd0a06fb): шов specialtyAvatar для
+    // резолвера — атрибуция уведомлений считает унаследованную картинку специальности
+    // картиной персоны. Вертикаль images — опционально (S2b-1): без подсистемы
+    // фолбэк «инициалы» (PersonaHasAvatar=false), как раньше
+    Images.SpecialtyAvatarStore? specialtyAvatars = null)
 {
+    private readonly Func<string, PersonaAvatar?>? _specialtyAvatar =
+        SpecialtyAvatarSeam.FromStore(specialtyAvatars);
     // Создать уведомление, сохранить, разослать. Возвращает id созданного уведомления.
     public async Task<string> SendAsync(string userId, CreateNotificationRequest req, bool sendPush = false)
     {
@@ -154,11 +165,15 @@ public class NotificationService(
             if (!string.IsNullOrEmpty(req.PersonaId) && string.IsNullOrEmpty(req.PersonaName)
                 && personas.Get(req.PersonaId, userId) is { } p)
             {
+                // Отображаемая роль/аватар (эпик 95956633, шаг 2): тот же PersonaDisplayResolver,
+                // что у REST и MCP — тост, центр уведомлений и web-push показывают согласованные
+                // значения; запись персоны не мутируется (резолвер только читает)
+                var display = PersonaDisplayResolver.Resolve(p, specialtyRegistry, _specialtyAvatar);
                 req.PersonaName = p.Name;
-                req.PersonaRole = p.Role;
-                req.PersonaColor = p.Avatar.Color;
-                req.PersonaHasAvatar = p.Avatar.Kind == Models.PersonaAvatarKind.Image
-                    && !string.IsNullOrEmpty(p.Avatar.ImageFile);
+                req.PersonaRole = display.Role;
+                req.PersonaColor = display.Avatar.Color;
+                req.PersonaHasAvatar = display.Avatar.Kind == Models.PersonaAvatarKind.Image
+                    && !string.IsNullOrEmpty(display.Avatar.ImageFile);
             }
 
             if (!string.IsNullOrEmpty(req.ProjectId) && string.IsNullOrEmpty(req.ProjectName)

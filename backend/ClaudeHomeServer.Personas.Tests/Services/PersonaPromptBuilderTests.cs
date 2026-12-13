@@ -565,4 +565,68 @@ public class PersonaPromptBuilderTests
         merged.MustDo!.Add("Чужое правило");
         preset.MustDo.Should().NotContain("Чужое правило");
     }
+
+    // --- Унаследованная роль в строке идентичности (эпик 95956633, хвосты плана v2) ---
+    // Роль в промпте хода считается той же точкой PersonaDisplayResolver, что REST
+    // и MCP: флаг Role → подпись специальности; явные «свои» и записи без признака
+    // не меняются; источника нет — fail-safe на собственную роль персоны.
+
+    private static Persona InheritingPersona(bool? role)
+    {
+        var persona = MakeKeyPersona(contract: PresetContract());
+        if (role is not null) persona.Inheritance = new PersonaInheritance { Role = role, Avatar = false };
+        return persona;
+    }
+
+    [Fact]
+    public void Промпт_УнаследованнаяРоль_ПодписьСпециальности()
+    {
+        var prompt = BuildKey(InheritingPersona(role: true));
+
+        prompt.Should().StartWith("Ты — Локальный ревьюер корректности по имени Пилот",
+            "унаследованная роль в промпте хода — подпись записи специальности");
+    }
+
+    [Fact]
+    public void Промпт_ЯвноСвояРоль_БезИзменений()
+    {
+        var prompt = BuildKey(InheritingPersona(role: false));
+
+        prompt.Should().StartWith("Ты — Ревьюер по имени Пилот",
+            "явное «своё» значение персоны не подменяется подписью специальности");
+    }
+
+    [Fact]
+    public void Промпт_ЗаписьБезПризнака_СвояРольКакПрежде()
+    {
+        // MakeKeyPersona не ставит Inheritance — запись без признака (старая форма)
+        var prompt = BuildKey(InheritingPersona(role: null));
+
+        prompt.Should().StartWith("Ты — Ревьюер по имени Пилот");
+    }
+
+    [Fact]
+    public void Промпт_ФлагЕсть_ИсточникаНет_FailSafeНаСвоюРоль()
+    {
+        // Флаг Role=true, но SpecialtyKey неизвестна реестру и каталогу —
+        // fail-safe на собственную роль персоны (решение шага 2)
+        var persona = MakeKeyPersona(contract: PresetContract());
+        persona.Inheritance = new PersonaInheritance { Role = true, Avatar = false };
+
+        var prompt = BuildWithRegistry(persona, new RegistryStub());
+
+        prompt.Should().StartWith("Ты — Ревьюер по имени Пилот",
+            "без источника специальности роль остаётся собственной");
+    }
+
+    [Fact]
+    public void Промпт_Сабагент_ТожеВидитУнаследованнуюРоль()
+    {
+        // BuildForSubagent — промпт .md-файла сабагента: та же строка идентичности
+        var builder = new PersonaPromptBuilder(new LlmProviderRegistry(TestConfig.Build()),
+            new RegistryStub(Entry(PresetContract())));
+
+        builder.BuildForSubagent(InheritingPersona(role: true))
+            .Should().StartWith("Ты — Локальный ревьюер корректности по имени Пилот");
+    }
 }

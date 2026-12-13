@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import type { Persona } from '../../types';
 import { AGENT_COLORS } from '../AgentSelector';
 import { NEUTRAL_AGENT_ACCENT } from './AgentContentBlocks';
-import { PersonaAvatar } from '../../features/personas/PersonaAvatar';
-import { personaLabel } from '../../lib/personas';
+import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
+import { personaLabel } from '../../lib/personaDisplay';
 import { C, FS, R, SHADOW } from '../../lib/design';
 import { TEAM_PLANNING_TITLE, TEAM_PLANNING_TEXT, teamPlanningElapsedLabel } from '../../lib/teamImplement';
 

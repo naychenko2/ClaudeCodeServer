@@ -25,6 +25,10 @@ public static class ImageGenerationRegistration
         // сидит внутри самого hosted-сервиса (здесь окружения не видно).
         services.AddSingleton<ImageBackfillStore>();
         services.AddSingleton<ImageBackfillService>();
+        // Аватары специальностей (эпик 95956633, шаг 3): редактор аватара — часть раздела
+        // генерации картинок, генерация кандидатов идёт через роутер выше
+        services.AddSingleton<SpecialtyAvatarStore>();
+        services.AddSingleton<SpecialtyAvatarService>();
         services.AddHostedService<ImageBackfillHostedService>();
         return services;
     }

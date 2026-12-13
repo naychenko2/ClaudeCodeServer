@@ -15,9 +15,9 @@ import { C, FONT, FS, R, SP } from '../../lib/design';
 import { MobileSheet } from '../ui/MobileSheet';
 import { Button } from '../ui';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
-import { personaLabel } from '../../lib/personas';
+import { buildPersonaNumbers, personaLabel } from '../../lib/personaDisplay';
 import { isZonedPersona } from '../../lib/personaZone';
-import { PersonaAvatar } from '../../features/personas/PersonaAvatar';
+import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
 
 // Групповой чат: от двух до восьми участников (тот же предел, что у CompanionSelector)
 const GROUP_MAX = 8;
@@ -50,6 +50,8 @@ export function PersonaPickSheet({ personas, leaderId, selectedPersonaId, onClos
   const showHeaders = team.length > 0 && globals.length > 0;
 
   const picked = pickedId ? personas.find(p => p.id === pickedId) : undefined;
+  // Номер внутри группы одинаковых ролей — по полному списку, не по отфильтрованному
+  const personaNumbers = buildPersonaNumbers(personas);
 
   // Отметка в мультивыборе: повторный тап снимает; после восьми остальные выключены
   const toggleGroup = (id: string) => {
@@ -136,12 +138,12 @@ export function PersonaPickSheet({ personas, leaderId, selectedPersonaId, onClos
 
         {showHeaders && team.length > 0 && <GroupHeader text="Команда проекта" />}
         {team.map(p => groupMode
-          ? <GroupRow key={p.id} p={p} order={groupSelected.indexOf(p.id)} disabled={groupSelected.indexOf(p.id) < 0 && groupSelected.length >= GROUP_MAX} onToggle={toggleGroup} />
-          : <PickRow key={p.id} p={p} leaderId={leaderId} pickedId={pickedId} onPick={setPickedId} />)}
+          ? <GroupRow key={p.id} p={p} number={personaNumbers.get(p.id)} order={groupSelected.indexOf(p.id)} disabled={groupSelected.indexOf(p.id) < 0 && groupSelected.length >= GROUP_MAX} onToggle={toggleGroup} />
+          : <PickRow key={p.id} p={p} number={personaNumbers.get(p.id)} leaderId={leaderId} pickedId={pickedId} onPick={setPickedId} />)}
         {showHeaders && globals.length > 0 && <GroupHeader text="Глобальные" />}
         {globals.map(p => groupMode
-          ? <GroupRow key={p.id} p={p} order={groupSelected.indexOf(p.id)} disabled={groupSelected.indexOf(p.id) < 0 && groupSelected.length >= GROUP_MAX} onToggle={toggleGroup} />
-          : <PickRow key={p.id} p={p} leaderId={leaderId} pickedId={pickedId} onPick={setPickedId} />)}
+          ? <GroupRow key={p.id} p={p} number={personaNumbers.get(p.id)} order={groupSelected.indexOf(p.id)} disabled={groupSelected.indexOf(p.id) < 0 && groupSelected.length >= GROUP_MAX} onToggle={toggleGroup} />
+          : <PickRow key={p.id} p={p} number={personaNumbers.get(p.id)} leaderId={leaderId} pickedId={pickedId} onPick={setPickedId} />)}
 
         {/* Вход в мультивыбор группового чата: нужно ≥2 персоны (как у CompanionSelector) */}
         {!groupMode && onCreateGroup && personas.length >= 2 && (
@@ -167,8 +169,8 @@ function GroupHeader({ text }: { text: string }) {
 
 // Строка выбора персоны 56: аватар 32, «Роль (Имя)», выбранная — фон и галочка;
 // руководитель подписан «· по умолчанию». Тап только отмечает — подтверждение в подвале.
-function PickRow({ p, leaderId, pickedId, onPick }: {
-  p: Persona; leaderId?: string | null; pickedId?: string; onPick: (id: string) => void;
+function PickRow({ p, number, leaderId, pickedId, onPick }: {
+  p: Persona; number?: number; leaderId?: string | null; pickedId?: string; onPick: (id: string) => void;
 }) {
   const active = p.id === pickedId;
   return (
@@ -189,7 +191,7 @@ function PickRow({ p, leaderId, pickedId, onPick }: {
           display: 'block', fontSize: FS.base, fontWeight: active ? 700 : 600, color: C.textHeading,
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         }}>
-          {personaLabel(p)}
+          {personaLabel(p, number)}
         </span>
       </span>
       {p.id === leaderId && (
@@ -202,8 +204,8 @@ function PickRow({ p, leaderId, pickedId, onPick }: {
 
 // Строка мультивыбора 56: номер порядка в круге 20 вместо галочки — видно, кто ведёт;
 // у первой подписи «ведёт разговор». После восьми отметок остальные выключены.
-function GroupRow({ p, order, disabled, onToggle }: {
-  p: Persona; order: number; disabled: boolean; onToggle: (id: string) => void;
+function GroupRow({ p, number, order, disabled, onToggle }: {
+  p: Persona; number?: number; order: number; disabled: boolean; onToggle: (id: string) => void;
 }) {
   const marked = order >= 0;
   return (
@@ -230,7 +232,7 @@ function GroupRow({ p, order, disabled, onToggle }: {
         flex: 1, minWidth: 0, fontSize: FS.base, fontWeight: marked ? 700 : 600, color: C.textHeading,
         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
       }}>
-        {personaLabel(p)}
+        {personaLabel(p, number)}
         {order === 0 && <span style={{ color: C.textMuted, fontWeight: 400 }}> · ведёт разговор</span>}
       </span>
     </button>

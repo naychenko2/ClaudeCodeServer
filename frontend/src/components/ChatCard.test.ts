@@ -818,3 +818,103 @@ describe('Ф3: подтверждение переименования ключ�
     expect(renameFeatureMock, 'обычный чат позвал команду фичи').not.toHaveBeenCalled();
   });
 });
+
+// === M2-B3: единый гейт действий карточки (lib/chatActions) ===
+// Доступность действия — из ЕДИНОГО гейта: онлайн-правило внутри, причины отказов
+// приходят пропami от списка. Здесь проверяются следствия гейта в карточке:
+//   • «На стену» из меню — ровно один вызов (штатное действие, без дублей);
+//   • запрещённое действие (deleteDeniedReason) — пункт disabled с причиной,
+//     onDelete не зовётся;
+//   • офлайн — «⋮» не рисуется вовсе (гейт online:false + showActions).
+describe('M2-B3: гейт действий карточки', () => {
+  type FNodeT = Parameters<typeof findNodeByAttr>[0];
+
+  const session = (): Session => ({
+    id: 'chat-1', projectId: 'p1', mode: 'auto', status: 'finished', messageCount: 5,
+    createdAt: '2026-10-18T10:00:00Z', updatedAt: '2026-10-18T10:00:00Z', origin: 'manual',
+  } as Session);
+
+  beforeAll(() => { installFakeDom(); });
+  afterAll(() => { uninstallFakeDom(); });
+  const roots: { unmount: () => void }[] = [];
+  const unmountAll = () => { for (const r of roots) act(() => r.unmount()); roots.length = 0; };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mockWikiTree.value = { initialized: true };
+    const w = (globalThis as { window: Record<string, unknown> }).window;
+    w.setTimeout = globalThis.setTimeout;
+    w.clearTimeout = globalThis.clearTimeout;
+    w.addEventListener = () => {};
+    w.removeEventListener = () => {};
+  });
+  afterEach(() => { vi.useRealTimers(); unmountAll(); mockWikiTree.value = null; });
+
+  const mountCard = (cardProps: Record<string, unknown> = {}) => {
+    const { root, container } = mount(createElement(ChatCard, {
+      session: session(), isActive: false, hovered: true, isMobile: false, online: true,
+      onSelect: () => {}, onHover: () => {}, onDelete: () => {}, ...cardProps,
+    }));
+    roots.push(root);
+    return container;
+  };
+  const body = () => (globalThis as { document: { body: FNodeT } }).document.body;
+  // Строки меню-портала (ui/Menu, anchor-режим): точное совпадение текста
+  const menuRow = (label: string): FNodeT | null => {
+    let hit: FNodeT | null = null;
+    const walk = (x: FNodeT) => {
+      if (hit) return;
+      if (x.nodeType === 1 && x.nodeName === 'BUTTON' && textNodes(x).join('').trim() === label) { hit = x; return; }
+      for (const c of x.childNodes) walk(c);
+    };
+    walk(body());
+    return hit;
+  };
+  // Строка, начинающаяся с метки (у disabled-пункта к метке прибавляется hint-причина)
+  const menuRowPrefixed = (prefix: string): FNodeT | null => {
+    let hit: FNodeT | null = null;
+    const walk = (x: FNodeT) => {
+      if (hit) return;
+      if (x.nodeType === 1 && x.nodeName === 'BUTTON' && textNodes(x).join('').trim().startsWith(prefix)) { hit = x; return; }
+      for (const c of x.childNodes) walk(c);
+    };
+    walk(body());
+    return hit;
+  };
+  const openCardMenu = (c: FNodeT) => {
+    const btn = findNodeByAttr(c, 'title', 'Действия с чатом');
+    expect(btn, 'кнопка «⋮» не найдена').not.toBeNull();
+    act(() => { (reactProps(btn!)!.onClick as (e: unknown) => void)({ stopPropagation: () => {}, currentTarget: btn }); });
+  };
+
+  it('«На стену» из меню карточки — штатное действие, вызвано ровно один раз', () => {
+    const wall = vi.fn();
+    const c = mountCard({ onAddToWall: wall });
+    openCardMenu(c);
+    const row = menuRow('На стену');
+    expect(row, 'строка «На стену» в меню карточки').not.toBeNull();
+    act(() => { (reactProps(row!)!.onClick as (e: unknown) => void)({ stopPropagation: () => {} }); });
+    expect(wall, 'onAddToWall вызван не один раз').toHaveBeenCalledTimes(1);
+    // Действие закрывает меню карточки — дубль из оставшегося меню невозможен
+    expect(menuRow('На стену'), 'меню не закрылось после действия').toBeNull();
+  });
+
+  it('запрещённое удаление: пункт disabled с причиной, onDelete не зовётся', () => {
+    const del = vi.fn();
+    const reason = 'Общий чат удаляет только владелец проекта';
+    const c = mountCard({ onDelete: del, deleteDeniedReason: reason });
+    openCardMenu(c);
+    // К метке прибавляется hint — ищем по префиксу
+    const row = menuRowPrefixed('Удалить');
+    expect(row, 'строка «Удалить» в меню карточки').not.toBeNull();
+    const p = reactProps(row!) as { disabled?: boolean };
+    expect(p.disabled, 'запрещённое удаление не disabled').toBe(true);
+    expect(textNodes(row!).join(''), 'причина отказа не показана на пункте').toContain(reason);
+    // В живом UI disabled-кнопка клика не получает вовсе — вызова удаления нет
+    expect(del, 'onDelete не зван при запрещённом удалении').not.toHaveBeenCalled();
+  });
+
+  it('офлайн: «⋮» не рисуется — у карточки нет входа в действия', () => {
+    const c = mountCard({ online: false });
+    expect(findNodeByAttr(c, 'title', 'Действия с чатом'), 'офлайн-карточка показала «⋮»').toBeNull();
+  });
+});

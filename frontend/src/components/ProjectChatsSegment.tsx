@@ -21,20 +21,46 @@
 // исхода запроса; созданный чат открывается ТОЛЬКО пока экран жив (mounted ref —
 // ушёл с экрана, чат не вскрывается); отказ — тост-ошибка (showToast), promise
 // не остаётся необработанным.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { GitBranch, Plus, SearchX } from 'lucide-react';
-import { C, FONT, FS, R, SP, TB } from '../lib/design';
+//
+// M2-B3 · Действия чата из строки: у каждой строки — «⋮» (цель 40, отдельно от
+// выбора чата и от шеврона ветки: раскрытие ветки 0 вызовов выбора, выбор чата
+// 0 вызовов действий). Состав меню — ЕДИНЫЙ гейт разрешённых действий
+// (allowedChatActionKeys, lib/chatActions): те же правила, что у карточки списка
+// и шапки открытого чата; права роли и онлайн считаются там же. Исполнение —
+// своё (сегмент сам пишет в api и обновляет свой список): переименование —
+// диалог, тема — тот же SubjectPickMenu, что у списка и шапки (включая
+// «Без темы»), теги/срок — те же меню, архив и возврат, удаление — подтверждение
+// вводом имени. Гонка переноса темы — замок по чату и действию (двойной тап —
+// одна запись), отказ — тост и исходная тема.
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Archive, ArchiveRestore, Bell, BellOff, GitBranch, History, Hourglass, Layers, MoreVertical, Pencil, Plus, SearchX, Tags, Trash2 } from 'lucide-react';
+import { C, FONT, FS, GROUP_COLORS, MODAL_W, R, SP, TB } from '../lib/design';
 import { buildChatTreeRows, useTreeCollapse } from '../lib/chatTree';
 import { hasUnread } from '../lib/chatReadState';
 import { relTime } from '../lib/gitFormat';
 import { listProjectSessions } from '../lib/sessionsList';
 import { showToast } from '../lib/toast';
 import { FEATURE_KIND_LABEL } from '../lib/chatGroups';
-import type { Session } from '../types';
+import { api } from '../lib/api';
+import { updateChatFields, type ChatFieldsPatch } from '../lib/chatUpdate';
+import { isArchivedChat } from '../lib/chatFilters';
+import { expiryOptionLabel, formatExpiryDate, expiresAt } from '../lib/expiry';
+import { readStoredUserId } from '../lib/offline';
+import { useOnline } from '../hooks/useOnline';
+import {
+  CHAT_ACTION_ORDER, allowedChatActionKeys, createSubjectMoveGuard,
+  type ChatActionKey, type SubjectMoveBody,
+} from '../lib/chatActions';
+import { addEdits } from '../lib/chatSubjects';
+import { SubjectPickMenu, subjectHint } from './ChatSubjects';
+import { TagAssignMenu } from './TagChip';
+import { ChatDeleteDialog } from './chat/ChatDeleteDialog';
+import { ExpiryPicker } from './chat/ExpiryPicker';
+import type { Project, ProjectSubject, ProjectTag, Session } from '../types';
 import type { FeatureIndexFeature } from '../types/featureIndex';
 import { ChatTreeBranch, nestTreeRows } from './ChatTreeRow';
 import { ChatSearchField } from './ChatSearchResults';
-import { Badge, Button, EmptyState, SkeletonRow, type BadgeTone } from './ui';
+import { Badge, Button, EmptyState, Menu, MenuItem, Modal, ModalActions, SkeletonRow, TextField, type BadgeTone } from './ui';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 
 // Тон метки фичи по bucket — тот же словарь, что у плашек состояния кармана (Ф5)
@@ -66,6 +92,11 @@ interface Props {
   onSelectChat: (chat: Session) => void;
   // Список приехал — воркспейс подхватывает его в свой стор (как от SessionList)
   onSessionsListChanged?: (list: Session[]) => void;
+  // Проект (M2-B3): права роли и авторства — в общем гейте действий; реестры тем
+  // и тегов — из него же. Не передан — действия скрыты (гейту нечем считать права)
+  project?: Project | null;
+  // Онлайн (M2-B3): мутации online-only. Не передан — живое состояние соединения
+  online?: boolean;
 }
 
 // Аватар 32 в строке чата: кружок с инициалом (персона у чата может не быть)
@@ -84,7 +115,7 @@ function SegmentAvatar({ name }: { name: string }) {
 
 export function ProjectChatsSegment({
   projectId, features = [], currentSessionId = null,
-  createChat, onSelectChat, onSessionsListChanged,
+  createChat, onSelectChat, onSessionsListChanged, project = null, online: onlineProp,
 }: Props) {
   const [q, setQ] = useState('');
   // Список чатов проекта: null — ещё не приехал (загрузка), error — отказ
@@ -92,12 +123,29 @@ export function ProjectChatsSegment({
     sessions: null, error: null,
   });
   const { collapsedIds, expandedIds, toggleCollapse } = useTreeCollapse(projectId);
+  const onlineLive = useOnline();
+  const online = onlineProp ?? onlineLive;
+  // id текущего человека — для авторского гейта удаления (свой приватный чат
+  // удаляет его автор): тот же источник, что у списка и шапки
+  const myUserId = readStoredUserId();
+
+  // Зеркало списка под оптимистичные правки: setState-updaterSide-эффекты не зовём,
+  // а applyServer/patchLocal читают текущий состав из ref
+  const sessionsRef = useRef<Session[]>([]);
+  const commitSessions = useCallback((sessions: Session[]) => {
+    sessionsRef.current = sessions;
+    setList({ sessions, error: null });
+    onSessionsListChanged?.(sessions);
+  // onSessionsListChanged — стабильный колбэк воркспейса; в зависимостях не нужен
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Перечитывание списка: и при входе в сегмент, и по «Повторить» в ошибке
   const reload = useCallback(() => {
     setList({ sessions: null, error: null });
     listProjectSessions(projectId)
       .then(loaded => {
+        sessionsRef.current = loaded;
         setList({ sessions: loaded, error: null });
         onSessionsListChanged?.(loaded);
       })
@@ -129,6 +177,7 @@ export function ProjectChatsSegment({
       listProjectSessions(projectId)
         .then(loaded => {
           if (!mounted.current) return;
+          sessionsRef.current = loaded;
           setList({ sessions: loaded, error: null });
           onSessionsListChanged?.(loaded);
         })
@@ -200,9 +249,231 @@ export function ProjectChatsSegment({
   const nothing = !needle && sessions.length === 0;
   const loading = list.sessions === null && !list.error;
 
+  // === Действия чата из строки (M2-B3) ===
+  // Состав — ЕДИНЫЙ гейт (lib/chatActions): онлайн, права роли и авторства, каналы
+  // сегмента. Каналы: закрепление, стена и вики здесь не живут (pin — личная
+  // отметка хаба, стена — воркспейс, вики — хук на карточку); тема — только у
+  // корневого чата (ветки темы не имеют: те же правила, что у списка)
+  const segmentChannels = (chat: Session): Partial<Record<ChatActionKey, boolean>> => ({
+    pin: false,
+    wall: false,
+    wiki: false,
+    subject: !chat.parentSessionId,
+  });
+  const allowedFor = (chat: Session): Set<ChatActionKey> =>
+    new Set(allowedChatActionKeys({
+      entry: 'segment', online: online && !!project, project, chat, myUserId,
+      channels: segmentChannels(chat),
+    }));
+
+  // Состояния меню строки: якорь — rect «⋮» (он исчезнет вместе с меню)
+  const [menuFor, setMenuFor] = useState<{ chat: Session; anchor: DOMRect } | null>(null);
+  const [subjectFor, setSubjectFor] = useState<{ chat: Session; anchor: DOMRect } | null>(null);
+  const [tagsFor, setTagsFor] = useState<{ chat: Session; anchor: DOMRect } | null>(null);
+  const [expiryFor, setExpiryFor] = useState<{ chat: Session; anchor: DOMRect } | null>(null);
+  const [renameFor, setRenameFor] = useState<Session | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [deleteFor, setDeleteFor] = useState<Session | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  // Реестр тем — локальная копия project.subjectRegistry: создание темы из выбора
+  // сразу видно в меню (тот же приём, что у tagRegistry в шапке)
+  const [subjectReg, setSubjectReg] = useState<ProjectSubject[]>(() => project?.subjectRegistry ?? []);
+  useEffect(() => { setSubjectReg(project?.subjectRegistry ?? []); }, [project?.id, project?.subjectRegistry]);
+
+  // Блокировка по чату на время запроса: мутация одного чата не накладывается
+  // сама на себя (второй тап в окно полёта уходит впустую)
+  const busyChats = useRef(new Set<string>());
+  const subjectGuardRef = useRef(createSubjectMoveGuard());
+
+  const patchLocal = (id: string, patch: Partial<Session>) => {
+    if (!mounted.current) return;
+    const next = sessionsRef.current.map(c => (c.id === id ? { ...c, ...patch } : c));
+    sessionsRef.current = next;
+    setList(prev => (prev.sessions ? { sessions: next, error: null } : prev));
+  };
+  const applyServer = (updated: Session) => {
+    if (!mounted.current) return;
+    commitSessions(sessionsRef.current.map(c => (c.id === updated.id ? updated : c)));
+  };
+  // Оптимистичная мутация полей чата: патч в список, PUT, при отказе — откат
+  // и тост (без необработанного rejection)
+  const mutate = (chat: Session, patch: ChatFieldsPatch, optimistic: Partial<Session>, rollback: Partial<Session>, failTitle: string) => {
+    if (busyChats.current.has(chat.id)) return;
+    busyChats.current.add(chat.id);
+    patchLocal(chat.id, optimistic);
+    updateChatFields(chat, patch)
+      .then(updated => { applyServer(updated); })
+      .catch(e => {
+        patchLocal(chat.id, rollback);
+        showToast(failTitle, e instanceof Error ? e.message : 'Не удалось изменить чат', 'info');
+      })
+      .finally(() => { busyChats.current.delete(chat.id); });
+  };
+
+  // Перенос темы: замок по чату и действию на время запроса — двойной тап одной
+  // записи; выбор другой темы замещает полёт, его поздний ответ строку не меняет;
+  // отказ — исходная тема и тост
+  const moveSubject = (chat: Session, body: SubjectMoveBody) => {
+    if (!project) return;
+    const token = subjectGuardRef.current.begin(chat.id, body);
+    if (!token) return;
+    const before = chat;
+    const patch = 'release' in body
+      ? { subjectId: null, subjectSource: null }
+      : { subjectId: body.subjectId, subjectSource: 'human' as const };
+    patchLocal(chat.id, patch);
+    api.projects.subjects.moveSession(project.id, chat.id, body)
+      .then(updated => {
+        if (!subjectGuardRef.current.isCurrent(chat.id, token)) return;
+        subjectGuardRef.current.end(chat.id, token);
+        applyServer(updated);
+      })
+      .catch((e: unknown) => {
+        // Отказ замещённого выбора не откатывает: строку держит более поздний перенос
+        if (!subjectGuardRef.current.isCurrent(chat.id, token)) return;
+        subjectGuardRef.current.end(chat.id, token);
+        patchLocal(chat.id, {
+          subjectId: before.subjectId ?? null,
+          subjectSource: before.subjectSource ?? null,
+        });
+        showToast('Тема чата', e instanceof Error ? e.message : 'Не удалось перенести чат', 'info');
+      });
+  };
+  // Новая тема из выбора: заводится (PUT реестра) и сразу принимает чат
+  const createSubjectFor = (chat: Session, name: string) => {
+    if (!project) return;
+    api.projects.subjects.replace(project.id, addEdits(project.subjectRegistry ?? [], name))
+      .then(fresh => {
+        setSubjectReg(fresh);
+        const created = (fresh as ProjectSubject[])
+          .find(t => t.name.trim().toLowerCase() === name.trim().toLowerCase());
+        if (created) moveSubject(chat, { subjectId: created.id });
+      })
+      .catch(() => {});
+  };
+
+  // Исполнение действия строки: меню уже закрыто (якорь — у закрывающегося «⋮»)
+  const runAction = (key: ChatActionKey, chat: Session) => {
+    switch (key) {
+      case 'rename':
+        setRenameDraft(chat.name ?? '');
+        setRenameFor(chat);
+        break;
+      case 'tags':
+        setTagsFor({ chat, anchor: menuFor?.anchor ?? new DOMRect() });
+        break;
+      case 'subject':
+        setSubjectFor({ chat, anchor: menuFor?.anchor ?? new DOMRect() });
+        break;
+      case 'notify': {
+        const muted = !(chat.notificationsMuted ?? false);
+        mutate(chat, { notificationsMuted: muted }, { notificationsMuted: muted },
+          { notificationsMuted: chat.notificationsMuted ?? false }, 'Уведомления');
+        break;
+      }
+      case 'dossier': {
+        const excluded = !(chat.excludeFromDossiers ?? false);
+        mutate(chat, { excludeFromDossiers: excluded }, { excludeFromDossiers: excluded },
+          { excludeFromDossiers: chat.excludeFromDossiers ?? false }, 'История решений');
+        break;
+      }
+      case 'expiry':
+        setExpiryFor({ chat, anchor: menuFor?.anchor ?? new DOMRect() });
+        break;
+      case 'archive': {
+        // Направление и итог — через isArchivedChat (признак производный, не
+        // сравнение updatedAt/archivedAt); возврат из архива виден по строке
+        if (busyChats.current.has(chat.id)) break;
+        busyChats.current.add(chat.id);
+        const archived = !isArchivedChat(chat);
+        updateChatFields(chat, { archived })
+          .then(s => { applyServer(s); showToast('Архив', archived ? 'Чат убран в архив' : 'Чат вернулся в список', 'info'); })
+          .catch(e => showToast('Архив', e instanceof Error ? e.message : 'Не удалось изменить архив чата', 'info'))
+          .finally(() => { busyChats.current.delete(chat.id); });
+        break;
+      }
+      case 'delete':
+        setDeleteFor(chat);
+        break;
+      default:
+        break;
+    }
+  };
+
+  const confirmRename = () => {
+    const chat = renameFor;
+    if (!chat) return;
+    const next = renameDraft.trim();
+    // Пустое поле или имя без изменений — просто выходим, запрос не шлём
+    if (!next || next === (chat.name ?? '')) { setRenameFor(null); return; }
+    mutate(chat, { name: next }, { name: next }, { name: chat.name }, 'Переименование');
+    setRenameFor(null);
+  };
+
+  const toggleTag = (chat: Session, name: string) => {
+    const cur = chat.tags ?? [];
+    const has = cur.some(t => t.toLowerCase() === name.toLowerCase());
+    const next = has ? cur.filter(t => t.toLowerCase() !== name.toLowerCase()) : [...cur, name];
+    mutate(chat, { tags: next }, { tags: next }, { tags: cur }, 'Теги');
+  };
+  // Новый тег: в реестр проекта и сразу на чат (тот же путь, что у шапки)
+  const createTag = (chat: Session, name: string) => {
+    if (!project) return;
+    const reg = project.tagRegistry ?? [];
+    const nextReg: ProjectTag[] = [...reg, { name, order: reg.length, color: GROUP_COLORS[reg.length % GROUP_COLORS.length] }];
+    api.projects.updateTags(project.id, nextReg).catch(() => {});
+    if (!(chat.tags ?? []).some(t => t.toLowerCase() === name.toLowerCase())) toggleTag(chat, name);
+  };
+
+  const confirmDelete = () => {
+    const chat = deleteFor;
+    if (!chat) return Promise.resolve();
+    if (busyChats.current.has(chat.id)) return Promise.resolve();
+    busyChats.current.add(chat.id);
+    setDeleteBusy(true);
+    return api.sessions.delete(projectId, chat.id)
+      .then(() => {
+        commitSessions(sessionsRef.current.filter(c => c.id !== chat.id));
+        setDeleteFor(null);
+        // Открытый удалённый чат закрывает воркспейс по серверному событию —
+        // списку достаточно уйти из удалённого
+      })
+      .catch(e => showToast('Удаление чата', e instanceof Error ? e.message : 'Не удалось удалить чат', 'info'))
+      .finally(() => { busyChats.current.delete(chat.id); setDeleteBusy(false); });
+  };
+
+  // Подпись и иконка действия строки — с состоянием чата (мьют, досье, срок, архив)
+  const actionMeta = (key: ChatActionKey, chat: Session): { icon: ReactNode; label: string; hint?: string; danger?: boolean } => {
+    switch (key) {
+      case 'rename': return { icon: <Pencil size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'Переименовать' };
+      case 'tags': return { icon: <Tags size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'Теги' };
+      case 'subject': return {
+        icon: <Layers size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'Тема',
+        hint: subjectHint(chat, subjectReg),
+      };
+      case 'notify': return chat.notificationsMuted
+        ? { icon: <Bell size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'Включить уведомления' }
+        : { icon: <BellOff size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'Заглушить' };
+      case 'dossier': return {
+        icon: <History size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />,
+        label: chat.excludeFromDossiers ? 'Досье: не сохраняются' : 'Досье: сохраняются',
+      };
+      case 'expiry': return {
+        icon: <Hourglass size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />,
+        label: chat.expiresAfterMinutes ? `Хранить: ${expiryOptionLabel(chat.expiresAfterMinutes)}` : 'Срок хранения',
+      };
+      case 'archive': return isArchivedChat(chat)
+        ? { icon: <ArchiveRestore size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'Вернуть из архива' }
+        : { icon: <Archive size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'В архив' };
+      case 'delete': return { icon: <Trash2 size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'Удалить', danger: true };
+      default: return { icon: <Pencil size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: key };
+    }
+  };
+
   // Строка-переход в чат: корень 56 с аватаром 32, ветка 48 с иконкой ветки.
   // Отступ глубины ставит обёртка ChatTreeRow (pocket-режим), кнопка добавляет
-  // только внутренние поля и место под цель сворачивания справа.
+  // только внутренние поля и место под «⋮» и шеврон справа.
   const renderChatRow = (chat: Session) => {
     const row = rowById.get(chat.id);
     const depth = row?.depth ?? 0;
@@ -211,43 +482,91 @@ export function ProjectChatsSegment({
     const name = chat.name ?? 'Новый чат';
     const feat = featureByChat.get(chat.id);
     const unread = hasUnread(chat.updatedAt, chat.id, chat.lastReadAt);
+    const allowed = allowedFor(chat);
+    const hasMenu = allowed.size > 0;
+    // Место справа: шеврон ветки (отдельная цель, рисует ChatTreeRow) + «⋮»
+    const rightPad = (row?.hasChildren ? TB.iconHitMobile : 0) + (hasMenu ? TB.iconHitMobile : 0);
     return (
-      <button
-        type="button"
-        data-testid={`segment-chat-${chat.id}`}
-        aria-current={current ? 'page' : undefined}
-        onClick={() => onSelectChat(chat)}
-        style={{
-          height: '100%', width: '100%', boxSizing: 'border-box',
-          display: 'flex', alignItems: 'center', gap: SP.md,
-          padding: `0 ${row?.hasChildren ? TB.iconHitMobile : SP.lg}px 0 ${isRoot ? SP.lg : 0}px`,
-          border: 'none', cursor: 'pointer', textAlign: 'left',
-          background: current ? C.bgSelected : 'transparent',
-          fontFamily: FONT.sans,
-        }}
-      >
-        {isRoot
-          ? <SegmentAvatar name={name} />
-          : <GitBranch size={14} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />}
-        <span style={{
-          flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-          fontSize: FS.md, fontWeight: current ? 600 : 400,
-          color: current ? C.textHeading : C.textPrimary,
-        }}>
-          {name}
-        </span>
-        {/* Время или метка фичи: у ключевого чата фичи время уступает метке */}
-        {feat
-          ? <Badge tone={BUCKET_TONE[feat.bucket]} size="xs">{feat.kind ? FEATURE_KIND_LABEL[feat.kind] : BUCKET_WORD[feat.bucket]}</Badge>
-          : <span style={{ flexShrink: 0, fontFamily: FONT.mono, fontSize: FS.xxs, color: C.textMuted }}>{relTime(chat.updatedAt)}</span>}
-        {unread && (
-          <span title="Непрочитано" aria-label="Непрочитано" style={{
-            width: 8, height: 8, borderRadius: R.full, background: C.accent, flexShrink: 0,
-          }} />
+      <Fragment key={chat.id}>
+        <button
+          type="button"
+          data-testid={`segment-chat-${chat.id}`}
+          aria-current={current ? 'page' : undefined}
+          onClick={() => onSelectChat(chat)}
+          style={{
+            height: '100%', width: '100%', boxSizing: 'border-box',
+            display: 'flex', alignItems: 'center', gap: SP.md,
+            padding: `0 ${rightPad || SP.lg}px 0 ${isRoot ? SP.lg : 0}px`,
+            border: 'none', cursor: 'pointer', textAlign: 'left',
+            background: current ? C.bgSelected : 'transparent',
+            fontFamily: FONT.sans,
+          }}
+        >
+          {isRoot
+            ? <SegmentAvatar name={name} />
+            : <GitBranch size={14} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />}
+          <span style={{
+            flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            fontSize: FS.md, fontWeight: current ? 600 : 400,
+            color: current ? C.textHeading : C.textPrimary,
+          }}>
+            {name}
+          </span>
+          {/* Время или метка фичи: у ключевого чата фичи время уступает метке */}
+          {feat
+            ? <Badge tone={BUCKET_TONE[feat.bucket]} size="xs">{feat.kind ? FEATURE_KIND_LABEL[feat.kind] : BUCKET_WORD[feat.bucket]}</Badge>
+            : <span style={{ flexShrink: 0, fontFamily: FONT.mono, fontSize: FS.xxs, color: C.textMuted }}>{relTime(chat.updatedAt)}</span>}
+          {unread && (
+            <span title="Непрочитано" aria-label="Непрочитано" style={{
+              width: 8, height: 8, borderRadius: R.full, background: C.accent, flexShrink: 0,
+            }} />
+          )}
+        </button>
+        {/* «⋮» — действия чата (M2-B3): отдельная цель 40, НЕ внутри кнопки строки
+            (вложенный button невалиден) и не шеврон: раскрытие ветки и выбор чата
+            её не вызывают. Позиция — правый край; при ветке уступает шеврону */}
+        {hasMenu && (
+          <button
+            type="button"
+            data-testid={`segment-chat-actions-${chat.id}`}
+            aria-label={`Действия с чатом: ${name}`}
+            onClick={e => {
+              e.stopPropagation();
+              setMenuFor({ chat, anchor: (e.currentTarget as HTMLElement).getBoundingClientRect() });
+            }}
+            style={{
+              position: 'absolute', right: row?.hasChildren ? TB.iconHitMobile : 0,
+              top: '50%', transform: 'translateY(-50%)', zIndex: 3,
+              width: TB.iconHitMobile, height: TB.iconHitMobile,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              border: 'none', background: 'transparent', cursor: 'pointer',
+              color: C.textMuted, padding: 0,
+            }}
+          >
+            <MoreVertical size={16} strokeWidth={ICON_STROKE} />
+          </button>
         )}
-      </button>
+      </Fragment>
     );
   };
+
+  // Меню действий строки: только разрешённые ключи в каноническом порядке
+  const menuItems = menuFor
+    ? CHAT_ACTION_ORDER.filter(k => allowedFor(menuFor.chat).has(k)).map(k => {
+      const m = actionMeta(k, menuFor.chat);
+      return (
+        <MenuItem
+          key={k}
+          isMobile
+          icon={m.icon}
+          label={m.label}
+          hint={m.hint}
+          danger={m.danger}
+          onClick={() => { const chat = menuFor.chat; setMenuFor(null); runAction(k, chat); }}
+        />
+      );
+    })
+    : null;
 
   return (
     <div data-testid="segment-chats" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
@@ -331,6 +650,95 @@ export function ProjectChatsSegment({
             Чат
           </Button>
         </div>
+      )}
+
+      {/* Слои действий строки (M2-B3): меню, выбор темы, теги, срок, переименование,
+          удаление с подтверждением именем. Все — по якорю закрывшегося «⋮» */}
+      {menuFor && (
+        <Menu
+          anchor={menuFor.anchor}
+          onClose={() => setMenuFor(null)}
+          isMobile
+          minWidth={240}
+          maxHeight={CHAT_ACTION_ORDER.length * 44 + 20}
+        >
+          {menuItems}
+        </Menu>
+      )}
+      {subjectFor && project && (
+        <SubjectPickMenu
+          anchor={subjectFor.anchor}
+          isMobile
+          chat={subjectFor.chat}
+          registry={subjectReg}
+          onClose={() => setSubjectFor(null)}
+          onPick={id => { setSubjectFor(null); moveSubject(subjectFor.chat, { subjectId: id }); }}
+          onCreate={name => { setSubjectFor(null); createSubjectFor(subjectFor.chat, name); }}
+          onRelease={() => { setSubjectFor(null); moveSubject(subjectFor.chat, { release: true }); }}
+        />
+      )}
+      {tagsFor && project && (
+        <TagAssignMenu
+          anchor={tagsFor.anchor}
+          registry={project.tagRegistry ?? []}
+          selected={tagsFor.chat.tags ?? []}
+          onToggle={name => toggleTag(tagsFor.chat, name)}
+          onCreate={name => createTag(tagsFor.chat, name)}
+          onClose={() => setTagsFor(null)}
+        />
+      )}
+      {expiryFor && (
+        <Menu anchor={expiryFor.anchor} onClose={() => setExpiryFor(null)} minWidth={260} maxHeight={220} isMobile>
+          <div style={{ padding: '6px 8px 8px' }} onClick={e => e.stopPropagation()}>
+            <ExpiryPicker
+              value={expiryFor.chat.expiresAfterMinutes}
+              columns={2}
+              onChange={minutes => {
+                const chat = expiryFor.chat;
+                setExpiryFor(null);
+                if (minutes === (chat.expiresAfterMinutes ?? null)) return;
+                mutate(chat, { expiresAfterMinutes: minutes }, { expiresAfterMinutes: minutes },
+                  { expiresAfterMinutes: chat.expiresAfterMinutes ?? null }, 'Время жизни');
+              }}
+            />
+            {expiresAt(expiryFor.chat) && (
+              <p style={{ margin: '8px 0 0', fontSize: 11.5, color: C.textMuted, lineHeight: 1.4 }}>
+                Удалится ~{formatExpiryDate(expiresAt(expiryFor.chat)!)}, если не будет активности.
+              </p>
+            )}
+          </div>
+        </Menu>
+      )}
+      {renameFor && (
+        <Modal
+          title="Переименовать чат"
+          width={MODAL_W.form}
+          onClose={() => setRenameFor(null)}
+          footer={
+            <ModalActions
+              confirmLabel="Сохранить"
+              confirmDisabled={!renameDraft.trim()}
+              onConfirm={confirmRename}
+              onCancel={() => setRenameFor(null)}
+            />
+          }
+        >
+          <TextField
+            autoFocus
+            value={renameDraft}
+            onChange={setRenameDraft}
+            onEnter={confirmRename}
+            title="Название чата"
+          />
+        </Modal>
+      )}
+      {deleteFor && (
+        <ChatDeleteDialog
+          displayName={deleteFor.name ?? 'Новый чат'}
+          busy={deleteBusy}
+          onConfirm={confirmDelete}
+          onCancel={() => { if (!deleteBusy) setDeleteFor(null); }}
+        />
       )}
     </div>
   );

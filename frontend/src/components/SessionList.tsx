@@ -13,8 +13,9 @@ import { chatNeighborForArchive } from '../lib/chatUpdate';
 import { onMessage, onReconnected } from '../lib/signalr';
 import { useOnline } from '../hooks/useOnline';
 import { useHoverWarm } from '../hooks/useSession';
-import { C, FONT, FS, GROUP_COLORS, MODAL_W, R, SHADOW, SP } from '../lib/design';
-import { Modal, ModalActions, Button, IconButton } from './ui';
+import { C, FONT, FS, GROUP_COLORS, R, SHADOW, SP } from '../lib/design';
+import { Button, IconButton } from './ui';
+import { ChatDeleteDialog } from './chat/ChatDeleteDialog';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 import { ChatGroupHeader } from './ChatGroupHeader';
 import { FeatureGroupHeader } from './FeatureGroupHeader';
@@ -216,6 +217,10 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // держат чаты старого, и память свёрнутых веток нового проекта чистилась бы по ним
   const [loadedProjectId, setLoadedProjectId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Session | null>(null);
+  // Удаление в полёте: спиннер кнопки и замок от двойного тапа (M2-B3 — подтверждение
+  // вводом имени, запрос один на подтверждение)
+  const deleteBusyRef = useRef(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   // Карточка под курсором — на ней показываем действия (на тач-устройствах hover нет, там действия видны всегда)
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   // Раскрытая свайпом карточка (мобильная раскладка) — как в глобальном ChatList:
@@ -445,6 +450,13 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
     const patch: PendingSubjectMove['patch'] = 'release' in body
       ? { subjectId: null, subjectSource: null }
       : { subjectId: body.subjectId, subjectSource: 'human' };
+    // Двойной тап — одна запись (M2-B3): тот же перенос того же чата уже в полёте.
+    // Другой выбор не гасится: он замещает полёт, и гард own() ниже останавливает
+    // ответ ушедшего заказа — его поздний ответ строку не меняет
+    const prev = pendingMovesRef.current.get(s.id);
+    if (prev && prev.settledAt == null
+      && prev.patch.subjectId === patch.subjectId
+      && prev.patch.subjectSource === patch.subjectSource) return;
     const optimistic: Session = { ...s, ...patch };
     const move: PendingSubjectMove = { patch };
     pendingMovesRef.current.set(s.id, move);
@@ -1783,23 +1795,18 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
       )}
 
       {deleteTarget && (
-        <Modal
-          title="Удалить чат?"
-          width={MODAL_W.confirm}
-          onClose={() => setDeleteTarget(null)}
-          subtitle={
-            <>
-              Чат «<strong style={{ color: C.textPrimary, fontWeight: 600 }}>{deleteTarget.name ?? 'Новый чат'}</strong>» будет удалён без возможности восстановления.
-            </>
-          }
-          footer={
-            <ModalActions
-              confirmLabel="Удалить"
-              confirmVariant="danger"
-              onConfirm={handleDelete}
-              onCancel={() => setDeleteTarget(null)}
-            />
-          }
+        // M2-B3: удаление — подтверждение вводом имени (ChatDeleteDialog, одно на
+        // все входы: список, шапка, мобильный сегмент)
+        <ChatDeleteDialog
+          displayName={deleteTarget.name ?? 'Новый чат'}
+          busy={deleteBusy}
+          onConfirm={async () => {
+            if (deleteBusyRef.current) return; // двойной тап — один запрос
+            deleteBusyRef.current = true;
+            setDeleteBusy(true);
+            try { await handleDelete(); } finally { deleteBusyRef.current = false; setDeleteBusy(false); }
+          }}
+          onCancel={() => { if (!deleteBusy) setDeleteTarget(null); }}
         />
       )}
     </div>

@@ -9,7 +9,7 @@ import { useAgentsRunning, useBgCommandRunning } from '../lib/agentsPresence';
 import { useChatWatchdogs } from '../lib/watchdogPresence';
 import { useActionVisibility } from '../hooks/useActionVisibility';
 import { useWikiChatAvailable } from '../hooks/useWikiChatAvailable';
-import { CHAT_ACTION_ORDER, CARD_ACTIONS_HIDDEN_BY_DEFAULT, CHAT_ACTION_LABELS, type ChatActionKey } from '../lib/chatActions';
+import { CHAT_ACTION_ORDER, CARD_ACTIONS_HIDDEN_BY_DEFAULT, CHAT_ACTION_LABELS, allowedChatActionKeys, type ChatActionKey } from '../lib/chatActions';
 import { isArchivedChat } from '../lib/chatFilters';
 import { ExpiryBadge } from './ExpiryBadge';
 import { ExpiryPicker } from './chat/ExpiryPicker';
@@ -567,8 +567,12 @@ function ChatCardView({
   // Скрыто всё — кластера нет вовсе, но каждое действие доступно из самого меню
   const cardVis = useActionVisibility('chat-card', CARD_ACTIONS_HIDDEN_BY_DEFAULT);
   // Доступность действия в ЭТОМ списке: нет колбэка (или контекста) — действия нет
-  // ни кнопкой, ни строкой меню. Порядок — канонический из каталога
-  const cardActionAvailable: Record<ChatActionKey, boolean> = {
+  // ни кнопкой, ни строкой меню. Порядок — канонический из каталога.
+  // Онлайн-правило и права роли — в ЕДИНОМ гейте (allowedChatActionKeys): те же
+  // правила у шапки и сегмента, расхождение ключей по входам — дефект, не дизайн.
+  // Причины отказов приходят пропami от списка (он знает проект и id человека) и
+  // ложатся на пункты отдельно: гейт здесь их не дублирует
+  const cardChannels: Partial<Record<ChatActionKey, boolean>> = {
     rename: canRename,
     pin: !!onTogglePin,
     tags: !!onAssignTags,
@@ -586,6 +590,10 @@ function ChatCardView({
     archive: !!onArchive,
     delete: true,
   };
+  const cardAllowed = new Set(allowedChatActionKeys({ entry: 'card', online, channels: cardChannels }));
+  const cardActionAvailable = Object.fromEntries(
+    CHAT_ACTION_ORDER.map(k => [k, cardAllowed.has(k)]),
+  ) as Record<ChatActionKey, boolean>;
   const cardActions = CHAT_ACTION_ORDER.filter(k => cardActionAvailable[k]);
   // Вылет свайпа = сколько кнопок реально показано (кнопки по 44px — тач-цель)
   // Потолок — три кнопки, ОБЩИЙ для свайпа и hover-кластера: при восьми зона

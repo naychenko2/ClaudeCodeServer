@@ -41,6 +41,29 @@ vi.stubGlobal('localStorage', {
 // Стор сессий проекта и тосты — моки: сегмент сам читает список и сам зовёт тост
 vi.mock('../../lib/sessionsList', () => ({ listProjectSessions: vi.fn() }));
 vi.mock('../../lib/toast', () => ({ showToast: vi.fn() }));
+// M2-B3 · действия строки: сеть под моком (журнал вызовов + управляемые исходы),
+// онлайн — под пропом сегмента, id человека — константа
+vi.mock('../../lib/api', () => ({
+  api: {
+    projects: {
+      subjects: { moveSession: vi.fn(), replace: vi.fn() },
+      updateTags: vi.fn(),
+    },
+    sessions: { delete: vi.fn(), update: vi.fn() },
+    chats: { update: vi.fn(), delete: vi.fn() },
+  },
+}));
+vi.mock('../../api/chats', () => ({
+  archiveApi: { setArchived: vi.fn() },
+  saveArchiveSessionAsNote: vi.fn(),
+  archiveRuleApi: {},
+}));
+vi.mock('../../lib/offline', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../lib/offline')>();
+  return { ...orig, readStoredUserId: () => 'u-me' };
+});
+const { mockOnline } = vi.hoisted(() => ({ mockOnline: { value: true } }));
+vi.mock('../../hooks/useOnline', () => ({ useOnline: () => mockOnline.value }));
 
 const { act, createElement, StrictMode } = await import('react');
 const { createRoot } = await import('react-dom/client');
@@ -52,8 +75,23 @@ const { showToast } = await import('../../lib/toast') as unknown as {
   showToast: ReturnType<typeof vi.fn>;
 };
 const { relTime } = await import('../../lib/gitFormat');
+const { api } = await import('../../lib/api') as unknown as {
+  api: {
+    projects: {
+      subjects: { moveSession: ReturnType<typeof vi.fn>; replace: ReturnType<typeof vi.fn> };
+      updateTags: ReturnType<typeof vi.fn>;
+    };
+    sessions: { delete: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn> };
+    chats: { update: ReturnType<typeof vi.fn>; delete: ReturnType<typeof vi.fn> };
+  };
+};
+const { archiveApi } = await import('../../api/chats') as unknown as {
+  archiveApi: { setArchived: ReturnType<typeof vi.fn> };
+};
 type Session = import('../../types').Session;
 type FeatureIndexFeature = import('../../types/featureIndex').FeatureIndexFeature;
+type Project = import('../../types').Project;
+type ProjectSubject = import('../../types').ProjectSubject;
 
 // ── Фикстуры: два корня, у первого — две ветки ──
 const sess = (id: string, name: string, parentSessionId: string | null = null): Session =>
@@ -76,7 +114,7 @@ const features: FeatureIndexFeature[] = [{
   keyChat: { chatId: 'a', featureId: 'f1', title: 'Мобильный UI', source: 'start' },
 } as unknown as FeatureIndexFeature];
 
-const calls = { select: [] as string[] };
+const calls = { select: [] as string[], listChanged: [] as Session[][] };
 
 // Отложенный промис — для гонок: исход приходит, когда тест сам скажет
 function deferred<T>() {
@@ -88,7 +126,7 @@ function deferred<T>() {
 
 const mounted: { root: ReturnType<typeof createRoot>; host: HTMLElement }[] = [];
 
-async function render(createChat: () => Promise<Session>, strict = false) {
+async function render(createChat: () => Promise<Session>, strict = false, over: Record<string, unknown> = {}) {
   const host = doc.createElement('div');
   doc.getElementById('root')!.appendChild(host);
   const root = createRoot(host as unknown as HTMLElement);
@@ -99,6 +137,8 @@ async function render(createChat: () => Promise<Session>, strict = false) {
     currentSessionId: 'a',
     createChat,
     onSelectChat: (c: Session) => { calls.select.push(c.id); },
+    onSessionsListChanged: (l: Session[]) => { calls.listChanged.push(l); },
+    ...over,
   });
   await act(async () => {
     // strict — как на проде: main.tsx оборачивает всё в StrictMode, и в dev
@@ -116,8 +156,15 @@ afterEach(() => {
     host.remove();
   }
   calls.select = [];
+  calls.listChanged = [];
   listProjectSessions.mockReset();
   showToast.mockReset();
+  for (const fn of [
+    api.projects.subjects.moveSession, api.projects.subjects.replace, api.projects.updateTags,
+    api.sessions.delete, api.sessions.update, api.chats.update, api.chats.delete,
+    archiveApi.setArchived,
+  ]) (fn as ReturnType<typeof vi.fn>).mockReset();
+  mockOnline.value = true;
   for (const k of Object.keys(lsStore)) delete lsStore[k];
 });
 
@@ -139,6 +186,65 @@ async function typeIn(value: string) {
 async function click(el: HTMLElement | null | undefined) {
   expect(el, 'элемента нет — проверка несерьёзна').toBeTruthy();
   await act(async () => { el!.click(); });
+}
+
+// Клик с прокруткой микротасков: цепочки .then оптимистичной мутации должны
+// завершиться ВНУТРИ act (иначе setState прийдёт без act-обёртки)
+async function tap(el: HTMLElement | null | undefined) {
+  expect(el, 'элемента нет — проверка несерьёзна').toBeTruthy();
+  await act(async () => {
+    el!.click();
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  });
+}
+
+// ── M2-B3 · фикстуры действий строки ──
+const subjects = [
+  { id: 's1', name: 'Первая', order: 0, createdBy: 'human' },
+  { id: 's2', name: 'Вторая', order: 1, createdBy: 'human' },
+] as unknown as ProjectSubject[];
+const projectOwner = {
+  id: 'p-segment-test', name: 'Проект', subjectRegistry: subjects, tagRegistry: [],
+} as unknown as Project;
+const projectReader = { ...projectOwner, myRole: 'reader' } as unknown as Project;
+
+const lastList = (): Session[] => calls.listChanged[calls.listChanged.length - 1] ?? [];
+const chatIn = (list: Session[], id: string) => list.find(c => c.id === id);
+
+// Реализация moveSession: ответ — сессия с применённым патчем (как PUT с бэка)
+const moveImpl = (list: Session[]) =>
+  (_pid: string, id: string, body: { subjectId: string | null } | { release: true }) => {
+    const chat = list.find(c => c.id === id);
+    const patch = 'release' in body
+      ? { subjectId: null, subjectSource: null }
+      : { subjectId: body.subjectId, subjectSource: 'human' };
+    return Promise.resolve({ ...chat, ...patch } as Session);
+  };
+
+// «⋮» строки; меню/шиты/модалки — порталы в body, ищем от body
+const actionsBtn = (id: string) => doc.querySelector(`[data-testid="segment-chat-actions-${id}"]`) as HTMLElement | null;
+const bodyButtons = () => Array.from(doc.querySelectorAll('button')) as HTMLElement[];
+const buttonByText = (text: string) => bodyButtons().find(b => (b.textContent ?? '').includes(text));
+async function clickText(text: string) {
+  const b = buttonByText(text);
+  expect(b, `в меню нет «${text}»`).toBeTruthy();
+  await tap(b!);
+}
+// Поле ввода диалога: ищем ВНУТРИ шторки диалога (role=dialog) — TextField с
+// autoComplete="off" рендерит type="search" (подмена noFillProps), по типу не отличить
+const dialogInput = () => doc.querySelector('[role="dialog"] input') as HTMLInputElement | undefined;
+async function typeDialog(value: string) {
+  const el = dialogInput();
+  expect(el, 'поля ввода в диалоге нет').toBeTruthy();
+  const desc = Object.getOwnPropertyDescriptor(
+    (win as unknown as { HTMLInputElement: { prototype: object } }).HTMLInputElement.prototype, 'value');
+  if (desc?.set) desc.set.call(el, value); else el!.value = value;
+  await act(async () => { el!.dispatchEvent(new win.Event('input', { bubbles: true })); });
+}
+// Открыть выбор темы строки: «⋮» → «Тема»
+async function openSubjectPicker(id: string) {
+  await click(actionsBtn(id));
+  await clickText('Тема');
 }
 
 describe('П2 · Сегмент «Чаты»: гонка «+ Чат» (c1)', () => {
@@ -299,5 +405,194 @@ describe('П2 · Сегмент «Чаты»: четыре состояния', 
     expect(chatRow('a')).toBeTruthy();
     expect(chatRow('d')).toBeTruthy();
     expect(newChatBtn()).toBeTruthy();
+  });
+});
+
+describe('M2-B3 · actionGate (сегмент): права и офлайн (c1)', () => {
+  it('владелец: меню даёт каталог каналов; вне сегмента (закрепить/стена/вики) — нет', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner });
+    await click(actionsBtn('a'));
+    const body = doc.body.textContent ?? '';
+    for (const label of ['Переименовать', 'Теги', 'Тема', 'Заглушить', 'Досье', 'Срок хранения', 'В архив', 'Удалить']) {
+      expect(body, `владельцу не дано «${label}»`).toContain(label);
+    }
+    // Каналы, которых в сегменте нет, не предлагаются вовсе
+    expect(buttonByText('Закрепить')).toBeUndefined();
+    expect(buttonByText('На стену')).toBeUndefined();
+    expect(buttonByText('Вики')).toBeUndefined();
+  });
+
+  it('читатель: запрещённые действия не предлагаются — 0 сетевых вызовов', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectReader });
+    await click(actionsBtn('a'));
+    const body = doc.body.textContent ?? '';
+    for (const label of ['Переименовать', 'Теги', 'В архив', 'Удалить', 'Заглушить', 'Досье', 'Срок хранения']) {
+      expect(body, `читателю предложено «${label}»`).not.toContain(label);
+    }
+    // Не-записное действие остаётся (тема — не запись, те же правила, что у списка)
+    expect(body).toContain('Тема');
+    expect(api.sessions.update).not.toHaveBeenCalled();
+    expect(api.sessions.delete).not.toHaveBeenCalled();
+    expect(api.projects.subjects.moveSession).not.toHaveBeenCalled();
+    expect(archiveApi.setArchived).not.toHaveBeenCalled();
+  });
+
+  it('офлайн: ни одной кнопки «⋮» — 0 вызовов', async () => {
+    mockOnline.value = false;
+    listProjectSessions.mockResolvedValue(sessions);
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner });
+    expect(actionsBtn('a'), 'офлайн даны кнопки действий').toBeNull();
+    expect(actionsBtn('d'), 'офлайн даны кнопки действий').toBeNull();
+    expect(api.sessions.update).not.toHaveBeenCalled();
+    expect(archiveApi.setArchived).not.toHaveBeenCalled();
+  });
+
+  it('удаление — только после подтверждения с именем: чужое имя 0 вызовов, своё — 1', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    api.sessions.delete.mockResolvedValue({});
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner });
+    await click(actionsBtn('a'));
+    await clickText('Удалить');
+    expect(doc.body.textContent ?? '').toContain('Удалить чат?');
+    const confirm = () => bodyButtons().find(b => b.textContent?.trim() === 'Удалить');
+    // До ввода имени подтверждение выключено
+    expect(confirm(), 'кнопки подтверждения нет').toBeTruthy();
+    expect(confirm()!.disabled, 'подтверждение активно без имени').toBe(true);
+    // Чужое имя — 0 вызовов
+    await typeDialog('Альфыч');
+    expect(confirm()!.disabled, 'чужое имя активировало подтверждение').toBe(true);
+    expect(api.sessions.delete).not.toHaveBeenCalled();
+    // Своё имя — подтверждение активно, клик — ровно один запрос
+    await typeDialog('Альфа');
+    expect(confirm()!.disabled, 'своё имя не активировало подтверждение').toBe(false);
+    await tap(confirm()!);
+    expect(api.sessions.delete).toHaveBeenCalledTimes(1);
+    expect(api.sessions.delete.mock.calls[0]).toEqual(['p-segment-test', 'a']);
+    // Чат ушёл из списка
+    expect(chatIn(lastList(), 'a')).toBeUndefined();
+  });
+
+  it('архив обратим: «В архив» → «Вернуть из архива», флаги по направлениям', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    const a = sessions[0];
+    archiveApi.setArchived
+      .mockResolvedValueOnce({ ...a, isArchived: true } as Session)
+      .mockResolvedValueOnce({ ...a, isArchived: false } as Session);
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner });
+    await click(actionsBtn('a'));
+    await clickText('В архив');
+    expect(archiveApi.setArchived).toHaveBeenCalledTimes(1);
+    expect(archiveApi.setArchived.mock.calls[0]).toEqual(['a', true]);
+    // Чат в архиве: направление действия переключилось
+    await click(actionsBtn('a'));
+    await clickText('Вернуть из архива');
+    expect(archiveApi.setArchived).toHaveBeenCalledTimes(2);
+    expect(archiveApi.setArchived.mock.calls[1]).toEqual(['a', false]);
+  });
+});
+
+describe('M2-B3 · subjectRace (c2)', () => {
+  it('выбор темы и «Без темы» обновляют нужный чат', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    api.projects.subjects.moveSession.mockImplementation(moveImpl(sessions));
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner });
+    // выбор темы: чат «a» — в «Первую», соседи не тронуты
+    await openSubjectPicker('a');
+    await clickText('Первая');
+    expect(api.projects.subjects.moveSession).toHaveBeenCalledTimes(1);
+    expect(api.projects.subjects.moveSession.mock.calls[0]).toEqual(['p-segment-test', 'a', { subjectId: 's1' }]);
+    expect(chatIn(lastList(), 'a')!.subjectId).toBe('s1');
+    expect(chatIn(lastList(), 'd')!.subjectId, 'чужой чат обновился').toBeUndefined();
+    // «Без темы» снимает тему с того же чата
+    await openSubjectPicker('a');
+    await clickText('Без темы');
+    expect(api.projects.subjects.moveSession.mock.calls[1]).toEqual(['p-segment-test', 'a', { subjectId: null }]);
+    expect(chatIn(lastList(), 'a')!.subjectId, '«Без темы» не снял тему').toBeNull();
+  });
+
+  it('двойной тап одного выбора — одна запись', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    const gate = deferred<Session>();
+    api.projects.subjects.moveSession.mockReturnValue(gate.promise);
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner });
+    // Первый выбор — запрос в полёте
+    await openSubjectPicker('a');
+    await tap(buttonByText('Первая')!);
+    expect(api.projects.subjects.moveSession).toHaveBeenCalledTimes(1);
+    // Второй тап того же выбора, пока полёт не закрыт: замок по чату и действию
+    await openSubjectPicker('a');
+    await tap(buttonByText('Первая')!);
+    expect(api.projects.subjects.moveSession, 'двойной тап дал вторую запись').toHaveBeenCalledTimes(1);
+    await act(async () => { gate.resolve({ ...sessions[0], subjectId: 's1' } as Session); });
+    expect(chatIn(lastList(), 'a')!.subjectId).toBe('s1');
+  });
+
+  it('смена A→B до ответа: поздний ответ A не меняет B; чужой чат не тронут', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    const gA = deferred<Session>();
+    const gB = deferred<Session>();
+    api.projects.subjects.moveSession
+      .mockReturnValueOnce(gA.promise)
+      .mockReturnValueOnce(gB.promise);
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner });
+    // выбор A в полёте, затем выбор B
+    await openSubjectPicker('a');
+    await tap(buttonByText('Первая')!);
+    await openSubjectPicker('a');
+    await tap(buttonByText('Вторая')!);
+    expect(api.projects.subjects.moveSession).toHaveBeenCalledTimes(2);
+    // ответ B приходит первым и держится
+    await act(async () => { gB.resolve({ ...sessions[0], subjectId: 's2' } as Session); });
+    expect(chatIn(lastList(), 'a')!.subjectId, 'ответ B не применён').toBe('s2');
+    const afterB = calls.listChanged.length;
+    // поздний ответ A приходит позже — строку не меняет
+    await act(async () => { gA.resolve({ ...sessions[0], subjectId: 's1' } as Session); });
+    expect(chatIn(lastList(), 'a')!.subjectId, 'поздний ответ A перебил B').toBe('s2');
+    expect(calls.listChanged.length, 'поздний ответ A сделал коммит').toBe(afterB);
+    // чат «d» за всё время не получал темы
+    expect(chatIn(lastList(), 'd')!.subjectId).toBeUndefined();
+  });
+
+  it('отказ: тост, исходная тема на месте, без необработанного rejection', async () => {
+    const withSubject = [
+      { ...sess('a', 'Альфа'), subjectId: 's2', subjectSource: 'human' },
+      sess('d', 'Дельта'),
+    ] as Session[];
+    listProjectSessions.mockResolvedValue(withSubject);
+    const gate = deferred<Session>();
+    api.projects.subjects.moveSession.mockReturnValue(gate.promise);
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner });
+    await openSubjectPicker('a');
+    await tap(buttonByText('Первая')!);
+    // отказ сервера
+    await act(async () => { gate.reject(new Error('тему снёс проход')); for (let i = 0; i < 12; i++) await Promise.resolve(); });
+    expect(showToast, 'отказ не показал тост').toHaveBeenCalledWith('Тема чата', 'тему снёс проход', 'info');
+    // исходная тема ('s2') восстановлена: в меню строки подсказка «Вторая»
+    await click(actionsBtn('a'));
+    expect(doc.body.textContent ?? '', 'исходная тема не восстановлена').toContain('Вторая');
+  });
+});
+
+describe('M2-B3 · ветка и «⋮»: раздельные цели (c3)', () => {
+  it('раскрытие ветки шевроном — 0 вызовов выбора; «⋮» — тоже 0', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner });
+    await tap(toggle());
+    expect(calls.select, 'раскрытие ветки сменило выбор').toEqual([]);
+    await tap(toggle());
+    expect(calls.select).toEqual([]);
+    await tap(actionsBtn('b'));
+    expect(calls.select, 'кнопка действий сменила выбор').toEqual([]);
+  });
+
+  it('у ветки нет темы: в её меню «Тема» не предложения', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner });
+    await tap(actionsBtn('b'));
+    const body = doc.body.textContent ?? '';
+    expect(body).toContain('Переименовать');
+    expect(buttonByText('Тема'), 'ветке предложена тема').toBeUndefined();
   });
 });

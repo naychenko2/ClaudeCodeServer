@@ -91,6 +91,12 @@ describe('chatActionDeniedReason (диспетчер)', () => {
     expect(chatActionDeniedReason('tags', { myRole: 'editor' }, { createdByUserId: ME }, ME)).toBeNull();
     expect(chatActionDeniedReason('tags', { myRole: 'reader' }, { createdByUserId: ME }, ME)).toBe(CHAT_WRITE_DENIED);
   });
+  // M2-B3д (блокер 1): «Тема» — ЗАПИСЬ: PUT реестра и PUT переноса (ChatSubjectsController)
+  // требуют Right=Write — раньше диспетчер не знал ключ и обещал читателю гарантированный 403
+  it('тема чата — запись: редактору можно, читателю нет (через диспетчер)', () => {
+    expect(chatActionDeniedReason('subject', { myRole: 'editor' }, { createdByUserId: ME }, ME)).toBeNull();
+    expect(chatActionDeniedReason('subject', { myRole: 'reader' }, { createdByUserId: ME }, ME)).toBe(CHAT_WRITE_DENIED);
+  });
   it('настройки владельца («Срок», «Мьют», «Досье») — закрыты и редактору, и читателю', () => {
     for (const key of ['expiry', 'notify', 'dossier', 'wiki']) {
       expect(chatActionDeniedReason(key, { myRole: 'editor' }, { createdByUserId: ME }, ME)).toBe(OWNER_SETTINGS_DENIED);

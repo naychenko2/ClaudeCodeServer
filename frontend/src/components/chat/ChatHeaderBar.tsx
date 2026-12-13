@@ -2127,7 +2127,12 @@ function ChatHeaderBarInner({ session, project, hasMessages, online, cost, falCo
   // M2-B3: короткий статус — вход в подробности. Тап по «думает · 0:42» открывает
   // шторку «Контекст и расход»: детали расхода, очереди и сжатия — там же, где
   // цифры чипа. Внутренний клик гасится: зона имени (карман) не должна открываться
-  // вместе с подробностями
+  // вместе с подробностями.
+  // M2-B3д (блокер 3): тач-цель ≥40×40 (TB.iconHitMobile, design.ts) — при padding 0
+  // высота клика была ~15–20 px (спиннер 10, текст 11.5). 40-я бокс достраивается
+  // minHeight, отрицательный маргин (с учётом исходного marginTop) возвращает строке
+  // фактическую высоту — приём чипа Ч1 и тач-зоны имени: видимый статус не двигается,
+  // высота шапки не растёт
   const subtitleRow = (hero: boolean): ReactNode => (isMobile && mobileTurn.active && !feature)
     ? (
       <button
@@ -2137,8 +2142,13 @@ function ChatHeaderBarInner({ session, project, hasMessages, online, cost, falCo
         title="Подробности статуса: расход, очередь, сжатие"
         aria-label="Подробности статуса: расход, очередь, сжатие"
         style={{
-          display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, marginTop: hero ? 3 : 1,
-          border: 'none', background: 'none', cursor: 'pointer', padding: 0, textAlign: 'left',
+          display: 'flex', alignItems: 'center', gap: 6, minWidth: 0,
+          border: 'none', background: 'none', cursor: 'pointer', textAlign: 'left',
+          padding: '10px 0',
+          marginTop: (hero ? 3 : 1) - 10,
+          marginBottom: -10,
+          boxSizing: 'border-box',
+          minHeight: TB.iconHitMobile,
         }}
       >
         <span className="tool-spinner" style={{ width: 10, height: 10, flexShrink: 0 }} />
@@ -2599,17 +2609,18 @@ function ChatHeaderBarInner({ session, project, hasMessages, online, cost, falCo
         showToast('Тема чата', e instanceof Error ? e.message : 'Не удалось перенести чат', 'info');
       });
   };
-  // Новая тема из выбора: заводится (PUT реестра проекта) и сразу принимает чат
-  const createSubjectFor = (name: string) => {
-    if (!project) return;
-    api.projects.subjects.replace(project.id, addEdits(project.subjectRegistry ?? [], name))
+  // Новая тема из выбора: заводится (PUT реестра проекта) и сразу принимает чат.
+  // Отказ НЕ гасим (M2-B3д, блокер 2): промис уходит телу выбора — тост с серверным
+  // текстом и ввод в открытом меню; выбор закрывается только успехом
+  const createSubjectFor = (name: string): Promise<unknown> => {
+    if (!project) return Promise.resolve();
+    return api.projects.subjects.replace(project.id, addEdits(project.subjectRegistry ?? [], name))
       .then(fresh => {
         setSubjectReg(fresh);
         const created = (fresh as ProjectSubject[])
           .find(t => t.name.trim().toLowerCase() === name.trim().toLowerCase());
         if (created) moveSubject({ subjectId: created.id });
-      })
-      .catch(() => {});
+      });
   };
   const runAction = (key: ChatActionKey, anchor?: DOMRect) => {
     if (actionDenied(key)) return;
@@ -3147,7 +3158,8 @@ function ChatHeaderBarInner({ session, project, hasMessages, online, cost, falCo
           registry={subjectReg}
           onClose={() => setSubjectMenu(null)}
           onPick={id => { setSubjectMenu(null); moveSubject({ subjectId: id }); }}
-          onCreate={name => { setSubjectMenu(null); createSubjectFor(name); }}
+          // Закрытие — только успехом: на отказе выбор остаётся открытым с вводом
+          onCreate={name => createSubjectFor(name).then(() => { setSubjectMenu(null); })}
           onRelease={() => { setSubjectMenu(null); moveSubject({ release: true }); }}
         />
       )}

@@ -426,13 +426,10 @@ describe('M2-B3 · actionGate (сегмент): права и офлайн (c1)'
   it('читатель: запрещённые действия не предлагаются — 0 сетевых вызовов', async () => {
     listProjectSessions.mockResolvedValue(sessions);
     await render(async () => sess('n', 'Новый чат'), false, { project: projectReader });
-    await click(actionsBtn('a'));
-    const body = doc.body.textContent ?? '';
-    for (const label of ['Переименовать', 'Теги', 'В архив', 'Удалить', 'Заглушить', 'Досье', 'Срок хранения']) {
-      expect(body, `читателю предложено «${label}»`).not.toContain(label);
-    }
-    // Не-записное действие остаётся (тема — не запись, те же правила, что у списка)
-    expect(body).toContain('Тема');
+    // M2-B3д (блокер 1): «Тема» — запись (PUT реестра/переноса требуют Write, бэк
+    // ответил бы 403). После её отказа в сегменте у читателя не осталось ни одного
+    // разрешённого действия — «⋮» не появляется вовсе, вызвать нельзя ничего
+    expect(actionsBtn('a'), 'читателю показан «⋮» без единого разрешённого действия').toBeNull();
     expect(api.sessions.update).not.toHaveBeenCalled();
     expect(api.sessions.delete).not.toHaveBeenCalled();
     expect(api.projects.subjects.moveSession).not.toHaveBeenCalled();
@@ -572,6 +569,50 @@ describe('M2-B3 · subjectRace (c2)', () => {
     // исходная тема ('s2') восстановлена: в меню строки подсказка «Вторая»
     await click(actionsBtn('a'));
     expect(doc.body.textContent ?? '', 'исходная тема не восстановлена').toContain('Вторая');
+  });
+});
+
+// M2-B3д · блокер 2: создание темы из выбора раньше гасло отказ (.catch(() => {})) —
+// меню закрывалось, введённое имя пропадало без следа. Теперь промис уходит телу
+// выбора: отказ — тост с серверным текстом и строка под полем, ввод сохраняется
+describe('M2-B3д · создание темы из выбора (блокер 2)', () => {
+  it('отказ создания: тост с серверным текстом, выбор открыт и ввод сохранён', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    // 400 санитайзера: текст приходит в e.message (lib/offline.ts:1819)
+    api.projects.subjects.replace.mockRejectedValue(new Error('Имя содержит ссылку'));
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner });
+    await openSubjectPicker('a');
+    await typeDialog('Тема со ссылкой');
+    await clickText('Создать');
+    expect(api.projects.subjects.replace, 'PUT реестра не отправлен').toHaveBeenCalledTimes(1);
+    expect(showToast, 'отказ создания не показал тост').toHaveBeenCalledWith('Тема чата', 'Имя содержит ссылку', 'info');
+    // Выбор не закрыт, введённое имя на месте — повторить можно без набора заново
+    expect(doc.querySelector('[role="dialog"]'), 'выбор темы закрылся после отказа').toBeTruthy();
+    expect((dialogInput() as HTMLInputElement).value, 'введённое имя потеряно').toBe('Тема со ссылкой');
+    // Причина видна и под полем (тост здесь — мок; DOM-текст даёт инлайн-строка ошибки)
+    expect(doc.body.textContent ?? '', 'причина отказа не показана в выборе').toContain('Имя содержит ссылку');
+    // Отказ снял блокировку полёта: повторный тап уйдёт
+    const createBtn = buttonByText('Создать');
+    expect((createBtn as HTMLButtonElement).disabled, 'кнопка создания осталась заблокированной').toBe(false);
+  });
+
+  it('успех создания: тема заводится, чат переносится, выбор закрывается', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    api.projects.subjects.replace.mockResolvedValue([
+      ...subjects,
+      { id: 's3', name: 'Новая тема', order: 2, createdBy: 'human' },
+    ] as unknown as ProjectSubject[]);
+    api.projects.subjects.moveSession.mockImplementation(moveImpl(sessions));
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner });
+    await openSubjectPicker('a');
+    await typeDialog('Новая тема');
+    await clickText('Создать');
+    expect(api.projects.subjects.replace).toHaveBeenCalledTimes(1);
+    const edits = api.projects.subjects.replace.mock.calls[0][1] as { name?: string }[];
+    expect(edits.at(-1)?.name, 'PUT реестра без новой темы').toBe('Новая тема');
+    expect(api.projects.subjects.moveSession).toHaveBeenCalledTimes(1);
+    expect(api.projects.subjects.moveSession.mock.calls[0], 'чат не принят созданной темой').toEqual(['p-segment-test', 'a', { subjectId: 's3' }]);
+    expect(doc.querySelector('[role="dialog"]'), 'выбор не закрылся после успеха').toBeNull();
   });
 });
 

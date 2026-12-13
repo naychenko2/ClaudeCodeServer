@@ -115,6 +115,7 @@ import { findNodeByAttr, installFakeDom, mount, reactProps, textNodes, uninstall
 import { ChatHeaderBar, type CostStats, type FalCostStats } from './ChatHeaderBar';
 import type { GlifGenStats } from './glifStats';
 import type { ChatItem, Project, Session } from '../../types';
+import { TB } from '../../lib/design';
 
 const session = {
   id: 's-h', mode: 'default', status: 'active', messageCount: 0,
@@ -225,6 +226,10 @@ describe('M2-B3: подробности статуса и режимы «⋯»',
     expect(turn, 'короткий статус в подзаголовке').toBeTruthy();
     const t = turn!;
     expect(t.getAttribute('aria-label'), 'статус — вход в подробности').toContain('Подробности статуса');
+    // M2-B3д (блокер 3): тач-цель ≥ 40 — высота из шкалы проекта (TB.iconHitMobile),
+    // не сырые px; видимая строка (~16 px) достраивается minHeight с отрицательным маргином
+    const minH = Number.parseFloat(((t as unknown as { style?: Record<string, string> }).style?.minHeight) ?? '0');
+    expect(minH, 'тач-цель статуса ниже 40 (TB.iconHitMobile)').toBeGreaterThanOrEqual(TB.iconHitMobile);
     clickNode(t, { stopPropagation: () => {} });
     const text = textNodes(body()).join('');
     expect(text, 'шторка «Контекст и расход» открыта').toContain('Контекст и расход');
@@ -401,6 +406,50 @@ describe('M2-B3: тема из шапки', () => {
     // Ответ сервера — следующий такт микроочереди
     await act(async () => {});
     expect(updated.at(-1)?.subjectId, 'ответ сервера закреплён').toBeNull();
+    act(() => { root.unmount(); });
+  });
+
+  // M2-B3д (блокер 2): PUT реестра раньше гасил отказ (.catch(() => {})) — меню
+  // закрывалось, введённое имя пропадало. Теперь промис уходит телу выбора
+  it('отказ создания темы: тост с серверным текстом, выбор открыт и ввод сохранён', async () => {
+    const project = { id: 'p-sub', name: 'Проект тем', subjectRegistry: [] } as unknown as Project;
+    // Тост шапки — окно-событие 'cc-local-toast' (lib/toast): ловим сами
+    const toasts: { title?: string; body?: string; kind?: string }[] = [];
+    const onToast = (e: unknown) => {
+      toasts.push(((e as { detail?: { title?: string; body?: string; kind?: string } }).detail) ?? {});
+    };
+    const win = (globalThis as { window?: { addEventListener(t: string, f: unknown): void; removeEventListener(t: string, f: unknown): void } }).window!;
+    win.addEventListener('cc-local-toast', onToast);
+    const { root, container } = mount(createElement(ChatHeaderBar, {
+      ...base, project, session: { ...session, projectId: 'p-sub' },
+    } as never));
+    // PUT реестра отвечает 400: санитайзер отклонил имя (текст приходит в e.message)
+    apiImpl.set('projects.subjects.replace', () => Promise.reject(new Error('Имя содержит ссылку')));
+    openOverflow(container);
+    clickNode(buttonWithText(body(), 'Тема')!, { stopPropagation: () => {} });
+    // Ввод в поле выбора и «Создать»
+    const input = walk(body(), n => n.nodeName === 'INPUT')[0];
+    expect(input, 'поле новой темы в выборе').toBeTruthy();
+    act(() => {
+      (reactProps(input) as Record<string, (e: { target: { value: string } }) => void>)
+        .onChange({ target: { value: 'Тема со ссылкой' } });
+    });
+    const createBtn = buttonsUnder(body()).find(b => textNodes(b).join('') === 'Создать');
+    expect(createBtn, 'кнопка «Создать» в выборе').toBeTruthy();
+    clickNode(createBtn!, { stopPropagation: () => {} });
+    // Цепочка then→finally промиса — два такта микроочереди
+    await act(async () => {});
+    await act(async () => {});
+    expect(callsOf('projects.subjects.replace').length, 'PUT реестра не отправлен').toBe(1);
+    expect(toasts, 'отказ создания не показал тост').toContainEqual(
+      expect.objectContaining({ title: 'Тема чата', body: 'Имя содержит ссылку', kind: 'info' }),
+    );
+    // Выбор не закрыт, ввод на месте, причина видна под полем
+    const input2 = walk(body(), n => n.nodeName === 'INPUT')[0];
+    expect(input2, 'выбор темы закрылся после отказа').toBeTruthy();
+    expect((reactProps(input2) as Record<string, { value?: string }>).value, 'введённое имя потеряно').toBe('Тема со ссылкой');
+    expect(textNodes(body()).join(''), 'причина отказа не показана под полем').toContain('Имя содержит ссылку');
+    win.removeEventListener('cc-local-toast', onToast);
     act(() => { root.unmount(); });
   });
 });

@@ -62,11 +62,12 @@ describe('M2-B3 · actionGate: сходимость входов', () => {
 describe('M2-B3 · actionGate: роли', () => {
   it('читатель: ноль действий записи и ноль настроек владельца', () => {
     const set = new Set(allowedChatActionKeys(ctx({ project: { myRole: 'reader' } })));
-    for (const k of ['rename', 'tags', 'archive', 'delete', 'notify', 'dossier', 'expiry', 'wiki'] as ChatActionKey[]) {
+    // «Тема» — запись (M2-B3д, блокер 1): PUT реестра и PUT переноса (ChatSubjectsController)
+    // требуют Write, читателю бэк отвечает 403 — гейт отказывает на всех трёх входах
+    for (const k of ['rename', 'tags', 'subject', 'archive', 'delete', 'notify', 'dossier', 'expiry', 'wiki'] as ChatActionKey[]) {
       expect(set.has(k), `читателю разрешено «${k}»`).toBe(false);
     }
-    // Не-записные каналы не запрещены: тема, отметка и стена решаются контекстом входа
-    expect(set.has('subject')).toBe(true);
+    // Отметка и стена не запись: решаются контекстом входа
     expect(set.has('pin')).toBe(true);
   });
 

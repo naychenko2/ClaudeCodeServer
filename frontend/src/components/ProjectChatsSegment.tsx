@@ -340,17 +340,18 @@ export function ProjectChatsSegment({
         showToast('Тема чата', e instanceof Error ? e.message : 'Не удалось перенести чат', 'info');
       });
   };
-  // Новая тема из выбора: заводится (PUT реестра) и сразу принимает чат
-  const createSubjectFor = (chat: Session, name: string) => {
-    if (!project) return;
-    api.projects.subjects.replace(project.id, addEdits(project.subjectRegistry ?? [], name))
+  // Новая тема из выбора: заводится (PUT реестра) и сразу принимает чат. Отказ НЕ
+  // гасим (M2-B3д, блокер 2): промис уходит телу выбора — оно покажет тост с
+  // серверным текстом и оставит ввод; меню закрывается только успехом
+  const createSubjectFor = (chat: Session, name: string): Promise<unknown> => {
+    if (!project) return Promise.resolve();
+    return api.projects.subjects.replace(project.id, addEdits(project.subjectRegistry ?? [], name))
       .then(fresh => {
         setSubjectReg(fresh);
         const created = (fresh as ProjectSubject[])
           .find(t => t.name.trim().toLowerCase() === name.trim().toLowerCase());
         if (created) moveSubject(chat, { subjectId: created.id });
-      })
-      .catch(() => {});
+      });
   };
 
   // Исполнение действия строки: меню уже закрыто (якорь — у закрывающегося «⋮»)
@@ -673,7 +674,8 @@ export function ProjectChatsSegment({
           registry={subjectReg}
           onClose={() => setSubjectFor(null)}
           onPick={id => { setSubjectFor(null); moveSubject(subjectFor.chat, { subjectId: id }); }}
-          onCreate={name => { setSubjectFor(null); createSubjectFor(subjectFor.chat, name); }}
+          // Закрытие — только успехом: на отказе выбор остаётся открытым с вводом
+          onCreate={name => createSubjectFor(subjectFor.chat, name).then(() => { setSubjectFor(null); })}
           onRelease={() => { setSubjectFor(null); moveSubject(subjectFor.chat, { release: true }); }}
         />
       )}

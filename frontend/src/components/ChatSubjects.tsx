@@ -11,6 +11,7 @@ import { ChatGroupHeader } from './ChatGroupHeader';
 import { useIsTouch } from '../lib/breakpoints';
 import { useUserScrollGate } from '../lib/userScrollGate';
 import { chatCountWord } from '../lib/chatFilters';
+import { showToast } from '../lib/toast';
 import {
   SUBJECT_AI_MARK, SUBJECT_AI_TITLE, SUBJECTS_MAX_HUMAN, sortedSubjects, subjectNameError,
   type SubjectRunView,
@@ -45,15 +46,35 @@ export function SubjectPickerBody({ chat, registry, isMobile, autoFocusCreate, o
   autoFocusCreate?: boolean;
   // id темы или null — «Без темы» (оба закрепляют выбор человеком)
   onPick: (subjectId: string | null) => void;
-  onCreate: (name: string) => void;
+  // Создание темы: промис исходен — успех закрывает выбор вызывающий. Отказ тело
+  // показывает само (M2-B3д, блокер 2): тост с серверным текстом и строка под полем,
+  // ввод сохраняется — молча терять имя нельзя
+  onCreate: (name: string) => unknown;
   onRelease: () => void;
 }) {
   const [draft, setDraft] = useState('');
+  // Создание в полёте и отказ сервера (текст 400 от санитайзера: lib/offline
+  // кладёт его в message): кнопка гасится на время запроса, строка ошибки живёт
+  // под полем, пока человек не поправит ввод
+  const [creating, setCreating] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
   const current = subjectOf(chat, registry)?.id ?? null;
   const full = registry.length >= SUBJECTS_MAX_HUMAN;
   const error = draft.trim() ? subjectNameError(draft, registry) : null;
   const canCreate = !full && draft.trim().length > 0 && !error;
-  const submit = () => { if (canCreate) onCreate(draft.trim()); };
+  const submit = () => {
+    if (!canCreate || creating) return;
+    setCreating(true);
+    setServerError(null);
+    Promise.resolve(onCreate(draft.trim())).then(
+      () => {}, // успех: выбор закрывает вызывающий (onCreate-обработчик)
+      (e: unknown) => {
+        const text = e instanceof Error && e.message ? e.message : 'Не удалось создать тему';
+        setServerError(text);
+        showToast('Тема чата', text, 'info');
+      },
+    ).finally(() => setCreating(false));
+  };
   const check = (on: boolean) => on
     ? <Check size={ICON_SIZE.xs} strokeWidth={2.4} style={{ color: C.accent, flexShrink: 0 }} />
     : null;
@@ -82,7 +103,8 @@ export function SubjectPickerBody({ chat, registry, isMobile, autoFocusCreate, o
       <div style={{ display: 'flex', alignItems: 'center', gap: SP.xs, padding: '2px 4px' }}>
         <TextField
           value={draft}
-          onChange={setDraft}
+          // Правка ввода снимает отказ сервера: имя уже другое — старый текст не про него
+          onChange={v => { setDraft(v); setServerError(null); }}
           onEnter={submit}
           placeholder="Новая тема…"
           disabled={full}
@@ -96,6 +118,8 @@ export function SubjectPickerBody({ chat, registry, isMobile, autoFocusCreate, o
           size={isMobile ? 'md' : 'sm'}
           onClick={submit}
           disabled={!canCreate}
+          // Полёт запроса гасит кнопку: повторный тап — второй PUT реестра
+          loading={creating}
           title={canCreate ? 'Создать тему и перенести в неё чат' : error ?? 'Введите имя новой темы'}
           leftIcon={<Plus size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
         >
@@ -104,9 +128,10 @@ export function SubjectPickerBody({ chat, registry, isMobile, autoFocusCreate, o
       </div>
       {full
         ? mutedLine(`В проекте уже ${SUBJECTS_MAX_HUMAN} тем — переименуйте или удалите лишнюю`)
-        : error && (
-          // Ошибка имени — цветом ошибки, как в диалоге переименования (Field error)
-          <div style={{ padding: '6px 10px', fontSize: FS.xs, color: C.dangerText, fontFamily: FONT.sans }}>{error}</div>
+        // Ошибка имени — цветом ошибки, как в диалоге переименования (Field error);
+        // отказ сервера (текст 400) показывается той же строкой — причина рядом с полем
+        : (serverError ?? error) && (
+          <div style={{ padding: '6px 10px', fontSize: FS.xs, color: C.dangerText, fontFamily: FONT.sans }}>{serverError ?? error}</div>
         )}
       {chat.subjectSource === 'human' && (
         <>

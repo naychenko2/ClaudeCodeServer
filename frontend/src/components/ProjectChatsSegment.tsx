@@ -51,7 +51,7 @@ import {
   CHAT_ACTION_ORDER, allowedChatActionKeys, createSubjectMoveGuard,
   type ChatActionKey, type SubjectMoveBody,
 } from '../lib/chatActions';
-import { addEdits, createdSubjectOrThrow } from '../lib/chatSubjects';
+import { addEdits, createdSubjectOrThrow, replaceSubjectsSerial } from '../lib/chatSubjects';
 import { SubjectPickMenu, subjectHint } from './ChatSubjects';
 import { TagAssignMenu } from './TagChip';
 import { ChatDeleteDialog } from './chat/ChatDeleteDialog';
@@ -353,15 +353,16 @@ export function ProjectChatsSegment({
   // («Работа!» → «Работа»), find по имени не находил тему — чат оставался на
   // месте, а меню закрывалось «успехом»; при отсутствии соответствия
   // createdSubjectOrThrow бросает — меню не закрывается и ввод не теряется.
-  // База PUT — локальный subjectReg, тот же реестр, что показывает меню выбора
-  // (M2-B3д-4, блокер К3): prop проекта после replace владельцем не обновляется,
-  // и отправка из устаревшего prop заставляла сервер перестраивать реестр без
-  // ранее созданных тем — тема пользователя молча исчезала. Ответ уходит владельцу
-  // (onSubjectsChanged), чтобы prop не отставал от реестра, видимого человеку
+  // База PUT (M2-B3д-5, блокер 3) — очередь реестра проекта: правки строятся
+  // в момент отправки по общему источнику (ответ предыдущей записи через
+  // очередь; локальный subjectReg — страховка первой операции). Последовательное
+  // создание из ДРУГОГО входа до прихода ответа первого PUT не стирает первую
+  // тему: её база уже несёт ответ. Ответ уходит владельцу (onSubjectsChanged) —
+  // prop проекта не отстаёт от реестра, видимого человеку
   const createSubjectFor = (chat: Session, name: string): Promise<unknown> => {
     if (!project) return Promise.resolve();
-    const before = subjectReg;
-    return api.projects.subjects.replace(project.id, addEdits(before, name))
+    let before = subjectReg;
+    return replaceSubjectsSerial(project.id, base => { before = base; return addEdits(base, name); }, subjectReg)
       .then(fresh => {
         setSubjectReg(fresh);
         onSubjectsChanged?.(fresh);

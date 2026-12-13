@@ -140,6 +140,12 @@ interface Props {
   // DTO наверх — баннер знакомства гаснет без перезагрузки. Не передан — не освежаем
   // (чаты вне воркспейса: баннера там нет).
   onProjectUpdated?: (project: Project) => void;
+  // M2-B3д-5 (блокер 2): ответ replace реестра тем — владельцу, ТОЛЬКО реестр.
+  // ChatPanel не берёт prop проекта в ответ: между кликом и ответом DTO мог быть
+  // заменён владельцем (догоняющая иконка, push personas_changed/default), и
+  // размазывание копии момента клика откатило бы имя/иконку/персону. Слияние —
+  // с текущим состоянием владельца
+  onSubjectsChanged?: (fresh: ProjectSubject[]) => void;
   isMobile?: boolean;
   onBack?: () => void;
   onWorkflowRunning?: (active: boolean, sessionId: string) => void;
@@ -345,7 +351,7 @@ function userRequestHistory(items: ChatItem[]): string[] {
     .map((it) => it.text);
 }
 
-export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader: onOpenReaderProp, onOpenTaskAside: onTaskAsideProp, pendingMessage, onPendingMessageSent, onSessionUpdated, onProjectUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader, pocket, onOpenPanels, panelsBadge, onBranchChat, issueReturnSink }: Props) {
+export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader: onOpenReaderProp, onOpenTaskAside: onTaskAsideProp, pendingMessage, onPendingMessageSent, onSessionUpdated, onProjectUpdated, onSubjectsChanged, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader, pocket, onOpenPanels, panelsBadge, onBranchChat, issueReturnSink }: Props) {
   const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
   // Участник общего проекта не запускает ходы и не отвечает агенту (бэк откажет): все входы
   // вне композера идут через гейт в точке отправки, а не каждый со своей проверкой
@@ -3247,13 +3253,12 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       agent={persona ? null : chatAgent}
       participants={isGroupChat ? participantPersonas : null}
       onSessionUpdated={onSessionUpdated}
-      // Ответ replace реестра тем — владельцу проекта (M2-B3д-4, блокер К3): prop
-      // проекта не должен отставать от реестра меню шапки, иначе следующий PUT
-      // перестроит серверный реестр без ранее созданных тем. Владелец без
-      // onProjectUpdated (чаты вне воркспейса) — prop остаётся как есть
-      onSubjectsChanged={project && onProjectUpdated
-        ? (fresh: ProjectSubject[]) => onProjectUpdated({ ...project, subjectRegistry: fresh })
-        : undefined}
+      // Ответ replace реестра тем — владельцу, только реестр (M2-B3д-5, блокер 2):
+      // prop проекта в ответ НЕ размазывается — копия момента клика к приходу
+      // ответа могла устареть (догоняющая иконка, personas_changed/default), и
+      // spread откатил бы её поля. Не передан (чаты вне воркспейса) — prop
+      // проекта остаётся как есть
+      onSubjectsChanged={onSubjectsChanged}
       onAttachmentMoves={handleAttachmentMoves}
       onAddToWall={onAddToWall}
       onChatDeleted={onChatDeleted}

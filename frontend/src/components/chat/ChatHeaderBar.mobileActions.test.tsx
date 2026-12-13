@@ -113,6 +113,7 @@ vi.mock('../../lib/projectActivity', () => ({
 
 import { findNodeByAttr, installFakeDom, mount, reactProps, textNodes, uninstallFakeDom } from './__tests__/fakeDom';
 import { ChatHeaderBar, type CostStats, type FalCostStats } from './ChatHeaderBar';
+import { __test as chatSubjectsTest } from '../../lib/chatSubjects';
 import type { GlifGenStats } from './glifStats';
 import type { ChatItem, Project, Session } from '../../types';
 import { TB } from '../../lib/design';
@@ -150,6 +151,9 @@ let realError: (...a: unknown[]) => void;
 beforeEach(() => {
   vi.useFakeTimers();
   installFakeDom();
+  // Очередь реестра — модульное состояние: ответ кейса не становится базой кейсу
+  // того же проекта (M2-B3д-5)
+  chatSubjectsTest.resetSubjectQueue();
   // Ширина окна читается при монтировании: 1280 — десктоп (переопределяется в тестах)
   (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 1280;
   // Меню «⋯» при открытии читает overflowY предков (ToolbarOverflowMenu:144) —

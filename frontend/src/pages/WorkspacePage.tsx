@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect, useReducer, type ReactNode } from 'react';
 import { anchorFor, nextFileTaskAnchor, type FileTaskAnchor } from '../lib/featureOpenFile';
 import { Plus, MessageCircle, Network, Puzzle, GitCompare, BookOpen, DraftingCompass, ListChecks, Plug, Settings, Lightbulb, TriangleAlert, WifiOff, Search, LayoutGrid, type LucideIcon } from 'lucide-react';
-import type { Project, Session, SkillsData, SkillInfo, AuthState, Task, ProjectService, SessionContextEntry, ChildSurface, Persona } from '../types';
+import type { Project, ProjectSubject, Session, SkillsData, SkillInfo, AuthState, Task, ProjectService, SessionContextEntry, ChildSurface, Persona } from '../types';
 import { displayNameOf } from '../types';
 import { DeviceAgentGate } from '../components/DeviceAgentGate';
 import { ProjectFeature } from '../types';
@@ -160,6 +160,12 @@ interface Props {
   project: Project;
   // Секция настроек сохранила поле проекта — свежий DTO открытому проекту приложения
   onProjectUpdated?: (updated: Project) => void;
+  // M2-B3д-5 (блокер 2): ответ replace реестра тем — ТОЛЬКО реестр и id проекта.
+  // Полный DTO моментa клика сюда не приходит: между кликом и ответом он мог быть
+  // заменён владельцем (догоняющая иконка, personas_changed/default), и spread
+  // откатил бы имя/иконку/персону. Владелец (App) сливает реестр с текущим
+  // состоянием функциональным setProject
+  onSubjectsChanged?: (projectId: string, fresh: ProjectSubject[]) => void;
   onGoToProjects: () => void;
   // Переключение раздела хаба «Чаты | Проекты» из верхней шапки проекта
   onSwitchHub: (t: HubTabValue) => void;
@@ -532,7 +538,7 @@ function ChildRulesError({ info, busy, onRetry }: { info: { code: string | null;
   );
 }
 
-export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwitchHub, auth, onLogout, childSurface: childSurfaceProp, onOpenSubjectProject }: Props) {
+export function WorkspacePage({ project, onProjectUpdated, onSubjectsChanged, onGoToProjects, onSwitchHub, auth, onLogout, childSurface: childSurfaceProp, onOpenSubjectProject }: Props) {
   // ── Детская поверхность (Ф1f, ADR-041 ред. 8, решения 76–84) ──────────────────
   // Ребёнок работает в этом же экране проекта-предмета. Разбор снимка — здесь,
   // default-deny: поле передано, но снимка нет → экран «нет связи» вместо взрослого
@@ -1134,6 +1140,13 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
     setProjectForEdit(updated);
     onProjectUpdated?.(updated);
   }, [onProjectUpdated]);
+  // M2-B3д-5 (блокер 2): ответ replace реестра тем владельцу — только реестр и id
+  // проекта. Prop проекта в ответ не берётся: копия момента клика к приходу ответа
+  // могла устареть (догоняющая иконка, personas_changed/default), и размазывание
+  // её полей откатило бы имя/иконку/персону в UI и в снапшот localStorage
+  const pushSubjectsChanged = useCallback((fresh: ProjectSubject[]) => {
+    onSubjectsChanged?.(project.id, fresh);
+  }, [onSubjectsChanged, project.id]);
   type ToolsTab = 'terminal' | 'preview';
   const [toolsTab, setToolsTab] = useState<ToolsTab>('terminal');
   const [terminalBusy, setTerminalBusy] = useState(false);
@@ -1584,10 +1597,11 @@ const windowWidth = useWindowWidth();
           ) : null}
         />
       );
-      // onSubjectsChanged (M2-B3д-4, блокер К3): ответ replace реестра тем вносит
-      // handleProjectUpdated в prop проекта — реестр у других входов (шапка, список)
-      // не отстаёт, и следующий PUT не стирает ранее созданные темы
-      case 'chats': return <ProjectChatsSegment projectId={project.id} project={project} features={featureIndex.features} currentSessionId={activeSession?.id ?? null} createChat={() => createChatWithContextPersona(projectChatContextFor(project, projectDefaultIdRef.current))} onSelectChat={handleSelectSession} onSessionsListChanged={handleSessionsListChanged} onSubjectsChanged={fresh => handleProjectUpdated({ ...project, subjectRegistry: fresh })} />;
+      // onSubjectsChanged (M2-B3д-5, блокер 2): ответ replace реестра тем — только
+      // реестр; слияние с текущим состоянием делает владелец (App). Размазывание
+      // prop проекта момента клика откатило бы поля, заменённые между кликом
+      // и ответом (догоняющая иконка, personas_changed/default)
+      case 'chats': return <ProjectChatsSegment projectId={project.id} project={project} features={featureIndex.features} currentSessionId={activeSession?.id ?? null} createChat={() => createChatWithContextPersona(projectChatContextFor(project, projectDefaultIdRef.current))} onSelectChat={handleSelectSession} onSessionsListChanged={handleSessionsListChanged} onSubjectsChanged={pushSubjectsChanged} />;
       case 'features': return <ProjectFeaturesSegment projectId={project.id} features={featureIndex.features} onOpenFeature={fid => { setOpenFeatureId(fid); navReplace({ screen: 'project', project, view: 'sidebar', file: null, task: null, feature: fid }); }} />;
       case 'tasks': return <TasksPanel project={project} selectedTaskId={selectedTaskId} onSelect={handleSelectTask} isMobile={isMobile} boardMode={projectBoard} onBoardMode={handleProjectBoard} onEditColumns={openColumnsEditor} groupTab={projectGroupTab} onGroupTab={setProjectGroupTab} filters={taskListFilters} onFilters={setTaskListFilters} />;
       default: return null;
@@ -3687,7 +3701,7 @@ const windowWidth = useWindowWidth();
                 // мобильная ветка рисует ChatPanel сама (точка названа в отчёте Ф1j)
                 // onOpenTaskAside — как у десктопа: строка «Фича» в поповере бейджа штаба
                 // (B3D2) открывает эпик и на мобильной ширине (стек задач, TaskDetailsPane)
-                <ChatPanel session={activeSession} project={project} onOpenFile={handleOpenFileFromChat} onOpenReader={handleOpenReader} onOpenTaskAside={handleOpenTaskAside} pendingMessage={pendingMessage} onPendingMessageSent={() => setPendingMessage(undefined)} onSessionUpdated={handleSessionUpdated} onProjectUpdated={handleProjectUpdated} isMobile={isMobile} onBack={backFromChat} onWorkflowRunning={handleWorkflowRunning} skills={composerSkills} agents={skillsData?.agents} attachedFiles={attachedFiles} onAttachedFilesChange={setAttachedFiles} onChatDeleted={handleClearSession} contextBar={contextChipsMobile} availableChatIds={availableSessionIds} childFeatures={childProps?.features} childFeedKinds={childProps?.feedKinds} childHeader={childProps?.header} issueReturnSink={chatIssueReturnRef}
+                <ChatPanel session={activeSession} project={project} onOpenFile={handleOpenFileFromChat} onOpenReader={handleOpenReader} onOpenTaskAside={handleOpenTaskAside} pendingMessage={pendingMessage} onPendingMessageSent={() => setPendingMessage(undefined)} onSessionUpdated={handleSessionUpdated} onProjectUpdated={handleProjectUpdated} onSubjectsChanged={pushSubjectsChanged} isMobile={isMobile} onBack={backFromChat} onWorkflowRunning={handleWorkflowRunning} skills={composerSkills} agents={skillsData?.agents} attachedFiles={attachedFiles} onAttachedFilesChange={setAttachedFiles} onChatDeleted={handleClearSession} contextBar={contextChipsMobile} availableChatIds={availableSessionIds} childFeatures={childProps?.features} childFeedKinds={childProps?.feedKinds} childHeader={childProps?.header} issueReturnSink={chatIssueReturnRef}
                   // Ч1: карман проекта по тапу на название, «Панели» с бейджем изменений —
                   // та же шторка П1 (openPanelSheet), счётчик тот же, что у рельсы
                   pocket={{ projectName: project.name, projectId: project.id, sessions, features: featureIndex.features, onSelectChat: handleSelectSession }}
@@ -3994,6 +4008,7 @@ const windowWidth = useWindowWidth();
         <DesktopWorkspace
           isTablet={isTablet}
           onProjectUpdated={handleProjectUpdated}
+          onSubjectsChanged={pushSubjectsChanged}
           // Показ страницы гейтится по флагу: при выключенном передаём null (open=false),
           // чтобы DesktopWorkspace/FeatureCenter не рисовали страницу (dark launch).
           openFeatureId={featurePageOpen ? openFeatureId : null}

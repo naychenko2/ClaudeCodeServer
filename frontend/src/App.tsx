@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, lazy, Suspense, createElement } from 'react'
-import type { Project, AuthState, ChildSurface } from './types'
+import type { Project, ProjectSubject, AuthState, ChildSurface } from './types'
 import { C } from './lib/design'
+import { mergeSubjectRegistry } from './lib/chatSubjects'
 import { ChildSubjectPicker } from './features/childMode/ChildSubjectPicker'
 import { LoginPage } from './pages/LoginPage'
 import { ProjectListPage } from './pages/ProjectListPage'
@@ -549,6 +550,24 @@ export default function App() {
     if (fresh.id !== projectIdRef.current) return
     localStorage.setItem(OPEN_PROJECT_KEY, JSON.stringify(fresh))
     setProject(fresh)
+  }, [])
+
+  // M2-B3д-5 (блокер 2): ответ replace реестра тем (блокер 1 — проводка у всех
+  // трёх входов: список, шапка, сегмент) — слияние ТОЛЬКО реестра и с ТЕКУЩИМ
+  // состоянием (функциональный setProject): DTO момента клика к приходу ответа мог
+  // быть заменён владельцем (догоняющая иконка, personas_changed/default), и
+  // размазывание его полей откатило бы имя/иконку/персону в UI
+  const handleSubjectsChanged = useCallback((pid: string, fresh: ProjectSubject[]) => {
+    setProject(prev => (prev && prev.id === pid ? mergeSubjectRegistry(prev, fresh) : prev))
+    // Снапшот офлайн-возобновления: все владельцы DTO пишут его синхронно, поэтому
+    // текущее содержимое — свежая копия; сливаем реестр и в ней. До чужого проекта
+    // (или без снапшота) — не трогаем
+    const raw = localStorage.getItem(OPEN_PROJECT_KEY)
+    if (!raw) return
+    try {
+      const cur = JSON.parse(raw) as Project
+      if (cur.id === pid) localStorage.setItem(OPEN_PROJECT_KEY, JSON.stringify(mergeSubjectRegistry(cur, fresh)))
+    } catch { /* снапшот не разбирается — не обновляем */ }
   }, [])
 
   // Связь: возврат offline → online теперь тихий. Маркер у аватарки
@@ -1740,7 +1759,7 @@ export default function App() {
       <>
         <UpdatePrompt />
         {project ? (
-          <WorkspacePage key={project.id} project={project} onProjectUpdated={handleOpenProjectUpdated} onGoToProjects={goToProjects} onSwitchHub={switchHubTab} auth={auth} onLogout={logout} childSurface={childSurface} onOpenSubjectProject={openSubjectProject} />
+          <WorkspacePage key={project.id} project={project} onProjectUpdated={handleOpenProjectUpdated} onSubjectsChanged={handleSubjectsChanged} onGoToProjects={goToProjects} onSwitchHub={switchHubTab} auth={auth} onLogout={logout} childSurface={childSurface} onOpenSubjectProject={openSubjectProject} />
         ) : (
           <ChildSubjectPicker onPick={openSubjectProject} missSubjectId={subjectMiss} />
         )}
@@ -1816,7 +1835,7 @@ export default function App() {
                 // key: прямой переход проект→проект (back/forward) обязан перемонтировать
                 // WorkspacePage — иначе useState-инициализаторы не перечитают состояние
                 // нового проекта и на экране остаётся чат/файл/вкладка старого
-                ? <WorkspacePage key={project.id} project={project} onProjectUpdated={handleOpenProjectUpdated} onGoToProjects={goToProjects} onSwitchHub={switchHubTab} auth={auth} onLogout={logout} />
+                ? <WorkspacePage key={project.id} project={project} onProjectUpdated={handleOpenProjectUpdated} onSubjectsChanged={handleSubjectsChanged} onGoToProjects={goToProjects} onSwitchHub={switchHubTab} auth={auth} onLogout={logout} />
                 : <ProjectListPage onOpen={openProject} onLogout={logout} auth={auth} onHubTab={switchHubTab} accessNotice={accessNotice} />
           }
       </div>

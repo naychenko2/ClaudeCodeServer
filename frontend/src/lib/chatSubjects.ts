@@ -1,7 +1,7 @@
 // Темы чатов проекта (docs/features/chat-subjects.md): правила имени
 // на клиенте, сборка правок реестра и общий стор состояния разбора («Разложить»).
 import { useEffect, useSyncExternalStore } from 'react';
-import type { ProjectSubject, ProjectSubjectEdit, Session, SubjectRunState } from '../types';
+import type { Project, ProjectSubject, ProjectSubjectEdit, Session, SubjectRunState } from '../types';
 import { api } from './api';
 import { showToast } from './toast';
 import { chatCountWord } from './chatFilters';
@@ -83,6 +83,87 @@ export function createdSubjectOrThrow(fresh: ProjectSubject[], before: ProjectSu
     if (!known.has(fresh[i].id)) return fresh[i];
   }
   throw new Error(SUBJECT_UNMATCHED_ERROR);
+}
+
+// === Последовательная запись реестра и слияние ответа (M2-B3д-5, блокеры 2-3) ===
+// Сервер перестраивает реестр ИЗ ЗАПРОСА (ProjectManager.ReplaceSubjects): PUT,
+// ушедший от устаревшей базы, выбрасывает темы, которых в базе нет. Поэтому запись
+// реестра сериализована по проекту: следующий PUT уходит только после ответа
+// предыдущего, а база правок читается в момент отправки из общего источника —
+// последнего ответа через очередь (а не копии, снятой в момент клика). Последовательное
+// создание из другого входа до прихода медленного ответа не стирает первую тему:
+// её база уже несёт ответ первого PUT
+interface RegistrySlot {
+  // Последний подтверждённый реестр: ответ replace через очередь или перечитывание
+  fresh: ProjectSubject[] | null;
+  // Цепочка записей: следующая операция ждёт ответа предыдущей (успех или отказ)
+  chain: Promise<unknown>;
+  // PUT в полёте или в очереди: перечитывание входа не спорит с ней и не затирает
+  // общий источник ответом, ушедшим ДО записи
+  inflight: number;
+}
+
+const registrySlots = new Map<string, RegistrySlot>();
+
+function slotOf(projectId: string): RegistrySlot {
+  let slot = registrySlots.get(projectId);
+  if (!slot) {
+    slot = { fresh: null, chain: Promise.resolve(), inflight: 0 };
+    registrySlots.set(projectId, slot);
+  }
+  return slot;
+}
+
+// replace реестра через очередь проекта. buildEdits строит правки в момент отправки
+// по ТЕКУЩЕМУ реестру (общий источник — ответ предыдущей записи через очередь, а
+// если очереди ещё не было — локальная копия входа, как и раньше). localBase —
+// страховка первой операции в сессии: реестр, отрисованный входом из prop проекта
+export function replaceSubjectsSerial(
+  projectId: string,
+  buildEdits: (current: ProjectSubject[]) => ProjectSubjectEdit[],
+  localBase: ProjectSubject[],
+): Promise<ProjectSubject[]> {
+  const slot = slotOf(projectId);
+  const run = slot.chain
+    // отказ предыдущей запись не рвёт: следующий PUT всё равно уходит
+    .catch(() => {})
+    .then(() => {
+      const base = slot.fresh ?? localBase;
+      slot.inflight++;
+      return api.projects.subjects.replace(projectId, buildEdits(base))
+        .then(fresh => { slot.fresh = fresh; return fresh; })
+        .finally(() => { slot.inflight--; });
+    });
+  slot.chain = run;
+  return run;
+}
+
+// Подтверждённый реестр вне очереди (перечитывание входа): общий источник не
+// затирается ответом, ушедшим ДО полёта записи — при записи в полёте оно старее
+export function rememberSubjectRegistry(projectId: string, fresh: ProjectSubject[]): void {
+  const slot = registrySlots.get(projectId);
+  if (slot && slot.inflight > 0) return;
+  slotOf(projectId).fresh = fresh;
+}
+
+// Запись реестра проекта в полёте (или в очереди): перечитывание входа не спорит с ней
+export function subjectsWriteInFlight(projectId: string): boolean {
+  return (registrySlots.get(projectId)?.inflight ?? 0) > 0;
+}
+
+// Тестовый шов: слоты очереди — модульное состояние по project.id, и между кейсами
+// теста одного проекта ответ предыдущего кейса просачивается в базу следующего
+export const __test = {
+  resetSubjectQueue(): void { registrySlots.clear(); },
+};
+
+// Слияние ответа replace в DTO проекта: только subjectRegistry, и слияние — с ТЕКУЩИМ
+// состоянием владельца. Размазывать копию, снятую в момент клика, нельзя: между
+// кликом и ответом DTO мог быть заменён владельцем (догоняющая иконка, push
+// personas_changed/default), и spread откатил бы имя/иконку/персону в UI и в
+// снапшот localStorage
+export function mergeSubjectRegistry(prev: Project | null, fresh: ProjectSubject[]): Project | null {
+  return prev ? { ...prev, subjectRegistry: fresh } : prev;
 }
 
 // === Свежесть реестра в списке чатов ===

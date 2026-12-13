@@ -75,7 +75,7 @@ const { showToast } = await import('../../lib/toast') as unknown as {
   showToast: ReturnType<typeof vi.fn>;
 };
 // Текст отказа «нет соответствия» — из либы, а не копипастой (M2-B3д-3, К4)
-const { SUBJECT_UNMATCHED_ERROR } = await import('../../lib/chatSubjects');
+const { SUBJECT_UNMATCHED_ERROR, __test: chatSubjectsTest } = await import('../../lib/chatSubjects');
 const { relTime } = await import('../../lib/gitFormat');
 const { api } = await import('../../lib/api') as unknown as {
   api: {
@@ -157,6 +157,9 @@ afterEach(() => {
     act(() => { root.unmount(); });
     host.remove();
   }
+  // Очередь реестра — модульное состояние: ответ кейса не становится базой кейсу
+  // того же проекта (M2-B3д-5)
+  chatSubjectsTest.resetSubjectQueue();
   calls.select = [];
   calls.listChanged = [];
   listProjectSessions.mockReset();

@@ -64,7 +64,7 @@ public static class SplitMountPolicy
     /// их менеджер собирает отдельно). Null — набор допустим, иначе — текст отказа.
     /// </summary>
     public static string? CheckDockerArgs(
-        IReadOnlyList<string> dockerArgs, SplitHostRole role, SplitMountContext ctx)
+        IReadOnlyList<string> dockerArgs, SplitHostRole role, SplitMountContext ctx, string ownerId)
     {
         for (var i = 0; i < dockerArgs.Count; i++)
         {
@@ -93,7 +93,7 @@ public static class SplitMountPolicy
                 case "--volume":
                     if (value is null)
                         return $"Флаг {flag} без спецификатора тома";
-                    if (VolumeRefusalOf(value, role, ctx) is { } volumeRefusal)
+                    if (VolumeRefusalOf(value, role, ctx, ownerId) is { } volumeRefusal)
                         return volumeRefusal;
                     break;
             }
@@ -104,7 +104,7 @@ public static class SplitMountPolicy
 
     // Спецификатор тома «host:container[:ro]»: хостовая часть — теми же правилами, что
     // у явного маунта; docker.sock в спецификаторе — отказ лексически, до всякого разбора
-    private static string? VolumeRefusalOf(string spec, SplitHostRole role, SplitMountContext ctx)
+    private static string? VolumeRefusalOf(string spec, SplitHostRole role, SplitMountContext ctx, string ownerId)
     {
         if (spec.Contains(DockerSocketPath, StringComparison.Ordinal))
             return $"Сокет движка контейнеров ({DockerSocketPath}) не монтируется ни одной роли (У9)";
@@ -119,20 +119,25 @@ public static class SplitMountPolicy
         if (containerPath.Contains(DockerSocketPath, StringComparison.Ordinal))
             return $"Сокет движка контейнеров ({DockerSocketPath}) не монтируется ни одной роли (У9)";
 
-        return CheckMountPath(host, role, ctx);
+        return CheckMountPath(host, role, ctx, ownerId);
     }
 
-    /// <summary>Проверка явного маунта (хостовый и контейнерный пути).</summary>
-    public static string? CheckMount(SplitMount mount, SplitHostRole role, SplitMountContext ctx)
+    /// <summary>
+    /// Проверка явного маунта (хостовый и контейнерный пути). <paramref name="ownerId"/> —
+    /// владелец профиля для роли Inner: граница per-owner (У13) сверяется по нему.
+    /// </summary>
+    public static string? CheckMount(SplitMount mount, SplitHostRole role, SplitMountContext ctx, string ownerId)
     {
         if (mount.ContainerPath.Contains(DockerSocketPath, StringComparison.Ordinal))
             return $"Сокет движка контейнеров ({DockerSocketPath}) не монтируется ни одной роли (У9)";
-        return CheckMountPath(mount.HostPath, role, ctx);
+        return CheckMountPath(mount.HostPath, role, ctx, ownerId);
     }
 
     // Хостовый путь: абсолютный, строго внутри корня стенда, без секретных каталогов;
-    // по ролям — профиль только внутренней, проект только наружной
-    private static string? CheckMountPath(string hostPath, SplitHostRole role, SplitMountContext ctx)
+    // по ролям — профиль только внутренней, проект только наружной; профиль внутренней —
+    // только точный каталог её владельца (У13)
+    private static string? CheckMountPath(
+        string hostPath, SplitHostRole role, SplitMountContext ctx, string ownerId)
     {
         if (string.IsNullOrWhiteSpace(hostPath) || !Path.IsPathFullyQualified(hostPath))
             return $"Путь тома «{hostPath}» должен быть абсолютным";
@@ -163,8 +168,20 @@ public static class SplitMountPolicy
         {
             if (IsUnder(segments, project))
                 return "Проект не монтируется во внутренний контейнер (таблица §2.1): файлы обрабатывает наружная сторона";
-            if (segments.Count == profiles.Count && profiles.SequenceEqual(segments))
-                return "Профиль монтируется по владельцу, а не весь каталог профилей (У13)";
+
+            if (IsUnder(segments, profiles))
+            {
+                // У13 per-owner-граница: внутренний контейнер получает ТОЛЬКО точный
+                // каталог <ProfilesRoot>/<ownerId>. Сам корень ProfilesRoot, чужой
+                // подкаталог и «нестрогий» ownerId — отказ.
+                if (Split(ownerId) is not [var owner])
+                    return $"ownerId «{ownerId}» не один сегмент пути — per-owner-граница профиля не определима (У13)";
+
+                if (segments.Count < profiles.Count + 1)
+                    return "Профиль монтируется по владельцу, а не весь каталог профилей (У13)";
+                if (!segments.SequenceEqual(profiles.Append(owner)))
+                    return $"Профиль «{hostPath}» чужого владельца: внутренней роли — только «{ctx.ProfilesRoot}/{owner}» (У13)";
+            }
         }
 
         return null;

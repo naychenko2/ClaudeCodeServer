@@ -681,15 +681,14 @@ public class StageApproveContinuationTests : IDisposable
         _waveCalls.Should().Be(2, "волна второй итерации роздана");
     }
 
-    // === R-SA1 M3/c4: несовпавшая версия — ни решения, ни бюджета, ни раздачи ===
+    // === R-SA1 M3/c4: несовпавшая версия — ни решения, ни подтверждения, ни раздачи ===
     [Fact]
     public async Task NesovpavshayaVersiya_NichegoNeMenyaet()
     {
         var (session, _, planTask, version, _) = await PublishedPlanAsync("m3-version");
         InstallCountingWaveStarter();
         var team = _sessions.GetById(session.Id)!.TeamImplement!;
-        var budgetBefore = (team.Budget.MaxTasks, team.Budget.MaxWaves, team.Budget.MaxRuns,
-            team.ApprovedPlanVersion);
+        var approvedVersionBefore = team.ApprovedPlanVersion;
 
         var cont = await _sessions.ContinueAfterPlanApprovedAsync(
             session.Id, planTask.Id, version + 1, UserId);
@@ -697,10 +696,9 @@ public class StageApproveContinuationTests : IDisposable
         cont.Reason.Should().Be("failed", "версия вызова не равна версии карточки");
         _tasks.GetById(planTask.Id)!.StageDecision!.State.Should().Be(StageDecisionStates.Pending,
             "решение не записано");
-        var teamAfter = _sessions.GetById(session.Id)!.TeamImplement!;
-        (teamAfter.Budget.MaxTasks, teamAfter.Budget.MaxWaves, teamAfter.Budget.MaxRuns,
-            teamAfter.ApprovedPlanVersion).Should().Be(budgetBefore,
-            "бюджет и подтверждение не тронуты");
+        _sessions.GetById(session.Id)!.TeamImplement!.ApprovedPlanVersion.Should()
+            .Be(approvedVersionBefore,
+                "подтверждение не тронуто (бюджета нет — фича «Снять бюджетные лимиты», 12.12.2026)");
         _waveCalls.Should().Be(0);
     }
 

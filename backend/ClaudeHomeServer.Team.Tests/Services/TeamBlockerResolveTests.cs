@@ -1143,32 +1143,13 @@ public class TeamBlockerResolveTests : IDisposable
             "человек видит причину, а не тишину");
     }
 
-    // I1: исчерпанный бюджет не блокирует вход в интервью (если дальше бюджет режет —
-    // штатная карточка BudgetExhausted, здесь её нет и подавлять нечего).
-    [Fact]
-    public async Task Разрешить_ПриИсчерпанномБюджете_ВходРазрешён()
-    {
-        var stab = await MakeIdleStabAsync("allow-budget");
-        ((ITeamRunState)_sessions).WithTeamState(stab.Id, t =>
-        {
-            t.Budget.MaxRuns = 0;
-            return true;
-        });
-        var card = await PublishPlanDeviationCardAsync(stab);
-
-        var ok = await _sessions.RespondTeamEscalationAsync(stab.Id, card.Id, "allow", userId: UserId);
-
-        ok.Should().BeTrue();
-        _sessions.GetById(stab.Id)!.TeamImplement!.Phase
-            .Should().Be(TeamImplementPhase.Interview, "бюджет не препятствует входу в интервью");
-    }
-
-    // c4: сценарий инцидента — бюджет задач исчерпан, все шаги старой волны сняты
-    // (закрыты, как их закрывает drop): «Разрешить» обязан дать РОВНО ОДИН из трёх
-    // исходов (интервью / карточка BudgetExhausted / служебный ход с причиной), не ноль.
+    // c4: сценарий инцидента — все шаги старой волны сняты (закрыты, как их закрывает
+    // drop): «Разрешить» обязан дать РОВНО ОДИН исход (интервью / служебный ход с
+    // причиной), не ноль. Карточки бюджета больше нет — бюджет снят фичей «Снять
+    // бюджетные лимиты» (12.12.2026), поэтому исходов два, а не три.
     // Мутация «убрать ветку allow» → красный: исход ноль — тишина инцидента.
     [Fact]
-    public async Task СценарийИнцидента_БюджетИсчерпан_ВолнаСнята_Allow_РовноОдинИзТрёх()
+    public async Task СценарийИнцидента_ВолнаСнята_Allow_РовноОдинИзДвух()
     {
         var stab = await MakeIdleStabAsync("incident-scenario");
         // Шаг старой волны снят (drop закрывает задачу тем же Done) — волна закрыта,
@@ -1179,26 +1160,18 @@ public class TeamBlockerResolveTests : IDisposable
         _tasks.Update(step.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         TeamStageReader.ReadWave(stab.Id, stab.TeamImplement, _tasks)
             .HasOpenWave.Should().BeFalse("arrange: волна снята и закрыта");
-        // Бюджет задач исчерпан
-        ((ITeamRunState)_sessions).WithTeamState(stab.Id, t =>
-        {
-            t.Budget.TasksUsed = t.Budget.MaxTasks;
-            return true;
-        });
         var card = await PublishPlanDeviationCardAsync(stab);
 
         var ok = await _sessions.RespondTeamEscalationAsync(stab.Id, card.Id, "allow", userId: UserId);
 
         ok.Should().BeTrue();
         var interview = ReadStage(stab) == TeamImplementStage.Interview;
-        var budgetCard = (await _sessions.ListOpenEscalationsAsync(stab.Id))
-            .Any(c => c.Kind == TeamEscalationKind.BudgetExhausted);
         var reasonTurn = _sessions.GetPending(stab.Id)
             .Any(m => m.Text.Contains("Перепланирование не начато"));
-        var outcomes = (int)(interview ? 1 : 0) + (budgetCard ? 1 : 0) + (reasonTurn ? 1 : 0);
+        var outcomes = (int)(interview ? 1 : 0) + (int)(reasonTurn ? 1 : 0);
         outcomes.Should().Be(1,
-            "ровно одно из трёх (интервью / карточка бюджета / ход с причиной), не ноль: " +
-            $"интервью={interview}, карточкаБюджета={budgetCard}, ходСПричиной={reasonTurn}");
+            "ровно один исход (интервью / ход с причиной), не ноль: " +
+            $"интервью={interview}, ходСПричиной={reasonTurn}");
     }
 
     // I1 (обязательный пункт R-AR1): закрытая волна + нерозданный остаток плана

@@ -937,21 +937,14 @@ internal sealed class TeamDecisionService
             plan.Approved = true;
             await _sessions.ApplyPlanDecisionAsync(sessionId, planCardId, plan, resolved: true);
 
-            // 2. Э8 (ApprovedPlanVersion — волна стартует только по этой версии) + M1
-            // (расширение бюджета до недобора плана) + RestoreUserMode + персист +
-            // бродкаст — те же транзакции, что и Run-ветка хаба. Дельта считается от
-            // остатка (PlanShortfall — единая точка с FillAfterBudgetAsync): повторный
-            // вызов потолки дважды не поднимает (недобор уже нулевой).
+            // 2. Э8 (ApprovedPlanVersion — волна стартует только по этой версии) +
+            // RestoreUserMode + персист + бродкаст — те же транзакции, что и Run-ветка
+            // хаба. Расширение бюджетных потолков (M1) снято вместе с бюджетом (фича
+            // «Снять бюджетные лимиты», 12.12.2026): волна идёт по плану без остаточных квот.
             _run.WithTeamState(sessionId, t =>
             {
                 t.Phase = TeamImplementPhase.None;
                 t.ApprovedPlanVersion = plan.Version;
-                t.Budget.MaxTasks += TeamImplementBudget.PlanShortfall(
-                    t.Budget.MaxTasks, t.Budget.TasksUsed, plan.Subtasks.Count);
-                t.Budget.MaxWaves += TeamImplementBudget.PlanShortfall(
-                    t.Budget.MaxWaves, t.Budget.WavesUsed, plan.WaveCount);
-                t.Budget.MaxRuns += TeamImplementBudget.PlanShortfall(
-                    t.Budget.MaxRuns, t.Budget.RunsUsed, plan.Subtasks.Count);
                 return true;
             });
             _state.RestoreUserMode(sessionId);
@@ -995,27 +988,12 @@ internal sealed class TeamDecisionService
                 return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
             }
 
-            // Снимок бюджетных карточек ДО волны: карточку BudgetExhausted поднимает сама
-            // волна (свой гейт TeamWaveService) — функция проверки не дублирует, а
-            // наблюдает исход волны (новая карточка = волна не влезла в бюджет).
-            var budgetBefore = (await _history.GetOpenTeamEscalationsAsync(sessionId))
-                .Where(e => e.Kind == TeamEscalationKind.BudgetExhausted)
-                .Select(e => e.Id)
-                .ToHashSet(StringComparer.Ordinal);
-
             // 5. Волна. Повод UserCommand: явное решение человека (кнопка/согласование) —
             // гейт авто-волн не нужен, как и у «Запустить» на карточке. Волна возвращает
-            // ФАКТИЧЕСКИ созданные задачи (R-SA1 M1).
+            // ФАКТИЧЕСКИ созданные задачи (R-SA1 M1). Наблюдение карточки BudgetExhausted
+            // снято вместе с бюджетом (фича «Снять бюджетные лимиты», 12.12.2026): волна
+            // карточек расхода больше не поднимает.
             var createdTasks = await starter(session, plan, TeamWaveTrigger.UserCommand);
-
-            var budgetRaised = (await _history.GetOpenTeamEscalationsAsync(sessionId))
-                .Any(e => e.Kind == TeamEscalationKind.BudgetExhausted && !budgetBefore.Contains(e.Id));
-            if (budgetRaised)
-            {
-                _log.LogInformation("Волна по плану {PlanId} (чат {SessionId}) не стартовала: бюджет исчерпан (карточку подняла волна)",
-                    planCardId, sessionId);
-                return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Budget);
-            }
 
             // R-SA1 (M1): started — ФАКТ раздачи этим вызовом: волна вернула созданные
             // задачи. Молчаливо-пустой возврат волны (нечего раздавать, предыдущая волна

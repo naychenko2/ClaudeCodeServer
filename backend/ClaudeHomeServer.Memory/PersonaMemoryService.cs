@@ -272,9 +272,12 @@ public sealed class PersonaMemoryService : Knowledge.IKnowledgeSyncParticipant, 
     // [ConflictThreshold, DedupThreshold) отдаются LLM-резолверу: UPDATE дополняет существующий,
     // DELETE вытесняет устаревший + добавляет новый, ADD кладёт рядом, NOOP отбрасывает. Гейтится
     // Enabled+Available; без резолвера/датасета/кандидатов — обычный RememberAsync. Ошибки → ADD.
+    // localProject (B5) — скоуп записи: вычисляет ВЫЗЫВАЮЩИЙ по скоупу источника фактов
+    // (автообучение знает скоуп проекта персоны), сервис памяти про проект ничего не знает;
+    // флаг едет в LLM-резолвер, где шаг запрещённого в локальных проектах провайдера пропускается.
     public async Task<PersonaMemoryEntry?> RememberWithResolutionAsync(string ownerId, string personaId,
         PersonaMemoryType type, string text, List<string>? tags, string? sourceSessionId,
-        double? salience = null, bool pending = false)
+        double? salience = null, bool pending = false, bool localProject = false)
     {
         // Резолвер выключен / Dify недоступен → обычный семантический write-path (простой дедуп)
         if (_resolver is not { Enabled: true } || !Available)
@@ -300,10 +303,11 @@ public sealed class PersonaMemoryService : Knowledge.IKnowledgeSyncParticipant, 
             if (candidates.Count == 0)   // нет соседей в зоне конфликта — обычное добавление
                 return Remember(ownerId, personaId, type, text, tags, sourceSessionId, salience, pending);
 
-            // B5 (фича «Запрещённые провайдеры в локальных проектах»): признак localProject не
-            // передаётся — персональная память per-owner, проектного контекста у пути нет
-            // (сфера действия фичи — контекст локального проекта, а не владелец).
-            var decision = await _resolver.ResolveAsync(ownerId, trimmed, TypeLabel(type), candidates);
+            // B5 (фича «Запрещённые провайдеры в локальных проектах»): скоуп записи знает
+            // вызывающий — автообучение вычисляет его по скоупу проекта персоны; false
+            // (глобальная память) идёт как до фичи.
+            var decision = await _resolver.ResolveAsync(ownerId, trimmed, TypeLabel(type), candidates,
+                localProject: localProject);
             switch (decision.Op)
             {
                 case Memory.MemoryWriteOp.Noop:

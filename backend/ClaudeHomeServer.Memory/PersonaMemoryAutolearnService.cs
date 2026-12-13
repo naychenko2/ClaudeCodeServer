@@ -164,7 +164,8 @@ public sealed class PersonaMemoryAutolearnService : IHostedService
                 // конфликт с существующим фактом → LLM-резолвер (UPDATE/DELETE), иначе ADD/NOOP.
                 // Новые факты — pending (предложены), попадают в recall только после подтверждения (③-3.2)
                 if (await _memory.RememberWithResolutionAsync(persona.OwnerId, persona.Id, item.Type, item.Text,
-                        null, sessionId, item.Salience, pending: true) is not null)
+                        null, sessionId, item.Salience, pending: true,
+                        localProject: IsPersonaProjectLocal(persona)) is not null)
                     saved++;
             }
             // Рабочий фокус: null от модели = разговор не про дело, фокус НЕ трогаем.
@@ -248,7 +249,8 @@ public sealed class PersonaMemoryAutolearnService : IHostedService
             var saved = 0;
             foreach (var item in Parse(raw).Items)
                 if (await _memory.RememberWithResolutionAsync(persona.OwnerId, persona.Id, item.Type, item.Text,
-                        null, null, item.Salience, pending: true) is not null)
+                        null, null, item.Salience, pending: true,
+                        localProject: IsPersonaProjectLocal(persona)) is not null)
                     saved++;
 
             if (saved > 0)

@@ -756,7 +756,7 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
   // Ширина содержимого окна «Использование», а не паспортное разрешение: на мобиле
   // шторка во всю ширину минус паддинги её тела, на десктопе — карточка MODAL_W.wide
   // с телом 28 с каждой стороны. По этой ширине судят сетку карточек (quotaCardGrid) —
-  // граница MOBILE_MAX
+  // её контентный порог QUOTA_CONTENT_MIN_W (plans.ts), не оконный MOBILE_MAX
   const winW = useWindowWidth();
   const contentW = winW <= MOBILE_MAX ? winW - 32 : Math.min(MODAL_W.wide, winW - 32) - 56;
 

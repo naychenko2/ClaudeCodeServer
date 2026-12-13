@@ -84,8 +84,8 @@ import { chatFilterScope, leaveChatArchiveView } from '../../lib/chatFilters';
 
 // Узкая шапка: < 340 CSS px «срок» уходит из ряда в меню «⋯», освобождая ~40 px
 // контейнеру бейджей — пилюля Ctx на 320 встаёт целиком, а не срезается. Порог —
-// matchMedia по ширине ОКНА, а не useIsMobile: мобильная раскладка начинается на 600,
-// а срез пилюли — уже на 340.
+// matchMedia по ширине ОКНА, а не useIsMobile: мобильная раскладка начинается
+// на MOBILE_MAX, а срез пилюли — уже на 340.
 const NARROW_QUERY = '(max-width: 339px)';
 // Меньше часа до конца срока — тревога: «срок» в «⋯» получает warning-цвет и точку
 const ONE_HOUR_MS = 3600_000;
@@ -126,10 +126,11 @@ const GROUP_AVATAR_COMPACT = 24;
 // шире не бывает ни при каком составе шапки. Поэтому её состав там собирается по
 // этому бюджету, а не по ширине окна: иначе несжимаемые подписи съедают всё и
 // индикатор хода сжимается в нуль (дефект 7921835b).
-// На узком планшете (601–999) тач-зоны имени нет: там нет и «назад», поэтому имя —
-// обычный flex:1 блок без ChatSwitcherTrigger (titleEl ниже), и строка получает
-// фактическую ширину шапки. Бюджет тач-зоны её лишь ложно ограничивал: мета активного
-// чата резалась на 800 при пустой половине экрана (возврат e9bfbccd).
+// На узком планшете (MOBILE_MAX+1 – TABLET_WIDE_MIN−1) тач-зоны имени нет: там нет
+// и «назад», поэтому имя — обычный flex:1 блок без ChatSwitcherTrigger (titleEl
+// ниже), и строка получает фактическую ширину шапки. Бюджет тач-зоны её лишь ложно
+// ограничивал: мета активного чата резалась на 800 при пустой половине экрана
+// (возврат e9bfbccd).
 export const META_COMPACT_W = CHAT_SWITCHER_MIN_W - SP.xs - ICON_SIZE.sm;
 // Слот идентичности на мобиле (V5+, Д5; возврат R-Ф1):
 //  • персона — визуальный аватар 28 + зазор: 40-px тач-цель — вне ширины ряда
@@ -1657,7 +1658,7 @@ function ChatHeaderBarInner({ session, project, hasMessages, online, cost, falCo
   // useWikiChatAvailable; сам вклад — ОДИН экземпляр на шапку (в ряду либо headless у «⋯»)
   const wikiMenu = useSlotItem<ChatWikiMenuCtx>('chat-header-action', 'wiki-chat-menu');
   const spendBadgeSlot = useSlotItem<ChatHeaderBadgeCtx>('chat-header-badge', 'spend-badge');
-  // УЗКИЙ планшет (601 – TABLET_WIDE_MIN): мобильная механика — объединённый чип,
+  // УЗКИЙ планшет (MOBILE_MAX+1 – TABLET_WIDE_MIN): мобильная механика — объединённый чип,
   // wide-поповер, плотная группа кнопок, заголовок с многоточием. Объединяем с mobile
   // через `isCompact`, чтобы не дублировать ветки внутри costBadges / rightCluster /
   // actionBtns.
@@ -1990,9 +1991,9 @@ function ChatHeaderBarInner({ session, project, hasMessages, online, cost, falCo
     // Вне живого хода и вне мобили ограничение не действует: состав прежний.
     // Полоса действия — ровно мобил (isMobile, ≤ MOBILE_MAX): тач-зона имени
     // существует только там (titleEl с ChatSwitcherTrigger рисуется при
-    // isMobile && onBack); на планшете 601–999 строка получает фактическую ширину
-    // шапки, и фиксированный бюджет резал бы мету активного чата при пустом
-    // месте (возврат e9bfbccd)
+    // isMobile && onBack); на узком планшете (MOBILE_MAX+1 – TABLET_WIDE_MIN−1)
+    // строка получает фактическую ширину шапки, и фиксированный бюджет резал бы
+    // мету активного чата при пустом месте (возврат e9bfbccd)
     const room = isMobile && turnLive ? 0 : Number.POSITIVE_INFINITY;
     // Кандидаты строки — в её визуальном порядке; prio решает, кто берётся при
     // тесноте (меньше — раньше). Порядок Д5–Д6: проект → теги → служебные метки;
@@ -3115,8 +3116,9 @@ function ChatHeaderBarInner({ session, project, hasMessages, online, cost, falCo
   // Меню срока: на мобиле <Menu> сам рендерит боттом-шторку (useIsMobile внутри,
   // Menu.tsx), поэтому гард !isCompact запрещал открытие на телефоне вовсе —
   // тап по «Срок хранения» из шторки «⋯» не открывал ничего (дефект 926cfaf9).
-  // Мобильность — та же, что у шторки «⋯» (isCompact, ≤999): иначе на планшете
-  // 601–999 «⋯» открывалась шторкой, а срок — карточкой (порог Menu ≤600). R-МОБ-6.
+  // Мобильность — та же, что у шторки «⋯» (isCompact, ≤ TABLET_WIDE_MIN−1): иначе
+  // на узком планшете (MOBILE_MAX+1 – TABLET_WIDE_MIN−1) «⋯» открывалась шторкой,
+  // а срок — карточкой (порог Menu ≤ MOBILE_MAX). R-МОБ-6.
   const ctxExpiryMenuEl = expiryMenu ? (
     <Menu anchor={expiryMenu} onClose={() => setExpiryMenu(null)} minWidth={300} maxHeight={190} isMobile={isCompact}>
       <div style={{ padding: '6px 8px 8px' }}>

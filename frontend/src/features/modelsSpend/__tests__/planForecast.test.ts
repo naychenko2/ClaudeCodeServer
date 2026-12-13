@@ -2,9 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   applyPlanResult, forecastSummary, formatDate, formatAmount, formatPaymentDate,
   formatResetDate, FORECAST_NOTE, isEmptyProvidersState, planForCard, planTone, planVerdict, PLANS_INITIAL,
-  quotaCardGrid, rateBasisLabel, remainingSourceLabel, shouldLoadPlans, shouldStackProviderRow,
+  quotaCardGrid, QUOTA_CONTENT_MIN_W, rateBasisLabel, remainingSourceLabel, shouldLoadPlans, shouldStackProviderRow,
 } from '../plans';
-import { MOBILE_MAX } from '../../../lib/breakpoints';
 import type { PlanCandidateDto, PlanForecastDto, PlansResponse } from '../../spend/types';
 
 // Форматирование плана и прогноза (вариант Г, «Состояния и тексты»). Проверяем чистые
@@ -337,31 +336,30 @@ describe('planTone — тон по таблице «Тон вердикта», �
 });
 
 describe('shouldStackProviderRow — строка полосы по фактической ширине содержимого', () => {
-  it('ниже границы — одна колонка (в т.ч. содержимое широкой модалки 664)', () => {
+  it('ниже контентного порога — одна колонка', () => {
     expect(shouldStackProviderRow(324)).toBe(true);
-    expect(shouldStackProviderRow(MOBILE_MAX - 1)).toBe(true);
-    expect(shouldStackProviderRow(664)).toBe(true);
+    expect(shouldStackProviderRow(QUOTA_CONTENT_MIN_W - 1)).toBe(true);
   });
 
-  it('при границе и шире — вердикт под верхним рядом', () => {
-    expect(shouldStackProviderRow(MOBILE_MAX)).toBe(false);
-    expect(shouldStackProviderRow(MOBILE_MAX + 1)).toBe(false);
+  it('при пороге и шире — вердикт под верхним рядом, в т.ч. содержимое широкой модалки 664', () => {
+    expect(shouldStackProviderRow(QUOTA_CONTENT_MIN_W)).toBe(false);
+    expect(shouldStackProviderRow(664)).toBe(false);
     expect(shouldStackProviderRow(1280)).toBe(false);
   });
 });
 
 describe('quotaCardGrid — сетка карточек квот', () => {
-  it('выше границы — две плитки (дата и сумма могут перенестись)', () => {
-    expect(quotaCardGrid(MOBILE_MAX + 1).tiles).toBe(2);
+  it('выше контентного порога — две плитки (дата и сумма могут перенестись), в т.ч. содержимое широкой модалки', () => {
+    expect(quotaCardGrid(QUOTA_CONTENT_MIN_W + 1).tiles).toBe(2);
+    // содержимое широкой модалки (720 − паддинги = 664) выше контентного порога:
+    // на десктопе сетка из двух плиток (регрессия Major 1 ревью 34f9dcf5)
+    expect(quotaCardGrid(664)).toEqual({ columns: 'minmax(0, 1fr) minmax(0, 1fr)', tiles: 2 });
     expect(quotaCardGrid(800)).toEqual({ columns: 'minmax(0, 1fr) minmax(0, 1fr)', tiles: 2 });
     expect(quotaCardGrid(1120).tiles).toBe(2);
   });
 
-  it('на границе и ниже — одна колонка (тот же порог, что у шторки и useIsMobile)', () => {
-    expect(quotaCardGrid(MOBILE_MAX)).toEqual({ columns: 'minmax(0, 1fr)', tiles: 1 });
-    // содержимое широкой модалки (720 − паддинги = 664) ниже границы MOBILE_MAX:
-    // сетка в одну колонку
-    expect(quotaCardGrid(664)).toEqual({ columns: 'minmax(0, 1fr)', tiles: 1 });
+  it('на пороге и ниже — одна колонка (порог контентный, отдельный от MOBILE_MAX)', () => {
+    expect(quotaCardGrid(QUOTA_CONTENT_MIN_W)).toEqual({ columns: 'minmax(0, 1fr)', tiles: 1 });
     expect(quotaCardGrid(324)).toEqual({ columns: 'minmax(0, 1fr)', tiles: 1 });
   });
 });

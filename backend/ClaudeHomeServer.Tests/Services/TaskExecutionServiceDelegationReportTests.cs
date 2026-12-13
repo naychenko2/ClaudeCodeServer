@@ -1247,6 +1247,67 @@ public class TaskExecutionServiceDelegationReportTests : IDisposable
         hint.HintLength.Should().BeGreaterThan(0, "длина текста подсказки — метрика пилота A/B");
     }
 
+    // Врезка предиката 61b051c8: точка доставки определяет признак поиска
+    // SearchReviewPair.IsSearchStage(task) (роль review + флаг NoVerdict слепка), а не
+    // константой — поиск получает правило кандидатов и не читает указаний выставлять
+    // вердикт. Мутация: вернуть isSearch: false — этот тест краснеет (в блоке правило
+    // нейтрального ревью, а не поиска).
+    [Fact]
+    public async Task Доклад_ТумблерВкл_ПоискПоПредикату_ПравилоКандидатовВДоставке()
+    {
+        var (task, _, _) = await ArrangeFeatureReportAsync(role: TaskRoles.Review);
+        task.Stage!.NoVerdict = true; // флаг поиска 61b051c8 в слепке
+        _sut.ReportHintsEnabled = true;
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        var reaction = Sent<UserMessageMessage>().Should().ContainSingle().Subject;
+        var hintBlock = reaction.Text.Split(OrchestratorReportHint.Header)[^1];
+        hintBlock.Should().Contain("результат поиска — кандидаты")
+            .And.Contain("Даже при пустом списке кандидатов",
+                "пустой поиск требует проверку тех же reviewOf и SHA");
+        hintBlock.ToLowerInvariant().Should().NotContain("вердикт").And.NotContain("returned",
+            "И2 (b5504198): поиск не получает указаний выставлять вердикт");
+    }
+
+    // Отложенный путь (c3): чат постановщика занят — подсказка поиска замораживается при
+    // постановке в очередь и едет в очереди с правилом кандидатов (тот же предикат,
+    // повторной сборки при выдаче нет).
+    [Fact]
+    public async Task Доклад_ТумблерВкл_ПоискПоПредикату_ОчередьТеЖеПравилоКандидатов()
+    {
+        var (task, parent, _) = await ArrangeFeatureReportAsync(role: TaskRoles.Review,
+            parentStatus: SessionStatus.Working);
+        task.Stage!.NoVerdict = true;
+        _sut.ReportHintsEnabled = true;
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        var queued = _sessions.GetPending(parent.Id).Should().ContainSingle().Subject;
+        var hintBlock = queued.Text.Split(OrchestratorReportHint.Header)[^1];
+        hintBlock.Should().Contain("результат поиска — кандидаты");
+        hintBlock.ToLowerInvariant().Should().NotContain("вердикт");
+    }
+
+    // Обычная проверка (слепок до фичи флага — не поиск) с вердиктом returned сохраняет
+    // ветку возврата: исход из вердикта и правило «одна доработка». Мутация: выдать
+    // isSearch для всех review — этот тест краснеет (поисковое правило вместо возврата).
+    [Fact]
+    public async Task Доклад_ТумблерВкл_ОбычноеРевьюСВозвратом_ВеткаВозвратаСохранена()
+    {
+        var (task, _, _) = await ArrangeFeatureReportAsync(role: TaskRoles.Review);
+        task.Verification = new TaskVerification { VerifiedAt = DateTime.UtcNow, Verdict = TaskVerdicts.Returned };
+        _sut.ReportHintsEnabled = true;
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        var reaction = Sent<UserMessageMessage>().Should().ContainSingle().Subject;
+        reaction.Text.Should().Contain("ОДНУ доработку")
+            .And.Contain("исход: returned")
+            .And.NotContain("результат поиска",
+                "старый слепок без флага NoVerdict поиском не стал");
+    }
+
     // Хвост вердикта 04d50901: report_hint — след ПЕРЕДАННОЙ подсказки, запись в журнал
     // идёт только после успешной отправки. Чат-адресат вынут из реестра в окне
     // CompletionCardWrittenHook (между записанной карточкой и реакцией) —

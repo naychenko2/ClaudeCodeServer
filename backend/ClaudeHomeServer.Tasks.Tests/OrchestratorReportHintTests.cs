@@ -15,8 +15,10 @@ public class OrchestratorReportHintTests
     private static readonly DateTime Now = new(2026, 12, 13, 12, 0, 0, DateTimeKind.Utc);
 
     // Фичевая задача: эпик с маршрутом из одного этапа, задача Done, опционально вердикт,
-    // пауза, текст этапа, слепок и линия. Признаком поиска здесь не является: isSearch
-    // передаётся Build отдельно (предикат 61b051c8 в базе — вызывающая сторона).
+    // пауза, текст этапа, слепок и линия. Признаком поиска здесь не является: Build
+    // получает isSearch от вызывающей стороны (доставка — SearchReviewPair.IsSearchStage,
+    // 61b051c8), а групповые строки выводят признак сами тем же предикатом по слепку
+    // (см. ниже Take с флагом NoVerdict).
     private static (TaskItem Task, TaskItem Epic) Arrange(
         string role = TaskRoles.Step, string? stageText = "сверь критерии",
         string? verdict = null, bool paused = false, string stageId = "step-1",
@@ -324,11 +326,15 @@ public class OrchestratorReportHintTests
     // ─── групповые строки (c4): карточка снятия паузы и шаг 0 будильника ───────
 
     private static ReportReactionTake Take(string id, string role = TaskRoles.Step,
-        string reason = "feature_paused", string? stageText = null) =>
+        string reason = "feature_paused", string? stageText = null, bool? noVerdict = null) =>
         new(new TaskItem
         {
             Id = id, Title = "Шаг " + id, Role = role, Status = TaskItemStatus.Done,
-            Stage = stageText is null ? null : new StageSnapshot { StageId = "step-1", OnReportPrompt = stageText },
+            // Слепок создаётся, если задан текст этапа ИЛИ флаг поиска: noVerdict=true —
+            // признак поиска 61b051c8, null — старый слепок без флага («не поиск»).
+            Stage = (stageText is null && noVerdict is null)
+                ? null
+                : new StageSnapshot { StageId = "step-1", OnReportPrompt = stageText, NoVerdict = noVerdict },
         }, reason);
 
     [Fact]
@@ -380,6 +386,41 @@ public class OrchestratorReportHintTests
 
         lines[0].Should().Contain("• «Шаг t1» (id: t1) — review, сдана:");
         lines[0].Should().Contain("те же цели", "ревью без вердикта — нейтральное правило");
+    }
+
+    [Fact]
+    public void Группа_ПоискПоПредикату_КандидатыТеЖеЦелиБезСуждений()
+    {
+        // Признак поиска выводит сам сборщик строк — SearchReviewPair.IsSearchStage
+        // (роль review + флаг NoVerdict слепка); снаружи у групповых строк isSearch нет.
+        var lines = OrchestratorReportHint.BuildGroupLines([Take("t1", TaskRoles.Review, noVerdict: true)]);
+
+        lines[0].Should().Contain("результат поиска — кандидаты")
+            .And.Contain("те же цели")
+            .And.Contain("Даже при пустом списке", "пустой поиск требует проверку тех же reviewOf и SHA");
+        lines[0].Should().Contain("review, сдана", "исход поиска — статус, не вердикт");
+        var lower = lines[0].ToLowerInvariant();
+        lower.Should().NotContain("вердикт").And.NotContain("returned").And.NotContain("severity",
+            "И2 (b5504198): поиск не получает указаний выставлять вердикт");
+    }
+
+    [Fact]
+    public void Группа_ОбычноеРевьюСоВозвратом_СтарыйСлепокБезФлагаНеПоиск()
+    {
+        // Слепок до 61b051c8: флага NoVerdict нет — задача НЕ поиск; вердикт returned
+        // обычной проверки сохраняет ветку возврата (одна доработка).
+        var take = new ReportReactionTake(new TaskItem
+        {
+            Id = "t9", Title = "Проверка", Role = TaskRoles.Review, Status = TaskItemStatus.Done,
+            Verification = new TaskVerification { VerifiedAt = Now, Verdict = TaskVerdicts.Returned },
+            Stage = new StageSnapshot { StageId = "review-1" }, // без NoVerdict
+        }, "feature_paused");
+
+        var lines = OrchestratorReportHint.BuildGroupLines([take]);
+
+        lines[0].Should().Contain("returned", "исход — вердикт из трекера");
+        lines[0].Should().Contain("ОДНУ доработку", "ветка возврата обычной проверки сохранена");
+        lines[0].Should().NotContain("результат поиска", "старый слепок без флага поиском не стал");
     }
 
     // ─── И9: текст этапа не меняет решений ──────────────────────────────────────

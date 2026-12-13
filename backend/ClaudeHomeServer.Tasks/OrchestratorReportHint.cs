@@ -19,10 +19,12 @@ namespace ClaudeHomeServer.Services.Tasks;
 // OnReportPrompt уточняет проверки, но НЕ определяет доступы, следующий этап или исход
 // задачи (И9): поле едет в промпт строкой, ни один код по нему не ветвится.
 //
-// Признак «это поиск» строит 61b051c8 (SearchReviewPair.IsSearchStage, в базе отсутствует):
-// здесь его только вызывают и не выводят заново (контракт 209f7351). До влития предиката
-// вызывающая сторона передаёт isSearch: false — нейтральное правило ревью без слов
-// severity/returned/принятия (временная ветка разреза f7f0b82b §3).
+// Признак «это поиск» строит 61b051c8 (SearchReviewPair.IsSearchStage — роль review и флаг
+// NoVerdict слепка; одноаргументный предикат): здесь его только вызывают и не выводят
+// заново (контракт 209f7351). Доставка (TaskExecutionService) передаёт IsSearchStage(task);
+// групповые строки выводят признак по каждой задаче группы тем же предикатом. Слепки до
+// фичи флага не содержат: читаются как «не поиск» — нейтральное правило ревью без слов
+// severity/returned/принятия (разрез f7f0b82b §3).
 public static class OrchestratorReportHint
 {
     // Ключ конфига тумблера A/B (пилот двух Софий, разрез §5). Единственное место чтения
@@ -197,10 +199,15 @@ public static class OrchestratorReportHint
                 if (shown >= MaxGroupLines) break;
                 shown++;
                 var t = take.Task;
-                var rule = RuleFor(t, isSearch: false)
+                // Признак поиска по каждой задаче группы — тем же предикатом 61b051c8
+                // (SearchReviewPair.IsSearchStage): у строк паузы/будильника нет своего
+                // isSearch, вывод только структурный (роль review + флаг NoVerdict слепка),
+                // имя и цепочки этапов не читаются. Старый слепок без флага — «не поиск».
+                var tIsSearch = SearchReviewPair.IsSearchStage(t);
+                var rule = RuleFor(t, tIsSearch)
                            ?? "прими решение по правилам доклада шага фичи";
                 sb.Append('\n').Append('•').Append(" «").Append(t.Title)
-                  .Append($"» (id: {t.Id}) — {t.Role}, {OutcomeOf(t, isSearch: false)}: {rule}");
+                  .Append($"» (id: {t.Id}) — {t.Role}, {OutcomeOf(t, tIsSearch)}: {rule}");
             }
             var rest = group.Count() - shown;
             if (rest > 0)
@@ -214,7 +221,7 @@ public static class OrchestratorReportHint
     //
     // Поисковое правило (isSearch=true) НЕ содержит слов severity/returned/«вердикт» (И2,
     // случай b5504198): кандидаты поиска — не суждение, а список на проверку тех же целей.
-    // Нейтральное правило ревью без вердикта (в т.ч. временная ветка до влития 61b051c8,
+    // Нейтральное правило ревью без вердикта (старые слепки без флага 61b051c8,
     // контракт 209f7351) — те же ограничения: только те же цели и SHA.
     private static string? RuleFor(TaskItem task, bool isSearch)
     {

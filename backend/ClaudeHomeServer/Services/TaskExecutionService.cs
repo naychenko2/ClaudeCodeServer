@@ -3055,10 +3055,11 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // точка, OFF — 0 блоков доставки). Состояние (эпик, маршрут, цели reviewOf) читается в момент
         // ОТПРАВКИ: маршрут мог смениться, пока реакция ждала в очереди занятого чата, —
         // маршрут сверяется до отправки. Текст замораживается на постановке в очередь
-        // (SendOrEnqueueAsync): при выдаче из очереди повторного блока нет. Признак поиска
-        // 61b051c8 (SearchReviewPair.IsSearchStage) в базе отсутствует — нейтральное правило
-        // ревью (контракт 209f7351); после влития передать IsSearchStage(task, epic?.Workflow)
-        // вместо false и повторная сверка интеграции обязательна.
+        // (SendOrEnqueueAsync): при выдаче из очереди повторного блока нет. Признак поиска —
+        // SearchReviewPair.IsSearchStage(task) (61b051c8, одноаргументный предикат): роль
+        // review и флаг NoVerdict слепка; имя, роль без флага и цепочка этапов не читаются.
+        // Слепок до фичи флага не содержит — «не поиск», нейтральное правило ревью
+        // (контракт 209f7351).
         var prompt = BuildDelegatorReactionPrompt(task, executor);
         var hintEpic = task.FeatureId is not null ? _tasks.GetById(task.FeatureId) : null;
         var hintTargets = task.ReviewOf is { Count: > 0 }
@@ -3067,8 +3068,8 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // Источник записи — hint.Source: то же вычисление, что собрало блок (доработка
         // 52f0bb64, вердикт 5f6615c0): состояние после await перечитывается нельзя.
         var hint = OrchestratorReportHint.BuildWithSource(task, hintEpic, hintEpic?.Workflow,
-            isSearch: false, now: DateTime.UtcNow, deliveryEnabled: ReportHintsEnabled,
-            reviewTargets: hintTargets);
+            isSearch: SearchReviewPair.IsSearchStage(task), now: DateTime.UtcNow,
+            deliveryEnabled: ReportHintsEnabled, reviewTargets: hintTargets);
         // Данные записи report_hint захватываются здесь — ДО await отправки: конкурентный
         // tasks_update успевает сбросить FeatureId задачи (Trimmed("") → null) или изменить
         // эпик, пока реакция стоит в очереди занятого чата. Перечитывание состояния для

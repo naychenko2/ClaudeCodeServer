@@ -392,6 +392,42 @@ export const focusFilm = (scope: string, sessionId: string, filmPath: string | n
 
 // ── Фильмы (блок 2) ──
 
+// videoRace: дубль-блокировка и поколение операций фильма (образец — personalRace в
+// mobileBodies/personal).
+//   • двойной тап по одной операции в полёте — ОДИН запрос: второй вызов не заводит
+//     запрос и не сообщает об отказе (операция уже идёт);
+//   • поколение поднимается на каждую заведённую правку/сборку фильма; ответ применяется
+//     только в последнем поколении — трасса A→B: запоздалый ответ A не меняет состояние B,
+//     запоздалое чтение фильма не затирает свежую правку;
+//   • сбой и 409 операцию освобождают: повтор возможен, но только руками — автоповторов нет.
+// Ключ операции — контент правки (JSON ops) или «build»: дублем считается ТОТ ЖЕ самый вызов.
+const _filmGen = new Map<string, number>();   // filmKey → поколение последней заведённой операции
+const _filmOps = new Map<string, string>();   // «filmKey\nключ операции» → filmKey (в полёте)
+
+const opKey = (fk: string, id: string) => `${fk}\n${id}`;
+
+// Начало операции: null — дубль в полёте (запрос уже заведён); иначе поколение операции
+function filmBegin(fk: string, id: string): number | null {
+  const k = opKey(fk, id);
+  if (_filmOps.has(k)) return null;
+  const gen = (_filmGen.get(fk) ?? 0) + 1;
+  _filmGen.set(fk, gen);
+  _filmOps.set(k, fk);
+  return gen;
+}
+
+// Освободить операцию и сказать, свежее ли её поколение (запоздалый ответ A — false)
+function filmApply(fk: string, id: string, gen: number): boolean {
+  _filmOps.delete(opKey(fk, id));
+  return _filmGen.get(fk) === gen;
+}
+
+// У фильма есть операция в полёте: запоздалое чтение состояние не затирает
+function filmBusy(fk: string): boolean {
+  for (const f of _filmOps.values()) if (f === fk) return true;
+  return false;
+}
+
 const EMPTY_FILM: FilmEntry = { state: null, loading: false, error: null, code: null };
 
 export const getFilm = (sessionId: string | null, path: string | null): FilmEntry =>
@@ -420,6 +456,8 @@ export async function loadFilm(scope: string, sessionId: string, path: string, f
   emit();
   try {
     const st = await videoApi.filmState(scope, sessionId, path);
+    // videoRace: у фильма правка/сборка в полёте — запоздалое чтение состояние не затирает
+    if (filmBusy(k)) { _films.set(k, { state: cur?.state ?? null, loading: false, error: null, code: null }); emit(); return; }
     _films.set(k, { state: st, loading: false, error: null, code: null });
   } catch (e) {
     const code = (e as { body?: { code?: unknown } } | null)?.body?.code;
@@ -461,15 +499,24 @@ export function useFilmList(scope: string, sessionId: string | null): FilmSummar
 
 // Правка фильма атомарным патчем под ревизией. 409 revision_conflict — перечитываем фильм и говорим
 // об этом: чужая правка не затирается молча. false — не прошло
+// videoRace: дубль той же правки в полёте не заводит второй запрос; запоздалый ответ
+// прежнего поколения состояние не меняет (свежее уже легло другой операцией)
 export async function patchFilm(scope: string, sessionId: string, path: string, ops: FilmPatchOp[]): Promise<boolean> {
   const cur = getFilm(sessionId, path).state;
   if (!cur) return false;
+  const fk = filmKey(sessionId, path);
+  const id = JSON.stringify(ops);
+  const gen = filmBegin(fk, id);
+  if (gen === null) return true;
   try {
     const st = await videoApi.patchFilm(scope, sessionId, path, { expectedRevision: cur.revision, ops });
-    _films.set(filmKey(sessionId, path), { state: st, loading: false, error: null, code: null });
+    if (!filmApply(fk, id, gen)) return true;
+    _films.set(fk, { state: st, loading: false, error: null, code: null });
     emit();
     return true;
   } catch (e) {
+    // Отказ и конфликт операцию освобождают: повтор возможен руками, автоповтора нет
+    filmApply(fk, id, gen);
     const conflict = filmConflict(e);
     if (conflict) {
       if (conflict.state) {
@@ -493,11 +540,17 @@ export function setFilmBuild(sessionId: string, path: string, build: FilmBuildSt
 }
 
 // Отказ возвращается с кодом: 503 dsp_unavailable делает «Собрать» серым с причиной
+// videoRace: двойной тап «Собрать» в полёте первой сборки — один запрос
 export async function buildFilm(scope: string, sessionId: string, path: string): Promise<{ ok: boolean; code: string | null; text: string }> {
+  const fk = filmKey(sessionId, path);
+  const gen = filmBegin(fk, 'build');
+  if (gen === null) return { ok: true, code: null, text: '' };
   try {
     setFilmBuild(sessionId, path, await videoApi.buildFilm(scope, sessionId, path));
+    filmApply(fk, 'build', gen);
     return { ok: true, code: null, text: '' };
   } catch (e) {
+    filmApply(fk, 'build', gen);
     const code = (e as { body?: { code?: unknown } } | null)?.body?.code;
     const text = errorText(e, 'Сборка не запустилась');
     if (code !== 'dsp_unavailable') showToast(text, '', 'error');
@@ -603,6 +656,8 @@ export function __resetVideoStore() {
   _own.clear();
   _mut.clear();
   _agentEdits.clear();
+  _filmGen.clear();
+  _filmOps.clear();
   emit();
 }
 

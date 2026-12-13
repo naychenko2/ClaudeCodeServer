@@ -766,6 +766,21 @@ export default function App() {
       const s = e.state as NavSnapshot | null
       historyTraversalRef.current = snapshotMatchesHash(s, window.location.hash)
       setTimeout(() => { historyTraversalRef.current = false }, 0)
+      // R-M2-BASE: обход истории в окне полёта списка проектов отменяет незавершённый
+      // вход (projectEntryRace): «назад» побеждает запоздалый ответ. Без отмены .then
+      // применил бы setHubTab+openProject+navPush поверх обхода — уводил пользователя
+      // в отменённый чат и оставлял лишнюю запись истории. Указатель пары снимается
+      // (повторный тап той же пары возможен); снимается и её билет pending — иначе
+      // он был бы потребован при следующем монтаже воркспейса проекта и воскресил
+      // отменённый переход. Билет чужой пары (перезаписанный другим писателем) не
+      // трогаем: это более свежее намерение.
+      const entry = projectChatEntryRef.current
+      if (entry) {
+        projectChatEntryRef.current = null
+        if (sessionStorage.getItem('cc_pending_project_chat') === `${entry.pid}|${entry.chatId}`) {
+          sessionStorage.removeItem('cc_pending_project_chat')
+        }
+      }
       // Уход из зоны проектов кнопкой «назад» — та же память режима, что при клике
       // по пилюле (switchHubTab): клик «Проекты» из другого раздела вернёт туда,
       // где были до ухода. Внутренняя навигация зоны ('project'/'projects') не считается
@@ -1115,7 +1130,9 @@ export default function App() {
   // — запоздалый ответ СТАРОЙ пары не меняет НОВУЮ: перед применением маршрута
   //   сверяется актуальность пары (projectChatEntryRef);
   // — отказ (офлайн, проекта нет в списке — отзыв прав) ссылку не сжигает:
-  //   указатель снимается, повтор возможен; ввод (черновики) не очищается.
+  //   указатель снимается, повтор возможен; ввод (черновики) не очищается;
+  // — «назад/вперёд» в окне полёта списка отменяет вход: popstate снимает
+  //   указатель и билет пары, запоздалый ответ отбрасывается (R-M2-BASE).
   const projectChatEntryRef = useRef<{ pid: string; chatId: string } | null>(null)
   // Намерение асинхронной ссылки #/chats/{id} — тот же приём projectEntryRace,
   // другой канал: до прихода api.chats.get пара «проект/чат» ещё неизвестна,

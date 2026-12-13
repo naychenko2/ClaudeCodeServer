@@ -20,8 +20,10 @@
 // 4) проектEntryRace (c3): два тапа и одновременный приход адреса для одной
 //    пары «проект/чат» — 1 переход и не более 1 билета; запоздалый ответ A
 //    после старта B не меняет B; повтор открытой пары — 0 новых записей;
-//    отказ не очищает ввод, повтор возможен. Мутация: убрать сверку
-//    актуальности пары в routeProjectChat (App) → кейс «поздний A» краснеет.
+//    отказ не очищает ввод, повтор возможен; «назад» в окне полёта отменяет
+//    вход (R-M2-BASE): запоздалый .then отбрасывается, билет гасится.
+//    Мутация: убрать сверку актуальности пары в routeProjectChat (App) → кейс
+//    «поздний A» краснеет; убрать снятие указателя при popstate → «назад» краснеет.
 // 5) возврат (c2, №14): запись-источник уходит под проектной записью —
 //    «назад» возвращает в раздел-источник; поиск/фильтр списка не трогаются.
 //
@@ -910,6 +912,53 @@ describe('M2-E2 · projectEntryRace: два тапа и запоздалый о�
     });
     await flush();
     expect(getNav()?.project?.id, 'повтор после отказа открыл проект').toBe('p1');
+  });
+
+  // E2д (R-M2-BASE, обязательная правка ревью 2775bf12): «назад» в окне полёта
+  // списка проектов отменяет отложенный ответ. Без отмены .then применил бы
+  // setHubTab+openProject+navPush поверх обхода истории: возврат отменяется,
+  // пользователя уводит в чат, в истории лишняя запись. Мутация: убрать снятие
+  // projectChatEntryRef и билета при popstate (App.onPop) → кейс краснеет.
+  it('E2д: «назад» в полёте списка проектов — запоздалый ответ отброшен, «назад» побеждает, повтор возможен', async () => {
+    await mountApp();
+    // Обычный переход по ссылке работает как прежде: полный вход в p1/chatP1,
+    // в истории появилась запись-источник для «назад»
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/project/p1/chat/chatP1' } }));
+    });
+    await flush();
+    expect(getNav()?.screen, 'обычный переход состоялся').toBe('project');
+    // Список «полетел» с этого момента: вход в чат другого проекта ждёт ответа
+    let resolveAll: ((v: unknown[]) => void) | null = null;
+    m.projectsDeferred = {
+      promise: new Promise<unknown[]>(res => { resolveAll = res; }),
+      resolve: () => {},
+    };
+    // Тап по уведомлению: чат p2 — полёт начат (указатель и билет на месте)
+    const pushBeforeBack = pushCount;
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/project/p2/chat/chatP2' } }));
+    });
+    await flush();
+    expect(sstore.get('cc_pending_project_chat'), 'билет pending выдан').toBe('p2|chatP2');
+    // «Назад» до ответа списка: popstate на снимке раздела-источника
+    win().history.back();
+    await flush();
+    expect(getNav()?.screen, '«назад» сработал').toBe('chats');
+    // Запоздалый ответ приходит — отменённый переход не воскрешает
+    resolveAll?.([projectP1, projectP2]);
+    await flush();
+    expect(getNav()?.screen, '«назад» побеждает запоздалый .then').toBe('chats');
+    expect(pushCount, 'запоздалый ответ не кладёт запись истории').toBe(pushBeforeBack);
+    expect(sstore.get('cc_pending_project_chat') ?? null, 'билет отменён вместе с входом').toBeNull();
+    // Отмена не сжигает ссылку: повтор той же пары проходит
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/project/p2/chat/chatP2' } }));
+    });
+    await flush();
+    expect(getNav()?.project?.id, 'повтор после отмены открыл проект p2').toBe('p2');
+    expect(getNav()?.chatId).toBe('chatP2');
+    expect(pushCount - pushBeforeBack, 'на повторе ровно одна запись').toBe(1);
   });
 });
 

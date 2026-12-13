@@ -1585,7 +1585,10 @@ public sealed class TasksToolset(
     {
         var json = MutationCard(task, arguments)
             ?? JsonNode.Parse(JsonSerializer.Serialize(task, JsonOpts))!.AsObject();
-        if (FeatureVerdict.Warning(task) is { } warning)
+        // B1: этап поиска закрывается без вердикта намеренно (суждение о коде выносит проверка
+        // пары) — предупреждение для него ложная подсказка «задайте verification.verdict» и
+        // не дописывается: структурный признак читается по сохранённому маршруту эпика.
+        if (FeatureVerdict.Warning(task) is { } warning && !tasks.IsSearchReviewStage(task))
             json["warning"] = warning;
         return new(json.ToJsonString(JsonOpts));
     }

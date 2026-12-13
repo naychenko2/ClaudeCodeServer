@@ -70,6 +70,15 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
 
         var steps = children.Where(t => t.Role is TaskRoles.Step or TaskRoles.Rework).ToList();
         var reviews = children.Where(t => t.Role == TaskRoles.Review).ToList();
+        // B1: id задач-поисков (ревью-пара «Поиск → Проверка», структурный признак
+        // SearchReviewPair). Этап поиска не выносит суждения о коде: в знаменатель вердиктов
+        // (verdictBearing/прогресс), в витки (verdictTasks → FeatureStepAccounting), в возвраты
+        // по источникам и в исход стадии он не входит. Признак структурный (рёбра маршрута),
+        // а не по имени; записи без слепка этапом поиска не считаются (легаси-семантика цела).
+        var searchIds = reviews
+            .Where(t => SearchReviewPair.IsSearchStage(t, epic.Workflow))
+            .Select(t => t.Id)
+            .ToHashSet(StringComparer.Ordinal);
         var qa = children.Where(t => t.Role == TaskRoles.Qa).ToList();
         var final = children.LastOrDefault(t => t.Role == TaskRoles.Final);
         var merge = children.LastOrDefault(t => t.Role == TaskRoles.Merge);
@@ -111,7 +120,8 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         // Финалов может быть несколько (круги): счётчики считают ВСЕ, как и цепочки шагов, —
         // одна правда о возвратах; «последний финал» нужен только состоянию и текущей стадии.
         var allFinals = children.Where(t => t.Role == TaskRoles.Final).ToList();
-        var verdictBearing = reviews.Concat(qa).Concat(allFinals).ToList();
+        // B1: поиск — не виток-вердикт: в счётчики и прогресс (знаменатель вердиктов) не входит.
+        var verdictBearing = reviews.Where(t => !searchIds.Contains(t.Id)).Concat(qa).Concat(allFinals).ToList();
         var verdicts = new FeatureVerdicts
         {
             Accepted = verdictBearing.Count(t => t.Verification?.Verdict == TaskVerdicts.Accepted),
@@ -131,7 +141,9 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         // ─── Б2: цепочки шагов, источники возврата, линии ─────────────────────────────────
         // Задачи, несущие вердикт витка (ревью/проверка/финал) — для витков и возвратов.
         // Финалов может быть несколько (круги): в учёт шагов идут все — прошлый возврат тоже виток.
-        var verdictTasks = reviews.Concat(qa).Concat(children.Where(t => t.Role == TaskRoles.Final)).ToList();
+        // B1: этап поиска витком не считается — у цепочки шагов витков поиска нет (0 лишних кругов).
+        var verdictTasks = reviews.Where(t => !searchIds.Contains(t.Id))
+            .Concat(qa).Concat(children.Where(t => t.Role == TaskRoles.Final)).ToList();
 
         // Цепочки: по одной на шаг (stepRef). Шаг = stepRef; в цепочку входят задача шага
         // (role=step) и её доработки (role=rework, тот же stepRef), в порядке времени.
@@ -143,7 +155,9 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         var tracker = FeatureTracker.Build(epic, children, accounting, nowUtc, sessions);
 
         // Возвраты по источникам (ревью/проверка/финал): число возвратов и сколько открыто.
-        var returnsBySource = BuildReturnsBySource(reviews, qa, allFinals, steps);
+        // B1: поиск возвратов не даёт — в источниках он не участвует.
+        var returnsBySource = BuildReturnsBySource(
+            reviews.Where(t => !searchIds.Contains(t.Id)).ToList(), qa, allFinals, steps);
 
         // Линии (back/front/прочее): исполнители и счётчики.
         var lanes = accounting.Lanes;
@@ -494,7 +508,9 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
             switch (key)
             {
                 case "prod":
-                    int returns = reviews.Count(t => t.Verification?.Verdict is TaskVerdicts.Returned or TaskVerdicts.AcceptedWithRemarks)
+                    // B1: возвраты поиска в число проходов не входят (поиск не возвращает код).
+                    int returns = reviews.Count(t => !searchIds.Contains(t.Id)
+                            && t.Verification?.Verdict is TaskVerdicts.Returned or TaskVerdicts.AcceptedWithRemarks)
                         + qa.Count(t => t.Verification?.Verdict is TaskVerdicts.Returned or TaskVerdicts.AcceptedWithRemarks);
                     returns += allFinals.Count(t => t.Verification?.Verdict is TaskVerdicts.Returned or TaskVerdicts.AcceptedWithRemarks);
                     passes = 1 + returns;
@@ -637,7 +653,7 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
                 // Б5: исполнители, число задач и исход последней по времени закрытой задачи стадии.
                 PersonaIds = personaIds,
                 TaskCount = tasks.Count,
-                Verdict = StageVerdict(tasks),
+                Verdict = StageVerdict(tasks, searchIds),
                 // Б2: границы, длительность (объединение интервалов), пересечение, исполнители.
                 FirstStartedAt = firstStartedAt,
                 // Конец стадии — только у закрытой (для минут/пересечений); край полосы Ганта
@@ -1408,7 +1424,9 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
     //    четырёх (returned/accepted_with_remarks/accepted/withdrawn), иначе null.
     // У стадий без вердиктов (cut/plan/merge/prod) это даёт null, кроме случая, когда у задачи
     // есть Verification.Verdict (тогда он же) — ровно как требует постановка.
-    private static string? StageVerdict(List<TaskItem> tasks)
+    // B1: задачи-поиски (searchIds — структурный признак, не имя) исход стадии не дают: даже
+    // у исторической записи с accepted вердикт поиска — не суждение о коде, стадия его не показывает.
+    private static string? StageVerdict(List<TaskItem> tasks, HashSet<string>? searchIds = null)
     {
         if (tasks.Count == 0)
             return null;
@@ -1416,6 +1434,7 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
             return "running";
 
         var last = tasks
+            .Where(t => searchIds is null || !searchIds.Contains(t.Id))
             .Where(t => t.Status == TaskItemStatus.Done)
             .OrderByDescending(t => t.CompletedAt ?? t.CreatedAt)
             .FirstOrDefault();

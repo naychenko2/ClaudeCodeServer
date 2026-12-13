@@ -114,6 +114,9 @@ public sealed class TasksSubsystem : IAppSubsystem
         // В2-W2: действия кнопок карточки FeatureStalled — тот же singleton-инстанс сторожа
         // (состояние сторожа и замок тика общие).
         services.AddSingleton<IFeatureStallActionHandler>(sp => sp.GetRequiredService<FeatureWatchService>());
+        // Доработка B2 (ревью 0c86cb0d, пункт 1): сброс бюджета пробуждений при переключении
+        // режима штаба — тот же singleton-инстанс сторожа (состояние и замок тика общие).
+        services.AddSingleton<IFeatureWakeBudget>(sp => sp.GetRequiredService<FeatureWatchService>());
         // Журнал событий фичи (волна 3, Б8a): append-only JSONL, источник точной статистики.
         // Зависимость только на IConfiguration (DataPath) — новых швов нет.
         services.AddSingleton<FeatureJournalStore>();

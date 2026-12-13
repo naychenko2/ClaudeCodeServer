@@ -689,7 +689,8 @@ public record TeamImplementMessage(
         string? CoordinatorPersonaId,
         string? PlannerPersonaId,
         IReadOnlyList<string>? ExecutorPersonaIds,
-        Models.TeamImplementBudget? Budget,
+        // Бюджет итерации снят (фича «Снять бюджетные лимиты», 12.12.2026): поля Budget
+        // в снимке больше нет — бейдж и панель бюджета на фронте убираются шагом F1.
         string? PlanCardId,
         int PlannedWaves = 0,
         bool CoordinatorNoCode = true,

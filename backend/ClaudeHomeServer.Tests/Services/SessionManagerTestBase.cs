@@ -236,7 +236,9 @@ public abstract class SessionManagerTestBase : IDisposable
         // каждый экземпляр фиксации он утекал. Гасится в Dispose фикстуры (хвост R-N2,
         // минор 4): using var гасил его в конструкторе, а _sut держит ссылку дольше —
         // пригодность TaskManager после Dispose не документирована.
-        _taskStore = new ClaudeHomeServer.Services.Tasks.TaskManager(config);
+        // Фабрика виртуальная (доработка B1): производные фикстуры подменяют стор
+        // subclasses-ом — гонка серии пробуждений перехватывает GetBySourceSession.
+        _taskStore = CreateTaskStore(config);
         _sut = SessionCoreTestHost.Build(_tempDir, s =>
         {
             s.AddSingleton<global::ClaudeHomeServer.Services.ProjectManager>(_projectManager);
@@ -273,6 +275,11 @@ public abstract class SessionManagerTestBase : IDisposable
     // регистрации наследника выигрывают (MS DI last-wins). Пустой по умолчанию: контейнер базы
     // прежний, поведение остальных тестов не меняется.
     protected virtual void ConfigureTestHost(IServiceCollection services) { }
+
+    // Виртуальная фабрика стора задач (доработка B1): вызывается из конструктора базы,
+    // поэтому override наследника не должен опираться на состояние своего экземпляра.
+    protected virtual ClaudeHomeServer.Services.Tasks.TaskManager CreateTaskStore(IConfiguration config) =>
+        new(config);
 
     public void Dispose()
     {
@@ -1666,8 +1673,8 @@ public abstract class SessionManagerTestBase : IDisposable
         return path;
     }
 
-    // Штаб-сессия в форме главного сценария: режим включён, стадия «волна» с расходом
-    // бюджета и версией плана, чат «занят» (Working) без живого прогона — зависший ход
+    // Штаб-сессия в форме главного сценария: режим включён, стадия «волна» с версией
+    // плана, чат «занят» (Working) без живого прогона — зависший ход
     protected async Task<Session> MkStuckTeamSessionAsync(string suffix, string? claudeSessionId = null)
     {
         var (session, _, _) = await MakeTeamStabAsync(suffix);
@@ -1679,9 +1686,6 @@ public abstract class SessionManagerTestBase : IDisposable
         ((ITeamRunState)_sut).WithTeamState(session.Id, t =>
         {
             t.Phase = TeamImplementPhase.None;
-            t.Budget.TasksUsed = 2;
-            t.Budget.RunsUsed = 2;
-            t.Budget.WavesUsed = 1;
             t.PlanVersion = 2;
             t.ApprovedPlanVersion = 2;
             return true;

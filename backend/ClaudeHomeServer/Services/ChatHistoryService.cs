@@ -149,7 +149,15 @@ public class ChatHistoryService
     // холодное чтение) — значит, процессов и ватчеров тоже нет: незавершённый прогресс
     // workflow и фоновые агенты без bg_agent_done уже не завершатся. Помечаем,
     // иначе карточки крутили бы спиннер вечно.
-    private static void NormalizeColdCards(List<StoredMessage> messages)
+    // Сюда же — нормализация легаси-карточек «Бюджет итерации израсходован»
+    // (фича «Снять бюджетные лимиты», 12.12.2026): бюджет снят, вид BudgetExhausted
+    // остался в enum только для чтения старых записей. Открытая такая карточка
+    // закрывается как снятая при ЗАГРУЗКЕ — все пути доставки истории (LoadAsync
+    // и LoadSync, из которых гидратируется и аккумулятор, и окно страницы
+    // сегментного кэша — ChatHistorySegmentCache.ParseSegment) видят её уже
+    // погашенной: проекция стадии не получает «решающую» карточку, волна доступна
+    // при отсутствии иных препятствий. Stopped и чужие решения не трогаются.
+    internal static void NormalizeColdCards(List<StoredMessage> messages)
     {
         foreach (var m in messages)
             switch (m)
@@ -161,6 +169,14 @@ public class ChatHistoryService
                 case StoredToolUseMessage { BgDone: null, Result: not null } tu
                     when IsBgLaunchAck(tu.Result):
                     tu.BgDone = true;
+                    break;
+#pragma warning disable CS0618 // легаси-вид читается намеренно — это и есть нормализация
+                case StoredTeamEscalationMessage { Escalation: { Resolved: false } } esc
+                    when esc.Escalation.Kind == Models.TeamEscalationKind.BudgetExhausted:
+#pragma warning restore CS0618
+                    esc.Escalation.Resolved = true;
+                    esc.Escalation.ResolutionNote =
+                        "Карточка бюджета закрыта автоматически: бюджет итерации снят (12.12.2026)";
                     break;
             }
     }

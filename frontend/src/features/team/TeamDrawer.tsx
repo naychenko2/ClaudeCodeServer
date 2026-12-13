@@ -363,7 +363,7 @@ export function TeamDrawer({ open, mech, chat, settings, candidates, availableSk
           <Chk key="a" checked={settings.modeAutoWaves} label="Авто-волны — не спрашивать после каждой волны"
             onChange={v => onSettings({ ...settings, modeAutoWaves: v })} />,
           <span key="auto-hint" style={{ fontSize: 11, color: C.textMuted, fontFamily: FONT.sans }}>
-            План согласуете один раз. Дальше команда работает сама, пока хватает бюджета.
+            План согласуете один раз. Дальше команда работает сама, волна за волной.
           </span>,
         );
         if (!isProjectChat && settings.participants.length === 0) {

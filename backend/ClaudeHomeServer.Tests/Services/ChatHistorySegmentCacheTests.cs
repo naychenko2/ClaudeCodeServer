@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
 using FluentAssertions;
@@ -622,6 +624,93 @@ public class ChatHistorySegmentCacheTests : IDisposable
             "reset читает и раннее окно (Slice до проверки fp), и хвостовую страницу");
     }
 
+    // Доработка B1-2 (вердикт 36eacca2, канд.3, blocker): оконный путь сегментного кэша
+    // отдавал легаси-открытые карточки BudgetExhausted из поколений, собранных ДО коммита
+    // нормализации (9cf5dd77e), открытыми — нормализация жила только в LoadAsync/LoadSync,
+    // а фронт зовёт page-окно курсорной пагинацией. Фикстура моделирует поколения,
+    // собранные до апгрейда: fake-история читает файл как есть (семантика LoadAsync до
+    // нормализации) — сегменты несут открытую карточку. Оконный путь (ParseSegment) обязан
+    // отдать её погашенной, семантика та же, что у LoadAsync/LoadSync: Stopped и чужие
+    // решения не трогаются. Мутация «убрать NormalizeColdCards из ParseSegment» краснит
+    // этот тест: open-budget вернётся Resolved=false.
+    [Fact]
+    public async Task ОконныйПутьСтарогоПоколения_ОткрытаяКарточкаБюджетаОтдаётсяПогашенной()
+    {
+        var fake = new ДоАпгрейдаИстория(Config());
+        var sut = new ChatHistorySegmentCache(fake, minFileBytes: MinFileBytes, segmentBytes: SegmentBytes);
+        var csid = Guid.NewGuid().ToString("N");
+
+        // История выше порога сегментного кэша; карточки — в хвосте (индексы 15-17):
+        // их накрывают обе ветки окна (первый кадр и докачка хвоста по курсору)
+        var messages = History(5);
+#pragma warning disable CS0618 // легаси-вид в фикстуре — это и есть предмет теста
+        var openBudget = new StoredTeamEscalationMessage
+        {
+            EscalationId = "open-budget",
+            Escalation = new TeamEscalation { Kind = TeamEscalationKind.BudgetExhausted, Title = "Бюджет исчерпан" },
+        };
+#pragma warning restore CS0618
+        var stopped = new StoredTeamEscalationMessage
+        {
+            EscalationId = "stopped",
+            Escalation = new TeamEscalation { Kind = TeamEscalationKind.Stopped, Title = "Практика остановлена" },
+        };
+        var otherResolved = new StoredTeamEscalationMessage
+        {
+            EscalationId = "wave-gate",
+            Escalation = new TeamEscalation
+            {
+                Kind = TeamEscalationKind.WaveGate, Title = "Волна закрыта",
+                Resolved = true, ChosenActionId = "launch-next",
+            },
+        };
+        messages.AddRange([openBudget, stopped, otherResolved]);
+        await fake.SaveAsync(csid, messages);
+
+        // Поколение собрано из LoadAsync БЕЗ нормализации — сегменты несут открытую карточку
+        var generation = await sut.BuildAsync(csid);
+        generation.Should().NotBeNull();
+        var genDir = Path.Combine(CacheDirOf(csid), generation!);
+        var manifest = ReadManifest(Path.Combine(genDir, "manifest.json"));
+        // Предусловие: поколение действительно собрано до апгрейда — в сегментах живёт
+        // открытая карточка и нет гасящей пометки нормализации
+        var segmentsRaw = string.Concat(manifest.Segments.Select(s => File.ReadAllText(Path.Combine(genDir, s.File))));
+        segmentsRaw.Should().Contain("\"budgetExhausted\"", "поколение собрано до введения нормализации");
+        segmentsRaw.Should().NotContain("закрыта автоматически");
+
+        // Первый кадр (путь фронтального sync.ts): after=-1 с limit — хвостовая страница
+        var firstFrame = await sut.ReadWindowAsync(csid, after: -1, fp: null, limit: 3, before: null);
+        firstFrame.Should().NotBeNull();
+        firstFrame!.Reset.Should().BeTrue("первый кадр — штатный reset хвостовой страницей");
+        firstFrame.Messages.OfType<StoredTeamEscalationMessage>()
+            .Select(m => m.EscalationId).Should().Equal("open-budget", "stopped", "wave-gate");
+        var byId = firstFrame.Messages.OfType<StoredTeamEscalationMessage>()
+            .ToDictionary(m => m.EscalationId);
+        byId["open-budget"].Escalation.Resolved.Should().BeTrue(
+            "оконный путь нормализует холодные карточки так же, как LoadAsync/LoadSync");
+        byId["open-budget"].Escalation.ResolutionNote.Should().Contain("бюджет");
+        byId["stopped"].Escalation.Resolved.Should().BeFalse("Stopped не трогаем");
+        byId["wave-gate"].Escalation.ChosenActionId.Should().Be("launch-next", "чужое решение не перезаписано");
+
+        // Докачка хвоста по курсору (тот же путь, что зовёт api.ts с fp из предыдущего ответа)
+        var byCursor = await sut.ReadWindowAsync(csid, after: 14, fp: manifest.PrefixFps[14], limit: null, before: null);
+        byCursor.Should().NotBeNull();
+        byCursor!.Reset.Should().BeFalse("отпечаток из манифеста сходится — пагинация, не reset");
+        byCursor.Messages.OfType<StoredTeamEscalationMessage>()
+            .Single(m => m.EscalationId == "open-budget").Escalation.Resolved.Should().BeTrue();
+
+        // Повторное чтение — сегменты уже в общем LRU: отдаётся тот же погашенный снимок
+        var again = await sut.ReadWindowAsync(csid, after: -1, fp: null, limit: 3, before: null);
+        again!.Messages.OfType<StoredTeamEscalationMessage>()
+            .Single(m => m.EscalationId == "open-budget").Escalation.Resolved.Should().BeTrue(
+            "идемпотентно: кэш отдаёт погашенный снимок");
+
+        // Полное чтение поколения (второй вызов ParseSegment) — тоже погашено
+        var full = await sut.ReadAllAsync(csid);
+        full!.Messages.OfType<StoredTeamEscalationMessage>()
+            .Single(m => m.EscalationId == "open-budget").Escalation.Resolved.Should().BeTrue();
+    }
+
     // Инвариант доработки C2 (вердикт R-2, реальный 500): страница никогда не отдаёт 500
     // из-за гонки с пересборкой. Окно не несёт ленивого читателя в сериализацию: снос
     // поколения читателя между построением окна и перебором Messages (тем, что делает
@@ -882,6 +971,24 @@ public class ChatHistorySegmentCacheTests : IDisposable
             }
             return await base.LoadAsync(claudeSessionId);
         }
+    }
+
+    // История с семантикой LoadAsync ДО коммита нормализации (9cf5dd77e): читает файл
+    // как есть, карточки не трогает. Так моделируется поколение, собранное старым
+    // сервером и пережившее апгрейд (файл не менялся — версия поколения текущая).
+    private sealed class ДоАпгрейдаИстория : ChatHistoryService
+    {
+        // Разбор без нормализации: те же naming/enum-настройки, что у приватного _opts сервиса
+        private static readonly JsonSerializerOptions RawOpts = new(JsonSerializerDefaults.Web)
+        {
+            Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+        };
+
+        public ДоАпгрейдаИстория(IConfiguration config) : base(config) { }
+
+        public override async Task<List<StoredMessage>> LoadAsync(string claudeSessionId) =>
+            JsonSerializer.Deserialize<List<StoredMessage>>(
+                await File.ReadAllTextAsync(HistoryPath(claudeSessionId)), RawOpts)!;
     }
 
     // История, чьё чтение стоит на gate: тест управляет моментом «снимок снят, файл

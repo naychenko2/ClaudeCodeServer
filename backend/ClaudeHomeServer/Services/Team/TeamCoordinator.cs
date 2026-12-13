@@ -29,7 +29,7 @@ internal sealed class TeamCoordinator
 
     // === Обработчики волны: собственность вертикали, а не ядра (шаг 2г-4, волна 1) ===
     // Ставит их TeamWaveService (синглтон DI), читают TeamDecisionService, TeamPlanService,
-    // TeamBudgetService, TeamTurnCompletionService и четыре ветки самого SessionManager.
+    // TeamWakeupService, TeamTurnCompletionService и четыре ветки самого SessionManager.
     // Раньше все четыре жили публичными Func-свойствами НА ЯДРЕ, и вертикаль ходила за своим
     // обработчиком: TeamWaveService клал — TeamDecisionService забирал. Круговой маршрут
     // через чужой объект, а не разрыв цикла, как утверждали комментарии (они писались до
@@ -64,7 +64,7 @@ internal sealed class TeamCoordinator
     internal Func<string, string, Task>? SubtaskDropHandler { get; set; }
 
     // Снятие устаревших гейт-карточек волны человеческим решением по плану (C1b3 доработка,
-    // блокер снят Александром): «Добавить бюджет» и «Изменить остаток плана» — решение О
+    // блокер снят Александром): «Изменить остаток плана» — решение О
     // ПЛАНЕ, и висящая карточка «Волна N закрыта. Запустить следующую?» после него устарела.
     // Реализация — TeamWaveService: гашение идёт под локом волны, тем же, что публикация
     // карточки закрытием волны, иначе карточка-сирота. Читают TeamDecisionService.
@@ -74,6 +74,13 @@ internal sealed class TeamCoordinator
     // исполняет вертикаль Tasks (реализация IFeatureStallActionHandler — FeatureWatchService).
     // Вешает FeatureEscalationChannel при прогреве (StartupWarmup), читает TeamDecisionService.
     internal IFeatureStallActionHandler? FeatureStallHandler { get; set; }
+
+    // Сброс бюджета пробуждений фичи (доработка B2, ревью 0c86cb0d, пункт 1): вертикаль
+    // Tasks (реализация IFeatureWakeBudget — FeatureWatchService) сбрасывает накопительный
+    // счётчик и серию без продвижения при переключении режима штаба. Вешает
+    // FeatureEscalationChannel при прогреве (тот же узел, что FeatureStallHandler),
+    // читает TeamEnableService.
+    internal IFeatureWakeBudget? WakeBudget { get; set; }
 
     // Текст причины отказа для карточки (по Failure): разные советы под разные корни —
     // обрыв по токенам не то же, что «уточните задачу», и таймаут не вина человека.

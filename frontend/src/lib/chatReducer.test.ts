@@ -299,7 +299,7 @@ describe('team_wave_pulse: эфемерность', () => {
     ({
       type: 'team_implement', active: true, stage: 'wave', waveNumber: 1, plannedWaves: 2,
       autoWaves: true, coordinatorPersonaId: 'p-coord', plannerPersonaId: 'p-plan',
-      executorPersonaIds: ['p-1'], budget: null, planCardId: null, modeLocked: false,
+      executorPersonaIds: ['p-1'], planCardId: null, modeLocked: false,
       ...over,
     }) as unknown as ServerMessage;
 

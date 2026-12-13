@@ -861,7 +861,7 @@ public class TasksController(
                 callerSession, callerSessionHeader,
                 () => !DelegatedTurnGate.Decide(
                     sessions, UserId, callerSessionHeader, "Закрытие/возобновление фичи",
-                    alsoWhenExecutorSuppressed: false, allowInTeamImplement: false).Allowed);
+                    alsoWhenExecutorSuppressed: false).Allowed);
             // Арендатор целевого проекта — ключ записи и «владелец» для назначения на владельца
             // R-P2-2 (критерий c1): сессия-вызывающий нужна для переадресации tasks_complete
             // interview-задачи в RecordInterviewBrief — бриф пишет только ключевой чат фичи
@@ -1899,8 +1899,8 @@ public class TasksController(
     // задача мержа. Создание задачи мержа падает (400) — снятие остаётся: решение о составе
     // фичи не зависит от того, запустился ли Марк.
     [HttpPost("features/{featureId}/merge")]
-    [DenyOnDelegatedTurn("Запуск мержа фичи", AllowInTeamImplement = true,
-        AllowedDepth = McpEndpoints.RunExecutorAllowedDepth)]
+    [DenyOnDelegatedTurn("Запуск мержа фичи",
+        GateTeamRun = true, AllowedDepth = McpEndpoints.RunExecutorAllowedDepth)]
     public async Task<IActionResult> MergeFeature(string featureId, [FromBody] MergeFeatureRequest? body = null)
     {
         if (features is null)
@@ -2271,13 +2271,15 @@ public class TasksController(
     // Запустить выполнение задачи Claude-ом (кнопка «Выполнить с Claude»)
     [HttpPost("{taskId}/execute")]
     // Анти-рекурсия: раньше жила в составе инструментов (env TASKS_EXECUTE), из-за чего
-    // чередование обычного и делегированного хода перезапускало процесс CLI со всеми MCP.
-    // AllowInTeamImplement: у чата-штаба «Командной реализации» запрет заменён квотой —
-    // автономный цикл волн иначе невозможен, а лавину держит бюджет итерации (Э4).
+    // чередование обычного и делегированного хода перезапускал процесс CLI со всеми MCP.
+    // Квота «Командной реализации» (AllowInTeamImplement) снята вместе с бюджетом итерации
+    // (фича «Снять бюджетные лимиты», 12.12.2026): остался ЧИСТЫЙ гейт состояний
+    // (GateTeamRun = TryConsumeTeamImplementRun: Stopped, неподтверждённый план,
+    // ожидающее решение) — без списаний и возвратов.
     // Ход-реакция на доклад исполнителя запускать может: запрет снят решением владельца
     // (мешал и пользы не давал), цикл «доклад → запуск → доклад» останавливает «Стоп».
-    [DenyOnDelegatedTurn("Запуск задачи на исполнение", AllowInTeamImplement = true,
-        AllowedDepth = McpEndpoints.RunExecutorAllowedDepth)]
+    [DenyOnDelegatedTurn("Запуск задачи на исполнение",
+        GateTeamRun = true, AllowedDepth = McpEndpoints.RunExecutorAllowedDepth)]
     public async Task<IActionResult> Execute(string taskId)
     {
         var task = tasks.GetById(taskId);

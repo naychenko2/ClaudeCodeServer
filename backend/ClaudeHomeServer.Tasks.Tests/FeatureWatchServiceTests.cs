@@ -1209,6 +1209,199 @@ public class FeatureWatchServiceTests : IDisposable
         _kit.Sender.Sent.Should().ContainSingle("пинок оркестратору уходит сразу");
     }
 
+    // Доработка B2 (ревью 0c86cb0d, пункт 1): сброс бюджета при переключении режима штаба.
+    // Накопительный счётчик, накопленный за штабную жизнь (продвижением не сбрасывался),
+    // не должен становиться порогом бывшей штабной фичи: выключение режима (TeamEnableService
+    // зовёт IFeatureWakeBudget.ResetAsync) обнуляет счётчик и серию — немедленной карточки
+    // «исчерпано» нет, пробуждение доставляется.
+    // Мутация «не обнулять WakesUsed в ResetAsync» → тест красный на карточке
+    // «Бюджет пробуждений исчерпан» после тика.
+    [Fact]
+    public async Task СбросБюджетаПриСменеРежима_БывшаяШтабнаяФичаБезКарточкиИсчерпано()
+    {
+        var epic = Arrange();
+        _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "2";
+        // Состояние как после штабной жизни: накопительный счётчик за потолком, серия ненулевая.
+        new FeatureWatchStateStore(_kit.StateDir).Save(LocalExecutorFlowKit.Owner,
+            new FeatureWatchOwnerState
+            {
+                WakesUsed = { [epic.Id] = 5 },
+                WakesSinceProgress = { [epic.Id] = 2 },
+            });
+        var sut = Sut();
+
+        // Тело сброса при выключении режима (TeamEnableService → ResetAsync).
+        await sut.ResetAsync(LocalExecutorFlowKit.Owner, epic.Id);
+
+        var store = new FeatureWatchStateStore(_kit.StateDir);
+        store.Load(LocalExecutorFlowKit.Owner).WakesUsed[epic.Id]
+            .Should().Be(0, "переключение режима — действие человека, сбрасывает бюджет");
+        store.Load(LocalExecutorFlowKit.Owner).WakesSinceProgress[epic.Id]
+            .Should().Be(0, "серию без продвижения — той же семантикой, что у «Продолжить»");
+
+        // Тик по бывшей штабной фиче: карточки «исчерпано» нет — пробуждение доставляется.
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().NotContain("Бюджет пробуждений");
+        _kit.Channel.Published.Should().BeEmpty("карточка эскалации не появлялась");
+        store.Load(LocalExecutorFlowKit.Owner).WakesUsed[epic.Id]
+            .Should().Be(1, "доставленное пробуждение растит свежий счётчик");
+    }
+
+    // === ADR-043 §4 (поправка 2026-12-12, решение 12.12): штабная фича — серия без
+    // продвижения вместо накопительного предела ===
+
+    // Штаб-фича по контракту шага: штаб определяется по TeamImplement.FeatureId чата
+    // (не по стадии волны). Ключевой чат — KeyChat из Arrange.
+    private TaskItem ArrangeHQ()
+    {
+        var epic = Arrange();
+        var hq = _kit.Sessions.Add("hq-" + epic.Id, SessionStatus.Active);
+        hq.TeamImplement = new SessionTeamImplement { FeatureId = epic.Id };
+        return epic;
+    }
+
+    private int штабСерия(TaskItem epic) => new FeatureWatchStateStore(_kit.StateDir)
+        .Load(LocalExecutorFlowKit.Owner).WakesSinceProgress.GetValueOrDefault(epic.Id);
+
+    // c1: при MaxWakesPerIteration=2 будильник штаба проводит 5 доставок с продвижением
+    // без бюджетной паузы: смена статуса шага, принятие (verdict accepted) и возврат
+    // (verdict returned) по отдельности сбрасывают серию; смена заметки эпика
+    // (estimate_set — не вид активности, правил Ф1) серию НЕ сбрасывает.
+    // Мутация «отключить сброс серии перед порогом» → на тике 3 (принятие) серия не
+    // сбрасывается, гейт даёт эскалацию: тест красный («принятие сбрасывает серию»,
+    // found 2) — проверено в копии.
+    [Fact]
+    public async Task ШтабнаяФича_ПродвижениеСбрасываетСериюБезБюджетнойПаузы()
+    {
+        var epic = ArrangeHQ();
+        _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "2";
+        var step = _kit.Tasks.GetAll().Single(t => t.StepRef == "S1");
+        var sut = Sut();
+
+        // Тик 1: смена статуса шага (Todo→InProgress) — доставка, серия = 1.
+        _kit.Journal.Append(LocalExecutorFlowKit.Owner, epic.Id, new FeatureJournalEntry
+        {
+            At = T0.AddMinutes(-45), Kind = "status", TaskId = step.Id,
+            From = "Todo", To = "InProgress",
+        });
+        await sut.TickAsync(T0);
+        штабСерия(epic).Should().Be(1);
+
+        // Тик 2: только смена заметки эпика — серия НЕ сброшена (предел 2, доставка ещё проходит).
+        _kit.Journal.Append(LocalExecutorFlowKit.Owner, epic.Id, new FeatureJournalEntry
+        { At = T0.AddMinutes(15), Kind = "estimate_set", TaskId = epic.Id });
+        await sut.TickAsync(T0.AddMinutes(60));
+        штабСерия(epic).Should().Be(2, "смена заметки эпика серию не сбрасывает");
+
+        // Тик 3: принятие (verdict accepted) — серия сброшена, доставка продолжается.
+        _kit.Journal.Append(LocalExecutorFlowKit.Owner, epic.Id, new FeatureJournalEntry
+        { At = T0.AddMinutes(75), Kind = "verdict", TaskId = step.Id, Verdict = "accepted" });
+        await sut.TickAsync(T0.AddMinutes(120));
+        штабСерия(epic).Should().Be(1, "принятие сбрасывает серию");
+
+        // Тик 4: возврат (verdict returned) — сбрасывает так же.
+        _kit.Journal.Append(LocalExecutorFlowKit.Owner, epic.Id, new FeatureJournalEntry
+        { At = T0.AddMinutes(135), Kind = "verdict", TaskId = step.Id, Verdict = "returned" });
+        await sut.TickAsync(T0.AddMinutes(180));
+        штабСерия(epic).Should().Be(1, "возврат тоже сбрасывает серию");
+
+        // Тик 5: смена статуса — сбрасывает так же.
+        _kit.Journal.Append(LocalExecutorFlowKit.Owner, epic.Id, new FeatureJournalEntry
+        {
+            At = T0.AddMinutes(195), Kind = "status", TaskId = step.Id,
+            From = "InProgress", To = "Done",
+        });
+        await sut.TickAsync(T0.AddMinutes(240));
+        штабСерия(epic).Should().Be(1);
+
+        _kit.Sender.Sent.Should().HaveCount(5,
+            "продвижение задач держит серию короткой — бюджетной паузы нет");
+        _kit.Channel.Published.Should().BeEmpty("карточка эскалации не появлялась");
+        new FeatureWatchStateStore(_kit.StateDir).Load(LocalExecutorFlowKit.Owner)
+            .WakesUsed[epic.Id].Should().Be(5, "накопительный учёт пробуждений продолжил расти как раньше");
+    }
+
+    // c2: после 2 доставок без прогресса следующий тик даёт ОДНУ FeatureStalled с причиной
+    // «координатор крутится без прогресса» — без Stopped и без требования пополнения;
+    // повторный тик карточку не дублирует, «Продолжить» разрешает следующую доставку.
+    // Отказ доставки серию не расходует (не роняет цикл).
+    [Fact]
+    public async Task ШтабнаяФича_СерияБезПрогресса_КарточкаИПродолжить()
+    {
+        var epic = ArrangeHQ();
+        _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "2";
+        var sut = Sut();
+
+        // Отказ доставки на первом тике: серия не растёт, цикл не падает.
+        _kit.Sender.Succeed = false;
+        await sut.TickAsync(T0);
+        _kit.Sender.Sent.Should().BeEmpty();
+        штабСерия(epic).Should().Be(0, "отказ доставки не расходует вызов");
+
+        // Две доставки без прогресса (журнал пуст — задач фичи не двигали).
+        _kit.Sender.Succeed = true;
+        await sut.TickAsync(T0.AddMinutes(60));
+        await sut.TickAsync(T0.AddMinutes(120));
+        _kit.Sender.Sent.Should().HaveCount(2);
+
+        // Третий тик: серия дошла до предела — одна FeatureStalled с причиной крутения.
+        await sut.TickAsync(T0.AddMinutes(180));
+        var published = _kit.Channel.Published.Should().ContainSingle().Subject;
+        published.Card.Kind.Should().Be(TeamEscalationKind.FeatureStalled);
+        // Причина в карточке — предложение с заглавной: «Координатор крутится без прогресса».
+        published.Card.Details.Should().Contain("Координатор крутится без прогресса");
+        published.Card.Details.Should().NotContain("Бюджет пробуждений",
+            "требования пополнения нет");
+        published.Card.Actions.Select(a => a.Id).Should().NotContain("stop",
+            "действия Stopped в карточке нет");
+        _kit.Sender.Sent.Should().HaveCount(2, "эскалация — не пробуждение, доставку не трогала");
+
+        // Повторный тик: карточка висит (Escalated) — дублей нет.
+        _kit.Channel.Published.Clear();
+        await sut.TickAsync(T0.AddMinutes(185));
+        _kit.Channel.Published.Should().BeEmpty();
+
+        // «Продолжить»: серия сброшена, следующая доставка разрешена.
+        await sut.HandleAsync(LocalExecutorFlowKit.Owner, epic.Id, published.Card.Id, "continue");
+        _kit.Sender.Sent.Should().HaveCount(3, "пинок оркестратору уходит сразу");
+        await sut.TickAsync(DateTime.UtcNow.AddMinutes(61));
+        _kit.Sender.Sent.Should().HaveCount(4, "«Продолжить» разрешает следующую доставку");
+    }
+
+    // c3: старое состояние не блокирует старт новой серии штаба: файл без wakesUsed
+    // и без серии читается пустым; исчерпанный накопительный счётчик (WakesUsed)
+    // штабной фиче не мешает — серия у неё отдельная; сохранённая серия переживает
+    // рестарт (свежий экземпляр хранилища читает её обратно).
+    [Fact]
+    public async Task ШтабнаяФича_СтароеСостояниеНеБлокируетНовуюСерию()
+    {
+        var epic = ArrangeHQ();
+        _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "2";
+
+        // а) Файл без wakesUsed и без серии — серия стартует с нуля, доставка идёт.
+        Directory.CreateDirectory(_kit.StateDir);
+        await File.WriteAllTextAsync(Path.Combine(_kit.StateDir, "u.json"),
+            """{"lastNudged":{},"unproductive":{},"escalated":{},"sentAt":[]}""");
+        var sut = Sut();
+        await sut.TickAsync(T0);
+        _kit.Sender.Sent.Should().ContainSingle("старый файл не блокирует старт серии");
+        штабСерия(epic).Should().Be(1);
+
+        // б) Исчерпанный накопительный счётчик: штабная фича просыпается как раньше —
+        // накопительный потолок её с поправкой 12.12 больше не гейтит.
+        new FeatureWatchStateStore(_kit.StateDir).Save(LocalExecutorFlowKit.Owner,
+            new FeatureWatchOwnerState { WakesUsed = { [epic.Id] = 7 } });
+        _kit.Sender.Sent.Clear();
+        await sut.TickAsync(T0.AddMinutes(60));
+        _kit.Sender.Sent.Should().ContainSingle("накопительный счётчик не блокирует серию штаба");
+        штабСерия(epic).Should().Be(1);
+
+        // в) Рестарт: свежий экземпляр хранилища читает сохранённую серию как есть.
+        штабСерия(epic).Should().Be(1, "сохранённая серия переживает рестарт");
+    }
+
     // Шаг 2 тика: движок Mine — напоминание молчит, бюджет растёт (MarkWoken).
     [Fact]
     public async Task ДвижокMine_НапоминаниеМолчит()

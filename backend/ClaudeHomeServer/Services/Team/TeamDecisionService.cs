@@ -12,12 +12,12 @@ namespace ClaudeHomeServer.Services.Team;
 //
 // Волна Г:
 //   • StartTeamWorkAsync — маркер работы `<team:work/>` от координатора: готовит состояние
-//     режима (стадия Interview/Planning/Idle → Planning, новый бюджет на итерации Idle,
-//     погашение устаревшей карточки на Confirming) и зовёт RunTeamPlanningAsync. Точка
-//     входа для классификации вводной как работы — спека «Бюджет» сбрасывает потолки
-//     ИМЕННО здесь, а не на приёме сообщения (разговорный ход в Idle потолки не трогает).
+//     режима (стадия Interview/Planning/Idle → Planning, сброс серии пробуждений на
+//     итерации Idle, погашение устаревшей карточки на Confirming) и зовёт
+//     RunTeamPlanningAsync. Точка входа для классификации вводной как работы — сброс
+//     серии ИМЕННО здесь, а не на приёме сообщения (разговорный ход в Idle её не трогает).
 //   • CloseTeamTalkAsync — маркер разговора `<team:talk/>` от координатора: выход из
-//     интервью без работы, режим человека возвращается, бюджет не трогается. Третья
+//     интервью без работы, режим человека возвращается, серия не трогается. Третья
 //     дверь в мёртвую зону конвейера закрыта тем же предикатом и вызовом раздачи, что
 //     у двух других точек выхода из ожидания.
 //   • RespondTeamPlanAsync — реакция человека на карточку плана (Run/Reassign/Cancel/Edit):
@@ -33,9 +33,9 @@ namespace ClaudeHomeServer.Services.Team;
 //     сторожа (TeamWaveService.CheckAwaitingEscalationsAsync). Оба прячут развилку
 //     Accumulator/диск за публичными методами ядра (ListOpenEscalationsAsync и
 //     MarkEscalationRemindedAsync) — вертикаль не получает ни SessionEntry, ни Accumulator.
-//   • RespondTeamEscalationAsync — реакция человека по карточке остановки (addBudget /
-//     runNext / resume / retryPlan / finish / stop / keepFixing / skip / drop / editRest /
-//     answer). Самый крупный блок эскалаций: карточка гаснет, состояние правится
+//   • RespondTeamEscalationAsync — реакция человека по карточке остановки
+//     (runNext / resume / retryPlan / finish / stop / keepFixing / skip / drop / editRest /
+//     answer; неизвестное действие отклоняется ДО погашения карточки). Самый крупный блок эскалаций: карточка гаснет, состояние правится
 //     транзакцией, координатору уходит ход с текстом решения.
 //   • StopTeamImplementAsync — «Остановить» (кнопка человека): едет вместе с
 //     RespondTeamEscalationAsync, потому что это вторая половина той же кнопки: карточку
@@ -291,7 +291,10 @@ internal sealed class TeamDecisionService
             {
                 _run.WithTeamState(sessionId, t =>
                 {
-                    t.Budget = _state.NewTeamImplementBudget();
+                    // Новая вводная — новая серия пробуждений без прогресса с нуля
+                    // (бюджет итерации снят, фича «Снять бюджетные лимиты», 12.12.2026).
+                    // Единая точка сброса под локом (доработка B1, пункт 4).
+                    TeamWakeupService.ResetSeriesLocked(t);
                     // C1c (I5): счётчики и отсечки волны не хранятся — вычисляются из
                     // step-задач (TeamStageReader.ReadWave); новая итерация не требует обнуления.
                     // «Остановить» относилось к прошлой итерации — новая вводная её снимает
@@ -317,6 +320,12 @@ internal sealed class TeamDecisionService
                     t.IterationNumber++;
                     return true;
                 });
+                // Новая вводная из Idle гасит карточку прошлой серии «координатор крутится
+                // без прогресса» (путь погашения карточки, доработка B1, пункт 3) — тот же
+                // единый путь, что у ResetTeamIterationOnUserInput. Гашение — в фон.
+                FireAndForget(_sessions.TeamWakeups.AcknowledgeSpinningCardsAsync(sessionId,
+                        "новая вводная человека — серия пробуждений начата заново"),
+                    $"гашение карточки «координатор крутится без прогресса» ({sessionId})");
                 // План-режим — с классификации, а не с приёма сообщения: разговорный ход в
                 // ожидании идёт в режиме человека, селектор не лочится.
                 _state.EnterPlanPhaseMode(sessionId);
@@ -669,43 +678,10 @@ internal sealed class TeamDecisionService
                 if (decision == TeamPlanDecision.Run)
                 {
                     // Э8: работа разрешена именно этой версии плана — по ней и только по ней
-                    // стартуют волны (гард в TeamWaveService).
+                    // стартуют волны (гард в TeamWaveService). Расширение бюджетных потолков
+                    // при подтверждении снято вместе с бюджетом (фича «Снять бюджетные
+                    // лимиты», 12.12.2026): волна идёт по плану без остаточных квот.
                     t.ApprovedPlanVersion = plan.Version;
-                    // M1 (фикс-волна 4 team-blocker-honest): план сверх остатка бюджета —
-                    // клик «Запустить» расширяет потолки ровно на недостающую разницу.
-                    // Считаем от ОСТАТКА, а не от потолка: до фикса дельты
-                    // считали `plan.Subtasks − MaxTasks`, игнорируя `TasksUsed`, и при
-                    // уже потраченных волнах расширение выходило нулевым — гейт
-                    // `ExceededReasonForWave` работал от остатка и поднимал карточку
-                    // «Бюджет исчерпан» на следующей волне (Глеб: «MaxWaves=2, WavesUsed=1,
-                    // план на 2 волны — потолки не сдвинулись, после волны 1 — карточка»).
-                    // Гейт и расчёт дельты ОБЯЗАНЫ ходить по одной арифметике: число
-                    // под-задач/волн, которые надо ещё вписать в остаток. Math.Max с
-                    // 0 — защита от отрицательного остатка в редких состояниях
-                    // (легаси-сессии без реинициализации счётчиков).
-                    // Автоматическое расширение ТОЛЬКО на подтверждении плана человеком:
-                    // сюда ходит только SessionHub.RespondTeamPlan с проверкой владельца,
-                    // агентский путь (chats_send → PublishTeamPlanAsync) сюда не ведёт.
-                    // Расширение происходит ДО старта волны — гейт
-                    // TeamWaveService.StartWaveCoreAsync сразу видит новые потолки в
-                    // Budget.ExceededReasonForWave и не поднимает карточку.
-                    // M2: тот же счётчик живёт у MaxRuns — RunsUsed растёт на каждую
-                    // под-задачу (TeamWaveService.StartWaveCoreAsync) и реизиссу
-                    // (DecideReissueAsync). План флагманского случая (9 волн / 27 задач)
-                    // при дефолте MaxRuns=20 упирался в третий счётчик на 6–7 волне.
-                    // Формула PlanShortfall — единая точка с TeamStateService.FillAfterBudgetAsync
-                    // (M1 фикс-волны 4 team-blocker-honest): то же выражение жило копией в двух
-                    // файлах — копии расходятся тихо, а расхождение здесь означает, что плашка
-                    // бюджета обещает человеку не то, что сделает запуск.
-                    var deltaTasks = TeamImplementBudget.PlanShortfall(
-                        t.Budget.MaxTasks, t.Budget.TasksUsed, plan.Subtasks.Count);
-                    var deltaWaves = TeamImplementBudget.PlanShortfall(
-                        t.Budget.MaxWaves, t.Budget.WavesUsed, plan.WaveCount);
-                    var deltaRuns = TeamImplementBudget.PlanShortfall(
-                        t.Budget.MaxRuns, t.Budget.RunsUsed, plan.Subtasks.Count);
-                    t.Budget.MaxTasks += deltaTasks;
-                    t.Budget.MaxWaves += deltaWaves;
-                    t.Budget.MaxRuns += deltaRuns;
                 }
                 // C1c (I5): плановое число волн не хранится — считается из снимка задач.
                 if (decision == TeamPlanDecision.Cancel) { t.PlanCardId = null; }
@@ -961,21 +937,14 @@ internal sealed class TeamDecisionService
             plan.Approved = true;
             await _sessions.ApplyPlanDecisionAsync(sessionId, planCardId, plan, resolved: true);
 
-            // 2. Э8 (ApprovedPlanVersion — волна стартует только по этой версии) + M1
-            // (расширение бюджета до недобора плана) + RestoreUserMode + персист +
-            // бродкаст — те же транзакции, что и Run-ветка хаба. Дельта считается от
-            // остатка (PlanShortfall — единая точка с FillAfterBudgetAsync): повторный
-            // вызов потолки дважды не поднимает (недобор уже нулевой).
+            // 2. Э8 (ApprovedPlanVersion — волна стартует только по этой версии) +
+            // RestoreUserMode + персист + бродкаст — те же транзакции, что и Run-ветка
+            // хаба. Расширение бюджетных потолков (M1) снято вместе с бюджетом (фича
+            // «Снять бюджетные лимиты», 12.12.2026): волна идёт по плану без остаточных квот.
             _run.WithTeamState(sessionId, t =>
             {
                 t.Phase = TeamImplementPhase.None;
                 t.ApprovedPlanVersion = plan.Version;
-                t.Budget.MaxTasks += TeamImplementBudget.PlanShortfall(
-                    t.Budget.MaxTasks, t.Budget.TasksUsed, plan.Subtasks.Count);
-                t.Budget.MaxWaves += TeamImplementBudget.PlanShortfall(
-                    t.Budget.MaxWaves, t.Budget.WavesUsed, plan.WaveCount);
-                t.Budget.MaxRuns += TeamImplementBudget.PlanShortfall(
-                    t.Budget.MaxRuns, t.Budget.RunsUsed, plan.Subtasks.Count);
                 return true;
             });
             _state.RestoreUserMode(sessionId);
@@ -1019,27 +988,12 @@ internal sealed class TeamDecisionService
                 return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
             }
 
-            // Снимок бюджетных карточек ДО волны: карточку BudgetExhausted поднимает сама
-            // волна (свой гейт TeamWaveService) — функция проверки не дублирует, а
-            // наблюдает исход волны (новая карточка = волна не влезла в бюджет).
-            var budgetBefore = (await _history.GetOpenTeamEscalationsAsync(sessionId))
-                .Where(e => e.Kind == TeamEscalationKind.BudgetExhausted)
-                .Select(e => e.Id)
-                .ToHashSet(StringComparer.Ordinal);
-
             // 5. Волна. Повод UserCommand: явное решение человека (кнопка/согласование) —
             // гейт авто-волн не нужен, как и у «Запустить» на карточке. Волна возвращает
-            // ФАКТИЧЕСКИ созданные задачи (R-SA1 M1).
+            // ФАКТИЧЕСКИ созданные задачи (R-SA1 M1). Наблюдение карточки BudgetExhausted
+            // снято вместе с бюджетом (фича «Снять бюджетные лимиты», 12.12.2026): волна
+            // карточек расхода больше не поднимает.
             var createdTasks = await starter(session, plan, TeamWaveTrigger.UserCommand);
-
-            var budgetRaised = (await _history.GetOpenTeamEscalationsAsync(sessionId))
-                .Any(e => e.Kind == TeamEscalationKind.BudgetExhausted && !budgetBefore.Contains(e.Id));
-            if (budgetRaised)
-            {
-                _log.LogInformation("Волна по плану {PlanId} (чат {SessionId}) не стартовала: бюджет исчерпан (карточку подняла волна)",
-                    planCardId, sessionId);
-                return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Budget);
-            }
 
             // R-SA1 (M1): started — ФАКТ раздачи этим вызовом: волна вернула созданные
             // задачи. Молчаливо-пустой возврат волны (нечего раздавать, предыдущая волна
@@ -1139,11 +1093,11 @@ internal sealed class TeamDecisionService
             // интервью/подтверждения, фаза живёт до его ответа. Обнуление здесь стирало бы
             // «откуда ушли в ожидание» — возврат до первой волны обязан вернуть именно её
             // (Interview/Confirming по Phase), а не планирование по умолчанию. Терминальные
-            // карточки — исключение: после «Остановить», исчерпания бюджета или остановки
+            // карточки — исключение: после «Остановить» или остановки
             // фичи разговора, к которому можно вернуться, нет, фаза закрывается вместе с
-            // практикой.
+            // практикой. (BudgetExhausted — легаси-вид, снят 12.12.2026: открытые карточки
+            // этого вида закрываются нормализацией при загрузке истории, в фазу не пишутся.)
             if (escalation.Kind is TeamEscalationKind.Stopped
-                or TeamEscalationKind.BudgetExhausted
                 or TeamEscalationKind.FeatureStalled)
                 t.Phase = TeamImplementPhase.None;
             // C1c (I5): отсечки сторожа не хранятся — его активность вычисляется из задач
@@ -1169,10 +1123,25 @@ internal sealed class TeamDecisionService
     public Task<bool> MarkTeamEscalationRemindedAsync(string sessionId, string escalationId) =>
         _sessions.MarkEscalationRemindedAsync(sessionId, escalationId);
 
+    // Белый список действий, которые диспетчер распознаёт (фича «Снять бюджетные лимиты»,
+    // 12.12.2026): объединение ВСЕХ списков TeamEscalationActions.For(kind) плюс
+    // «retryPlan» — кнопка «Повторить планирование», карточки которой выдают действия
+    // не через For. Снят только «addBudget» (кнопка «Добавить бюджет»): лёгкое
+    // легаси-действие получает штатный отказ до погашения карточки.
+    internal static readonly HashSet<string> KnownTeamActions = new(StringComparer.Ordinal)
+    {
+        // TeamEscalationActions.For(kind), все виды
+        "answer", "reassign", "drop", "skip", "finish", "allow", "keepPlan", "rebuildWave",
+        "keepFixing", "finishWithIssues", "restart", "runNext", "editRest", "resume", "stop",
+        "continue", "pause", "take_manual", "startFeature", "decline",
+        // выдаётся вне For — карточки сбоя планирования
+        "retryPlan",
+    };
+
     // Решение человека по карточке остановки (SessionHub.RespondTeamEscalation).
     // Кнопка — это ярлык: карточка гаснет, а координатору уходит ход с текстом решения,
     // как если бы человек написал его сам. Часть действий дополнительно двигает бэкенд:
-    // addBudget расширяет потолки, runNext раздаёт следующую волну, resume снимает «Стоп»,
+    // runNext раздаёт следующую волну, resume снимает «Стоп»,
     // retryPlan повторяет планирование по сохранённой вводной (без хода координатору).
     public async Task<bool> RespondTeamEscalationAsync(string sessionId, string escalationId,
         string? actionId, string? comment = null, string? userId = null, string? actorUserId = null)
@@ -1180,6 +1149,21 @@ internal sealed class TeamDecisionService
         if (_sessions.GetById(sessionId) is not { } session) return false;
         var ownerId = _sessions.ResolveOwnerId(session);
         if (ownerId is null || (userId is not null && ownerId != userId)) return false;
+
+        // Отклонять старое действие ДО записи (фича «Снять бюджетные лимиты», 12.12.2026):
+        // actionId вне белого списка диспетчера (например «addBudget» легаси-карточки
+        // BudgetExhausted — кнопка «Добавить бюджет» снята вместе с бюджетом) получает
+        // штатный отказ: карточка НЕ гаснет, состояние и раздача не двигаются. Проверка —
+        // до ResolveEscalationAsync, иначе карточка уже погашена CAS'ом.
+        // Белый список — ГЛОБАЛЬНЫЙ, не по виду карточки: диспетчер принимает перекрёстные
+        // действия («retryPlan»/«finishWithIssues» по карточке WaveGate — ветка P23),
+        // а кнопки части карточек (retryPlan) вообще выдаются не через TeamEscalationActions.For.
+        if (actionId is not null && !KnownTeamActions.Contains(actionId))
+        {
+            _log.LogInformation("Действие «{Action}» по карточке {EscalationId} (чат {SessionId}) "
+                + "отклонено: неизвестное действие — карточка не погашена", actionId, escalationId, sessionId);
+            return false;
+        }
 
         // Развилка «активный аккумулятор против диска» спрятана внутри ядра
         // (ResolveEscalationAsync): вертикаль не получает ни SessionEntry, ни Accumulator,
@@ -1235,16 +1219,9 @@ internal sealed class TeamDecisionService
             {
                 switch (actionId)
                 {
-                    // Добавить бюджет может ТОЛЬКО человек — этот путь идёт из хаба, у агента
-                    // такого инструмента нет. Иначе потолок обходился бы действием координатора.
-                    case "addBudget":
-                        var fresh = _state.NewTeamImplementBudget();
-                        team.Budget.MaxTasks += fresh.MaxTasks;
-                        team.Budget.MaxWaves += fresh.MaxWaves;
-                        team.Budget.MaxRuns += fresh.MaxRuns;
-                        team.Budget.MaxRetries += fresh.MaxRetries;
-                        team.Budget.MaxWakeups += fresh.MaxWakeups;
-                        break;
+                    // Ветки "addBudget" больше нет: бюджет итерации снят (12.12.2026),
+                    // старое действие отсекается проверкой неизвестного действия выше —
+                    // до погашения карточки.
                     case "resume":
                         team.Stopped = false;
                         break;
@@ -1257,13 +1234,14 @@ internal sealed class TeamDecisionService
                 // Практика возвращается в работу: волны идут дальше, стадию вернём в «волна»
                 // (для «завершить» координатор сам подведёт итог — стадию двигать не станем;
                 // для «остановить» стадия остаётся прежней — работа не возобновляется).
+                // (Потолки бюджета при решениях не двигаются — бюджет снят, 12.12.2026.)
                 // P23 (прод 2026-08-12): но если все плановые волны уже закрыты — возвращать в Wave
                 // некуда, это вечная «волна N из N» без работы. В Idle: итерация завершена, режим
                 // ждёт новой вводной. Хода координатору здесь нет, поэтому не Checking (оно зависло
                 // бы без хода проверки), а сразу Idle — итог уже подведён в ходе работы волн.
                 // «Чинить дальше» (m4, второй проход Глеба) — координатор чинит и перепроверяет
                 // САМ, раздачи волны здесь нет (starter ниже зовётся только для
-                // runNext/addBudget/resume): уводить стадию в Wave означало бы, что упавший
+                // runNext/resume): уводить стадию в Wave означало бы, что упавший
                 // следующий ход не даст checkFailed (HandleTeamTurnEndAsync требует
                 // Stage == Checking), а сторож волн в Checking не смотрит — молчаливый тупик.
                 // C1c (I5): restored — вычисленная стадия возврата; в хранилище пишется
@@ -1288,7 +1266,7 @@ internal sealed class TeamDecisionService
                     // «откуда ушли в ожидание» хранит Phase (разговорная фаза, C1a):
                     // интервью возвращается в интервью, подтверждение — в подтверждение,
                     // иначе в планирование.
-                    // Если волна реально стартует по этому решению (runNext/addBudget/resume
+                    // Если волна реально стартует по этому решению (runNext/resume
                     // с планом), стадию Wave выставит сама раздача (TeamWaveService.StartWaveCore).
                     _ => wave.WaveNumber == 0
                         ? RestoredPreWaveStage(team.Phase)
@@ -1364,7 +1342,7 @@ internal sealed class TeamDecisionService
             && _sessions.TeamHandlers.WaveStarter is { } starter)
         {
             var plan = await _history.GetTeamPlanAsync(sessionId, planId);
-            var trigger = actionId is "runNext" or "addBudget" or "resume" or "restart"
+            var trigger = actionId is "runNext" or "resume" or "restart"
                 ? TeamWaveTrigger.UserCommand
                 : TeamWaveTrigger.StateCatchUp;
             // Действия, которые конвейер НЕ двигают: завершение, остановка, перепланирование.
@@ -1768,6 +1746,13 @@ internal sealed class TeamDecisionService
             _log.LogWarning(e, "Ожидание человека: не удалось снять гашением блокера по задаче {TaskId}", taskId);
         }
     }
+
+    // Для fire-and-forget задач: ошибку логируем, а не теряем молча. Копия приватного
+    // хелпера TeamWakeupService — у вертикали свой логгер.
+    private void FireAndForget(Task task, string context) =>
+        task.ContinueWith(
+            t => _log.LogWarning(t.Exception, "{Context}", context),
+            TaskContinuationOptions.OnlyOnFaulted);
 }
 
 // Исход продолжения после согласования плана (SA1): REST-поля continuation /

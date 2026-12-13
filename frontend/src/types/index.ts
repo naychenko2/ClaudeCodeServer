@@ -1,7 +1,7 @@
 import type { Mode } from '../lib/modes';
 import type { PromptCacheWire } from '../lib/promptCache';
 import type { RecallItem } from '../features/personas/types';
-import type { SessionTeamImplement, TeamEscalation, TeamEscalationAction, TeamEscalationKind, TeamImplementBudget, TeamImplementStage, TeamPlan, TeamWaveLiveness } from '../features/team/types';
+import type { SessionTeamImplement, TeamEscalation, TeamEscalationAction, TeamEscalationKind, TeamImplementStage, TeamPlan, TeamWaveLiveness } from '../features/team/types';
 import type { Task } from '../features/tasks/types';
 import type { ProviderFallbackOption } from '../features/spend/types';
 // ProjectCapabilitiesView читает SphereOverview (карточка сферы); сама матрица — в домене «Проекты».
@@ -692,7 +692,9 @@ export type ServerMessage = { sessionId: string } & (
   // Режим «Командная реализация»: приходит при каждом изменении (вкл/стадия/волна/авто/стоп)
   // modeLocked/planVersion — Э8: план-режим навязан чату (интервью/планирование),
   // версия текущего плана итерации
-  | { type: 'team_implement'; active: boolean; stage: TeamImplementStage | null; waveNumber: number; autoWaves: boolean; coordinatorPersonaId: string | null; plannerPersonaId: string | null; executorPersonaIds: string[] | null; budget: TeamImplementBudget | null; planCardId: string | null; plannedWaves?: number; coordinatorNoCode?: boolean; stopped?: boolean; modeLocked?: boolean; planVersion?: number }
+  // Бюджет итерации снят (фича «Снять бюджетные лимиты», 12.12.2026): поле budget с wire
+  // не приходит; старые события/снимки с ним читаются штатно — поле просто игнорируется
+  | { type: 'team_implement'; active: boolean; stage: TeamImplementStage | null; waveNumber: number; autoWaves: boolean; coordinatorPersonaId: string | null; plannerPersonaId: string | null; executorPersonaIds: string[] | null; planCardId: string | null; plannedWaves?: number; coordinatorNoCode?: boolean; stopped?: boolean; modeLocked?: boolean; planVersion?: number }
   // Карточка плана командной реализации. Переиздаётся при каждой правке (смена исполнителя,
   // решение человека) с тем же planId — клиент обновляет карточку, а не плодит дубли
   | { type: 'team_plan'; planId: string; plan: TeamPlan; resolved: boolean; approved: boolean | null; supersededBy?: number | null }

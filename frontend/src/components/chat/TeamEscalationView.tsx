@@ -1,10 +1,11 @@
 import { useContext, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, CircleHelp, Clock, ListPlus, MessageCircleQuestion, Pause } from 'lucide-react';
+import { AlertTriangle, Check, CircleHelp, Clock, ListPlus, MessageCircleQuestion, Pause, RotateCw } from 'lucide-react';
 import type { ChatItem, TeamEscalationAction, TeamEscalationKind } from '../../types';
 import { C, FS, FONT, R, SHADOW, SP } from '../../lib/design';
 import {
   teamEscalationTone, teamEscalationNeedsComment, teamEscalationInformational,
   teamEscalationDetailsMarkdown, isFeatureStalledEscalation, isDiscussionOutcomeEscalation,
+  isTeamEscalationKindKnown,
   TEAM_ESCALATION_REPLY_PLACEHOLDER, TEAM_ESCALATION_REPLY_HINT_DECISION,
 } from '../../lib/teamImplement';
 import { MarkdownContent } from './MarkdownContent';
@@ -27,6 +28,9 @@ function KindIcon({ kind, size = 14 }: { kind: TeamEscalationKind; size?: number
     case 'stopped': return <Pause size={size} strokeWidth={2.2} fill="currentColor" />;
     case 'waveGate': return <Check size={size} strokeWidth={2.4} />;
     case 'waveAdded': return <ListPlus size={size} strokeWidth={2.2} />;
+    // Координатор крутится без прогресса (12.12.2026): не проблема — «крутится»,
+    // а не «сломалось»; дефолтный треугольник здесь пугал бы без причины
+    case 'coordinatorSpinning': return <RotateCw size={size} strokeWidth={2.2} />;
     // Исход обсуждения (D1): тоже вопрос человеку («завести фичу?»), а не проблема —
     // иконка та же, что у продуктовой развилки; различие держит тон карточки (muted)
     case 'discussionOutcome': return <CircleHelp size={size} strokeWidth={2.2} />;
@@ -139,7 +143,12 @@ export function TeamEscalationView({ item, online }: {
   // («Завести фичу» / «Не пошло» работают и без режима штаба); остальные виды вне
   // штаба остаются неактивными, как и при ctx === null раньше
   const staffCtx = ctx?.staff !== false;
-  const canAct = online && !!ctx && !esc.resolved
+  // Незнакомый вид (старый budgetExhausted из истории, новый wire-токен с бэка):
+  // карточка — только текст. Даже если actions пришли в истории, кнопок, поля
+  // ответа и отправок RespondTeamEscalation нет — решение по снятому виду
+  // сервер не примет, а мёртвые кнопки наживать нельзя
+  const knownKind = isTeamEscalationKindKnown(esc.kind);
+  const canAct = knownKind && online && !!ctx && !esc.resolved
     && (staffCtx || isFeatureStalledEscalation(esc.kind) || isDiscussionOutcomeEscalation(esc.kind));
   // Идёт отправка ответа: кнопки заблокированы, повторный клик не уходит на сервер.
   // Снимается в любом исходе вызова (успех/отказ) — см. respond
@@ -267,7 +276,8 @@ export function TeamEscalationView({ item, online }: {
           </div>
         </div>
         {/* Kind-иконка уходит на правый край, когда шапка занята аватаром персоны —
-            цветовая ось (borderLeft + иконка) по-прежнему различает 8 видов остановки */}
+            цветовая ось (borderLeft + иконка) по-прежнему различает виды остановки;
+            число видов живёт в объединении TeamEscalationKind и не дублируется здесь */}
         {author && (
           <span style={{ flexShrink: 0, marginTop: 1, color: accent }}>
             <KindIcon kind={esc.kind} size={16} />
@@ -291,7 +301,7 @@ export function TeamEscalationView({ item, online }: {
         </div>
       )}
 
-      {!online ? (
+      {!knownKind ? null : !online ? (
         <div style={{ fontSize: FS.sm, color: C.textMuted }}>Недоступно офлайн</div>
       ) : replying ? (
         <ReplyBox

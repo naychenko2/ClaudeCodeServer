@@ -415,12 +415,12 @@ public class TeamWaveService
             return [];
         }
 
-        // Гейт бюджета (Э4) и резерв под волну — ОДНОЙ транзакцией, потому что раздельные
-        // «проверить остаток» и «списать по факту» давали перерасход: между ними успевали
-        // пройти квота хода координатора и соседняя раздача. Резервируем всю волну сразу:
-        // она либо помещается в остаток целиком, либо не стартует и даёт карточку с расходом.
-        // C1c (I5): номер волны, плановое число и отсечки сторожа не хранятся — здесь
-        // списывается только бюджет и ставится фаза; волна вычисляется из step-задач.
+        // Гейты раздачи (Э4-наследие; бюджет итерации снят — фича «Снять бюджетные
+        // лимиты», решение Андрея 12.12.2026): резерв под волну и списание по факту
+        // удалены вместе с бюджетом. Остались гейты состояний: «остановлено человеком»,
+        // стадии, ждущие человека, и версия подтверждённого плана.
+        // C1c (I5): номер волны, плановое число и отсечки сторожа не хранятся —
+        // волна вычисляется из step-задач.
         // Reserved=false у сессии без режима: WithTeamState отдаёт default, и молчаливое
         // «резерв прошёл» на выключенном режиме было бы худшим исходом.
         // C1b1: стадия — через единый читатель (проекция от фазы и фактов). Читается ДО
@@ -429,21 +429,23 @@ public class TeamWaveService
         var gate = _run.WithTeamState(session.Id, t =>
         {
             // Человек нажал «Остановить»: текущие исполнители дорабатывают, новые не стартуют
-            if (t.Stopped) return (Reserved: false, Stopped: true, Exceeded: (string?)null, Held: (string?)null, Gate: false, Closed: 0);
+            if (t.Stopped) return (Reserved: false, Stopped: true, Held: (string?)null, Gate: false, Closed: 0);
             // M2: волна не стартует поверх стадий, которые ждут человека. Окно clarify→vN+1:
             // координатор объявил тупик (версия плана ещё та же, гард версий пропускает), а
             // доехавшие задачи волны запускали следующую — стадия затиралась в Wave, интервью
             // сбито. То же с «ждёт решения»: конвейер, идущий поверх нерешённой карточки,
             // и есть «практика ждёт решения», которая на самом деле не ждёт.
             if (stage is TeamImplementStage.Interview or TeamImplementStage.AwaitingDecision)
-                return (false, false, null, $"практика в стадии «{stage.ToWireToken()}» и ждёт человека", false, 0);
+                return (Reserved: false, Stopped: false,
+                    Held: $"практика в стадии «{stage.ToWireToken()}» и ждёт человека", Gate: false, Closed: 0);
             // Э8: волна идёт ТОЛЬКО по подтверждённой последней версии плана. Два случая:
             // план устарел (после интервью опубликован vN+1 — старый доигрывать нельзя) либо
             // новая версия ещё не подтверждена человеком (авто-волны смену плана не покрывают).
             // Нули — состояние или карточка из до-Э8: гард выключен, прежнее поведение цело.
             if (t.PlanVersion > 0 && plan.Version < t.PlanVersion)
-                return (false, false, null,
-                    $"план версии {plan.Version} устарел: актуальна версия {t.PlanVersion}", false, 0);
+                return (Reserved: false, Stopped: false,
+                    Held: $"план версии {plan.Version} устарел: актуальна версия {t.PlanVersion}",
+                    Gate: false, Closed: 0);
             // S-AP (отрицательный сценарий, уточнение 10.12): гард Э8 ниже держит волну, пока
             // версия плана НЕ подтверждена человеком (ApprovedPlanVersion > 0, plan.Version
             // старше). Факт авторизованного Run по точной версии (ApprovedPlanVersion ==
@@ -456,28 +458,23 @@ public class TeamWaveService
             // недостижим для раздачи: предикат WaveStartPendingAfterDecision ложен (шагов ещё
             // нет), а UserCommand-кнопки мёртвой зоны к Confirming-плану не привязаны.
             if (t.ApprovedPlanVersion > 0 && plan.Version > t.ApprovedPlanVersion)
-                return (false, false, null,
-                    $"версия плана {plan.Version} ещё не подтверждена человеком", false, 0);
-            if (t.Budget.ExceededReasonForWave(subtasks.Count) is { } reason)
-                return (Reserved: false, Stopped: false, Exceeded: reason, Held: (string?)null, Gate: false, Closed: 0);
+                return (Reserved: false, Stopped: false,
+                    Held: $"версия плана {plan.Version} ещё не подтверждена человеком",
+                    Gate: false, Closed: 0);
             // D1 (ревью 2026-08-17): докрут конвейера по состоянию при снятых авто-волнах —
             // не раздача, а гейт-карточка: следующая волна идёт только по явной кнопке
-            // человека. Явная кнопка (runNext/addBudget/resume, подтверждение плана) сюда
-            // не попадает: у неё trigger=UserCommand. Бюджет проверен выше — его карточка
-            // информативнее, чем гейт, за которым сразу последовал бы отказ по квоте.
+            // человека. Явная кнопка (runNext/resume, подтверждение плана) сюда не попадает:
+            // у неё trigger=UserCommand.
             if (trigger == TeamWaveTrigger.StateCatchUp && !t.AutoWaves)
-                return (Reserved: false, Stopped: false, Exceeded: null, Held: null, Gate: true,
+                return (Reserved: false, Stopped: false, Held: null, Gate: true,
                     ComputedClosedLevel(plan, isTaskDone, afterGraph, routeStageIds));
 
             // C1c (I5): номер волны и плановое число не записываются — их вычисляет
             // TeamStageReader.ReadWave из step-задач; отсечки сторожа не хранятся
             // (активность волны — UpdatedAt задач и ходов, BuildWaveSnapshot).
-            t.Budget.TasksUsed += subtasks.Count;
-            t.Budget.RunsUsed += subtasks.Count;
-            t.Budget.WavesUsed++;
             // Волна — не разговорная фаза: None.
             t.Phase = TeamImplementPhase.None;
-            return (Reserved: true, Stopped: false, Exceeded: null, Held: (string?)null, Gate: false, Closed: 0);
+            return (Reserved: true, Stopped: false, Held: (string?)null, Gate: false, Closed: 0);
         });
         if (gate.Stopped)
         {
@@ -490,19 +487,6 @@ public class TeamWaveService
         if (gate.Held is { } held)
         {
             _log.LogInformation("Волна {Wave} плана {PlanId} не стартовала: {Reason}", wave, plan.Id, held);
-            return [];
-        }
-        if (gate.Exceeded is { } exceeded)
-        {
-            await RaiseEscalationAsync(session, new TeamEscalation
-            {
-                Kind = TeamEscalationKind.BudgetExhausted,
-                Title = TeamImplementPrompts.EscalationTitle(TeamEscalationKind.BudgetExhausted, exceeded),
-                Details = $"Волна {wave} не стартовала целиком ({subtasks.Count} под-задач): {exceeded}.\n\n"
-                          + TeamImplementPrompts.BudgetLine(team.Budget),
-                Wave = wave,
-                Actions = TeamEscalationActions.For(TeamEscalationKind.BudgetExhausted),
-            });
             return [];
         }
         // Гейт авто-волн (D1): снятые авто-волны + докрут по состоянию — вместо раздачи
@@ -650,8 +634,7 @@ public class TeamWaveService
             await _broadcaster.ToTaskBoard(ownerId, task.ProjectId, new TaskChangedMessage("created", task));
         }
 
-        // Состояние и бюджет уже записаны транзакцией-резервом выше (счёт ведёт бэкенд
-        // в точке запуска, а не модель) — здесь остаётся сохранить и разослать.
+        // Фаза уже записана транзакцией гейтов выше — здесь остаётся сохранить и разослать.
         await _history.SavePlanCardAsync(session.Id, new PlanCardWriteRequest(plan,
                 Resolved: false, Approved: null, SupersededBy: null));
         await _dir.PersistAndBroadcastAsync(session.Id);
@@ -1230,10 +1213,9 @@ public class TeamWaveService
             }
             else if (hasNext && !team.Stopped && team.AutoWaves)
             {
-                // Авто: следующая волна идёт сама. Бюджет проверяет раздача — она же
-                // поднимет карточку исчерпания, если квота кончилась. Зовём Core: лок волны
-                // уже наш, повторный захват семафора здесь означал бы дедлок. Повод
-                // UserCommand: авто-волны уже проверены здесь, гейта в раздаче не нужно.
+                // Авто: следующая волна идёт сама. Зовём Core: лок волны уже наш,
+                // повторный захват семафора здесь означал бы дедлок. Повод UserCommand:
+                // авто-волны уже проверены здесь, гейта в раздаче не нужно.
                 started = (await StartWaveCoreAsync(session, plan, TeamWaveTrigger.UserCommand)).Count > 0;
             }
             else if (hasNext && !team.Stopped)
@@ -1364,7 +1346,7 @@ public class TeamWaveService
     }
 
     // Снятие устаревших гейт-карточек волны человеческим решением по плану (C1b3 доработка,
-    // блокер снят Александром): «Добавить бюджет» и «Изменить остаток плана» — решение
+    // блокер снят Александром): «Изменить остаток плана» — решение
     // человека О ПЛАНЕ, и после него карточка «Волна N закрыта. Запустить следующую?»
     // устарела. Гасим штатным путём ResolveEscalationAsync — тем же, каким гасится ответ
     // человека, — с явной причиной в карточке. Под локом волны: публикация карточки
@@ -1431,11 +1413,14 @@ public class TeamWaveService
         await LaunchReissueAsync(task, subtask);
     }
 
-    // Решение «перевыдача или человек» с расходом бюджета — ОДНА точка для провала хода
-    // (OnTaskFailedAsync) и кнопки человека (RestartWaveTaskAsync/RestartWaveAsync, этап 3):
-    // потолок Attempts под-задачи и RetriesUsed/RunsUsed бюджета общие, отдельных счётчиков
-    // для человека не заводим. Отказ поднимает карточку эскалации — как при провале хода:
-    // для человека это один и тот же случай «работа по под-задаче не идёт», и кнопки те же.
+    // Решение «перевыдача или человек» — ОДНА точка для провала хода (OnTaskFailedAsync)
+    // и кнопки человека (RestartWaveTaskAsync/RestartWaveAsync, этап 3). Защита от
+    // дефектного шага (Э4): ровно одна перевыдача на под-задачу — потолок Attempts.
+    // Суммарный бюджетный потолок перевыдач (RetriesUsed/MaxRetries) снят вместе с бюджетом
+    // (фича «Снять бюджетные лимиты», 12.12.2026): он блокировал перевыдачу ДРУГИХ шагов
+    // из-за чужих провалов — теперь потолок живёт на самом дефектном шаге. Отказ поднимает
+    // карточку эскалации — как при провале хода: для человека это один и тот же случай
+    // «работа по под-задаче не идёт», и кнопки те же.
     internal sealed record ReissueDecision(bool Allowed, string? Refusal, TeamImplementSubtask? Subtask);
 
     private async Task<ReissueDecision> DecideReissueAsync(Session session, TaskItem task)
@@ -1445,8 +1430,8 @@ public class TeamWaveService
 
         // Гонка ревью этапа 3: задача закрылась (или её удалили), пока вызов добирался
         // сюда — остановка исполнителя ждёт до 10 с, и закрывшаяся за это время задача
-        // успевала получить «Повторная попытку» в описание и впустую списать Attempts
-        // и бюджет. Отказ без карточки эскалации: закрытая задача — не проблема.
+        // успевала получить «Повторная попытку» в описание и впустую списать Attempts.
+        // Отказ без карточки эскалации: закрытая задача — не проблема.
         var current = _tasks.GetById(task.Id);
         if (current is null || current.Status == TaskItemStatus.Done)
             return new ReissueDecision(false, "задача уже закрыта", null);
@@ -1472,13 +1457,10 @@ public class TeamWaveService
             // перевыдали работу сверх квоты.
             retry = _run.WithTeamState(session.Id, t =>
             {
-                var blocked = t.Stopped
-                    || t.Budget.RetriesUsed >= t.Budget.MaxRetries
-                    || t.Budget.RunsUsed >= t.Budget.MaxRuns;
-                if (subtask.Attempts >= 2 || blocked) return false;
+                // Потолок дефектного шага: ровно одна перевыдача (Attempts), плюс гейт
+                // «практика остановлена человеком». Суммарных бюджетных потолков больше нет.
+                if (t.Stopped || subtask.Attempts >= 2) return false;
                 subtask.Attempts++;
-                t.Budget.RetriesUsed++;
-                t.Budget.RunsUsed++;
                 // C1c (I5): отсечки сторожа не хранятся — его активность вычисляется
                 // из UpdatedAt задач и ходов (BuildWaveSnapshot), перевыдача двигает её сама.
                 return true;
@@ -1501,16 +1483,15 @@ public class TeamWaveService
 
         var refusal = subtask.Attempts >= 2
             ? "под-задача провалилась дважды — перевыдача не помогла"
-            : team.Stopped ? "практика остановлена человеком" : team.Budget.ExceededReason() ?? "исчерпан потолок перевыдач";
+            : "практика остановлена человеком";
         await RaiseEscalationAsync(session, new TeamEscalation
         {
             Kind = TeamEscalationKind.TaskFailed,
             Title = TeamImplementPrompts.EscalationTitle(TeamEscalationKind.TaskFailed, task.Title),
             Details = subtask.Attempts >= 2
-                ? $"Под-задача «{task.Title}» провалилась дважды — перевыдача не помогла.\n\n"
-                  + TeamImplementPrompts.BudgetLine(team.Budget)
+                ? $"Под-задача «{task.Title}» провалилась дважды — перевыдача не помогла."
                 : $"Под-задача «{task.Title}» провалилась, а перевыдать её нельзя: "
-                  + (team.Stopped ? "практика остановлена человеком." : team.Budget.ExceededReason() ?? "исчерпан потолок перевыдач."),
+                  + "практика остановлена человеком.",
             TaskId = task.Id,
             Wave = subtask.Wave,
             Actions = TeamEscalationActions.For(TeamEscalationKind.TaskFailed),
@@ -1666,7 +1647,7 @@ public class TeamWaveService
 
             // Перепроверка перед перевыдачей (гонка ревью этапа 3): исполнитель мог
             // закрыть задачу, пока мы его останавливали (окно до 10 с). Отказ тем же
-            // текстом, что и входной гейт, — без расхода Attempts и бюджета
+            // текстом, что и входной гейт, — без расхода Attempts
             var recheck = _tasks.GetById(taskId);
             if (recheck is null || recheck.Status == TaskItemStatus.Done)
                 throw new InvalidOperationException("Задача уже завершена — перезапуск не нужен");
@@ -1689,7 +1670,7 @@ public class TeamWaveService
     // Перезапуск волны при зависании (этап 3): пере-раздача НЕсделанного — под-задачи в Done
     // не трогаем ни при каких условиях. Живые исполнения не перезаписываем молча: предупреждаем
     // списком и ждём подтверждения (confirm). Решение и расход — тем же путём, что перевыдача
-    // после провала: потолок Attempts и бюджета общий.
+    // после провала: потолок Attempts на под-задаче.
     public sealed record WaveRestartResult(
         bool RequiresConfirm, IReadOnlyList<string> LiveTasks,
         int Reissued, int Escalated, int Failed, string Message);

@@ -147,12 +147,14 @@ public class TeamStageProjectionTests
     [InlineData(TeamEscalationKind.PlanDeviation, true)]
     [InlineData(TeamEscalationKind.CheckFailed, true)]
     [InlineData(TeamEscalationKind.ProductDecision, true)]
-    [InlineData(TeamEscalationKind.BudgetExhausted, true)]
     [InlineData(TeamEscalationKind.WaveStalled, true)]
     [InlineData(TeamEscalationKind.WaveGate, true)]
     [InlineData(TeamEscalationKind.Stopped, true)]
     [InlineData(TeamEscalationKind.FeatureStalled, true)]
     [InlineData(TeamEscalationKind.WaveAdded, false)]           // информационная (IsInformational)
+    // «Координатор крутится без прогресса» (12.12.2026): карточка информативна —
+    // практику не останавливает, стадию в ожидание не переводит.
+    [InlineData(TeamEscalationKind.CoordinatorSpinning, false)]
     [InlineData(TeamEscalationKind.NeedsClarification, false)]  // тупик ведёт в интервью, не в ожидание
     public void РешающаяКарточка_ТаблицаВидов(TeamEscalationKind kind, bool expected) =>
         TeamStageProjection.RequiresDecision(Card(kind)).Should().Be(expected);

@@ -327,7 +327,7 @@ public sealed partial class WorkspaceToolset(
     private string? DelegatedDenied(McpToolCallContext context, Session callerSession, string action,
         bool alsoWhenExecutorSuppressed = false, bool allowOnStickyRun = false) =>
         DelegatedTurnGate.Decide(sessions, context.OwnerId, callerSession.Id, action,
-            alsoWhenExecutorSuppressed, allowInTeamImplement: false,
+            alsoWhenExecutorSuppressed,
             failOpenWhenUnknown: false, allowOnStickyRun: allowOnStickyRun) is { Allowed: false } gate
             ? gate.DenyText
             : null;

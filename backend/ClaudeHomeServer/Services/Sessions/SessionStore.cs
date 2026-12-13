@@ -522,7 +522,7 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
 
     // Эффективный родительский чат сессии (SessionTaskLinks): ручная группировка, иначе чат,
     // в котором была создана её задача. Единственный вход для вертикалей, у которых нет
-    // собственного TaskManager (TeamTurnCompletionService/TeamBudgetService), а есть SessionManager.
+    // собственного TaskManager (TeamTurnCompletionService/TeamWakeupService), а есть SessionManager.
     internal string? EffectiveParentSessionId(Session s) => SessionTaskLinks.ParentSessionId(s, TaskLookup);
 
     // --- Выборки ---

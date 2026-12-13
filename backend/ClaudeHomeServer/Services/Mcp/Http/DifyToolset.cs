@@ -450,7 +450,7 @@ public sealed class DifyToolset(
     // админ-права хода не дают (docs/architecture/mcp-toolsets.md, п. 10), тот же набор, что у AdminByStoreHandler
     private bool DelegatedTurn(McpToolCallContext context) =>
         !ClaudeHomeServer.Filters.DelegatedTurnGate.Decide(sessions, context.OwnerId, context.CallerSessionId,
-            "Удаление публичной базы", alsoWhenExecutorSuppressed: true, allowInTeamImplement: false,
+            "Удаление публичной базы", alsoWhenExecutorSuppressed: true,
             failOpenWhenUnknown: false).Allowed;
 
     // base64-файл из аргументов: пустой/кривой base64 — внятный отказ, а не исключение

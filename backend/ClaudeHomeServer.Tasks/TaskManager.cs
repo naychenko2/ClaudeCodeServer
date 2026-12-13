@@ -464,7 +464,9 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // остановки исполнителя: см. комментарий у TaskExecutionService.HasLiveDelegatedTask,
     // который фильтрует по тому же набору. Здесь отдаём ВСЕ задачи чата — фильтр на стороне
     // вызывающего, чтобы один линейный проход по стору остался здесь.
-    public IReadOnlyCollection<TaskItem> GetBySourceSession(string sourceSessionId) =>
+    // virtual — тестовый шов гонки серии пробуждений (оракул снимка продвижения
+    // держится до коммита списания): тот же приём, что у GetAll ниже.
+    public virtual IReadOnlyCollection<TaskItem> GetBySourceSession(string sourceSessionId) =>
         _tasks.Values.Where(t => t.SourceSessionId == sourceSessionId).ToList();
 
     // Все задачи всех владельцев — для фоновых сверок (пинок простоя локальных исполнителей).

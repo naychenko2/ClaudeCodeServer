@@ -369,7 +369,7 @@ export function costEstimate(id: TeamMechanicId, s: TeamMechanicSettings): strin
     }
     case 'redteam': return `${s.attackAngles.length || 1} углов атаки + синтез`;
     case 'implement': return s.implWorktree ? 'параллельно в worktree + merge' : 'последовательная раздача';
-    case 'implementMode': return s.modeAutoWaves ? 'волны идут сами, пока хватает бюджета' : 'подтверждение после каждой волны';
+    case 'implementMode': return s.modeAutoWaves ? 'волны идут сами' : 'подтверждение после каждой волны';
   }
 }
 

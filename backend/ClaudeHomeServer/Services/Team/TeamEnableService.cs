@@ -37,7 +37,7 @@ namespace ClaudeHomeServer.Services.Team;
 // с долгим следом (карточка-след в ленту + рассылка + персист), но без транзакций: write-
 // then-publish допустим, потому что это единичная кнопка человека, не цикл.
 //
-// Owning-паттерн (как TeamCoordinator/TeamStateService/TeamBudgetService): экземпляр
+// Owning-паттерн (как TeamCoordinator/TeamStateService/TeamWakeupService): экземпляр
 // создаётся в конструкторе SessionManager, а не через DI. Так разорван цикл
 // «SessionManager хочет TeamEnableService, TeamEnableService хочет SessionManager» без
 // Lazy<T> и без новых Func-каналов. Когда придёт шаг 2г-4, регистрация переедет в
@@ -78,8 +78,8 @@ internal sealed class TeamEnableService
     }
 
     // Режим «Командная реализация»: вкл/выкл режима чата-штаба. При включении задаётся
-    // начальный состав (пустой список исполнителей = вся команда проекта) и стартовый
-    // бюджет итерации из дефолтов/конфига. Выкл обнуляет поле — как work-loop.
+    // начальный состав (пустой список исполнителей = вся команда проекта) и потолок серии
+    // пробуждений без прогресса из дефолтов/конфига. Выкл обнуляет поле — как work-loop.
     public async Task<Session?> SetTeamImplementAsync(string sessionId, bool enabled,
         bool autoWaves = true, string? coordinatorPersonaId = null, string? plannerPersonaId = null,
         IReadOnlyCollection<string>? executorPersonaIds = null, string? userId = null,
@@ -177,7 +177,7 @@ internal sealed class TeamEnableService
             if (enabled && session.TeamImplement is { } active)
             {
                 // M4: повторное включение поверх активного режима — правка настроек, а не рестарт.
-                // Пересоздание объекта стирало SavedMode, бюджет, стадию, PlanCardId и счёт волн:
+                // Пересоздание объекта стирало SavedMode, стадию, PlanCardId и счёт волн:
                 // волна сиротела — задачи доисполнялись, а закрытия, сводки и проверки не было
                 // никогда (план по пустому PlanCardId не находился). Меняем только настраиваемое.
                 active.AutoWaves = autoWaves;
@@ -209,7 +209,7 @@ internal sealed class TeamEnableService
                         CoordinatorPersonaId = coordinatorPersonaId,
                         PlannerPersonaId = plannerPersonaId,
                         ExecutorPersonaIds = executorPersonaIds?.ToList() ?? [],
-                        Budget = _state.NewTeamImplementBudget(),
+                        MaxWakeups = _state.NewMaxWakeups(),
                         CoordinatorNoCode = coordinatorNoCode,
                         // B1 (ADR-043 §3): штаб привязан к фиче — эпик, стартованный в этом чате
                         // (null — подсистема задач выключена или старт не требовался: легаси).
@@ -218,8 +218,38 @@ internal sealed class TeamEnableService
                     : null;
             }
         }
+        // Снимок ДО ApplyMode: переключение режима — true→false или false→true (не M4:
+        // повторное включение поверх активного режима — правка настроек, бюджет не сбрасывает).
+        var wasTeamImplement = session.TeamImplement;
         if (enabled) _dir.WriteUnlessPrivate(sessionId, ApplyMode);
         else ApplyMode();
+
+        // Доработка B2 (ревью 0c86cb0d, пункт 1): переключение режима — явное действие
+        // человека, сбрасывающее бюджет пробуждений фичи (IFeatureWakeBudget →
+        // FeatureWatchService.ResetAsync). Накопительный счётчик всю штабную жизнь копился
+        // скрыто (продвижением не сбрасывался): выключение режима (true→false) возвращало
+        // гейт сторожа к WakesUsed — у бывшей штабной фичи немедленная карточка «исчерпано»
+        // и остановка пробуждений до «Продолжить»; false→true унаследовала бы старую серию.
+        // Шов null (Tasks не прогрета) — сброса нет, поведение прежнее; сбой сброса не фатален
+        // для переключения: лог и дальше. Легаси-штаб без фичи (FeatureId=null) не сбрасываем:
+        // счётчика у такой фичи в стороже нет.
+        var budgetFeatureId = wasTeamImplement?.FeatureId ?? featureId;
+        if (enabled != (wasTeamImplement is not null) && budgetFeatureId is not null)
+        {
+            var wakeBudget = _sessions.TeamHandlers.WakeBudget;
+            if (wakeBudget is not null)
+            {
+                try
+                {
+                    await wakeBudget.ResetAsync(_sessions.ResolveOwnerId(session) ?? "", budgetFeatureId);
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning(ex, "Сброс бюджета пробуждений фичи {Feature} при переключении режима не удался",
+                        budgetFeatureId);
+                }
+            }
+        }
         // P2-2 (пункт 1): этап интервью входит в работу — создаётся interview-задача
         // (идемпотентна по маркеру эпика+этапа: повторное включение режима её не дублирует).
         // S-IVS: старт — единым телом FeatureInterviewStarter.TryStart (то же тело зовёт

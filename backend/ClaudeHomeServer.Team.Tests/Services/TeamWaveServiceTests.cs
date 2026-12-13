@@ -460,16 +460,12 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         plan.Subtasks[0].TaskId.Should().Be(task.Id);
         plan.Subtasks[1].TaskId.Should().BeNull("вторая волна ещё не роздана");
 
-        // Состояние режима: стадия и номер волны вычисляются из step-задач (C1c, I5),
-        // счётчики бюджета — от бэкенда
-        var ti = _sessions.GetById(session.Id)!.TeamImplement!;
+        // Состояние режима: стадия и номер волны вычисляются из step-задач (C1c, I5).
+        // Бюджетных счётчиков больше нет (фича «Снять бюджетные лимиты», 12.12.2026).
         StageOf(session.Id).Should().Be(TeamImplementStage.Wave);
         WaveOf(session.Id).WaveNumber.Should().Be(1);
         // Плановое число — розданные уровни графа `after` (C1b2): вторая волна ещё не роздана
         WaveOf(session.Id).PlannedWaves.Should().Be(1);
-        ti.Budget.TasksUsed.Should().Be(1);
-        ti.Budget.RunsUsed.Should().Be(1);
-        ti.Budget.WavesUsed.Should().Be(1);
     }
 
     // B1 (ADR-043 §3): штаб привязан к фиче — «Запустить» заводит step-задачи с фичей,
@@ -745,10 +741,7 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         // C1c (I5): номер волны — уровень графа `after` step-задач. Связь «вторая после
         // первой» план не переносит в After (его подставляет маршрут эпика) — задаём её фактом.
         _tasks.GetById(second[0].Id)!.Stage = new StageSnapshot { After = [plan.Subtasks[0].Id] };
-        var ti = _sessions.GetById(session.Id)!.TeamImplement!;
         WaveOf(session.Id).WaveNumber.Should().Be(2);
-        ti.Budget.TasksUsed.Should().Be(2);
-        ti.Budget.WavesUsed.Should().Be(2);
     }
 
     [Fact]
@@ -949,40 +942,10 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
 
     private SessionTeamImplement Team(string sessionId) => _sessions.GetById(sessionId)!.TeamImplement!;
 
-    [Fact]
-    public async Task StartWave_ИсчерпанныйБюджет_ВолнаНеСтартуетИПрактикаЖдётЧеловека()
-    {
-        var (session, backend, frontend) = await MakeStabAsync("wave-budget");
-        var plan = MakePlan(backend, frontend);
-        // Потолок задач выбран предыдущими волнами итерации
-        var team = session.TeamImplement!;
-        team.Budget.TasksUsed = team.Budget.MaxTasks;
-
-        var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-
-        created.Should().BeEmpty("бюджет итерации исчерпан — цикл останавливается");
-        _tasks.GetByProject(session.ProjectId!).Should().BeEmpty("ни одной задачи сверх бюджета");
-        plan.Subtasks[0].TaskId.Should().BeNull();
-        StageOf(session.Id).Should().Be(TeamImplementStage.AwaitingDecision,
-            "человек получает карточку с расходом, а не молчаливую остановку");
-    }
-
-    [Fact]
-    public async Task StartWave_ИсчерпанныеВолны_ОстанавливаетДажеПриСвободныхЗадачах()
-    {
-        // MaxWaves — отдельное измерение бюджета от MaxTasks: волна не должна стартовать,
-        // если исчерпан именно потолок числа волн, а не задач/запусков
-        var (session, backend, frontend) = await MakeStabAsync("wave-maxwaves");
-        var plan = MakePlan(backend, frontend);
-        var team = session.TeamImplement!;
-        team.Budget.WavesUsed = team.Budget.MaxWaves;
-
-        var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-
-        created.Should().BeEmpty("потолок числа волн исчерпан");
-        _tasks.GetByProject(session.ProjectId!).Should().BeEmpty();
-        StageOf(session.Id).Should().Be(TeamImplementStage.AwaitingDecision);
-    }
+    // Бюджетных гейтов нет (фича «Снять бюджетные лимиты», 12.12.2026): волна стартует,
+    // пока не мешает Stopped, стадия-ожидание или открытая не-блокер карточка. Старые
+    // фикстуры с MaxTasks/MaxWaves/MaxRuns=1 читаются и не блокируют раздачи — покрытие в
+    // LegacyTeamFixturesTests (c1 приёмки).
 
     [Fact]
     public async Task StartWave_ПослеОстановкиЧеловеком_НовыеВолныНеСтартуют()
@@ -1014,11 +977,9 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         // C1c (I5): номер волны — уровень графа `after`; связь «вторая после первой» задаём
         // фактом (план её в After не переносит). Закрытость первой — её step-задача Done.
         _tasks.GetById(wave2[0].Id)!.Stage = new StageSnapshot { After = [plan.Subtasks[0].Id] };
-        var team = Team(session.Id);
         WaveOf(session.Id).WaveNumber.Should().Be(2);
         _tasks.GetById(first[0].Id)!.Status.Should().Be(TaskItemStatus.Done, "волна 1 закрыта");
         StageOf(session.Id).Should().Be(TeamImplementStage.Wave, "карточки между волнами не появляются");
-        team.Budget.WavesUsed.Should().Be(2);
     }
 
     [Fact]
@@ -1070,7 +1031,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         // P1-2: артефакт плана — не дубль волны, считаются step-задачи
         _tasks.GetByProject(session.ProjectId!).Where(t => t.Role != TaskRoles.Plan)
             .Should().HaveCount(2, "дублей задач второй волны нет");
-        Team(session.Id).Budget.WavesUsed.Should().Be(2);
     }
 
     [Fact]
@@ -1232,7 +1192,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         ok.Should().BeTrue();
         _tasks.GetByProject(session.ProjectId!).Where(t => t.Labels.Contains("волна 2"))
             .Should().ContainSingle("двойного вызова раздачи быть не должно");
-        Team(session.Id).Budget.WavesUsed.Should().Be(2, "волна 2 посчитана один раз");
     }
 
     // Действия, завершающие/останавливающие работу, конвейер не двигают — даже из состояния
@@ -1462,7 +1421,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         secondAnswer.Should().BeFalse("карточка уже погашена — второе решение по ней не проходит");
         _tasks.GetByProject(session.ProjectId!).Where(t => t.Labels.Contains("волна 2"))
             .Should().ContainSingle("повторное решение не должно раздать ту же волну второй раз");
-        Team(session.Id).Budget.WavesUsed.Should().Be(2, "волна 2 посчитана один раз");
     }
 
     // Две параллельные раздачи по решению человека (клик по карточке и текстовый ответ
@@ -1490,7 +1448,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
 
         _tasks.GetByProject(session.ProjectId!).Where(t => t.Labels.Contains("волна 2"))
             .Should().ContainSingle("две параллельные раздачи не должны создать задачи-дубли");
-        Team(session.Id).Budget.WavesUsed.Should().Be(2);
     }
 
     // P23 в форме мёртвой зоны: плановые волны кончились (ClosedWave >= PlannedWaves), а в
@@ -1544,10 +1501,8 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
 
         created.Should().BeEmpty("человек сейчас отвечает — конвейер ждёт его");
         _tasks.GetByProject(session.ProjectId!).Should().BeEmpty();
-        var team = Team(session.Id);
         StageOf(session.Id).Should().Be(stage, "стадия не подменена волной");
         WaveOf(session.Id).WaveNumber.Should().Be(0);
-        team.Budget.TasksUsed.Should().Be(0, "резерв бюджета не прошёл");
     }
 
     [Fact]
@@ -1595,8 +1550,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
 
         await _sut.OnTaskFailedAsync(failed);
 
-        var team = Team(session.Id);
-        team.Budget.RetriesUsed.Should().Be(1, "перевыдача считается отдельным потолком");
         StageOf(session.Id).Should().Be(TeamImplementStage.Wave, "человека не зовём — справляемся сами");
         _tasks.GetById(failed.Id)!.Description.Should().Contain("Повторная попытка",
             "исполнитель должен знать причину прошлого провала");
@@ -1612,24 +1565,46 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
 
         await _sut.OnTaskFailedAsync(_tasks.GetById(failed.Id)!);
 
-        var team = Team(session.Id);
-        team.Budget.RetriesUsed.Should().Be(1, "второй перевыдачи не даём");
+        // Потолок — на дефектном шаге (Attempts), а не суммарный по практике:
+        // другой шаг из-за этой перевыдачи не блокируется.
         StageOf(session.Id).Should().Be(TeamImplementStage.AwaitingDecision,
             "провал дважды — человек решает, кому отдать");
     }
 
     [Fact]
-    public async Task ПровалЗадачи_ПотолокПеревыдачВыбран_СразуЭскалация()
+    public async Task ПровалЗадачи_ПотолокAttemptsВыбран_СразуЭскалация()
     {
         var (session, plan) = await MakeRunningStabAsync("wave-retry-cap");
         var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        Team(session.Id).Budget.RetriesUsed = Team(session.Id).Budget.MaxRetries;
+        // Перевыдача на под-задаче уже была: потолок Attempts дефектного шага израсходован
+        var planId = _sessions.GetById(session.Id)!.TeamImplement!.PlanCardId!;
+        var stored = (await ((ITeamHistoryStore)_sessions).GetTeamPlanAsync(session.Id, planId))!;
+        stored.Subtasks[0].Attempts = 2;
+        await ((ITeamHistoryStore)_sessions).SavePlanCardAsync(session.Id,
+            new PlanCardWriteRequest(stored, Resolved: false, Approved: null, SupersededBy: null));
         var failed = _tasks.MarkClaudeResult(first[0].Id, "error")!;
 
         await _sut.OnTaskFailedAsync(failed);
 
         StageOf(session.Id).Should().Be(TeamImplementStage.AwaitingDecision);
         _tasks.GetById(failed.Id)!.Description.Should().NotContain("Повторная попытка");
+    }
+
+    // Потолок — на дефектном шаге, а не суммарный: перевыдачи ЧУГИХ под-задач не
+    // блокируют перевыдачу этой (снимает суммарный RetriesUsed/MaxRetries — критерий c2).
+    [Fact]
+    public async Task ПровалЗадачи_ПеревыдачиЧужихШаговНеБлокируютСвою()
+    {
+        var (session, plan) = await MakeRunningStabAsync("wave-retry-isolated");
+        plan.Subtasks[1].Attempts = 5; // чужой шаг «проваливался» много раз
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        var failed = _tasks.MarkClaudeResult(first[0].Id, "error")!;
+
+        await _sut.OnTaskFailedAsync(failed);
+
+        _tasks.GetById(failed.Id)!.Description.Should().Contain("Повторная попытка",
+            "свой шаг получает перевыдачу независимо от чужих провалов");
+        StageOf(session.Id).Should().Be(TeamImplementStage.Wave);
     }
 
     // ADR-043 §4 (шаг C2C3, R-C2C3): таймаут волны штаб-фичи доставляет единый будильник
@@ -2269,15 +2244,18 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
 
     // --- Приёмка, круг 2 (2026-08-17): обратная сторона гейта авто-волн ---
 
-    // D1, обратная сторона: «Добавить бюджет» — явная кнопка человека, и при СНЯТЫХ
-    // авто-волнах она обязана раздать волну, а не поднять ещё один гейт поверх решения.
+    // Легаси-действие «addBudget» (кнопка «Добавить бюджет» карточки BudgetExhausted
+    // снята вместе с бюджетом, 12.12.2026): старый клиент получает штатный отказ
+    // «неизвестное действие» — карточка НЕ гаснет, состояние и раздача не двигаются
+    // (критерий c4 приёмки). Проверка живёт до ResolveEscalationAsync — до записи.
     [Fact]
-    public async Task RespondEscalation_AddBudgetПриСнятыхАвтоволнах_РаздаётВолнуБезГейта()
+    public async Task RespondEscalation_СтароеДействиеAddBudget_ОтказываетсяБезИзмененияСостояния()
     {
-        var (session, plan) = await MakeRunningStabAsync("qa-addbudget-manual", autoWaves: false);
+        var (session, plan) = await MakeRunningStabAsync("qa-addbudget-gone", autoWaves: false);
         var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
         _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
+#pragma warning disable CS0618 // легаси-вид карточки — это и есть предмет теста
         var budgetCard = new TeamEscalation
         {
             Kind = TeamEscalationKind.BudgetExhausted,
@@ -2285,54 +2263,18 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             Wave = 1,
             Actions = TeamEscalationActions.For(TeamEscalationKind.BudgetExhausted),
         };
+#pragma warning restore CS0618
         await ((ITeamHistoryStore)_sessions).PublishTeamEscalationAsync(session.Id, budgetCard);
 
         var ok = await _sessions.RespondTeamEscalationAsync(session.Id, budgetCard.Id, "addBudget",
             userId: UserId);
 
-        ok.Should().BeTrue();
+        ok.Should().BeFalse("addBudget снят — неизвестное действие для вида карточки");
+        var stored = ReadEscalation(session.Id, budgetCard.Id);
+        stored.Escalation.Resolved.Should().BeFalse("карточку не гасит неизвестное действие");
+        stored.Escalation.ChosenActionId.Should().BeNull("решение не записано");
         _tasks.GetByProject(session.ProjectId!).Where(t => t.Labels.Contains("волна 2"))
-            .Should().ContainSingle("«Добавить бюджет» — кнопка человека: гейт авто-волн ей не нужен");
-    }
-
-    // C1b3 (доработка по блокеру): «Добавить бюджет» — решение человека по плану, и
-    // висящая авто-гейт-карточка после него устарела: она снимается штатным путём с
-    // явной причиной, волна раздаётся один раз, повторный StartWave дублей не создаёт.
-    [Fact]
-    public async Task RespondEscalation_AddBudgetПриОткрытомГейте_ГаситГейтИРаздаётВолнуОдинРаз()
-    {
-        var (session, plan) = await MakeRunningStabAsync("qa-addbudget-gate", autoWaves: false);
-        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
-        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
-        var gateCard = (await _sessions.ListOpenEscalationsAsync(session.Id))
-            .Should().ContainSingle(c => c.Kind == TeamEscalationKind.WaveGate).Subject;
-
-        var budgetCard = new TeamEscalation
-        {
-            Kind = TeamEscalationKind.BudgetExhausted,
-            Title = "Бюджет итерации исчерпан",
-            Wave = 1,
-            Actions = TeamEscalationActions.For(TeamEscalationKind.BudgetExhausted),
-        };
-        await ((ITeamHistoryStore)_sessions).PublishTeamEscalationAsync(session.Id, budgetCard);
-
-        var ok = await _sessions.RespondTeamEscalationAsync(session.Id, budgetCard.Id, "addBudget",
-            userId: UserId);
-
-        ok.Should().BeTrue();
-        var stored = ReadEscalation(session.Id, gateCard.Id);
-        stored.Escalation.Resolved.Should().BeTrue("решение по плану снимает устаревший гейт");
-        stored.Escalation.ChosenActionId.Should().Be("planAction");
-        stored.Escalation.ResolutionNote.Should().Be("решение принято действием в плане");
-        _tasks.GetByProject(session.ProjectId!).Where(t => t.Labels.Contains("волна 2"))
-            .Should().ContainSingle("«Добавить бюджет» раздаёт волну сама");
-
-        var again = await _sut.StartWaveAsync(_sessions.GetById(session.Id)!, plan, TeamWaveTrigger.UserCommand);
-        again.Should().BeEmpty("после авто-раздачи StartWave дублей не создаёт");
-        // P1-2: артефакт плана — не дубль волны, считаются step-задачи
-        _tasks.GetByProject(session.ProjectId!).Where(t => t.Role != TaskRoles.Plan)
-            .Should().HaveCount(2, "двух задач плана достаточно");
+            .Should().BeEmpty("неизвестное действие не раздаёт волну");
     }
 
     // D1, обратная сторона: «Продолжить» после «Остановить» — тоже явная кнопка.
@@ -2465,59 +2407,95 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         loaded.TeamImplement.AutoWaves.Should().BeTrue("дефолт режима — авто-волны включены");
     }
 
-    // --- Бюджет: волна помещается целиком или не стартует ---
-
-    // План из двух под-задач ОДНОЙ волны: обе уходят исполнителям разом
-    private static TeamImplementPlan MakeParallelPlan(Persona backend, Persona frontend)
+    // Старая запись sessions.json С БЛОКОМ БЮДЖЕТА и единичными потолками (MaxTasks=1,
+    // MaxWaves=1, MaxRuns=1 — фича «Снять бюджетные лимиты», 12.12.2026): блок Budget
+    // в модели отсутствует, UnmappedMemberHandling.Disallow в проекте нет — поля молча
+    // игнорируются, штаб читается. Критерий c3: грузится ДВАЖДЫ без исключений;
+    // критерий c1: единичные потолки больше ничего не блокируют.
+    [Fact]
+    public void СтараяЗаписьSessionsJson_СБюджетомИЕдиничнымиПотолками_ЧитаетсяБезПотерь()
     {
-        var plan = MakePlan(backend, frontend);
-        plan.Subtasks[1].Wave = 1;
-        return plan;
+        const string legacy = """
+            [{"Id":"s-legacy-budget","ProjectId":"p-1","ClaudeSessionId":"c-1","Status":"Finished",
+              "TeamImplement":{"Enabled":true,"Phase":"None","AutoWaves":true,
+                "Budget":{"MaxTasks":1,"MaxWaves":1,"MaxRuns":1,"MaxRetries":1,"MaxWakeups":1,
+                          "TasksUsed":1,"WavesUsed":1,"RunsUsed":1,"RetriesUsed":1,"WakeupsUsed":1}}}]
+            """;
+        var opts = new System.Text.Json.JsonSerializerOptions
+        {
+            Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
+        };
+
+        // Первое чтение
+        var loaded = System.Text.Json.JsonSerializer.Deserialize<List<Session>>(legacy, opts)!.Single();
+        var ti = loaded.TeamImplement!; // штаб читается — чат не теряется
+        ti.AutoWaves.Should().BeTrue();
+        // Потолки-легаси проигнорированы: у серии пробуждений дефолт модели
+        ti.MaxWakeups.Should().Be(10, "блок Budget проигнорирован целиком");
+        ti.WakeupsUsed.Should().Be(0);
+        ti.WakeupGeneration.Should().Be(0);
+
+        // Второе чтение — тот же файл, без разделяемых состояний
+        var again = System.Text.Json.JsonSerializer.Deserialize<List<Session>>(legacy, opts)!.Single();
+        again.TeamImplement!.MaxWakeups.Should().Be(10);
+    }
+
+    // Бюджетных гейтов раздачи нет (фича «Снять бюджетные лимиты», 12.12.2026):
+    // волна либо раздаётся целиком, либо ей мешают состояния (Stopped, стадия, карточки).
+
+    // Критерий c1: план из ТРЁХ волн завершается целиком — раньше потолки по умолчанию
+    // (MaxWaves=4 и т.д.) не разрывали цикл, а старая фикстура Max*=1 оборвала бы его;
+    // теперь потолок у раздачи нет вовсе, а карточек «budgetExhausted» не появляется.
+    [Fact]
+    public async Task ПланИзТрёхВолн_ЗакрываетсяПолностью_КарточекБюджетаНет()
+    {
+        var (session, backend, _) = await MakeStabAsync("wave-three-full");
+        _fx.PlannerAnswer = $$"""
+            {"summary":"Экспорт задач в CSV","subtasks":[
+              {"title":"Шаг 1","goal":"ядро экспорта",
+               "executorPersonaId":"{{backend.Id}}","executorRationale":"его зона",
+               "files":["backend/Controllers/TasksController.cs"],"wave":1,"doneCriteria":"сборка"},
+              {"title":"Шаг 2","goal":"эндпоинт отдаёт CSV",
+               "executorPersonaId":"{{backend.Id}}","executorRationale":"его зона",
+               "files":["backend/Controllers/TasksController.cs"],"wave":2,"doneCriteria":"тест"},
+              {"title":"Шаг 3","goal":"e2e-сценарий проходит",
+               "executorPersonaId":"{{backend.Id}}","executorRationale":"его зона",
+               "files":["backend/Controllers/TasksController.cs"],"wave":3,"doneCriteria":"e2e зелёный"}]}
+            """;
+        var (plan, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "Экспорт задач в CSV", UserId);
+        reason.Should().BeNull();
+        plan!.WaveCount.Should().Be(3, "предпосылка: план именно из трёх волн");
+
+        var first = await _sut.StartWaveAsync(_sessions.GetById(session.Id)!, plan, TeamWaveTrigger.UserCommand);
+        first.Should().ContainSingle("волна 1 роздана");
+
+        for (var wave = 1; wave <= 2; wave++)
+        {
+            var task = _tasks.GetByProject(session.ProjectId!)
+                .Single(t => t.Labels.Contains($"волна {wave}"));
+            _tasks.Update(task.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+            await _sut.OnTeamTaskDoneAsync(_tasks.GetById(task.Id)!);
+            _tasks.GetByProject(session.ProjectId!)
+                .Where(t => t.Labels.Contains($"волна {wave + 1}"))
+                .Should().ContainSingle($"волна {wave + 1} стартует автоматически: потолок волн её не держит");
+        }
+
+        // Третья волна закрывается штатно
+        var last = _tasks.GetByProject(session.ProjectId!).Single(t => t.Labels.Contains("волна 3"));
+        _tasks.Update(last.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(last.Id)!);
+
+        // За весь цикл карточка «Бюджет исчерпан» не поднималась (wire-вид снят, 12.12.2026)
+        _broadcaster.Session.Select(t => t.Message).OfType<Protocol.TeamEscalationMessage>()
+            .Should().NotContain(m => m.Kind == "budgetExhausted",
+                "раздача, REST и MCP не создают карточку бюджета — её больше не существует");
     }
 
     [Fact]
-    public async Task StartWave_ОстаткаБюджетаНеХватаетНаВсюВолну_НеРаздаётНичего()
-    {
-        var (session, backend, frontend) = await MakeStabAsync("wave-budget-fit");
-        var plan = MakeParallelPlan(backend, frontend);
-        // В волне две задачи, а до потолка осталась одна
-        var team = session.TeamImplement!;
-        team.Budget.TasksUsed = team.Budget.MaxTasks - 1;
-
-        var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-
-        created.Should().BeEmpty("волна либо помещается в остаток целиком, либо не стартует");
-        _tasks.GetByProject(session.ProjectId!).Should().BeEmpty(
-            "половина волны без исполнителей хуже честной остановки с карточкой");
-        var after = Team(session.Id);
-        after.Budget.TasksUsed.Should().Be(after.Budget.MaxTasks - 1, "отказ ничего не расходует");
-        after.Budget.WavesUsed.Should().Be(0);
-        StageOf(session.Id).Should().Be(TeamImplementStage.AwaitingDecision,
-            "человек получает карточку исчерпания, а не тишину");
-        plan.Subtasks.Should().OnlyContain(s => s.TaskId == null);
-    }
-
-    [Fact]
-    public async Task StartWave_ОстаткаХватаетРовноНаВолну_РаздаётЕёЦеликом()
-    {
-        var (session, backend, frontend) = await MakeStabAsync("wave-budget-exact");
-        var plan = MakeParallelPlan(backend, frontend);
-        var team = session.TeamImplement!;
-        team.Budget.TasksUsed = team.Budget.MaxTasks - 2;
-
-        var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
-
-        created.Should().HaveCount(2);
-        var after = Team(session.Id);
-        after.Budget.TasksUsed.Should().Be(after.Budget.MaxTasks, "потолок выбран ровно, без перерасхода");
-        StageOf(session.Id).Should().Be(TeamImplementStage.Wave);
-    }
-
-    [Fact]
-    public async Task StartWave_ПараллельныеРаздачиОднойВолны_НеПлодятДублейИСчитаютЧестно()
+    public async Task StartWave_ПараллельныеРаздачиОднойВолны_НеПлодятДублей()
     {
         // Раздачу зовут три независимые точки (подтверждение плана, авто-волна, кнопка
-        // карточки) — они могут прийти одновременно, а int++ не атомарен
+        // карточки) — они могут прийти одновременно
         var (session, plan) = await MakeRunningStabAsync("wave-race");
 
         await Task.WhenAll(Enumerable.Range(0, 8)
@@ -2526,10 +2504,7 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         // P1-2: артефакт плана — не дубль волны, считаем step-задачи
         _tasks.GetByProject(session.ProjectId!).Where(t => t.Role != TaskRoles.Plan).Should().ContainSingle(
             "волна раздаётся ровно один раз, сколько бы вызовов ни пришло разом");
-        var team = Team(session.Id);
-        team.Budget.TasksUsed.Should().Be(1);
-        team.Budget.RunsUsed.Should().Be(1);
-        team.Budget.WavesUsed.Should().Be(1, "потерянных инкрементов быть не должно");
+        WaveOf(session.Id).WaveNumber.Should().Be(1, "восемь параллельных вызовов — одна волна");
     }
 
     // m1 (второй проход Глеба, e7aee793): у чата БЕЗ аккумулятора GetTeamPlanAsync каждое
@@ -2556,10 +2531,7 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         // P1-2: артефакт плана — не дубль волны, считаются step-задачи
         _tasks.GetByProject(session.ProjectId!).Where(t => t.Role != TaskRoles.Plan).Should().HaveCount(2,
             "волна из двух под-задач раздаётся один раз, а не дважды с двух устаревших снимков плана");
-        var team = Team(session.Id);
-        team.Budget.TasksUsed.Should().Be(2, "потерянных/задвоенных инкрементов не должно быть и здесь");
-        team.Budget.RunsUsed.Should().Be(2);
-        team.Budget.WavesUsed.Should().Be(1, "это одна и та же волна, а не две");
+        WaveOf(session.Id).WaveNumber.Should().Be(1, "это одна и та же волна, а не две");
     }
 
     // m2 (второй проход Глеба): тот же корень, что m1, только для перевыдачи — два провала
@@ -2581,8 +2553,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             _sut.OnTaskFailedAsync(failedA),
             _sut.OnTaskFailedAsync(failedB));
 
-        var team = Team(session.Id);
-        team.Budget.RetriesUsed.Should().Be(2, "у каждой из двух под-задач — ровно одна перевыдача");
         var reloaded = (await ((ITeamHistoryStore)_sessions).GetTeamPlanAsync(session.Id, plan.Id))!;
         reloaded.Subtasks.Should().OnlyContain(s => s.Attempts == 2,
             "провал соседней под-задачи не должен затирать Attempts++ на диске (m2)");
@@ -2598,23 +2568,21 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         await Task.WhenAll(Enumerable.Range(0, 6)
             .Select(_ => Task.Run(() => _sut.OnTaskFailedAsync(_tasks.GetById(failed.Id)!))));
 
-        var team = Team(session.Id);
-        team.Budget.RetriesUsed.Should().Be(1, "перевыдача одна, даже если провал обработан несколько раз");
-        plan.Subtasks[0].Attempts.Should().Be(2);
+        plan.Subtasks[0].Attempts.Should().Be(2,
+            "перевыдача одна, даже если провал обработан шесть раз одновременно");
     }
 
     [Fact]
-    public void CoordinatorTurn_НесётБюджетИПротоколЭскалации()
+    public void CoordinatorTurn_НеНесётОстаткаБюджета_НесётПротоколЭскалации()
     {
-        var team = new SessionTeamImplement
-        {
-            Budget = new TeamImplementBudget { TasksUsed = 3, WavesUsed = 1, RunsUsed = 3 },
-        };
+        var team = new SessionTeamImplement();
 
         // C1c (I5): стадия — вычисленный аргумент
         var text = TeamImplementPrompts.CoordinatorTurn(team, TeamImplementStage.Wave);
 
-        text.Should().Contain("задачи 3/12");
+        // Бюджетный блок «задачи 3/12» и остаток сняты (12.12.2026) — критерий c1
+        text.Should().NotContain("3/12");
+        text.Should().NotContain("ОСТАТОК");
         text.Should().Contain("<escalate:deviation>");
         text.Should().Contain("<escalate:check>");
         // Продуктовая развилка ушла из маркеров в ASK (единый канал вопросов с интервью):
@@ -2665,7 +2633,7 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
 
         created.Should().BeEmpty("актуальна версия 2 — старый план не доигрывается");
-        Team(session.Id).Budget.TasksUsed.Should().Be(0, "бюджет на устаревший план не тратится");
+        _tasks.GetByProject(session.ProjectId!).Should().BeEmpty("на устаревший план задачи не создаются");
     }
 
     [Fact]
@@ -2718,7 +2686,7 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     [InlineData("Алекс", TeamEscalationKind.ProductDecision, "Алекс: практика остановлена")]
     [InlineData("Алекс", TeamEscalationKind.WaveStalled, "Алекс: практика остановлена")]
     [InlineData("Алекс", TeamEscalationKind.Stopped, "Алекс: практика остановлена")]
-    [InlineData(null, TeamEscalationKind.BudgetExhausted, "Практика остановлена")]
+    [InlineData(null, TeamEscalationKind.FeatureStalled, "Практика остановлена")]
     public void WaitingTitle_ПерсонифицированныйЗаголовок(string? persona, TeamEscalationKind kind, string expected) =>
         TeamImplementPrompts.WaitingTitle(persona, kind).Should().Be(expected);
 
@@ -2751,15 +2719,15 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     public async Task Напоминание_КарточкаБезОтветаДольшеЧаса_ПовторяетУведомление()
     {
         var (session, _, _) = await MakeStabAsync("remind-first");
-        var card = await PublishAgedCardAsync(session.Id, TeamEscalationKind.BudgetExhausted,
-            TimeSpan.FromHours(2), "Бюджет итерации израсходован");
+        var card = await PublishAgedCardAsync(session.Id, TeamEscalationKind.Stopped,
+            TimeSpan.FromHours(2), "Практика остановлена");
 
         await _sut.CheckAwaitingEscalationsAsync();
 
         Notifications().Should().ContainSingle("первый оклик человек пропустил — практика не молчит");
         var n = Notifications()[0];
         n.Title.Should().Be("Алекс: практика всё ещё ждёт", "напоминание — от лица координатора штаба");
-        n.Body.Should().Be("Бюджет итерации израсходован · без ответа 2 ч",
+        n.Body.Should().Be("Практика остановлена · без ответа 2 ч",
             "заголовок карточки и целые часы без ответа");
         n.SessionId.Should().Be(session.Id);
         (await ((ITeamHistoryStore)_sessions).GetOpenTeamEscalationsAsync(session.Id)).Single(c => c.Id == card.Id)
@@ -2770,8 +2738,8 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     public async Task Напоминание_ДоИстеченияЧаса_Молчит()
     {
         var (session, _, _) = await MakeStabAsync("remind-fresh");
-        await PublishAgedCardAsync(session.Id, TeamEscalationKind.BudgetExhausted,
-            TimeSpan.FromMinutes(30), "Бюджет итерации израсходован");
+        await PublishAgedCardAsync(session.Id, TeamEscalationKind.Stopped,
+            TimeSpan.FromMinutes(30), "Практика остановлена");
 
         await _sut.CheckAwaitingEscalationsAsync();
 
@@ -2782,8 +2750,8 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     public async Task Напоминание_ВтороеЧерезЧетыреЧасаПервого_ТретьегоНет()
     {
         var (session, _, _) = await MakeStabAsync("remind-second");
-        var card = await PublishAgedCardAsync(session.Id, TeamEscalationKind.BudgetExhausted,
-            TimeSpan.FromHours(2), "Бюджет итерации израсходован");
+        var card = await PublishAgedCardAsync(session.Id, TeamEscalationKind.Stopped,
+            TimeSpan.FromHours(2), "Практика остановлена");
 
         await _sut.CheckAwaitingEscalationsAsync();
         Notifications().Should().ContainSingle();
@@ -2808,8 +2776,8 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     public async Task Напоминание_ЧеловекВЧате_Молчит()
     {
         var (session, _, _) = await MakeStabAsync("remind-viewer");
-        await PublishAgedCardAsync(session.Id, TeamEscalationKind.BudgetExhausted,
-            TimeSpan.FromHours(2), "Бюджет итерации израсходован");
+        await PublishAgedCardAsync(session.Id, TeamEscalationKind.Stopped,
+            TimeSpan.FromHours(2), "Практика остановлена");
         _sessions.AddViewer(session.Id, "conn-1");
 
         await _sut.CheckAwaitingEscalationsAsync();
@@ -2834,11 +2802,11 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     public async Task НапоминаниеПослеОтветаНаКарточку_Прекращается()
     {
         var (session, _, _) = await MakeStabAsync("remind-answered");
-        var card = await PublishAgedCardAsync(session.Id, TeamEscalationKind.BudgetExhausted,
-            TimeSpan.FromHours(2), "Бюджет итерации израсходован");
+        var card = await PublishAgedCardAsync(session.Id, TeamEscalationKind.Stopped,
+            TimeSpan.FromHours(2), "Практика остановлена");
         // Занимаем штаб: ответ по карточке уходит координатору ходом (очередь, не запуск CLI)
         _sessions.GetById(session.Id)!.Status = SessionStatus.Working;
-        (await _sessions.RespondTeamEscalationAsync(session.Id, card.Id, "addBudget", userId: UserId))
+        (await _sessions.RespondTeamEscalationAsync(session.Id, card.Id, "resume", userId: UserId))
             .Should().BeTrue();
 
         await _sut.CheckAwaitingEscalationsAsync();
@@ -2853,8 +2821,8 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     public async Task Напоминание_ПослеРестартаСервера_СчётчикНеНачинаетсяЗаново()
     {
         var (session, _, _) = await MakeStabAsync("remind-restart", resumeSessionId: "csid-remind-restart");
-        await PublishAgedCardAsync(session.Id, TeamEscalationKind.BudgetExhausted,
-            TimeSpan.FromHours(2), "Бюджет итерации израсходован");
+        await PublishAgedCardAsync(session.Id, TeamEscalationKind.Stopped,
+            TimeSpan.FromHours(2), "Практика остановлена");
 
         await _sut.CheckAwaitingEscalationsAsync();
         Notifications().Should().ContainSingle("первое напоминание отправлено до рестарта");
@@ -2929,8 +2897,8 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     public async Task Напоминание_ПриватныйШтаб_ПовторУведомленияТолькоАвтору()
     {
         var session = await MakePrivateStabAsync("priv-remind");
-        await PublishAgedCardAsync(session.Id, TeamEscalationKind.BudgetExhausted,
-            TimeSpan.FromHours(2), "Бюджет итерации израсходован");
+        await PublishAgedCardAsync(session.Id, TeamEscalationKind.Stopped,
+            TimeSpan.FromHours(2), "Практика остановлена");
 
         await _sut.CheckAwaitingEscalationsAsync();
 
@@ -3000,8 +2968,8 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             Actions = TeamEscalationActions.For(TeamEscalationKind.Blocker),
         });
         await _sut.OnStabQuestionAsync(session);
-        await PublishAgedCardAsync(session.Id, TeamEscalationKind.BudgetExhausted,
-            TimeSpan.FromHours(2), "Бюджет итерации израсходован");
+        await PublishAgedCardAsync(session.Id, TeamEscalationKind.Stopped,
+            TimeSpan.FromHours(2), "Практика остановлена");
         await _sut.CheckAwaitingEscalationsAsync();
 
         Notifications().Should().BeEmpty(
@@ -3011,7 +2979,7 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     // --- Э5: непрерывный контур — новая вводная разворачивает волну с нуля ---
 
     [Fact]
-    public async Task НоваяВводная_ПослеЗавершённойИтерации_РазворачиваетВолнуИБюджетСНуля()
+    public async Task НоваяВводная_ПослеЗавершённойИтерации_РазворачиваетВолнуСНуля()
     {
         // Старый маршрут (нет поля Approval): добавочный план после новой вводной
         // авто-утверждается и разворачивает волну — прежний контур (S-AP пункт 6).
@@ -3052,8 +3020,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
                      .Where(t => t.Role == TaskRoles.Final && t.Status != TaskItemStatus.Done))
             _tasks.Update(fin.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         StageOf(session.Id).Should().Be(TeamImplementStage.Idle, "режим не выключился вместе с планом");
-        var spent = Team(session.Id).Budget;
-        spent.TasksUsed.Should().Be(2, "предпосылка: бюджет прошлой итерации израсходован");
 
         // Человек пишет следующую вводную — режим включать заново не нужно
         _sessions.GetById(session.Id)!.Status = SessionStatus.Working;
@@ -3068,16 +3034,13 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         await _sessions.HandleTeamTurnEndAsync(session.Id,
             "Беру в работу.\n<team:work>добавить выгрузку в XLSX</team>", failed: false);
 
-        // Волна развернулась сама: задача создана, счёт волн и бюджет — с нуля
+        // Волна развернулась сама: задача создана, счёт волн — с нуля
         var added = _tasks.GetByProject(session.ProjectId!).Single(t => t.Title == "XLSX-выгрузка");
         added.PersonaId.Should().Be(backend.Id);
         added.SourceSessionId.Should().Be(session.Id);
-        var team = Team(session.Id);
         StageOf(session.Id).Should().Be(TeamImplementStage.Wave);
         WaveOf(session.Id).WaveNumber.Should().Be(1);
         WaveOf(session.Id).PlannedWaves.Should().Be(1);
-        team.Budget.TasksUsed.Should().Be(1, "бюджет обнулён вводной человека");
-        team.Budget.WavesUsed.Should().Be(1);
 
         // Волна новой итерации закрывается штатно: старый ClosedWave её не блокирует
         _tasks.Update(added.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
@@ -3140,9 +3103,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         var result = await _sut.RestartWaveTaskAsync(_sessions.GetById(session.Id)!, a.Id);
 
         result.Outcome.Should().Be("reissued");
-        var team = Team(session.Id);
-        team.Budget.RetriesUsed.Should().Be(1, "кнопка человека считает тот же потолок перевыдач");
-        team.Budget.RunsUsed.Should().Be(3, "старт волны (2) плюс перевыдача (1)");
         _tasks.GetById(a.Id)!.Description.Should().Contain("Повторная попытка",
             "исполнителю уходит та же дописка причины, что при провале хода");
         failed.ClaudeResult.Should().Be("error");
@@ -3160,7 +3120,7 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
 
         await act.Should().ThrowAsync<InvalidOperationException>()
             .WithMessage("*мин назад была активность*");
-        Team(session.Id).Budget.RetriesUsed.Should().Be(0, "отказ ничего не расходует");
+        Team(session.Id).WakeupsUsed.Should().Be(0, "отказ ничего не расходует");
     }
 
     [Fact]
@@ -3328,8 +3288,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
             var act = async () => await first;
             await act.Should().ThrowAsync<InvalidOperationException>()
                 .WithMessage("*уже завершена*");
-            Team(session.Id).Budget.RetriesUsed.Should().Be(0,
-                "перевыдача закрытой задачи бюджет не списывает");
             _tasks.GetById(a.Id)!.Description.Should().NotContain("Повторная попытка",
                 "описание готовой задачи не трогаем");
         }
@@ -3367,7 +3325,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
 
         result.RequiresConfirm.Should().BeTrue("перезапуск живой волны — только с подтверждения");
         result.Message.Should().Contain("выглядит живой");
-        Team(session.Id).Budget.RetriesUsed.Should().Be(0, "предупреждение ничего не расходует");
     }
 
     [Fact]
@@ -3399,7 +3356,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         result.Reissued.Should().Be(2, "обе незакрытые под-задачи перевыданы");
         _sessions.GetById(child.Id)!.Status.Should().NotBe(SessionStatus.Working,
             "занятое исполнение остановлено — иначе два агента правили бы одни файлы");
-        Team(session.Id).Budget.RetriesUsed.Should().Be(2);
     }
 
     [Fact]
@@ -3477,256 +3433,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         }
     }
 
-    // === Волна 4 team-blocker-honest: «Запустить» расширяет бюджет на разницу ===
-
-    // План в пределах бюджета — клик «Запустить» НЕ двигает потолки, волна стартует штатно.
-    // Случай-страховка от регрессии: до этого код клал расширение безусловно, и лишний
-    // сдвиг Max* по любой карточке мог спутать сравнение в Budget.ExceededReason (M1).
-    [Fact]
-    public async Task RespondTeamPlan_RunВПределахБюджета_ПотолкиНеДвигаютсяВолнаСтартует()
-    {
-        var (session, plan) = await MakeRunningStabAsync("budget-plan-ok");
-        // Сжимаем потолок до плана: 2 волны, 2 задачи (план ровно такой)
-        var team = Team(session.Id);
-        var maxTasksBefore = team.Budget.MaxTasks;
-        var maxWavesBefore = team.Budget.MaxWaves;
-        plan.Subtasks.Count.Should().BeLessThanOrEqualTo(maxTasksBefore);
-        plan.WaveCount.Should().BeLessThanOrEqualTo(maxWavesBefore);
-
-        await _sessions.RespondTeamPlanAsync(session.Id, plan.Id, TeamPlanDecision.Run, userId: UserId);
-
-        var after = Team(session.Id);
-        after.Budget.MaxTasks.Should().Be(maxTasksBefore, "план в пределах — потолки не двигаются");
-        after.Budget.MaxWaves.Should().Be(maxWavesBefore, "план в пределах — потолки не двигаются");
-        StageOf(session.Id).Should().Be(TeamImplementStage.Wave, "волна стартует штатно");
-    }
-
-    // План сверх бюджета: волн больше MaxWaves ИЛИ под-задач больше MaxTasks.
-    // Клик «Запустить» поднимает потолки ровно на дельту, и волна стартует БЕЗ карточки
-    // «Бюджет исчерпан» (прод 2026-09-09: девять волн при потолке четыре, две остановки).
-    [Fact]
-    public async Task RespondTeamPlan_RunСверхБюджета_РасширяетПотолкиНаДельтуВолнаСтартуетБезКарточки()
-    {
-        var (session, plan) = await MakeRunningStabAsync("budget-plan-overrun");
-        // Сжимаем потолки до гарантированного превышения:
-        //  - волн: план из 2 волн при потолке 1 → дельта 1
-        //  - задач: план из 2 задач при потолке 1 → дельта 1
-        var team = Team(session.Id);
-        team.Budget.MaxWaves = 1;
-        team.Budget.MaxTasks = 1;
-        plan.WaveCount.Should().Be(2);
-        plan.Subtasks.Count.Should().Be(2);
-        var budgetExhaustedBefore = CountBudgetExhaustedCards(session.Id);
-
-        await _sessions.RespondTeamPlanAsync(session.Id, plan.Id, TeamPlanDecision.Run, userId: UserId);
-
-        var after = Team(session.Id);
-        after.Budget.MaxWaves.Should().Be(2, "потолок волн поднят ровно на дельту 1 (план 2, потолок был 1)");
-        after.Budget.MaxTasks.Should().Be(2, "потолок задач поднят ровно на дельту 1 (план 2, потолок был 1)");
-        StageOf(session.Id).Should().Be(TeamImplementStage.Wave, "волна стартует — бюджет теперь её вмещает");
-
-        var budgetExhaustedAfter = CountBudgetExhaustedCards(session.Id);
-        budgetExhaustedAfter.Should().Be(budgetExhaustedBefore,
-            "расширение на Run — БЕЗ карточки «Бюджет исчерпан», иначе две остановки по ходу");
-    }
-
-    // Карточек «Бюджет исчерпан» в Session-канале broadcaster-а по конкретному чату.
-    // Используется в тестах волны 4 для проверки инварианта «Run расширяет без карточки».
-    // S1 (фикс-волна 4 team-blocker-honest): фильтрует именно по sessionId — без фильтра
-    // ловились бы карточки соседних штабов из общего snapshot-а broadcaster-а (TestSessionBroadcaster
-    // делит один Session-канал на ВСЕ чаты), а подсчёт не соответствовал бы имени параметра.
-    private int CountBudgetExhaustedCards(string sessionId)
-    {
-        var n = 0;
-        foreach (var (sid, message) in _broadcaster.Session)
-        {
-            if (sid == sessionId
-                && message is Protocol.TeamEscalationMessage t
-                && t.Kind == "budgetExhausted")
-                n++;
-        }
-        return n;
-    }
-
-    // Только дельта по задачам (без волн) — расширение должно быть точечным.
-    [Fact]
-    public async Task RespondTeamPlan_RunСверхТолькоПоЗадачам_ПоднимаетТолькоMaxTasks()
-    {
-        var (session, plan) = await MakeRunningStabAsync("budget-plan-tasks-only");
-        var team = Team(session.Id);
-        // Сжимаем только задачи; волн в плане меньше MaxWaves (он равен 2, потолок дефолт 4)
-        team.Budget.MaxTasks = 1;
-        var maxWavesBefore = team.Budget.MaxWaves;
-
-        await _sessions.RespondTeamPlanAsync(session.Id, plan.Id, TeamPlanDecision.Run, userId: UserId);
-
-        var after = Team(session.Id);
-        after.Budget.MaxTasks.Should().Be(2, "поднят на дельту 1");
-        after.Budget.MaxWaves.Should().Be(maxWavesBefore, "волны не выходили за потолок — не трогаем");
-    }
-
-    // M3 (фикс-волна 4 team-blocker-honest): агентский путь публикации плана
-    // (PublishTeamPlanAsync ветка additional=true) НЕ ДВИГАЕТ потолки. Расширение —
-    // прерогатива человека (SessionHub.RespondTeamPlan → RespondTeamPlanAsync), там
-    // проверка владельца не пускает агента. Структурно это закрыто уже сейчас
-    // (других вызывающих RespondTeamPlanAsync нет), но это «доказательство через
-    // чтение кода», а не сторож — регрессия «кто-то добавит Max* += deltaXxx в
-    // ветку additional» прошла бы молча. Прямой контракт: после публикации
-    // добавочного плана все три Max остаются прежними. Доказательство мутацией:
-    // добавить в PublishTeamPlanAsync additional-ветку строчку
-    // `t.Budget.MaxTasks = 100;` → тест обязан покраснеть (см. отчёт фикс-волны).
-    [Fact]
-    public async Task АвтоСтартДобавочногоПлана_НеРасширяетПотолки()
-    {
-        var (session, _, _) = await MakeStabWithTeamAsync("budget-agent-path");
-        var team = Team(session.Id);
-        // Сжимаем потолки до минимума — любая попытка расширения перешагнула бы за них
-        team.Budget.MaxWaves = 1;
-        team.Budget.MaxTasks = 1;
-        team.Budget.MaxRuns = 1;
-        var maxWavesBefore = team.Budget.MaxWaves;
-        var maxTasksBefore = team.Budget.MaxTasks;
-        var maxRunsBefore = team.Budget.MaxRuns;
-
-        // Второй план: реальный планировщик строит 2 под-задачи в 2 волнах.
-        // additional=true ветка PublishTeamPlanAsync — гард: PlanCardId не null +
-        // AutoWaves=true, без Replanning, fromHuman=true. Состояние удовлетворено.
-        var (p2, r2) = await _sessions.CreateTeamPlanAsync(session.Id, "followup", UserId);
-        r2.Should().BeNull("планировщик-заглушка отдаёт валидный JSON");
-        p2!.WaveCount.Should().Be(2, "планировщик выдаёт 2 волны");
-        p2.Subtasks.Count.Should().Be(2, "планировщик выдаёт 2 под-задачи");
-
-        // Расширение здесь запрещено: дополнительная волна при авто-старте зовётся
-        // мимо RespondTeamPlanAsync, и единственное место в вертикали Team, где
-        // пишется в Max* по плану, — M1/M2 fix в TeamDecisionService.RespondTeamPlanAsync.
-        var after = Team(session.Id);
-        after.Budget.MaxTasks.Should().Be(maxTasksBefore,
-            "агентский путь (добавочный план) не должен расширять MaxTasks");
-        after.Budget.MaxWaves.Should().Be(maxWavesBefore,
-            "агентский путь не должен расширять MaxWaves");
-        after.Budget.MaxRuns.Should().Be(maxRunsBefore,
-            "агентский путь не должен расширять MaxRuns");
-    }
-
-    // Сценарий Глеба из задачи (M1): MaxWaves=2, WavesUsed=1, MaxTasks=2, TasksUsed=1,
-    // план на 2 волны / 2 задачи. До фикса дельты считали от Max (delta = 0),
-    // и после клика «Запустить» потолки не сдвигались; волна 1 раздавалась, TasksUsed
-    // доходил до MaxTasks на закрытии первой задачи, и карточка «Бюджет израсходован»
-    // поднималась посреди второй волны — ровно та остановка, которую волна обещала
-    // предсказать. С фиксом дельты считаются от ОСТАТКА: расширение идёт на
-    // `Subtasks − (MaxTasks − TasksUsed)` = 1 по задачам и столько же по волнам,
-    // и обе волны помещаются в бюджет без карточки.
-    [Fact]
-    public async Task RespondTeamPlan_RunПриЧастичноИзрасходованномБюджете_РасширяетДоПланаБезКарточки()
-    {
-        var (session, plan) = await MakeRunningStabAsync("budget-plan-partial-use");
-        // План на 2 волны / 2 под-задачи (как у Глеба)
-        plan.WaveCount.Should().Be(2);
-        plan.Subtasks.Count.Should().Be(2);
-
-        // Состояние «уже потрачено»: MaxWaves=2, WavesUsed=1 (волна 1 уже была)
-        // — имитируем, что одна волна прошла, RunsUsed и TasksUsed по одной под-задаче
-        var team = Team(session.Id);
-        team.Budget.MaxWaves = 2;
-        team.Budget.MaxTasks = 2;
-        team.Budget.WavesUsed = 1;
-        team.Budget.TasksUsed = 1;
-        team.Budget.RunsUsed = 1;
-        var maxWavesBefore = team.Budget.MaxWaves;
-        var maxTasksBefore = team.Budget.MaxTasks;
-        var maxRunsBefore = team.Budget.MaxRuns;
-        var budgetExhaustedBefore = CountBudgetExhaustedCards(session.Id);
-
-        // Клик «Запустить» — расширение идёт от остатка, не от Max
-        await _sessions.RespondTeamPlanAsync(session.Id, plan.Id, TeamPlanDecision.Run, userId: UserId);
-
-        var after = Team(session.Id);
-        // Остаток по задачам = 2 − 1 = 1; план на 2; дельта = 1 → MaxTasks = 3
-        after.Budget.MaxTasks.Should().Be(maxTasksBefore + 1,
-            "остаток MaxTasks-TasksUsed=1 < plan.Subtasks=2 → дельта 1");
-        // Остаток по волнам = 2 − 1 = 1; план на 2; дельта = 1 → MaxWaves = 3
-        after.Budget.MaxWaves.Should().Be(maxWavesBefore + 1,
-            "остаток MaxWaves-WavesUsed=1 < plan.WaveCount=2 → дельта 1");
-        // Остаток по запускам = 20 (дефолт) − 1 = 19; план на 2; дельта = 0 → MaxRuns не сдвинулся
-        after.Budget.MaxRuns.Should().Be(maxRunsBefore,
-            "план в 2 под-задачи при 19 свободных запусках — дельта по MaxRuns нулевая");
-
-        // Волна 1 стартует. До фикса в этой точке поднималась бы карточка
-        // «Бюджет израсходован»: TasksUsed=1 → +1 = 2 = MaxTasks; волна 2 не помещалась бы.
-        // С фиксом карточек НЕ появилось.
-        var budgetExhaustedAfter = CountBudgetExhaustedCards(session.Id);
-        budgetExhaustedAfter.Should().Be(budgetExhaustedBefore,
-            "расширение на РЕАЛЬНЫЙ остаток — без карточки «Бюджет израсходован» на волне 1");
-    }
-
-    // M2 (фикс-волна 4 team-blocker-honest): план, где под-задач больше остатка
-    // MaxRuns, после клика «Запустить» расширяет MaxRuns на дельту — без карточки
-    // исчерпания. Флагманский случай: план на 9 волн ≈ 18–27 под-задач при дефолте
-    // MaxRuns=20 — без M2 запуск вставал на 6–7 волне.
-    [Fact]
-    public async Task RespondTeamPlan_RunПриПревышенииMaxRuns_РасширяетMaxRunsНаДельтуБезКарточки()
-    {
-        var (session, plan) = await MakeRunningStabAsync("budget-plan-runs");
-        plan.WaveCount.Should().Be(2);
-        plan.Subtasks.Count.Should().Be(2);
-
-        // Состояние: RunsUsed чуть ниже, чем помещается план+5, чтобы быть уверенным,
-        // что без M2 старт волны упёрся бы именно в MaxRuns (а не в MaxTasks/Waves).
-        // Subtasks=2, RunsUsed=19 (дефолтный MaxRuns=20): после волны RunsUsed=21>20 → exhausted.
-        var team = Team(session.Id);
-        team.Budget.RunsUsed = 19;
-        team.Budget.TasksUsed = 0;
-        team.Budget.WavesUsed = 0;
-        // Чтобы MaxTasks/MaxWaves не упирались: дадим запас
-        team.Budget.MaxTasks = 100;
-        team.Budget.MaxWaves = 100;
-        var maxRunsBefore = team.Budget.MaxRuns;
-        var budgetExhaustedBefore = CountBudgetExhaustedCards(session.Id);
-
-        await _sessions.RespondTeamPlanAsync(session.Id, plan.Id, TeamPlanDecision.Run, userId: UserId);
-
-        var after = Team(session.Id);
-        // Остаток по запускам = 20 − 19 = 1; план на 2 под-задачи; дельта = 1 → MaxRuns = 21
-        after.Budget.MaxRuns.Should().Be(maxRunsBefore + 1,
-            "MaxRuns расширен на дельту 1 — иначе запуск встанет на следующей волне");
-        // MaxTasks/MaxWaves не сдвинулись — дельты нулевые (запас 100)
-        after.Budget.MaxTasks.Should().Be(100, "нет дельты — потолок задач не трогается");
-        after.Budget.MaxWaves.Should().Be(100, "нет дельты — потолок волн не трогается");
-        StageOf(session.Id).Should().Be(TeamImplementStage.Wave, "волна стартует — MaxRuns расширен");
-
-        // С M2 карточки нет; без M2 на первой же волне превышение RunsUsed > MaxRuns
-        // подняло бы «Бюджет израсходован».
-        var budgetExhaustedAfter = CountBudgetExhaustedCards(session.Id);
-        budgetExhaustedAfter.Should().Be(budgetExhaustedBefore,
-            "расширение MaxRuns на Run — без карточки «Бюджет исчерпан» на волне");
-    }
-
-    // Базовый сценарий M3: делает то же, что MakeRunningStabAsync (создаёт штаб
-    // с уже опубликованным планом при AutoWaves=true), но возвращает ещё и персоны —
-    // нужно для второй итерации планировщика в АвтоСтартДобавочногоПлана.
-    private async Task<(Session Session, Persona Backend, Persona Frontend)> MakeStabWithTeamAsync(string name)
-    {
-        var (session, backend, frontend) = await MakeStabAsync(name);
-        await _sessions.SetTeamImplementAutoAsync(session.Id, true, UserId);
-        _fx.PlannerAnswer = $$"""
-            {"summary":"Экспорт задач в CSV","subtasks":[
-              {"title":"Эндпоинт экспорта","goal":"GET /api/tasks/export",
-               "executorPersonaId":"{{backend.Id}}","executorRationale":"Серверная часть — его зона",
-               "files":["backend/Controllers/TasksController.cs"],"wave":1,"doneCriteria":"отдаёт CSV"},
-              {"title":"Кнопка «Экспорт»","goal":"Кнопка в тулбаре",
-               "executorPersonaId":"{{frontend.Id}}","executorRationale":"UI — её зона",
-               "files":["frontend/src/components/Toolbar.tsx"],"wave":2,"doneCriteria":"файл скачивается"}]}
-            """;
-        var (plan, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "Экспорт задач в CSV", UserId);
-        reason.Should().BeNull();
-        plan!.WaveCount.Should().Be(2);
-        plan.Subtasks.Count.Should().Be(2);
-        // Держим штаб «занятым»: та же причина, что у MakeRunningStabAsync —
-        // авто-сводки координатору не уходят в реальный CLI на CI.
-        var running = _sessions.GetById(session.Id)!;
-        running.Status = SessionStatus.Working;
-        return (running, backend, frontend);
-    }
 
     // ─── DropSubtaskAsync (фикс-волна 4 team-blocker-honest, доработка f3965801) ───
     // Кнопка «Снять задачу у исполнителя» на карточке эскалации должна:
@@ -3933,60 +3639,6 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         after.Status.Should().Be(TaskItemStatus.Done);
         _logLines.Should().Contain(l => l.Contains("не встал за") && l.Contains(subtask.Id),
             "выход по таймауту обязан оставить след в логе — иначе про несостоявшийся отбой не узнать");
-    }
-
-    // ─── Плашка бюджета: потолки после расширения (M7 фикс-волны 4) ────────────────
-    // MaxWavesAfter/MaxTasksAfter считает FillAfterBudgetAsync внутри
-    // BroadcastTeamImplementAsync — единой формулой TeamImplementBudget.PlanShortfall,
-    // общей с автоматическим расширением потолков в TeamDecisionService. Хелпер сам по себе
-    // покрыт TeamImplementBudgetTests, но связь «плашка считает ТОЙ ЖЕ формулой» без этого
-    // теста не сторожилась ничем: подмена вызова на формулу, игнорирующую расход, оставляла
-    // 411 тестов Team зелёными (доказано мутацией в повторном ревью).
-    // РАСХОД НЕНУЛЕВОЙ — в этом весь смысл: формула «Max + max(0, plan - Max)» без учёта
-    // WavesUsed/TasksUsed даёт 2 и 2 вместо 3 и 3, и тест краснеет.
-    [Fact]
-    public async Task ПлашкаБюджета_НенулевойРасход_ПотолкиСчитаютсяОтОстатка()
-    {
-        // План MakeRunningStabAsync: две под-задачи, волны 1 и 2 → plannedWaves=2, plannedTasks=2
-        var (stab, _) = await MakeRunningStabAsync("budget-after-used");
-        ((ITeamRunState)_sessions).WithTeamState(stab.Id, t =>
-        {
-            t.Budget.MaxWaves = 2;
-            t.Budget.WavesUsed = 1;
-            t.Budget.MaxTasks = 2;
-            t.Budget.TasksUsed = 1;
-            return true;
-        });
-
-        await _sessions.BroadcastTeamImplementAsync(stab.Id, _sessions.GetById(stab.Id)!);
-
-        var budget = Team(stab.Id).Budget;
-        budget.MaxWavesAfter.Should().Be(3,
-            "остаток волн 2-1=1, план на 2 — потолок поднимется до 2+1=3; формула без учёта расхода дала бы 2");
-        budget.MaxTasksAfter.Should().Be(3,
-            "остаток задач 2-1=1, план на 2 — потолок поднимется до 2+1=3; формула без учёта расхода дала бы 2");
-    }
-
-    [Fact]
-    public async Task ПлашкаБюджета_ПланУкладываетсяВОстаток_ПотолкиНеДвигаются()
-    {
-        // Обратная сторона той же формулы: расход есть, но остатка хватает — расширять нечего,
-        // и плашка обязана показывать текущий потолок, а не «поднимется до».
-        var (stab, _) = await MakeRunningStabAsync("budget-after-fits");
-        ((ITeamRunState)_sessions).WithTeamState(stab.Id, t =>
-        {
-            t.Budget.MaxWaves = 5;
-            t.Budget.WavesUsed = 1;
-            t.Budget.MaxTasks = 6;
-            t.Budget.TasksUsed = 2;
-            return true;
-        });
-
-        await _sessions.BroadcastTeamImplementAsync(stab.Id, _sessions.GetById(stab.Id)!);
-
-        var budget = Team(stab.Id).Budget;
-        budget.MaxWavesAfter.Should().Be(5, "остаток 4 ≥ плана 2 — потолок волн не двигается");
-        budget.MaxTasksAfter.Should().Be(6, "остаток 4 ≥ плана 2 — потолок задач не двигается");
     }
 
     // --- P1-2 (F2+F3): артефакт согласованной версии плана и владение plan-задачей ---

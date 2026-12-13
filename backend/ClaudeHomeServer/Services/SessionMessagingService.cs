@@ -136,15 +136,19 @@ public sealed class SessionMessagingService(SessionManager sessions, ProjectMana
         }
 
         // Режим «Командная реализация» (Э4): агент, пишущий в чат-штаб, поднимает ему платный
-        // ход — значит расходует ту же квоту пробуждения, что и доклад-блокер. Без этого
-        // бюджет обходился бы соседним инструментом: chats_send вместо chats_report_up.
+        // ход — значит расходует ту же серию пробуждений без прогресса, что и доклад-блокер.
+        // Без этого защита от петли обходилась бы соседним инструментом: chats_send вместо
+        // chats_report_up. (Бюджет итерации снят 12.12.2026 — серия обнуляется продвижением
+        // step-задач, отказ поднимает карточку «координатор крутится без прогресса».)
         var wakeSpent = false;
+        var wakeGeneration = 0;
         if (callerSessionId is not null)
         {
             var wake = sessions.TryConsumeTeamWakeup(sessionId);
             if (wake.TeamMode && !wake.Allowed)
                 return new SendOutcome.TeamWakeDenied(wake.Reason);
             wakeSpent = wake.TeamMode;
+            wakeGeneration = wake.Generation;
         }
 
         // Актор нового хода: сообщение агента наследует актора вызывателя (его живой ход), прямой
@@ -198,14 +202,16 @@ public sealed class SessionMessagingService(SessionManager sessions, ProjectMana
         }
         catch (InvalidOperationException) { return new SendOutcome.NotFound(); }
 
-        // Квота списана авансом, а сообщение не дошло (дубль, переполнение очереди, занято
-        // ожиданием человека, отказано на приёме — ход детского чата только его
+        // Вызов серии списан авансом, а сообщение не дошло (дубль, переполнение очереди,
+        // занято ожиданием человека, отказано на приёме — ход детского чата только его
         // владельца-ребёнка) — возвращаем единицу: иначе наивные ретраи агента выжигали
         // бы MaxWakeups без единого реального хода. Принятое в очередь (не дубль) не
-        // рефандим — доставка по концу хода ход поднимет.
+        // рефандим — доставка по концу хода ход поднимет. Поколение списания: возврат
+        // не тронет НОВУЮ серию, если между списанием и возвратом продвижение шагов
+        // обнулила её (иначе ретрай «съел» бы честные вызовы идущей серии).
         if (wakeSpent && result is SendAndWaitResult.Queued { Duplicate: true }
             or SendAndWaitResult.QueueFull or SendAndWaitResult.Busy or SendAndWaitResult.Refused)
-            sessions.RefundTeamWakeup(sessionId);
+            sessions.RefundTeamWakeup(sessionId, wakeGeneration);
 
         // Явный тип: у switch-выражения без целевого типа общего типа веток нет (CS8506,
         // та же находка, что у ReportUpAsync ниже). Тип нужен и по делу: дальше по исходу

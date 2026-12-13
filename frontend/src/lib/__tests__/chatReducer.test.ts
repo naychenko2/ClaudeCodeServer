@@ -1752,8 +1752,6 @@ describe('teamImplementSnapshot', () => {
   const rest = (over: Partial<SessionTeamImplement> = {}): SessionTeamImplement => ({
     stage: 'interview', waveNumber: 0, plannedWaves: 0, autoWaves: true, stopped: false,
     executorPersonaIds: [], coordinatorNoCode: true, planVersion: 0,
-    budget: { tasksUsed: 0, wavesUsed: 0, runsUsed: 0, retriesUsed: 0, wakeupsUsed: 0,
-      maxTasks: 12, maxWaves: 4, maxRuns: 20, maxRetries: 3, maxWakeups: 10 },
     ...over,
   });
 
@@ -1802,6 +1800,24 @@ describe('teamImplementSnapshot', () => {
     expect(snap.stage).toBe('idle');
     expect(snap.waveNumber).toBe(0);
     expect(snap.plannedWaves).toBe(0);
+  });
+
+  // Бюджет итерации снят (фича «Снять бюджетные лимиты», 12.12.2026): свежий снимок
+  // поля budget не несёт, а СТАРЫЕ записи sessions.json с ним читаются штатно —
+  // лишнее поле просто игнорируется, в live-состояние не протекает
+  it('бюджет снят: в снимке нет поля budget, старый REST с budget читается без мусора', () => {
+    const snap = teamImplementSnapshot(rest());
+    expect(snap).not.toHaveProperty('budget');
+    const oldWithBudget = {
+      ...rest({ stage: 'confirming', planVersion: 2 }),
+      budget: { tasksUsed: 5, wavesUsed: 1, runsUsed: 0, retriesUsed: 0, wakeupsUsed: 0,
+        maxTasks: 12, maxWaves: 4, maxRuns: 20, maxRetries: 3, maxWakeups: 10,
+        maxWavesAfter: 0, maxTasksAfter: 0 },
+    } as unknown as SessionTeamImplement;
+    const fromOld = teamImplementSnapshot(oldWithBudget);
+    expect(fromOld).not.toHaveProperty('budget');
+    expect(fromOld.stage).toBe('confirming');
+    expect(fromOld.planVersion).toBe(2);
   });
 });
 

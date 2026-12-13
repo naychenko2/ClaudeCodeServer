@@ -110,7 +110,7 @@ public sealed class DotnetBuildService
         var turnId = ProcessTurnIds.New();
         var spec = BuildSpec(request, turnId);
         var slot = await _pipeline.AcquireAsync(spec,
-            busy => progress?.Invoke(new TestRunProgress("queued", $"ждёт очереди сборок (занято {busy})")), limit.Token, "dotnet-build");
+            busy => progress?.Invoke(new TestRunProgress("queued", $"ждёт очереди сборок (занято {busy})")), limit.Token, "dotnet-build", "back");
         if (slot is null)
             // «Погашен» здесь было бы враньём: процесса не было
             return run.Result(null, turnId: null) with

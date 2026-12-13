@@ -43,16 +43,13 @@ public sealed class PhasePipeline
     // бы снять маркер в окне между проверкой счётчика и записью
     private readonly object _sync = new();
 
-    private readonly ILogger<PhasePipeline>? _logger;
-
-    public PhasePipeline(ILogger<PhasePipeline>? logger = null) : this(null, TimeSpan.FromSeconds(10), logger) { }
+    public PhasePipeline() : this(null, TimeSpan.FromSeconds(10)) { }
 
     // Для тестов: свой экземпляр гейта вместо процесс-глобального и короткая пауза на выход
-    internal PhasePipeline(BuildConcurrencyGate? gate, TimeSpan exitGrace, ILogger<PhasePipeline>? logger = null)
+    internal PhasePipeline(BuildConcurrencyGate? gate, TimeSpan exitGrace)
     {
         _gate = gate;
         _exitGrace = exitGrace;
-        _logger = logger;
     }
 
     // Отпечатки успешных сборок — один набор на процесс, как и блокировка дерева: их пишут и
@@ -206,48 +203,25 @@ public sealed class PhasePipeline
         return limit;
     }
 
-    // Захват слота гейта. Свободно — сразу; иначе onQueued(лимит гейта) и ожидание. null —
-    // оборвано в очереди (отмена или потолок): процесс не запускался
-    public async Task<IDisposable?> AcquireAsync(ProcessSpec spec, Action<int> onQueued, CancellationToken limit,
-        string operation = "other")
+    // Захват слота гейта: проба → очередь → освобождение. Свободно — сразу; иначе
+    // onQueued(лимит гейта) и ожидание. null — оборвано в очереди (отмена или потолок):
+    // процесс не запускался. Учёт занятия слота («BuildQueue …») пишет сам гейт: метки
+    // operation и lane уходят ему, учёт один на всех держателей слота — дублирующих
+    // записей здесь нет
+    public async Task<BuildSlot?> AcquireAsync(ProcessSpec spec, Action<int> onQueued, CancellationToken limit,
+        string operation = "other", string lane = "other")
     {
         var gate = Gate;
-        var slot = gate.TryAcquire(spec);
-        var queued = slot is null;
-        var start = Stopwatch.GetTimestamp();
-        if (slot is null)
+        var slot = gate.TryAcquire(spec, operation, lane);
+        if (slot is not null) return slot;
+        onQueued(gate.Limit);
+        try
         {
-            onQueued(gate.Limit);
-            try
-            {
-                slot = await gate.AcquireAsync(spec, limit);
-            }
-            catch (OperationCanceledException)
-            {
-                _logger?.LogInformation("BuildQueue operation={Operation} limit={Limit} status=cancelled waitMs={WaitMs} heldMs=0",
-                    operation, gate.Limit, (long)Stopwatch.GetElapsedTime(start).TotalMilliseconds);
-                return null;
-            }
+            return await gate.AcquireAsync(spec, limit, operation, lane);
         }
-        if (_logger is null || !spec.Heavy || gate.Limit == 0) return slot;
-        var acquired = Stopwatch.GetTimestamp();
-        return new MeasuredSlot(slot, _logger, operation, gate.Limit, acquired,
-            queued ? (long)Stopwatch.GetElapsedTime(start, acquired).TotalMilliseconds : 0);
-    }
-
-    // Один замер на занятие слота, даже если под ним несколько фаз и шардов.
-    private sealed class MeasuredSlot(IDisposable slot, ILogger logger, string operation, int limit,
-        long acquired, long waitMs) : IDisposable
-    {
-        private int _released;
-
-        public void Dispose()
+        catch (OperationCanceledException)
         {
-            if (Interlocked.Exchange(ref _released, 1) != 0) return;
-            var heldMs = (long)Stopwatch.GetElapsedTime(acquired).TotalMilliseconds;
-            slot.Dispose();
-            logger.LogInformation("BuildQueue operation={Operation} limit={Limit} status=released waitMs={WaitMs} heldMs={HeldMs}",
-                operation, limit, waitMs, heldMs);
+            return null;
         }
     }
 

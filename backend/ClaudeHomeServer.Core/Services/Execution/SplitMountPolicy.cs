@@ -55,9 +55,19 @@ public static class SplitMountPolicy
     /// менеджера; фильтрует всё равно <see cref="CheckMount"/>.
     /// </summary>
     public static IReadOnlyList<SplitMount> AllowedMounts(SplitHostRole role, SplitMountContext ctx, string ownerId)
-        => role == SplitHostRole.Outer
-            ? [new SplitMount(ctx.ProjectRoot, "/work", false)]
-            : [new SplitMount(Path.Combine(ctx.ProfilesRoot, ownerId), "/profile", false)];
+    {
+        if (role == SplitHostRole.Outer)
+            return [new SplitMount(ctx.ProjectRoot, "/work", false)];
+
+        // ownerId валидируется ДО Path.Combine: абсолютное значение отбрасывает ProfilesRoot,
+        // составное строит путь за границей — таблица внутренней роли не собирается (У13)
+        if (!IsStrictOwnerSegment(ownerId))
+            throw new ArgumentException(
+                $"ownerId «{ownerId}» не строгий один сегмент пути — профиль внутренней роли не собирается (У13)",
+                nameof(ownerId));
+
+        return [new SplitMount(Path.Combine(ctx.ProfilesRoot, ownerId), "/profile", false)];
+    }
 
     /// <summary>
     /// Проверка флагов docker run (имя образа и команда контейнера в список не входят —
@@ -113,9 +123,19 @@ public static class SplitMountPolicy
         if (colon <= 0)
             return $"Спецификатор тома «{spec}» неразбираем: нужен вид host:container[:ro]";
 
+        // Диск-префикс (вид «C:\...», RP-1r): первое двоеточие Windows-пути — часть диска,
+        // разбор отдал бы хосту «C» и выдал ложный отказ «путь не абсолютен» — форма явно
+        // запрещена: хостовые пути пары абсолютные и лежат внутри корня стенда
+        if (colon == 1 && char.IsAsciiLetter(spec[0]))
+            return $"Спецификатор тома «{spec}»: Windows-диск-префикс (вид «C:\\...») не поддерживается — хостовый путь пары абсолютный внутри корня стенда (У9)";
+
         var host = spec[..colon];
         var container = spec[(colon + 1)..];
-        var containerPath = container.EndsWith(":ro", StringComparison.Ordinal) ? container[..^3] : container;
+        // необязательные режимы :ro и :rw — оба по три символа, снимаются с контейнерного пути
+        var containerPath =
+            container.EndsWith(":ro", StringComparison.Ordinal) || container.EndsWith(":rw", StringComparison.Ordinal)
+                ? container[..^3]
+                : container;
         if (containerPath.Contains(DockerSocketPath, StringComparison.Ordinal))
             return $"Сокет движка контейнеров ({DockerSocketPath}) не монтируется ни одной роли (У9)";
 
@@ -135,7 +155,10 @@ public static class SplitMountPolicy
 
     // Хостовый путь: абсолютный, строго внутри корня стенда, без секретных каталогов;
     // по ролям — профиль только внутренней, проект только наружной; профиль внутренней —
-    // только точный каталог её владельца (У13)
+    // только точный каталог её владельца (У13). ФИЛЬТР НЕ ЗАМЕНЯЕТ таблицу §2.1: он
+    // отбраковывает заведомо запрещённое, но пропускает и каталоги, которых в таблице
+    // нет (например, иной каталог стенда) — полный набор маунтов пары собирает менеджер
+    // (OC-2A) строго по таблице §2.1, фильтр — последний барьер, а не источник маунтов
     private static string? CheckMountPath(
         string hostPath, SplitHostRole role, SplitMountContext ctx, string ownerId)
     {
@@ -173,19 +196,31 @@ public static class SplitMountPolicy
             {
                 // У13 per-owner-граница: внутренний контейнер получает ТОЛЬКО точный
                 // каталог <ProfilesRoot>/<ownerId>. Сам корень ProfilesRoot, чужой
-                // подкаталог и «нестрогий» ownerId — отказ.
-                if (Split(ownerId) is not [var owner])
-                    return $"ownerId «{ownerId}» не один сегмент пути — per-owner-граница профиля не определима (У13)";
+                // подкаталог, подкаталог СВОГО профиля и «нестрогий» ownerId — отказ.
+                // Проверка по СЫРОЙ строке ownerId до Split (RP-1r): иначе «a/../b»
+                // схлопнулось бы в «b», а «owner/» в «owner» в обход границы
+                if (!IsStrictOwnerSegment(ownerId))
+                    return $"ownerId «{ownerId}» не строгий один сегмент пути (без разделителей, «.», «..») — per-owner-граница профиля не определима (У13)";
+                var owner = ownerId;
 
                 if (segments.Count < profiles.Count + 1)
                     return "Профиль монтируется по владельцу, а не весь каталог профилей (У13)";
                 if (!segments.SequenceEqual(profiles.Append(owner)))
-                    return $"Профиль «{hostPath}» чужого владельца: внутренней роли — только «{ctx.ProfilesRoot}/{owner}» (У13)";
+                    return $"Внутренней роли — только точный каталог профиля «{ctx.ProfilesRoot}/{owner}», без подкаталогов и чужих профилей: «{hostPath}» под эту границу не подходит (У13)";
             }
         }
 
         return null;
     }
+
+    // ownerId — строгий один сегмент пути: проверка по СЫРОЙ строке, а не после Split
+    // (RP-1r): нормализация схлопнула бы «a/../b» в один «b» и приняла его за владельца
+    private static bool IsStrictOwnerSegment(string ownerId) =>
+        ownerId.Length > 0
+        && !ownerId.Contains('/', StringComparison.Ordinal)
+        && !ownerId.Contains('\\', StringComparison.Ordinal)
+        && ownerId != "."
+        && ownerId != "..";
 
     // Сегменты пути для лексического сравнения без обращения к ФС: «..» схлопываются,
     // повторные разделители и «.» отбрасываются — как в AgentForbiddenPaths

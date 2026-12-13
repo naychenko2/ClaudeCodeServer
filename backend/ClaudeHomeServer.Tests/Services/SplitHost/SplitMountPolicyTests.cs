@@ -186,6 +186,84 @@ public sealed class SplitMountPolicyTests
             "пустой ownerId — граница не определима (У13)");
     }
 
+    [Theory]
+    [InlineData("a/../b")]
+    [InlineData("./x")]
+    public void RawTraversalOwner_Отказ(string ownerId)
+    {
+        // Guard по СЫРОЙ строке ownerId до Split (RP-1r): «a/../b» не схлопывается в «b»,
+        // а «./x» в «x» в обход per-owner-границы — путь, совпадающий с нормализованным
+        // профилем, штатным считаться не должен
+        SplitMountPolicy.CheckMount(new SplitMount($"{ProfilesRoot}/{ownerId}", "/profile", false),
+            SplitHostRole.Inner, Ctx, ownerId).Should().NotBeNull(
+            $"ownerId «{ownerId}» — не строгий один сегмент пути (У13)");
+    }
+
+    [Fact]
+    public void OwnSubdir_Отказ()
+    {
+        // Подкаталог СВОГО профиля (RP-1r): внутренней роли — точный каталог владельца,
+        // без вложенных путей
+        var args = new[] { "-v", $"{ProfilesRoot}/{Owner}/sub:/profile" };
+        SplitMountPolicy.CheckDockerArgs(args, SplitHostRole.Inner, Ctx, Owner).Should().NotBeNull(
+            "профиль монтируется точно, без подкаталогов (У13)");
+    }
+
+    [Fact]
+    public void DotOwner_Отказ()
+    {
+        // ownerId «.» не определяет владельца даже при валидном пути профиля (У13)
+        SplitMountPolicy.CheckMount(new SplitMount($"{ProfilesRoot}/{Owner}", "/profile", false),
+            SplitHostRole.Inner, Ctx, ".").Should().NotBeNull(
+            "ownerId «.» — не строгий сегмент (У13)");
+    }
+
+    [Fact]
+    public void TrailingSlashOwner_Отказ()
+    {
+        // ownerId «owner/» (RP-1r): Split вернул бы его как один сегмент «owner» и
+        // пропустил штатный маунт — отбраковка по сырой строке
+        SplitMountPolicy.CheckMount(new SplitMount($"{ProfilesRoot}/{Owner}", "/profile", false),
+            SplitHostRole.Inner, Ctx, "owner/").Should().NotBeNull(
+            "ownerId «owner/» с разделителем — граница не определима (У13)");
+    }
+
+    [Fact]
+    public void СвойПрофильССуффиксомRw_Проходит()
+    {
+        // Необязательный режим в спецификаторе тома: :rw — штатный вид наравне с :ro (RP-1r)
+        var args = new[] { "-v", $"{ProfilesRoot}/{Owner}:/profile:rw" };
+        SplitMountPolicy.CheckDockerArgs(args, SplitHostRole.Inner, Ctx, Owner).Should().BeNull(
+            "свой профиль с :rw — штатно (У13)");
+    }
+
+    [Fact]
+    public void ДисковаяБукваВТома_ЯвныйОтказ()
+    {
+        // Windows-путь «C:\...» (RP-1r): раньше первое двоеточие отдавало хосту «C»
+        // и давало ложный отказ «путь не абсолютен»; теперь диск-префикс запрещён явно
+        var refusal = SplitMountPolicy.CheckDockerArgs(
+            ["-v", @"C:\profiles\owner:/profile"], SplitHostRole.Inner, Ctx, Owner);
+        refusal.Should().NotBeNull("диск-префикс в спецификаторе тома — отказ (У9)");
+        refusal.Should().Contain("диск-префикс", "отказ явный про диск-префикс, а не артефакт разбора");
+    }
+
+    [Fact]
+    public void AllowedMounts_НестрогийOwnerId_Отказ()
+    {
+        // ownerId валидируется до Path.Combine (RP-1r): абсолютное значение отбрасывает
+        // ProfilesRoot, составное строит путь за границей — таблица не собирается
+        Action absoluteOwner = () => SplitMountPolicy.AllowedMounts(SplitHostRole.Inner, Ctx, "/etc");
+        absoluteOwner.Should().Throw<ArgumentException>("абсолютный ownerId отбрасывает ProfilesRoot (У13)");
+
+        Action compositeOwner = () => SplitMountPolicy.AllowedMounts(SplitHostRole.Inner, Ctx, "a/b");
+        compositeOwner.Should().Throw<ArgumentException>("составной ownerId строит путь за границей (У13)");
+
+        // штатный ownerId — таблица собирается как прежде
+        SplitMountPolicy.AllowedMounts(SplitHostRole.Inner, Ctx, Owner)
+            .Should().ContainSingle(m => m.HostPath == $"{ProfilesRoot}/{Owner}");
+    }
+
     [Fact]
     public void ЯвныйМаунт_ПроверяетсяТемЖеФильтром()
     {

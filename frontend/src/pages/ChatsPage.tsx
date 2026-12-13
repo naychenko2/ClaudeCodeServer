@@ -41,6 +41,11 @@ import { issueReturnTicket } from '../lib/chatReturn';
 import { isSubsystemEnabled } from '../lib/subsystems';
 import { ContextPanelHost } from '../components/generation/ContextPanelHost';
 import { PersonalFilesPanel } from '../features/files/PersonalFilesPanel';
+// Швы W1C/W1L (M2-W3): сессионные тела и личные адаптеры — вход K2 для hosts
+import { sessionPanelBody } from './workspace/mobileBodies/session';
+import { personalFilesBody, personalSoundBody } from './workspace/mobileBodies/personal';
+import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
+import { isGlobalPersona } from '../lib/personaZone';
 import { REVEAL_PANEL_EVENT, SLOT_WORKSPACE_PANEL_DEF, useSlot } from '../lib/subsystems/registry';
 import type { RevealPanelDetail, WorkspacePanelDefApi, WorkspacePanelDefCtx } from '../lib/subsystems/registryCore';
 import { isGenPanelKey, markGenPanelDismissed } from '../lib/genPanelDismissed';
@@ -577,6 +582,10 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
     { kind: 'personal', session: activeChat, isAdmin: isAdminChat },
     personalPanelDeps,
   ), [activeChat, isAdminChat, personalPanelDeps]);
+  // Сессионные тела W1C (План/Агенты/Персона): артефакты личного чата —
+  // подписка ХОСТА (у тела второй подписки нет, контракт mobileBodies/session).
+  // Личный чат: projectId не передаётся — лента едет через api.chats
+  const personalArtifacts = useSessionArtifacts(activeChat?.id ?? null, undefined, '', null);
   // Зеркала набора и чата для колбэков: ensurePersonalPanel зовётся из слушателя
   // события с фиксированными deps, актуальные значения читает через ref
   // (образец WorkspacePage sheetEntriesRef/mobileRevealRef)
@@ -679,16 +688,37 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
   const ensurePersonalPanelRef = useRef(ensurePersonalPanel);
   ensurePersonalPanelRef.current = ensurePersonalPanel;
 
-  // Тела мобильных панелей личной области: «Файлы» — папка «Личного» пользователя
-  // (тот же компонент, что в десктопной правой зоне), «Контекст» — ContextPanelHost
-  // в мобильной раскладке. plan/agents (W1C), personal-sound (W1L): резолвер не
-  // выдаёт ключ без тела, а после подключения адаптеров интегратором тела
-  // появятся здесь. Свой заголовок тела не рисуют — его даёт общая шапка шторки.
+  // Тела мобильных панелей личной области (швы W1C/W1L подключены):
+  //  • «Мои файлы» — тело адаптера personalFilesBody (папка «Личного», isMobile);
+  //  • «Контекст» — ContextPanelHost в мобильной раскладке (оболочка вклада нет);
+  //  • «План»/«Агенты»/«Персона» (W1C) — тот же вход sessionPanelBody, что у
+  //    реестра K2, но область ЛИЧНАЯ; допуск sessionGate внутри тела — прямой
+  //    переход из сохранённой раскладки его не обходит;
+  //  • «Звук из Личного» (W1L) — листовое тело вклада audioEditor (layout='sheet').
+  // Свой заголовок тела не рисуют — его даёт общая шапка шторки.
   const renderPersonalSheetBody = (key: string): ReactNode => {
     const chat = activeChatRef.current;
     if (!chat) return null;
-    if (key === 'files') return <PersonalFilesPanel sessionId={chat.id} />;
+    if (key === 'files') return personalFilesBody(chat.id);
     if (key === 'chatContext') return <ContextPanelHost session={chat} project={null} isMobile embedded layout="column" />;
+    if (key === 'plan' || key === 'agents' || key === 'context') {
+      return sessionPanelBody(key, {
+        area: { kind: 'personal' },
+        session: chat,
+        artifacts: personalArtifacts,
+        // Собеседники личного чата — глобальные персоны (контракт W1C)
+        personas: personas.filter(isGlobalPersona),
+        // Выбор собеседника применяет хозяин тем же обновлением, что и ChatPanel
+        onSessionUpdated: handleChatEdited,
+        requestReturn: closePersonalPanelSheet,
+      });
+    }
+    if (key === 'personal-sound') {
+      return personalSoundBody({
+        projectId: null, sessionId: chat.id, isMobile: true,
+        onClose: closePersonalPanelSheet,
+      });
+    }
     return null;
   };
 

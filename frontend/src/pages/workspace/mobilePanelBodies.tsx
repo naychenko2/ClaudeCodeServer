@@ -11,8 +11,9 @@
 // ctx.requestReturn(); «назад» вернёт шторку на ту же панель/высоту/папку.
 //
 // M2-W3: подключены швы W1 — notes (W1P: projectLibraryBody, единый вход
-// каталога и REVEAL) и video (W1V: BroadcastBody, один живой кадр через общий
-// оверлей).
+// каталога и REVEAL), video (W1V: BroadcastBody, один живой кадр через общий
+// оверлей), сессионные plan/agents/context (W1C: sessionPanelBody, одно тело
+// на обе области) и «Звук из Личного» (W1L: personalSoundBody, вклад слота).
 import type { ReactNode } from 'react';
 import type { AuthState, Persona, Project, ProjectService, Session, SkillsData, Task } from '../../types';
 import type { TerminalInfo } from '../../lib/terminalSignalr';
@@ -39,7 +40,10 @@ import { PROJECT_SHEET_TOOLS } from './panelCatalog';
 // Швы W1 (M2-W3): подключение экспортов — тела правки не получают
 import { projectLibraryBody } from './mobileBodies/project';
 import { BroadcastBody } from './mobileBodies/broadcast';
+import { sessionPanelBody, type SessionPanelBodyKey } from './mobileBodies/session';
+import { personalSoundBody } from './mobileBodies/personal';
 import { isSubsystemEnabled } from '../../lib/subsystems';
+import type { SessionArtifacts } from '../../hooks/useSessionArtifacts';
 
 // Контекст тела: всё, что панель в шторке берёт у хозяина. Поля разделены на
 // данные (проект/сессия/состояние) и колбэки (уходы из шторки с возвратом).
@@ -48,6 +52,18 @@ export interface MobileBodyCtx {
   // Активный чат проекта (null — чат не выбран)
   session: Session | null;
   auth: AuthState;
+  // ── Сессионные тела (W1C: mobileBodies/session) ──
+  // Артефакты текущей сессии — подписка ХОСТА (useSessionArtifacts): тело
+  // второй подписки не заводит; null — ещё не загружены
+  sessionArtifacts: SessionArtifacts | null;
+  // Собеседники явного выбора «Персоны» (контракт session.tsx): проектный
+  // хост — команда+глобальные, личный — глобальные
+  sessionPersonas: Persona[];
+  // Агент → ход: штатный вызов хозяина (опционально: хост без прокрутки ленты
+  // его не даёт — тап по агенту тогда только закрывает шторку)
+  onGoToTurn?: (agentId: string) => void;
+  // Выбор собеседника применён хозяином (штатное обновление сессии)
+  onSessionUpdated?: (updated: Session) => void;
   // Путь открытого файла и полноэкранный режим файла (досье/чат-исключения)
   openFile: string | null;
   openCommitFile: string | null;
@@ -111,6 +127,21 @@ export interface MobileBodyCtx {
 }
 
 type Body = (ctx: MobileBodyCtx) => ReactNode;
+
+// Сессионное тело (W1C): реестр рисует ПРОЕКТНУЮ ветку — область из ctx.project;
+// допуск sessionGate внутри sessionPanelBody проверяется при показе И при
+// действиях (прямой переход из сохранённой раскладки его не обходит). Личный
+// хост (ChatsPage) зовёт sessionPanelBody сам с area personal — вход тот же.
+const sessionBodyOf = (key: SessionPanelBodyKey): Body => (ctx) =>
+  sessionPanelBody(key, {
+    area: { kind: 'project', project: ctx.project },
+    session: ctx.session,
+    artifacts: ctx.sessionArtifacts,
+    personas: ctx.sessionPersonas,
+    onGoToTurn: ctx.onGoToTurn,
+    onSessionUpdated: ctx.onSessionUpdated,
+    requestReturn: ctx.requestReturn,
+  });
 
 // Реестр тел. Ключи — ровно MOBILE_BODY_KEYS резолвера (мобильный набор не
 // выдаёт ключ без этой записи; сторожа а/б в mobilePanels.test.tsx сверяют
@@ -253,6 +284,20 @@ export const MOBILE_BODIES: Record<string, Body> = {
       onClose={ctx.closeSheet}
     />
   ),
+  // W1C (шов mobileBodies/session): сессионные панели чата — «План» (история
+  // планов), «Агенты» (агент → ход) и «Персона» (явный выбор собеседника;
+  // это НЕ «chatContext» генерации). Тело одно на обе области — в реестре
+  // проектная ветка, личная рисуется хостом ChatsPage тем же входом
+  plan: sessionBodyOf('plan'),
+  agents: sessionBodyOf('agents'),
+  context: sessionBodyOf('context'),
+  // W1L (шов mobileBodies/personal): «Звук из Личного» — вклад audioEditor
+  // (isAvailable: projectId === null), листовое тело того же рендера, что у
+  // десктопа. В набор проектной области ключ не входит (его нет в WORKSPACE_KEYS)
+  'personal-sound': (ctx) => personalSoundBody({
+    projectId: ctx.project.id, sessionId: ctx.session?.id ?? null,
+    isMobile: true, onClose: ctx.closeSheet,
+  }),
   // Псевдоключ «Инструменты» (PROJECT_SHEET_TOOLS): у панели нет своей записи в
   // реестре — это экран из каталога, а не панель рельса
   [PROJECT_SHEET_TOOLS]: (ctx) => (

@@ -66,12 +66,14 @@ export interface MobilePanelDeps {
 
 // Ключи с СТАТИЧНЫМ мобильным телом (реестр mobilePanelBodies.tsx). У ключа
 // вне трёх нижних таблиц строки в мобильном наборе нет: нет тела — нет строки.
-// M2-W3: подключены швы W1 — notes (W1P, mobileBodies/project) и video (W1V,
-// mobileBodies/broadcast); plan/agents/context/personal-sound — после решения
-// по личной области (швы W1C/W1L требуют хост-контекста).
+// M2-W3: подключены швы W1 — notes (W1P, mobileBodies/project), video (W1V,
+// mobileBodies/broadcast) и сессионные plan/agents/context (W1C,
+// mobileBodies/session — одно тело на обе области: проектную ветку рисует
+// реестр K2, личную — хост ChatsPage).
 export const MOBILE_BODY_KEYS: readonly string[] = [
   'files', 'tasks', 'changes', 'team', 'skills', 'graph', 'arch', 'knowledge', 'docs',
-  'dossiers', 'chatContext', 'terminal', 'preview', 'notes', 'video', PROJECT_SHEET_TOOLS,
+  'dossiers', 'chatContext', 'terminal', 'preview', 'notes', 'video',
+  'plan', 'agents', 'context', PROJECT_SHEET_TOOLS,
 ];
 
 // Ключи-модалки: тело — прежняя модалка меню «⋯ Ещё» (тот же гейт isAvailable).
@@ -80,7 +82,9 @@ export const MOBILE_MODAL_KEYS: readonly string[] = ['localModel', 'hygiene'];
 
 // Ключи-вклады слота: тело рисует подсистема через def.render (как
 // ContextSheet.LibrarySheet), доступность — у вклада (isAvailable).
-export const MOBILE_SLOT_KEYS: readonly string[] = ['characters', 'voices'];
+// «Звук из Личного» (W1L): вклад audioEditor (isAvailable: projectId === null),
+// в наборе только личной области — проектного ключа у него нет.
+export const MOBILE_SLOT_KEYS: readonly string[] = ['characters', 'voices', 'personal-sound'];
 
 // Сессионные ключи: панель принадлежит чату. В store (panelSheetState) они
 // пишутся с sessionId; в другом чате не восстанавливаются.
@@ -183,8 +187,8 @@ function projectEntries(scope: Extract<MobilePanelScope, { kind: 'project' }>, d
 // рисует оболочка (ContextPanelHost, ChatsPage.tsx:784-790 — вклад у него нет и
 // из перечня вкладов он исключён намеренно), plan/agents/context — сессионные
 // панели. Вклада у них нет, defAvailable для них false — доступность личной
-// области у них берётся НЕ из вклада, а из реестра тел (тело личных панелей
-// придёт в W1): нет тела — нет строки.
+// области у них берётся НЕ из вклада, а из реестра тел (W1C подключён:
+// mobileBodies/session — тело одно на обе области): нет тела — нет строки.
 const PERSONAL_CHAT_PANEL_KEYS: readonly string[] = ['chatContext', ...SESSION_KEYS];
 
 // Личная область: CHAT_RIGHT_KEYS с chatPanelDefAllowed, «Файлы» — личная папка

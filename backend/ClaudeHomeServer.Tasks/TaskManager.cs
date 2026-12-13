@@ -2746,7 +2746,13 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         var probeRole = req.Role is null ? probe.Role : Trimmed(req.Role);
         var probeFid = req.FeatureId is null ? probe.FeatureId : Trimmed(req.FeatureId);
         // Изменение R эпика: acceptance самого эпика (ключ замка — собственный id эпика).
-        if (probe.Role == TaskRoles.Feature && req.Acceptance is not null)
+        // Запись Evidence КАРТОЧКИ ЭПИКА — тоже под этим замком (доработка 6, дельта-ревью
+        // b1b03fcd, major 2): гейт закрытия фичи (EnsureClosable) опирается на свидетельства
+        // карточки эпика, а без замка параллельная правка текста R и запись свидетельства
+        // оставляли запись по СТАРОМУ тексту критерия — фича закрывалась с устаревшим
+        // свидетельством. FeatureId карточки эпика равен null — ветка ниже (probe.FeatureId)
+        // её не ловит.
+        if (probe.Role == TaskRoles.Feature && (req.Acceptance is not null || req.Evidence is not null))
             featureLock = FeatureRequirementLock(probe.Id);
         // Операции финала: закрытие (переход в Done), ПЕРЕОТКРЫТИЕ (Done → не-Done —
         // fail-closed сброс устаревших свидетельств по свежей проекции, доработка 5),
@@ -2989,6 +2995,15 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // переоткрытии сериализуется замком эпика (UpdateInternal).
         bool reopeningFinal = finalEpic is not null && wasDone
             && effective.Status != TaskItemStatus.Done;
+        // Закрытая карточка (Done, не переоткрыта) — иммутабельная историческая пара
+        // «снимок Acceptance + свидетельства» (доработка 6, дельта-ревью b1b03fcd, major 1).
+        // Условие НЕ зависит от newAcceptance: клиент без covers пересылает поле acceptance
+        // целиком (эхо R-копий — задокументированный контракт, см. выше), и такой апдейт
+        // не должен применять к закрытой карточке свежую проекцию эпика: снимок не
+        // перезаписывается, свидетельства пишутся по снимку. Пересборка — только
+        // closingFinal/переоткрытие. У не-финальных карточек reopeningFinal всегда false:
+        // Done-карточка тоже иммутабельна, пока статус не вышел из Done.
+        bool immutableClosedPair = wasDone && !reopeningFinal;
         // Свидетельства ПИШУТСЯ только когда апдейт их реально меняет (доработка 5,
         // дельта-ревью 64806b2c, majors 1-2). Триггеры записи: явные свидетельства
         // (req.Evidence), смена критериев (newAcceptance — сброс устаревших по снимок→новый
@@ -3007,12 +3022,13 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         if (req.Evidence is not null)
         {
             evidenceWritten = true;
-            if (wasDone && !reopeningFinal && newAcceptance is null)
+            if (immutableClosedPair)
             {
-                // Явная запись по ЗАКРЫТОЙ карточке (не переоткрытие, критерии не меняются) —
-                // мерж в СНИМОК: историческая пара, без сброса устаревших по актуальной
-                // проекции (записи по R, текст которого изменился после закрытия, не стираются);
-                // проверка входящих — по критериям, по которым карточка закрывалась.
+                // Явная запись по ЗАКРЫТОЙ карточке (не переоткрытие) — мерж в СНИМОК:
+                // историческая пара, без сброса устаревших по актуальной проекции (записи
+                // по R, текст которого изменился после закрытия, не стираются); проверка
+                // входящих — по критериям, по которым карточка закрывалась. От поля
+                // acceptance не зависит (major 1): апдейт с эхо-acceptance пишет по снимку.
                 effEvidence = AcceptanceRules.MergeEvidence(task.Evidence, req.Evidence, task.Acceptance);
             }
             else
@@ -3024,7 +3040,9 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 effEvidence = effEvidence.Where(e => effAcceptance.Any(c => c.Id == e.CriterionId)).ToList();
             }
         }
-        else if (newAcceptance is not null || closingFinal || reopeningFinal)
+        // Иммутабельная пара (major 1) сюда не попадает и не пишет: эхо-acceptance закрытой
+        // карточки не применяет свежую проекцию эпика к её свидетельствам.
+        else if (!immutableClosedPair && (newAcceptance is not null || closingFinal || reopeningFinal))
         {
             evidenceWritten = true;
             effEvidence = AcceptanceRules.DropStaleEvidence(task.Evidence, task.Acceptance, effAcceptance);
@@ -3214,8 +3232,16 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // Закрытый финал ДО переоткрытия так не перезаписывается: синхронизация его не
         // трогает — исторический снимок остаётся неизменным.
         // Шов AcceptanceWriteBackInterleaveHook срабатывает ровно на этом пути (см. свойство).
-        if (newAcceptance is not null || closingFinal) task.Acceptance = effAcceptance;
-        else AcceptanceWriteBackInterleaveHook?.Invoke();
+        // Иммутабельная закрытая карточка (major 1, дельта-ревью b1b03fcd): снимок НЕ
+        // перезаписывается даже при incoming acceptance — эхо R-копий клиента не применяет
+        // к закрытой карточке свежую проекцию эпика. Пересборка снимка — только closingFinal
+        // и incoming acceptance открытой/переоткрываемой карточки. Записи у иммутабельной
+        // пары нет — окно шва на этом пути не возникает.
+        if (!immutableClosedPair)
+        {
+            if (newAcceptance is not null || closingFinal) task.Acceptance = effAcceptance;
+            else AcceptanceWriteBackInterleaveHook?.Invoke();
+        }
         // Свидетельства пишутся только когда апдейт их реально меняет (доработка 5,
         // дельта-ревью 64806b2c): явные свидетельства, смена acceptance, закрытие/
         // переоткрытие финала. Каждая запись — под замком эпика (UpdateInternal) и

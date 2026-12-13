@@ -1244,4 +1244,124 @@ public class AcceptanceTests : IDisposable
         }
 #pragma warning restore xUnit1031
     }
+
+    [Fact]
+    public void ЗакрытыйФинал_АпдейтСПолемAcceptance_ИсторическаяПараНеизменна()
+    {
+        // Доработка 6 (дельта-ревью b1b03fcd, major 1): ветка «исторической пары» включалась
+        // только при newAcceptance is null. Клиент без covers пересылает поле acceptance
+        // целиком (эхо R-копий — задокументированный контракт): Update закрытого финала
+        // с полем acceptance уходил в ветку свежей проекции эпика — свидетельство по R1
+        // (текст изменён после закрытия) стиралось, а снимок перезаписывался проекцией
+        // ({R1,R2,R3,c9} вместо {R1,R2,c9}). Фикс: закрытая карточка (Done, не
+        // переоткрыта) — иммутабельная историческая пара, условие не зависит от
+        // newAcceptance. Проба из ревью: правка acceptance на закрытом финале → Evidence
+        // и снимок байт-в-байт прежние.
+        static (string Id, string Text, string? Covers) Pair(AcceptanceCriterion c) =>
+            (c.Id, c.Text, c.Covers is null ? null : string.Join(",", c.Covers));
+
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var final = FinalOf(epic, manual: [new("c9", "ручной")]);
+        _sut.Update(final.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Evidence: [Ev("R1"), Ev("R2"), Ev("c9")]));
+
+        var closed = _sut.GetById(final.Id)!;
+        var snapshotBefore = closed.Acceptance.Select(Pair).ToList();
+        var evidenceBefore = closed.Evidence.Select(e => (e.CriterionId, e.How, e.Result)).ToList();
+
+        // Правка эпика: текст R1 изменён (тот же id), добавлен R3. Закрытый финал
+        // синхронизацией не тронут — исторический снимок остаётся прежним.
+        _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+            [new("R1", "первое, но другой смысл"), new("R2", "второе"), new("R3", "третье")]));
+
+        // Апдейт закрытого финала с полем acceptance — полное эхо хранимого списка
+        // (MCP-клиент пересылает поле целиком, включая R-копии).
+        var echo = closed.Acceptance.Select(c => new AcceptanceCriterion(c.Id, c.Text,
+            c.Covers is null ? null : [.. c.Covers])).ToList();
+        _sut.Update(final.Id, new UpdateTaskRequest(Acceptance: echo));
+
+        var after = _sut.GetById(final.Id)!;
+        after.Status.Should().Be(TaskItemStatus.Done);
+        // Байт-в-байт прежние: снимок (старый текст R1, без R3) и свидетельства (запись
+        // по R1 уцелела — текст изменился ПОСЛЕ закрытия, это историческая пара).
+        // Мутация «вернуть условие newAcceptance is null» красит тест: свежая проекция
+        // стирает свидетельство по R1 и перезаписывает снимок {R1,R2,R3,c9}.
+        after.Acceptance.Select(Pair).Should().Equal(snapshotBefore);
+        after.Evidence.Select(e => (e.CriterionId, e.How, e.Result)).Should().Equal(evidenceBefore);
+
+        // Переоткрытие и повторное закрытие по-прежнему пересобирают снимок:
+        // иммутабельность закрытой карточки — до выхода статуса из Done.
+        _sut.Update(final.Id, new UpdateTaskRequest(Status: TaskItemStatus.Todo));
+        _sut.Update(final.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done,
+            Evidence: [Ev("R1"), Ev("R2"), Ev("R3"), Ev("c9")]));
+        var reclosed = _sut.GetById(final.Id)!;
+        reclosed.Acceptance.Select(c => c.Id).Should().Equal("R1", "R2", "R3", "c9");
+        reclosed.Acceptance.Single(c => c.Id == "R1").Text
+            .Should().Be("первое, но другой смысл", "снимок пересобран по свежему эпику");
+    }
+
+    [Fact]
+    public async Task Гонка_ПравкаREпикаИЗаписьEvidenceЭпика_СвидетельствоПоСтаромуТекстуНеВыживает()
+    {
+        // Доработка 6 (дельта-ревью b1b03fcd, major 2): ветка эпика в UpdateInternal ловила
+        // только ПРАВКУ acceptance (Role=feature && req.Acceptance); ветка не-финальных
+        // задач требует probe.FeatureId — а FeatureId карточки эпика равен null. Update
+        // с req.Evidence по карточке эпика не брал НИКАКОГО замка, хотя писал task.Evidence,
+        // а гейт закрытия фичи (EnsureClosable) опирается именно на эти свидетельства:
+        // параллельная правка текста R1 и запись Evidence по R1 оставляли запись по СТАРОМУ
+        // тексту критерия — фича закрывалась с устаревшим свидетельством. Фикс: запись
+        // Evidence карточки эпика берёт тот же замок эпика (ключ — собственный id, что
+        // у правки R). Проба детерминирована: запись свидетельств эпика встаёт на паузу
+        // в окне записи, удерживая замок; правка R ждёт его (первое утверждение), а после
+        // её применения устаревшая запись по R1 отброшена (второе утверждение).
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+
+        // Блокировка шов — на потоке пула (Task.Run), тест ждёт асинхронно (WaitAsync):
+        // xUnit1031 глушится осознанно — блокирующий GetResult внутри шва, не в теле теста.
+#pragma warning disable xUnit1031
+        var writeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writeRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sut.AcceptanceWriteBackInterleaveHook = () =>
+        {
+            writeEntered.TrySetResult();
+            writeRelease.Task.GetAwaiter().GetResult();
+        };
+        try
+        {
+            // Запись свидетельства по R1 в карточке эпика: с фиксом — под замком эпика
+            // (пауза до записи в стор), без фикса — без замка вовсе.
+            var write = Task.Run(() => _sut.Update(epic.Id,
+                new UpdateTaskRequest(Evidence: [Ev("R1")])));
+            await writeEntered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            // Правка текста R1: с фиксом ждёт замок записи; без фикса — применяется
+            // немедленно, пока запись висит в паузе.
+            var edit = Task.Run(() => _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+                [new("R1", "первое, но другой смысл"), new("R2", "второе")])));
+            var editFinished = await Task.WhenAny(edit, Task.Delay(TimeSpan.FromMilliseconds(300)));
+            editFinished.Should().NotBeSameAs(edit,
+                "правка R эпика и запись свидетельства по карточке эпика сериализованы замком");
+
+            // Запись отпускаем: правка входит под замок после неё — её DropStaleEvidence
+            // отбрасывает только что записанное свидетельство по R1 (текст изменился).
+            // Без фикса правка уже применена, а устаревшая запись возвращает R1-свидетельство.
+            writeRelease.TrySetResult();
+            var edited = await edit;
+            await write;
+
+            edited!.Acceptance.Single(c => c.Id == "R1").Text
+                .Should().Be("первое, но другой смысл", "правка R применена");
+            // После смены текста свидетельства по R1 нет: запись была сделана по старому
+            // тексту и отброшена правкой R под тем же замком.
+            edited.Evidence.Should().NotContain(e => e.CriterionId == "R1",
+                "устаревшее свидетельство по R1 не выживает смену его текста");
+            edited.Evidence.Should().BeEmpty();
+        }
+        finally
+        {
+            _sut.AcceptanceWriteBackInterleaveHook = null;
+        }
+#pragma warning restore xUnit1031
+    }
 }

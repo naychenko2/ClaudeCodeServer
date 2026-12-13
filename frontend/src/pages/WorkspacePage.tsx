@@ -3461,6 +3461,8 @@ const windowWidth = useWindowWidth();
     <ChatContextBar
       projectId={project.id} sessionId={activeSession!.id} variant="chips"
       onOpen={openContextEntryMobile} isMobile
+      // Читатель общего проекта: материалы видит и открывает, контролы записи скрыты (M2-W2M)
+      readOnly={project.myRole === 'reader'}
     />
   ) : null;
   // Ридер на мобиле — на всю контентную зону, как открытый файл (сплита нет).

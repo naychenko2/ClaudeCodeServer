@@ -433,6 +433,8 @@ export function DesktopWorkspace(p: Props) {
       <ChatContextBar
         projectId={p.project.id} sessionId={p.activeSession!.id} variant="tabs"
         active={contextActive} onOpen={openContextEntry}
+        // Читатель общего проекта: только чтение (M2-W2M)
+        readOnly={p.project.myRole === 'reader'}
       />
     </div>
   ) : null;
@@ -447,6 +449,8 @@ export function DesktopWorkspace(p: Props) {
     <ChatContextBar
       projectId={p.project.id} sessionId={p.activeSession!.id} variant="chips"
       onOpen={openContextEntry} isTablet={p.isTablet}
+      // Читатель общего проекта: только чтение (M2-W2M)
+      readOnly={p.project.myRole === 'reader'}
     />
   ) : null;
 

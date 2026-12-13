@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CATALOG, PREFS, QUOTE, scene, version } from '../mocks';
 import {
-  executorRows, priceLines, resolveScene, runReason, settingsOf, snapTo, staleNotes,
+  executorRows, priceLines, resolveScene, runReason, settingsOf, snapTo, staleNotes, textOnlyRejection,
 } from './model';
 
 describe('модель сцены: цепочка настроек', () => {
@@ -92,6 +92,13 @@ describe('модель только по тексту (SANA-Video 2.5): текс
     expect(runReason({ ...base, r: { ...r, text: 'x', frameA } })).toBe(refuse);
     expect(runReason({ ...base, r: { ...r, text: 'x', frameB } })).toBe(refuse);
     expect(runReason({ ...base, r: { ...r, text: 'x', frameA, frameB } })).toBe(refuse);
+  });
+
+  it('отказ один на всех: textOnlyRejection — общий источник runReason и чипов «Снять»', () => {
+    expect(textOnlyRejection(null, true, true)).toBeNull();
+    expect(textOnlyRejection({ label: 'MiniMax H3' }, true, true)).toBeNull();
+    expect(textOnlyRejection({ label: 'SANA-Video 2.5', textOnly: true }, false, false)).toBeNull();
+    expect(textOnlyRejection({ label: 'SANA-Video 2.5', textOnly: true }, true, false)).toBe(refuse);
   });
 
   it('кадры не удаляются: отказ — подсказка, сцена с кадрами остаётся нетронутой', () => {

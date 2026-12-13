@@ -17,6 +17,7 @@ const FIXTURES: Record<string, Fixture> = {
   'сцена не снята, кадров нет': { kind: 'scene', input: { ...scene, hasFrameA: false, hasFrameB: false } },
   'сцена снята': { kind: 'scene', input: { ...scene, shot: true } },
   'сцена без текста': { kind: 'scene', input: { ...scene, sceneTextEmpty: true } },
+  'сцена, модель только по тексту': { kind: 'scene', input: { ...scene, model: { label: 'SANA-Video 2.5', textOnly: true } } },
   'фильм не собран': { kind: 'film', input: film },
   'фильм собран': { kind: 'film', input: { ...film, built: true } },
   'фильм пуст': { kind: 'film', input: { ...film, empty: true } },
@@ -122,5 +123,44 @@ describe('каталог видео: состав по состояниям', ()
   it('вне чипов остаются текст сцены, «Развернуть», сценарий, музыка и «Сохранить сцену»: они в редакторах', () => {
     const labels = Object.values(FIXTURES).flatMap(f => actionsOf(f).map(a => a.label));
     for (const gone of ['Развернуть', 'Сценарий', 'Музыка', 'Сохранить']) expect(labels.join('|')).not.toContain(gone);
+  });
+});
+
+describe('каталог видео: модель «только по тексту» (TextOnly)', () => {
+  // SANA-Video 2.5: сцена снимается одним текстом; кадры A/B — не условие съёмки, а отказ
+  const sana = { label: 'SANA-Video 2.5', textOnly: true };
+  const refuse = 'SANA-Video 2.5 снимает только по тексту: уберите кадры A и B или выберите другую модель';
+  const shootOf = (over: Partial<SceneActionInput>) => buildSceneActions({ ...scene, ...over })[0];
+
+  it('без кадров хватает текста сцены: «Снять» живая; при пустом тексте — прежний обязательный текст поля', () => {
+    const a = shootOf({ model: sana, hasFrameA: false, hasFrameB: false });
+    expect(a.disabledReason).toBeUndefined();
+    expect(a.text).toBe('optional');
+    const empty = shootOf({ model: sana, hasFrameA: false, hasFrameB: false, sceneTextEmpty: true });
+    expect(empty.disabledReason).toBeUndefined();
+    expect(empty.text).toBe('required');
+    expect(pickDefaultAction(buildSceneActions({ ...scene, model: sana, hasFrameA: false, hasFrameB: false }), 'human')).toBe('shoot');
+  });
+
+  it('кадр A, кадр B и оба — серые с дословным отказом про модель; запуск недоступен', () => {
+    for (const [a, b] of [[true, false], [false, true], [true, true]] as const) {
+      const all = buildSceneActions({ ...scene, model: sana, hasFrameA: a, hasFrameB: b });
+      expect(all[0].disabledReason).toBe(refuse);
+      // Серый чип не выбирается (ComposerActionRow.tsx:96), запускать нечего — умолчание уходит «Чату»
+      expect(actionChips(all).filter(chipSelectable).map(c => c.id)).toEqual([CHAT_CHIP_ID]);
+      expect(pickDefaultAction(all, 'human')).toBeNull();
+    }
+  });
+
+  it('модели без textOnly (MiniMax H3, LTX-2.5): требуют оба кадра, тексты прежние', () => {
+    for (const m of [{ label: 'MiniMax H3' }, { label: 'LTX-2.5' }]) {
+      expect(shootOf({ model: m }).disabledReason).toBeUndefined();
+      expect(shootOf({ model: m, hasFrameA: false, hasFrameB: false }).disabledReason)
+        .toBe('Нужны оба кадра: выберите их через «Кадр A ▾» и «Кадр B ▾»');
+      expect(shootOf({ model: m, hasFrameA: true, hasFrameB: false }).disabledReason)
+        .toBe('Нужен кадр B: выберите его через «Кадр B ▾»');
+      expect(shootOf({ model: m, hasFrameA: false, hasFrameB: true }).disabledReason)
+        .toBe('Нужен кадр A: выберите его через «Кадр A ▾»');
+    }
   });
 });

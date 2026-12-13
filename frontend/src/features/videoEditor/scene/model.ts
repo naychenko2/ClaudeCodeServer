@@ -107,6 +107,15 @@ export const frameName = (f: FrameRef | null | undefined): string => {
   return f.kind === 'file' ? f.fileName ?? f.path.split('/').pop() ?? f.path : f.versionId === 'origin' ? 'исходник' : 'версия';
 };
 
+// Отказ модели «только по тексту» (TextOnly): кадры не принимаются — если есть хоть один кадр, причина
+// предлагает их убрать. Нет модели или нет кадров — null. Один источник для runReason и чипа «Снять»
+export function textOnlyRejection(
+  model: { label: string; textOnly?: boolean } | null | undefined, hasFrameA: boolean, hasFrameB: boolean,
+): string | null {
+  if (!model?.textOnly || (!hasFrameA && !hasFrameB)) return null;
+  return `${model.label} снимает только по тексту: уберите кадры A и B или выберите другую модель`;
+}
+
 // Причина, по которой снять нельзя (макет v7, «Тексты»); null — можно
 export function runReason(p: {
   sessionId: string | null; r: ResolvedScene; providerOk: boolean; providerReason?: string | null;
@@ -118,7 +127,8 @@ export function runReason(p: {
   // Модель только по тексту (TextOnly): кадры не принимает — отказ предлагает их убрать, а не удаляет
   const textOnlyModel = p.r.model && p.r.model.textOnly ? p.r.model : null;
   if (textOnlyModel) {
-    if (p.r.frameA || p.r.frameB) return `${textOnlyModel.label} снимает только по тексту: уберите кадры A и B или выберите другую модель`;
+    const frames = textOnlyRejection(textOnlyModel, !!p.r.frameA, !!p.r.frameB);
+    if (frames) return frames;
     if (!p.r.text.trim()) return 'Напишите текст сцены — что происходит от кадра A к кадру B';
     if (p.quoteError) return p.quoteError;
     return null;

@@ -21,9 +21,10 @@ export function InlineSegmented<T extends string>({ value, options, onChange, di
   disabled?: boolean;
   isMobile?: boolean;
   touchWidth?: boolean;
-  // Тач-цель по высоте: сегмент не ниже 40 на любой ширине (у 'md' дефолт
-  // десктопа — 32, TB.iconHitDesktop; у SegmentedControl `touch` — тот же
-  // смысл, «сегмент не ниже 40»). Для полей формы, где сегментом работают и мышью.
+  // Тач-цель по высоте: сегмент не ниже 40 на любой ширине, для обоих размеров
+  // ('md' и 'sm' дефолт десктопа — 32/20, touch поднимает до 40; у SegmentedControl
+  // `touch` — тот же смысл, «сегмент не ниже 40»). Для полей формы, где сегментом
+  // работают и мышью.
   touch?: boolean;
   // full — переключатель на всю ширину: каждый сегмент flex:1 (переключатель движка
   // вкладок моделей в начале вкладки «LLM», макет bonsai-toolbar §2/§6)
@@ -33,10 +34,10 @@ export function InlineSegmented<T extends string>({ value, options, onChange, di
   size?: 'md' | 'sm';
 }) {
   // 'sm': кнопка 20 + поля дорожки 2+2 = 24; 'md': 32 на десктопе, 40 на телефоне (тач-цель);
-  // 'md' + touch: 40 на любой ширине
+  // touch (любой размер, включая 'sm'): 40 на любой ширине — проп не зависит от size
   const padY = size === 'sm' ? SP.xxs : SP.xs;
   const minH = size === 'sm'
-    ? (isMobile ? TB.iconHitMobile : 20)
+    ? (isMobile || touch) ? TB.iconHitMobile : 20
     : (isMobile || touch) ? TB.iconHitMobile : TB.iconHitDesktop;
   return (
     <div style={{

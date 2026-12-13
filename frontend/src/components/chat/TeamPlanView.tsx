@@ -666,7 +666,7 @@ export function TeamPlanView({ item, online, initialSchemeView = 'text' }: {
       {/* 3F (разрез «требования фичи и сходимость» §2.3): непокрытые требования —
           предупреждение ПЕРЕД «Запустить». Доступность кнопки и обработчик не
           меняются: запуск покрытием не гейтится, подтверждение не вводится */}
-      <FeatureCoverageNotice ids={plan.uncoveredRequirementIds} style={{ margin: '10px 0' }} />
+      <FeatureCoverageNotice ids={plan.uncoveredRequirementIds} style={{ marginTop: SP.sm, marginBottom: SP.md }} />
 
       {!online ? (
         <div style={{ fontSize: FS.sm, color: C.textMuted }}>Недоступно офлайн</div>

@@ -43,7 +43,7 @@ import { resetTerminalConnection } from './lib/terminalSignalr'
 import { resetAgentHubs } from './lib/agentHub'
 import { dropProjectFromCache, onProjectIconBackfilled } from './features/projects/useAllProjects'
 import { loadWorkspaceState } from './lib/workspaceState'
-import { navPush, navReplace, parseHash, getNav, NAV_CHANGE_EVENT, type NavSnapshot } from './lib/nav'
+import { navPush, navReplace, parseHash, getNav, nextNavIdx, NAV_CHANGE_EVENT, type NavSnapshot } from './lib/nav'
 import { pendingChatOnPop, encodePendingChat } from './lib/pendingProjectChat'
 import { requestOpenModelsSpend } from './lib/modelProvidersNav'
 import { api } from './lib/api'
@@ -295,9 +295,11 @@ export default function App() {
       setHistoryOpen(true)
       historyClosingRef.current = false
       // Вписываем открытие в browser history (#/history поверх текущего снимка с флагом):
-      // Back закрывает overlay и возвращает на исходную страницу, «вперёд» — открывает снова
+      // Back закрывает overlay и возвращает на исходную страницу, «вперёд» — открывает снова.
+      // Индекс записи (Z-1д) штампует nextNavIdx: запись — новая позиция, а не унаследованный
+      // индекс позиции под ней, иначе «назад» с overlay читался бы как «тот же индекс»
       if (!(window.history.state as { historyOverlay?: boolean } | null)?.historyOverlay) {
-        window.history.pushState({ ...(window.history.state ?? {}), historyOverlay: true }, '', '#/history')
+        window.history.pushState({ ...(window.history.state ?? {}), navIdx: nextNavIdx(), historyOverlay: true }, '', '#/history')
       }
       // Фиксируем момент просмотра — от него отсчитывается бейдж новых изменений.
       // Ключ per-user (актуальный id на момент открытия), чтобы на одном устройстве
@@ -342,7 +344,8 @@ export default function App() {
       setIntroCtx(detail)
       introClosingRef.current = false
       if (!(window.history.state as { introOverlay?: boolean } | null)?.introOverlay) {
-        window.history.pushState({ ...(window.history.state ?? {}), introOverlay: true }, '', '#/intro')
+        // Индекс записи штампует nextNavIdx — тот же принцип, что у «Что нового» (Z-1д)
+        window.history.pushState({ ...(window.history.state ?? {}), navIdx: nextNavIdx(), introOverlay: true }, '', '#/intro')
       }
     }
     window.addEventListener(OPEN_INTRO_EVENT, open)

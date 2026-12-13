@@ -67,7 +67,7 @@ import { PageCanvas } from '../components/ui/PageCanvas';
 import { ICON_SIZE, ICON_STROKE } from '../components/ui/icons';
 import { showToast } from '../lib/toast';
 import { showArchivedToast } from '../lib/archiveToast';
-import { navPush, navReplace, parseHash, getNav, type NavSnapshot } from '../lib/nav';
+import { navPush, navReplace, parseHash, getNav, navDirection, noteNavPop, type NavSnapshot } from '../lib/nav';
 import { FeatureCenter, ProjectFeaturesSegment } from '../components/feature/FeatureCenter';
 import { ProjectChatsSegment } from '../components/ProjectChatsSegment';
 import type { FeaturePageBackTarget } from '../components/feature/FeaturePage';
@@ -2834,8 +2834,19 @@ const windowWidth = useWindowWidth();
   // открытый файл, задачу, чат и доску из снимка истории. Уровень проекта обрабатывает App
   // из того же popstate.
   useEffect(() => {
+    // Z-1д: зафиксировать индекс позиции при маунте — при перемонтировании после
+    // «назад/вперёд» на запись проекта history.state и есть текущая запись; без
+    // синхронизации позиция осталась бы устаревшей (обходы, пока WorkspacePage не
+    // был смонтирован, невидимы), и направление считалось бы неверно
+    noteNavPop(getNav());
     const onPop = (e: PopStateEvent) => {
       const s = e.state as NavSnapshot | null;
+      // Z-1д: направление — сравнение индекса записи с позицией; считается ДО
+      // noteNavPop, сдвигающего позицию. Шторка поднимается только на уверенный
+      // «назад» (М-1): «вперёд» на снимок без файла шторку оставляет закрытой —
+      // на нём она была закрыта (блокер-кандидат 1, вердикт e6307829)
+      const dir = navDirection(s);
+      noteNavPop(s);
       if (s?.screen !== 'project') return; // выход из проекта — обработает App
       // Снимок другого проекта: App сменит project и WorkspacePage перемонтируется
       // (key={project.id}) — текущий инстанс не должен применять чужой снимок
@@ -2849,9 +2860,15 @@ const windowWidth = useWindowWidth();
       // содержимого (файл/задача/коммит, открытые из шторки панелей) возвращает шторку
       // туда же — та же панель, та же папка (panelSheetState по projectId). Кнопки
       // «назад» экранов (backFromFile/backFromTask/closeCommitView) делают это сами;
-      // шторка — не запись истории, popstate без флага возврата её не вернул бы
-      if (f === null && panelSheetReturnRef.current) {
+      // шторка — не запись истории, popstate без флага возврата её не вернул бы.
+      // Z-1д: подъём — только на движении НАЗАД (направление — по индексу записей,
+      // не по наличию файла): «вперёд» на снимок без файла шторку не поднимает —
+      // на том снимке она была закрыта; повтор той же записи ('same') — тоже нет
+      if (f === null && panelSheetReturnRef.current && dir !== 'forward' && dir !== 'same') {
         setPanelSheetReturn(false);
+        // двойной обход в одном тике: эффект-зеркало (state → ref) ещё не отработал —
+        // гасим флаг напрямую, чтобы второй popstate не поднял шторку повторно
+        panelSheetReturnRef.current = false;
         setPanelSheetOpen(true);
       } else if (f !== null) {
         // Z-1 (R-М134 minor 1): видимость шторки зеркалит направление навигации —

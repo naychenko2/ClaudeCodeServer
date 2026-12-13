@@ -650,6 +650,59 @@ describe('WorkspacePage: шторка панелей закрывается пр
     } finally { root.unmount(); }
   });
 
+  // Z-1д (блокер-кандидат 1, вердикт e6307829): «ВПЕРЁД» на снимок без файла НЕ поднимает
+  // шторку панелей. Трасса блокера: за «верхом» (после «назад») → шторка «Панели» →
+  // сервис/терминал (флаг=true, истории не пишет, стек вперёд цел) → «вперёд» на снимок
+  // без файла. Направление берётся по ИНДЕКСУ записей, а не по наличию файла: позиция —
+  // запись A (индекс выставлен до маунта; WorkspacePage привязывает позицию к истории
+  // при маунте), у B индекс БОЛЬШЕ, чем у позиции, — это «вперёд»: на том снимке шторка
+  // была закрыта. Индексы заведомо дальше счётчика модуля — не зависят от утечки между
+  // кейсами файла. На красноте 5a4c6fb7f: там ветка поднимает шторку на любой снимок
+  // без файла, направление не проверяет.
+  // Мутация: убрать проверку направления (dir !== 'forward') из первой ветки onPop —
+  // «вперёд» поднимет шторку, кейс краснеет.
+  it('«вперёд» на снимок без файла: шторка не поднимается (Z-1д)', async () => {
+    const win = globalThis as any;
+    const aSnapshot = { screen: 'project', project, view: 'sidebar', file: null, task: null, navIdx: 10_000_001 };
+    win.window.history.state = aSnapshot;
+    const { root, container } = await mountAdult();
+    try {
+      // Шторка «Панели» → терминал: флаг жив, шторка закрыта, историю не тронули (трасса блокера)
+      openPanelViaCatalog(container, 'Терминал');
+      const sel = clickByLabel((globalThis as any).document.body, 'Выбрать терминал');
+      expect(sel, 'кнопки «Выбрать терминал» в шторке нет').not.toBeNull();
+      act(() => { sel!(); });
+      await act(async () => { vi.advanceTimersByTime(100); });
+      expect(sheetInBody(), 'шторка не закрылась после выбора терминала').toBeNull();
+      // Системный «вперёд» на запись B (без файла, индекс ПОСЛЕ позиции A): шторки нет
+      const bSnapshot = { screen: 'project', project, view: 'sidebar', file: null, task: null, navIdx: 10_000_002 };
+      act(() => { win.window.dispatchEvent({ type: 'popstate', state: bSnapshot }); });
+      expect(sheetInBody(), '«вперёд» поднял шторку на снимке без файла (Z-1д, блокер)').toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // Z-1д (обратный страж): промаркированный «НАЗАД» (индекс ЗАПЕРШИ позиции) по-прежнему
+  // поднимает шторку (М-1) — проверка направления не должна гасить подъём на «назад».
+  // Мутация: инвертировать проверку (dir !== 'back') — «назад» не поднимет, кейс краснеет.
+  it('«назад» на промаркированный снимок без файла: шторка поднимается (М-1, Z-1д)', async () => {
+    const win = globalThis as any;
+    const aSnapshot = { screen: 'project', project, view: 'sidebar', file: null, task: null, navIdx: 10_000_003 };
+    win.window.history.state = aSnapshot;
+    const { root, container } = await mountAdult();
+    try {
+      openPanelViaCatalog(container, 'Терминал');
+      const sel = clickByLabel((globalThis as any).document.body, 'Выбрать терминал');
+      expect(sel, 'кнопки «Выбрать терминал» в шторке нет').not.toBeNull();
+      act(() => { sel!(); });
+      await act(async () => { vi.advanceTimersByTime(100); });
+      expect(sheetInBody(), 'шторка не закрылась после выбора терминала').toBeNull();
+      // Системный «назад» на запись A0 (без файла, индекс ПЕРЕД позицией A): шторка поднята
+      const a0Snapshot = { screen: 'project', project, view: 'sidebar', file: null, task: null, navIdx: 10_000_002 };
+      act(() => { win.window.dispatchEvent({ type: 'popstate', state: a0Snapshot }); });
+      expect(sheetInBody(), '«назад» не поднял шторку (М-1, Z-1д)').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
   // Z-1 (R-М134 minor 2): не-навигационный выход из «файла, открытого из шторки»
   // («Открыть в ридере» — чип-ссылка контекста чата) снимает флаг возврата: иначе
   // следующий системный «назад» где-то ещё поднимает шторку из ниоткуда (класс В3).

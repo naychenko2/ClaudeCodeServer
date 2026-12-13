@@ -767,3 +767,103 @@ describe('filesRace в потоках', () => {
     expect(flow.state().openedPath).toBeNull();
   });
 });
+
+// ── M2-W2Fд (доработка по ревью 400c74de): четыре блокера ────────────────────
+
+describe('M2-W2Fд: гонка скоупа, коммит из истории, push, conflict', () => {
+  // detail с РАЗНЫМИ файлами под разные sha: подмена commitFiles запоздалым
+  // ответом иначе не видна
+  const detailFor = (sha: string, paths: string[]): GitCommitDetail => ({
+    sha, shortSha: sha.slice(0, 7), author: 'А', email: 'a@b.c', date: NOW,
+    subject: 'коммит', body: '', files: paths.map(p => ({ path: p, status: 'M' as const })),
+  });
+
+  it('M2-W2F-1: запоздалый ответ sha1 после setScope(sha2) не меняет commitFiles и строки', async () => {
+    const gm = gitMock();
+    let release1: (() => void) | null = null;
+    const gate1 = new Promise<void>(resolve => { release1 = () => resolve(); });
+    // первая позиция — projectId, sha — ВТОРАЯ (мок gitMock-а повторяет порядок)
+    gm.commitDetail = vi.fn(async (_projectId: string, sha: string) => {
+      if (sha === 'sha-1') { await gate1; return detailFor('sha-1', ['old.md']); }
+      return detailFor('sha-2', ['new.md']);
+    });
+    const flow = createChangesFlow({ project: SERVER, viewer: VIEWER_NO_CHAT, git: gm });
+    const p1 = flow.openCommitScope('sha-1');         // медленный — в полёте
+    flow.setScope({ kind: 'commit', sha: 'sha-2' });  // смена скоупа (поколение НЕ поднимается)
+    const r2 = await flow.openCommitScope('sha-2');
+    expect(r2.ok).toBe(true);
+    expect(flow.state().commitFiles?.map(f => f.path)).toEqual(['new.md']);
+    release1!();
+    await p1;                                          // запоздалый ответ sha1
+    // скоуп sha-2 не тронут: ни commitFiles, ни строки
+    expect(flow.state().commitFiles?.map(f => f.path)).toEqual(['new.md']);
+    expect(flow.rows().map(f => f.path)).toEqual(['new.md']);
+  });
+
+  it('M2-W2F-2: commit() в скоупе истории ничего не трогает: 0 stage/unstage/commit, ok:false', async () => {
+    const gm = gitMock();
+    const flow = createChangesFlow({ project: SERVER, viewer: VIEWER, git: gm });
+    await flow.load();
+    flow.setMessage('Коммит из истории');
+    // скоуп-коммита: строки — файлы ИСТОРИИ (staged по mergeChanges)
+    flow.setScope({ kind: 'commit', sha: 'sha1' });
+    await flow.openCommitScope('sha1');
+    expect(flow.rows().map(f => f.path)).toEqual(['c.md']);
+    const r = await flow.commit();
+    expect(r.ok).toBe(false);
+    expect(r.reason).toContain('истории');
+    // индекс и коммит не тронуты вовсе
+    expect(gm.stage).not.toHaveBeenCalled();
+    expect(gm.unstage).not.toHaveBeenCalled();
+    expect(gm.commit).not.toHaveBeenCalled();
+    expect(gm.push).not.toHaveBeenCalled();
+    // снятый флажок в commit-скоупе не разстейджит реальный индекс
+    flow.toggleCommitSelection('c.md');
+    expect((await flow.commit()).ok).toBe(false);
+    expect(gm.unstage).not.toHaveBeenCalled();
+    expect(gm.commit).not.toHaveBeenCalled();
+    // ветка — тоже история
+    flow.setScope({ kind: 'branch', branch: 'main' });
+    expect((await flow.commit()).ok).toBe(false);
+    expect(gm.commit).not.toHaveBeenCalled();
+  });
+
+  it('M2-W2F-3: ошибка push не делает успешный коммит ошибкой; повтор не коммитит дважды', async () => {
+    const gm = gitMock();
+    vi.mocked(gm.push).mockRejectedValueOnce(new Error('нет связи с origin'));
+    const flow = createChangesFlow({ project: SERVER, viewer: VIEWER, git: gm, autoPublish: true });
+    await flow.load();
+    flow.setMessage('Коммит с падающим push');
+    const c = await flow.commit();
+    // коммит создан — успех не зависит от push (эталон GitCommitView.tsx:730-731)
+    expect(c.ok).toBe(true);
+    expect(gm.commit).toHaveBeenCalledTimes(1);
+    expect(gm.push).toHaveBeenCalledTimes(1);
+    // неуспешная публикация не считается
+    expect(flow.state().publishes).toBe(0);
+    // повтор: список после успешного коммита пуст — ни второго коммита, ни повторного стейджа
+    const retry = await flow.commit();
+    expect(retry.ok).toBe(false);
+    expect(gm.commit).toHaveBeenCalledTimes(1);
+    expect(gm.stage).toHaveBeenCalledTimes(1);
+  });
+
+  it('M2-W2F-4: «conflict» стора (409) — не успех: addSample/pick откатываются с причиной', async () => {
+    const cm = contextMock();
+    cm.attachRef.mockResolvedValueOnce('conflict');
+    const flow = createFilesFlow({ project: SERVER, viewer: VIEWER, files: filesMock(), context: cm });
+    const r = await flow.addSample('docs/a.md');
+    expect(r.ok).toBe(false);
+    expect(r.reason).toContain('образец не добавлен');
+    // отвергнутая мутация не посчитана применённой: повтор зовёт стор заново
+    cm.attachRef.mockResolvedValueOnce('ok');
+    const r2 = await flow.addSample('docs/a.md');
+    expect(r2.ok).toBe(true);
+    expect(cm.attachRef).toHaveBeenCalledTimes(2);
+    // pick: 'conflict' — тоже не успех
+    cm.setPrimary.mockResolvedValueOnce('conflict');
+    const p = await flow.pick('docs/a.md');
+    expect(p.ok).toBe(false);
+    expect(p.reason).toContain('объект не выбран');
+  });
+});

@@ -428,9 +428,11 @@ export interface FilesFlow {
   upload(file: File, dir?: string): Promise<FilesFlowResult>;
   move(oldPath: string, newPath: string): Promise<FilesFlowResult>;
   remove(path: string): Promise<FilesFlowResult>;
-  // Образец: attachRef с ролью 'reference' — основной объект НЕ меняется
+  // Образец: attachRef с ролью 'reference' — основной объект НЕ меняется;
+  // отвергнутая мутация стора ('conflict' — 409) — не успех: ok:false с причиной
   addSample(path: string): Promise<FilesFlowResult>;
-  // Явный выбор объекта: setPrimary — объект меняется один раз
+  // Явный выбор объекта: setPrimary — объект меняется один раз; 'conflict' —
+  // тоже не успех
   pick(path: string): Promise<FilesFlowResult>;
   // Возврат из файла: папка и позиция прежние (снимок, снятый на open/download)
   back(): { dir: string; position: number } | null;
@@ -440,6 +442,9 @@ export interface FilesFlow {
 const R_BUSY = 'Операция уже выполняется';
 const R_STALE = 'Область сменилась — ответ отброшен';
 const R_NO_CHAT = 'Чат не выбран — контекст хода недоступен';
+// Коммит недоступен в скоупах истории (ветка, коммит): их строки — файлы
+// истории, индекс к ним не относится (M2-W2Fд-2)
+const R_HISTORY_READONLY = 'Коммит недоступен в истории: переключитесь на рабочее дерево или «этот чат»';
 
 export function createFilesFlow(deps: FilesFlowDeps): FilesFlow {
   const race = createFilesRace();
@@ -565,8 +570,13 @@ export function createFilesFlow(deps: FilesFlowDeps): FilesFlow {
       const input: ContextRefInput = { kind: PROJECT_FILE_KIND, ref: { path }, role: SAMPLE_ROLE };
       return run<void>('sample', 'context', path, true, null, async () => {
         const res = await context.attachRef(sessionId, input);
-        // Стор возвращает MutateResult: 'failed' — отказ (причина — тост стора)
-        if (res === 'failed') throw new Error('Не удалось добавить образец в контекст');
+        // Стор возвращает MutateResult ('ok'|'conflict'|'failed', store.ts:104):
+        // мутация реально применена только при 'ok'. 'conflict' — 409: мутация
+        // ОТВЕРГНУТА (стор применил свежее состояние) — это не успех
+        // (M2-W2Fд-4), идемпотентная проверка выше её за применённую не
+        // считает; 'failed' — отказ (причина — тост стора)
+        if (res === 'conflict') throw new Error('Контекст сменился в другом месте — образец не добавлен');
+        if (res !== 'ok') throw new Error('Не удалось добавить образец в контекст');
       });
     },
     // Явный выбор объекта: setPrimary — объект меняется ровно один раз
@@ -577,7 +587,9 @@ export function createFilesFlow(deps: FilesFlowDeps): FilesFlow {
       if (sessionId === null) return { ok: false, reason: R_NO_CHAT };
       return run<void>('pick', 'context', path, true, null, async () => {
         const res = await context.setPrimary(sessionId, { kind: PROJECT_FILE_KIND, ref: { path } });
-        if (res === 'failed') throw new Error('Не удалось выбрать объект');
+        // 'conflict' (409) — мутация отвергнута, это не успех (M2-W2Fд-4)
+        if (res === 'conflict') throw new Error('Контекст сменился в другом месте — объект не выбран');
+        if (res !== 'ok') throw new Error('Не удалось выбрать объект');
       });
     },
     back() {
@@ -673,7 +685,9 @@ export interface ChangesFlow {
   load(): Promise<FilesFlowResult<GitStatus>>;
   // Скоупы: setScope('chat') — «только этот чат», отдельно от дерева
   setScope(scope: ChangesScope): void;
-  // Скоуп-коммит: файлы из commitDetail (область истории/сравнения)
+  // Скоуп-коммит: файлы из commitDetail (область истории/сравнения); ответ
+  // применяется, только пока скоуп не сменился (смена скоупа поколение гонки
+  // не поднимает)
   openCommitScope(sha: string): Promise<FilesFlowResult<GitCommitDetail>>;
   // Список строк текущей области
   rows(): ChangeRow[];
@@ -698,7 +712,9 @@ export interface ChangesFlow {
   confirmRevert(): Promise<FilesFlowResult>;
   cancelRevert(): void;
   // Коммит выбранного: индекс приводится к выбору → commit → push ТОЛЬКО при
-  // автопубликации. Ошибка — черновик цел, причина — в результате
+  // автопубликации; ошибка push не делает созданный коммит ошибкой —
+  // публикация сообщается отдельно. Разрешён только в рабочем/чатовом скоупе.
+  // Ошибка — черновик цел, причина — в результате
   commit(): Promise<FilesFlowResult>;
   // Отдельная публикация (кнопка «Отправить»): ровно один push
   publish(): Promise<FilesFlowResult>;
@@ -798,6 +814,13 @@ export function createChangesFlow(deps: ChangesFlowDeps): ChangesFlow {
       return run<GitCommitDetail>('commit-detail', 'git', sha, r.canGitRead, r.refusal ?? CHILD_GIT_REFUSAL,
         () => git.commitDetail(projectId, sha),
         detail => {
+          // Применять, только пока скоуп не сменился: setScope поколение гонки
+          // не поднимает, и запоздалый ответ sha1 может прийти уже под скоупом
+          // sha2 — запись показала бы файлы sha1 под областью sha2, а откат и
+          // сравнение ушли бы по невидимому sha (M2-W2Fд-1, инвариант
+          // «запоздалый ответ не меняет текущую область»)
+          const s = state.scope;
+          if (!(s.kind === 'commit' && s.sha === sha)) return;
           state.commitFiles = mergeChanges({
             isRepo: true, branch: null, upstream: null, ahead: 0, behind: 0, detached: false,
             staged: detail.files, unstaged: [], untracked: [], isWorktree: false,
@@ -903,27 +926,50 @@ export function createChangesFlow(deps: ChangesFlowDeps): ChangesFlow {
     },
     // Коммит выбранного: индекс приводится к выбору (выбранные → stage, снятые
     // → unstage — GitCommitView.tsx:721-724), затем commit; push ТОЛЬКО при
-    // включённой автопубликации. Ошибка — черновик и выбор целы
+    // включённой автопубликации — ошибка push не делает созданный коммит
+    // ошибочным. Разрешён только в рабочем/чатовом скоупе. Ошибка — черновик
+    // и выбор целы
     commit() {
       const r = rights();
       const message = state.message.trim();
       if (!message) return Promise.resolve({ ok: false, reason: 'Пустое сообщение коммита' });
+      // Коммит разрешён только в рабочем/чатовом скоупе: строки commit-скоупа
+      // — файлы ИСТОРИИ (commitDetail), снятый флажок разстейджил бы реальный
+      // индекс, а commit закоммитил бы рабочие изменения; branch-скоуп —
+      // область истории, тоже только чтение (M2-W2Fд-2, инвариант
+      // «коммит из истории не трогает индекс»)
+      const s = state.scope;
+      if (s.kind === 'commit' || s.kind === 'branch') {
+        return Promise.resolve({ ok: false, reason: R_HISTORY_READONLY });
+      }
       const rows = flow.rows();
       if (rows.length === 0) return Promise.resolve({ ok: false, reason: 'Нет файлов для коммита' });
       const unchecked = new Set(state.unchecked);
       const selectedPaths = rows.filter(f => !unchecked.has(f.path)).map(f => f.path);
       if (selectedPaths.length === 0) return Promise.resolve({ ok: false, reason: 'Не выбран ни один файл' });
+      let pushed = false;
       return run<void>('commit', treeOf(), message, r.canGitWrite, r.refusal ?? CHILD_GIT_REFUSAL, async () => {
         for (const f of rows) {
           if (unchecked.has(f.path)) { if (f.staged) await git.unstage(projectId, f.path); }
           else if (!f.staged) await git.stage(projectId, f.path);
         }
         await git.commit(projectId, message);
-        // Автопубликация: выключена — коммит не публикует ничего (0 push)
-        if (deps.autoPublish === true) await git.push(projectId);
-        // счётчик публикаций растёт только после применения под поколением
+        // Коммит создан — список устарел: статус сброшен, повтор не закоммитит
+        // те же файлы заново («нечего коммитить»/дубль закрыты, M2-W2Fд-3)
+        state.status = null;
+        // Автопубликация: выключена — коммит не публикует ничего (0 push).
+        // Ошибка push НЕ делает коммит ошибочным — он уже создан; эталон
+        // GitCommitView.tsx:730-731: push в catch — «push не отменил коммит»
+        if (deps.autoPublish === true) {
+          try {
+            await git.push(projectId);
+            pushed = true;
+          } catch { /* публикация не отменила коммит */ }
+        }
+        // счётчик публикаций растёт только после применения под поколением и
+        // только при успешном push
       }, () => {
-        if (deps.autoPublish === true) state.publishes += 1;
+        if (pushed) state.publishes += 1;
       });
     },
     // Отдельная публикация — ровно один push

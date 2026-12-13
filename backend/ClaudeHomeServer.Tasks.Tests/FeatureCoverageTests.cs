@@ -4,7 +4,7 @@ using ClaudeHomeServer.Services.Tasks.Projector;
 namespace ClaudeHomeServer.Tasks.Tests;
 
 // Золотые тесты FeatureCoverage (разрез «требования фичи и сходимость» §2.3, шаг 3A):
-// вычитание объединение Covers из требований эпика. Эталон — контракт карточки 3A:
+// вычитание объединения Covers из требований эпика. Эталон — контракт карточки 3A:
 // «без R поля нет; R1,R2,R3 при Covers=[R2] дважды → [R1,R3]; при полном покрытии → [];
 // автокритерии final, чужая фича и ревью не закрывают R». Порядок результата — по эпику.
 public class FeatureCoverageTests
@@ -126,5 +126,19 @@ public class FeatureCoverageTests
         var step = TaskOf("s1", TaskRoles.Step, "epic-1", ("c1", ["", "  "]));
 
         FeatureCoverage.Of(epic, [step]).Should().Equal("R1", "R2");
+    }
+
+    // Пустой/белый id среди требований эпика в результат не попадает — то же правило,
+    // что у Covers (AddCovers): пустая строка в uncoveredRequirementIds — дефект
+    // (минор R-3A, хвост фичи 9f8995fe).
+    [Fact]
+    public void Of_ПустойIdТребованияНеПопадаетВРезультат()
+    {
+        var epic = Epic("R1");
+        epic.Acceptance.Add(new AcceptanceCriterion(" ", "пустой"));
+        var step = TaskOf("s1", TaskRoles.Step, "epic-1", ("c1", ["R1"]));
+
+        FeatureCoverage.Of(epic, [step]).Should().BeEmpty(
+            "R1 закрыт, белый id отсеян — в результате []");
     }
 }

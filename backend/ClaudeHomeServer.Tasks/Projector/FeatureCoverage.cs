@@ -64,7 +64,10 @@ public static class FeatureCoverage
 
     // Порядок — по эпику: id требований в порядке Acceptance эпика (не порядок шагов/
     // под-задач). Ссылка на неизвестный requirement эпика покрытие не портит: в результат
-    // она не выходит (итерация идёт по Acceptance эпика).
+    // она не выходит (итерация идёт по Acceptance эпика). Пустые/белые id отсекаются
+    // (то же правило, что у Covers — AddCovers): критерий с пустым Id не даст пустую
+    // строку в uncoveredRequirementIds (минор R-3A).
     private static List<string> Uncovered(TaskItem epic, HashSet<string> covered) =>
-        epic.Acceptance.Select(c => c.Id).Where(r => !covered.Contains(r)).ToList();
+        epic.Acceptance.Select(c => c.Id)
+            .Where(r => !string.IsNullOrWhiteSpace(r) && !covered.Contains(r)).ToList();
 }

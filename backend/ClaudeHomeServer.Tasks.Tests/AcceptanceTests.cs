@@ -702,6 +702,24 @@ public class AcceptanceTests : IDisposable
         System.Text.Json.JsonSerializer.Serialize(oldPlan, opts).Should().NotContain("acceptance");
     }
 
+    // Автозащита формата (хвост R-2A дельта 2, 96c6a7b5): IsEpicCopy — производный признак
+    // ([JsonIgnore], TaskItem.cs), в tasks.json/REST не появляется. Проба — критерий в форме
+    // шага штаба (TeamWaveService: Covers=[свой id], хвост 588d601f): признак истинный,
+    // в JSON его нет. Мутация — снять [JsonIgnore] → тест красный.
+    [Fact]
+    public void КритерийСвойIdВCovers_НеСериализуетIsEpicCopy()
+    {
+        var opts = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+
+        // Критерий шага штаба: id = id требования, Covers=[свой id] — признак ставится.
+        var stepCriterion = new AcceptanceCriterion("R1", "требование", ["R1"]);
+        stepCriterion.IsEpicCopy.Should().BeTrue("Covers содержит свой Id — критерий помечен");
+
+        var json = System.Text.Json.JsonSerializer.Serialize(stepCriterion, opts);
+        json.Should().NotContain("isEpicCopy",
+            "признак производный: в хранении и REST не появляется (TaskItem.AcceptanceCriterion)");
+    }
+
     [Fact]
     public async Task Гонка_ПравкаRЭпикомИЗакрытиеФинала_ЗакрытиеВидитСинхронизацию()
     {

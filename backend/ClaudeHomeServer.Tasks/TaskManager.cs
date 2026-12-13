@@ -3363,8 +3363,9 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                          && t.Status != TaskItemStatus.Done)
                      .ToList())
         {
-            // Ручная часть — без R-копий (текущих и устаревших: маркер IsEpicCopy
-            // переживает удаление R из эпика) и без висящих ссылок на удалённые R.
+            // Ручная часть — без R-копий (текущих и устаревших: модельное свойство
+            // AcceptanceCriterion.IsEpicCopy переживает удаление R из эпика) и без
+            // висящих ссылок на удалённые R.
             var manual = AcceptanceRules.StripDanglingCovers(
                 AcceptanceRules.StripEpicCopies(final.Acceptance, epic.Acceptance), epic.Acceptance);
             var before = final.Acceptance;

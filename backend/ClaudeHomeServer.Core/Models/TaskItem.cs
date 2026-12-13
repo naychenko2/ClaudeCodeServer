@@ -449,10 +449,11 @@ public class StageDecision
 public record AcceptanceCriterion(string Id, string Text,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? Covers = null)
 {
-    // Маркер автокопии требования эпика (собирает AcceptanceRules.AssembleFinal вертикали Tasks):
-    // Covers ссылается на САМА себя. Ручные критерии так не помечены. Единственный источник
-    // признака — здесь, в модели (спине): root-сервисы читают его без ссылки на вертикаль
-    // (дефект 8fab024d). JsonIgnore — признак производный, в хранении не появляется.
+    // Маркер «Covers содержит свой Id» — собирают два места: AcceptanceRules.AssembleFinal
+    // вертикали Tasks (автокритерий финала) и TeamWaveService (критерий шага штаба), оба
+    // с Covers=[свой id]. Единственный источник признака — здесь, в модели (спине):
+    // root-сервисы читают его без ссылки на вертикаль (дефект 8fab024d). JsonIgnore —
+    // признак производный, в хранении не появляется.
     [JsonIgnore]
     public bool IsEpicCopy => Covers?.Contains(Id) == true;
 }

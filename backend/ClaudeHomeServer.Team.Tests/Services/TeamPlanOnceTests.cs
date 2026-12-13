@@ -830,6 +830,25 @@ public class TeamPlanOnceTests : IDisposable
         _planner.Calls.Should().Be(0);
     }
 
+    // Семантика хука CountingPlanner (минор R-3A дельта 3, 6d1390a6): DuringPlan
+    // срабатывает ОДИН раз и сбрасывается — повторные вызовы планировщика идут без
+    // него. Мутация — вернуть срабатывание на каждый вызов → тест красный (счётчик
+    // срабатываний 3 вместо 1).
+    [Fact]
+    public async Task CountingPlanner_ХукDuringPlanСрабатываетОдинРазИСбрасывается()
+    {
+        var planner = new CountingPlanner { Answer = "ок" };
+        var fired = 0;
+        planner.DuringPlan = () => { fired++; return Task.CompletedTask; };
+
+        await planner.RunAsync("plan", "промпт");
+        await planner.RunAsync("plan", "промпт");
+        await planner.RunAsync("plan", "промпт");
+
+        fired.Should().Be(1, "хук срабатывает один раз и сбрасывается: повторные вызовы — без него");
+        planner.Calls.Should().Be(3, "счётчик считает все вызовы, хук на него не влияет");
+    }
+
     // Планировщик с счётчиком вызовов (образец — StubPlanner TeamBlockerResolveTests).
     // Счётчик — Interlocked: в мутированном прогоне гонки два входа доходят до
     // планировщика параллельно, потерянный инкремент скрыл бы дубль.
@@ -842,7 +861,16 @@ public class TeamPlanOnceTests : IDisposable
         // Хук ВО ВРЕМЯ вызова планировщика: ждётся перед возвратом ответа. Сценарии
         // гонок (параллельная публикация во время долгого планирования) — окно гонки
         // строго внутри вызова, без задержек и Task.Delay.
-        public Func<Task>? DuringPlan;
+        // Срабатывает ОДИН раз и сбрасывается: RunAsync атомарно забирает хук
+        // (Interlocked.Exchange), повторные вызовы идут без него — повторный вызов
+        // планировщика (фолбэк-ветка, второй прогон в том же тесте) опубликовал бы
+        // лишнюю версию (минор R-3A дельта 3, 6d1390a6).
+        private Func<Task>? _duringPlan;
+        public Func<Task>? DuringPlan
+        {
+            get => _duringPlan;
+            set => _duringPlan = value;
+        }
 
         public bool UsesLocal(string actionKey) => false;
         public bool HasFreeRoute(string actionKey) => false;
@@ -853,7 +881,9 @@ public class TeamPlanOnceTests : IDisposable
             string? ownerId = null, object? jsonFormat = null, CancellationToken ct = default)
         {
             Interlocked.Increment(ref _calls);
-            if (DuringPlan is { } hook) await hook();
+            // Взять и очистить: хук ждёт ровно один вызов — первый дошедший до него.
+            var hook = Interlocked.Exchange(ref _duringPlan, null);
+            if (hook is not null) await hook();
             return Answer;
         }
 

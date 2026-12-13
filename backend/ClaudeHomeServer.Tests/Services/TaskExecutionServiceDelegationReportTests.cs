@@ -1275,6 +1275,64 @@ public class TaskExecutionServiceDelegationReportTests : IDisposable
                 "подсказка не передана — ложной записи о доставке нет");
     }
 
+    // Доработка 52f0bb64 (вердикт 5f6615c0, пункт 1): конкурентный tasks_update падает в окно
+    // «отправка состоялась — запись журнала не сделана» (FeatureId="" → Trimmed → null,
+    // TaskManager.cs:2977+2263): запись берёт эпик/этап/источник, захваченные при сборке
+    // блока, — доставленная подсказка не исчезает бесследно (недоучёт A/B).
+    // Мутация: перечитать task.FeatureId/ResolveHintSource после await — этот тест краснеет
+    // (записи в журнале эпика нет).
+    [Fact]
+    public async Task Доклад_ТумблерВкл_ФичуСбросилиВОкнеЖурнала_ЗаписьПоЗахваченнымДанным()
+    {
+        var (task, _, epic) = await ArrangeFeatureReportAsync();
+        _sut.ReportHintsEnabled = true;
+        _sut.ReportHintPostSendHook = () =>
+        {
+            task.FeatureId = null; // конкурентный update оставляет именно это после Trimmed("")
+            return Task.CompletedTask;
+        };
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        var reaction = Sent<UserMessageMessage>().Should().ContainSingle().Subject;
+        reaction.Text.Should().Contain(OrchestratorReportHint.Header,
+            "доставленный текст собран до окна — он в реакции");
+        var hint = _journal.Read(task.OwnerId!, epic.Id).Entries
+            .Should().ContainSingle(e => e.Kind == "report_hint").Subject;
+        hint.TaskId.Should().Be(task.Id);
+        hint.Stage.Should().Be("step-1");
+        hint.Reason.Should().Be(OrchestratorReportHint.SourceStage,
+            "источник — по которому собран доставленный текст, а не перечитанный после отправки");
+        hint.HintLength.Should().BeGreaterThan(0, "длина текста подсказки — метрика пилота A/B");
+    }
+
+    // Доработка 52f0bb64 (вердикт 5f6615c0, пункт 2): эпик изменён в окне (поставлен на
+    // паузу) — перечитывание источника после await дало бы Reason «stale», противоречащий
+    // доставленному тексту, собранныму с источником «stage» (контракт
+    // OrchestratorReportHint.cs:41-43).
+    // Мутация: перечитать источник после await — этот тест краснеет (Reason="stale").
+    [Fact]
+    public async Task Доклад_ТумблерВкл_ЭпикНаПаузеВОкнеЖурнала_ИсточникКакУСобранногоБлока()
+    {
+        var (task, _, epic) = await ArrangeFeatureReportAsync();
+        _sut.ReportHintsEnabled = true;
+        _sut.ReportHintPostSendHook = () =>
+        {
+            epic.Hold = new FeatureHold(FeatureHoldReasons.Manual, DateTime.UtcNow, null, true);
+            return Task.CompletedTask;
+        };
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        var reaction = Sent<UserMessageMessage>().Should().ContainSingle().Subject;
+        reaction.Text.Should().Contain("Текст этапа",
+            "доставленный текст собран с источником stage — секция текста на месте");
+        var hint = _journal.Read(task.OwnerId!, epic.Id).Entries
+            .Should().ContainSingle(e => e.Kind == "report_hint").Subject;
+        hint.Reason.Should().Be(OrchestratorReportHint.SourceStage,
+            "источник записи — по которому собран доставленный текст, а не перечитанный после отправки");
+    }
+
     // Тумблер выключен (дефолт конфига тестов): 0 блоков доставки — реакция прежняя,
     // журнал не пишется (c3).
     [Fact]

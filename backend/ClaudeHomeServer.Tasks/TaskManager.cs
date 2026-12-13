@@ -435,10 +435,15 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // report_hint — TaskId, этап (поле Stage), источник base/stage/stale (поле Reason), длина
     // текста подсказки (поле HintLength). Kind НЕ входит в DelegatorReactionSubscriber.ActivityKinds:
     // запись — не действие фичи, след молчания report_silent она не гасит и продвижение не считает.
-    public void AppendReportHintJournal(TaskItem task, string? stageId, string source, int length)
+    // Доработка 52f0bb64 (вердикт 5f6615c0): featureId/stageId/source передаёт вызывающий —
+    // захвачены при сборке блока ДО await отправки. Журнал не перечитывает состояние задачи:
+    // конкурентный tasks_update в окне отправки (сброс FeatureId, смена эпика) не должен ни
+    // молча терять запись доставленной подсказки (недоучёт A/B), ни писать Reason,
+    // противоречащий доставленному тексту.
+    public void AppendReportHintJournal(TaskItem task, string featureId, string? stageId, string source, int length)
     {
-        if (task.FeatureId is null || task.Role == TaskRoles.Feature) return;
-        AppendJournal(task.OwnerId ?? "", task.FeatureId, new FeatureJournalEntry
+        if (task.Role == TaskRoles.Feature) return;
+        AppendJournal(task.OwnerId ?? "", featureId, new FeatureJournalEntry
         {
             At = DateTime.UtcNow,
             Kind = "report_hint",

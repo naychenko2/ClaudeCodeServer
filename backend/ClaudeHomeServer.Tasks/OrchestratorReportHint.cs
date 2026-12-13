@@ -63,16 +63,31 @@ public static class OrchestratorReportHint
     // reviewTargets — задачи из task.ReviewOf (их Pregate.Sha попадают в факты); null — целей нет.
     public static string? Build(TaskItem task, TaskItem? epic, FeatureWorkflow? route,
         bool isSearch, DateTime now, bool deliveryEnabled,
+        IReadOnlyCollection<TaskItem>? reviewTargets = null) =>
+        BuildWithSource(task, epic, route, isSearch, now, deliveryEnabled, reviewTargets)?.Text;
+
+    // Текст + источник записи журнала одним вычислением (доработка 52f0bb64, вердикт
+    // 5f6615c0): вызывающий передаёт Source в запись report_hint (TaskExecutionService →
+    // AppendReportHintJournal) после await отправки, поэтому мутация состояния в этом
+    // окне не даёт Reason, противоречащего доставленному тексту.
+    public sealed record ReportHint(string Text, string Source);
+
+    // Тело Build: собранный текст и его источник (семантика — ResolveHintSource:
+    // stage/base/stale; null — задача вне фичи, блок не выдаётся).
+    public static ReportHint? BuildWithSource(TaskItem task, TaskItem? epic, FeatureWorkflow? route,
+        bool isSearch, DateTime now, bool deliveryEnabled,
         IReadOnlyCollection<TaskItem>? reviewTargets = null)
     {
         // Тумблер проверяется в этой единственной точке (разрез §5: «читается в одной точке,
         // внутри Build»): OFF — ни одного блока доставки (c3). Предпросмотр (REST) передаёт
         // deliveryEnabled: true — работает и при выключенной доставке (c5).
         if (!deliveryEnabled) return null;
-        // Задача вне фичи — подсказки нет: у обычной делегации другой протокол реакции.
-        if (task.FeatureId is null) return null;
-
+        // Источник null — задача вне фичи (первая строка ResolveHintSource: FeatureId не задан):
+        // у обычной делегации другой протокол реакции (критерий c2 Ф1, текст байт-в-байт).
+        // Проверка и разрешение источника — одно вычисление: второй слот чтения состояния
+        // для записи не нужен (доработка 52f0bb64).
         var source = ResolveHintSource(task, epic, route);
+        if (source is null) return null;
         var sb = new StringBuilder();
         sb.AppendLine(Header);
         sb.AppendLine();
@@ -127,7 +142,7 @@ public static class OrchestratorReportHint
         sb.AppendLine("База: сверь текущее состояние фичи и зависимостей — если действие уже " +
                       "выполнено, назови существующую карточку и не дублируй; ожидание очереди " +
                       "— не вопрос человеку.");
-        return Cap(sb.ToString().TrimEnd('\r', '\n'), Limit);
+        return new ReportHint(Cap(sb.ToString().TrimEnd('\r', '\n'), Limit), source);
     }
 
     // Источник записи журнала report_hint и выбор секции текста этапа:

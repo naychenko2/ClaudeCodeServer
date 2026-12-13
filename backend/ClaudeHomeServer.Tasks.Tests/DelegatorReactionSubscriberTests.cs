@@ -235,8 +235,9 @@ public class DelegatorReactionSubscriberTests : IDisposable
         var start = DateTime.UtcNow;
 
         // След доставки подсказки в окне хода-реакции: report_hint — не действие фичи,
-        // в DelegatorReactionSubscriber.ActivityKinds его нет.
-        _tasks.AppendReportHintJournal(step, "step-1", "base", 420);
+        // в DelegatorReactionSubscriber.ActivityKinds его нет. Эпик/этап/источник передаются
+        // явно — вызывающий захватывает их до await отправки (доработка 52f0bb64).
+        _tasks.AppendReportHintJournal(step, epic.Id, "step-1", "base", 420);
 
         await _bus.PublishAsync(Reaction(step, silent: true, start));
 

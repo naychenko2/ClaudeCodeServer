@@ -18,6 +18,9 @@
 //     → краснеет «после возврата день, фильтр и прокрутка равны исходным».
 //  5. Снять status из dto MoveToColumnSheet → краснеет «moveDone: переход в done
 //     несёт status — гейт свидетельств не обходится».
+//  6. Снять seq-сверку записи стора (lib/tasks.ts updateTask: сделать upsertOpened
+//     безусловным) → краснеют обе пробы позднего успеха (R-M2-W2Tд):
+//     «стор остаётся в B» (шторка) и «стор остаётся в B (без seq в компоненте)» (детали).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
@@ -713,6 +716,48 @@ describe('M2-W2T c4: taskRace', () => {
     expect(getTaskById('r2')!.status).toBe('done');
     // «Сервер» не тронут — если бы reload сработал, стор вернул бы исходную колонку
     expect((m.serverTasks[0] as { columnId?: string }).columnId).toBeUndefined();
+  });
+
+  it('A→B, ответ B, затем поздний успех A: стор остаётся в B (запись стора под seq)', async () => {
+    await seed([task({ id: 'r5', projectId: 'p-r' }) as never]);
+    const { row } = await mountSheet('r5');
+    await click(row('В работе'), 'A');
+    await click(row('Готово'), 'B');
+    expect(m.updateCalls).toHaveLength(2);
+    // B приходит раньше и побеждает — стор на B
+    await act(async () => {
+      m.deferreds[1].resolve({ ...getTaskById('r5')!, columnId: 'c-done', status: 'done' });
+    });
+    expect(getTaskById('r5')!.columnId).toBe('c-done');
+    // Поздний успех A приходит последним. Seq компонента спасает только тост и
+    // перезапись компонента; запись ВНУТРИ updateTask защищена номером мутации
+    // стора — стор обязан остаться на B (R-M2-W2Tд)
+    await act(async () => {
+      m.deferreds[0].resolve({ ...getTaskById('r5')!, columnId: 'c-prog', status: 'inProgress' });
+    });
+    expect(getTaskById('r5')!.columnId).toBe('c-done');
+    expect(getTaskById('r5')!.status).toBe('done');
+    // Устаревший успех молчит: тост «Перенесено» ровно один (от ответа B)
+    expect(m.toasts.filter(t => t.title === 'Перенесено')).toHaveLength(1);
+  });
+
+  it('детали: смена статуса A→B, ответ B, затем поздний успех A — стор остаётся в B (без seq в компоненте)', async () => {
+    await seed([task({ id: 'r6', projectId: 'p-r' }) as never]);
+    await renderNode(createElement(TaskDetailsPane, {
+      task: getTaskById('r6')!, project: { id: 'p-r', name: 'Р' }, isMobile: true,
+      onDeleted: () => {},
+    }));
+    // Два тапа по сегментам: «В работе» (A), затем «Готово» (B) — оба в полёте
+    await click(byText('В работе', true), 'статус «В работе» (A)');
+    await click(byText('Готово', true), 'статус «Готово» (B)');
+    expect(m.updateCalls.map(c => c.dto)).toEqual([{ status: 'inProgress' }, { status: 'done' }]);
+    // B приходит раньше и побеждает
+    await act(async () => { m.deferreds[1].resolve({ ...getTaskById('r6')!, status: 'done' }); });
+    expect(getTaskById('r6')!.status).toBe('done');
+    // У setStatus деталей своего seq нет (в отличие от шторки) — единственная
+    // защита от отката в проигрышный статус: seq-сверка записи стора (R-M2-W2Tд)
+    await act(async () => { m.deferreds[0].resolve({ ...getTaskById('r6')!, status: 'inProgress' }); });
+    expect(getTaskById('r6')!.status).toBe('done');
   });
 
   it('отказ откатывает своё перемещение, причина видна, повтор возможен', async () => {

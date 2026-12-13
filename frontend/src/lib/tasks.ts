@@ -395,6 +395,30 @@ export async function createTask(projectId: string | null, dto: CreateTaskDto): 
   }
 }
 
+// === Защита от поздних ответов мутаций (M2-W2Tд, блокер R-M2-W2T) ===
+// Номер последней мутации на задачу. Стор применяет ответ сервера, только если
+// с момента запроса не начата более новая акция для той же задачи. Без сверки
+// поздний УСПЕХ устаревшей акции осадил бы стор в устаревшую колонку/статус
+// вопреки серверной истине: тап A → тап B, ответ B приходит раньше (применён),
+// затем приходит успех A — его применение откатило бы стор назад. Seq-сверка
+// на стороне компонента (шторка MoveToColumnSheet) спасает только тост и
+// перезапись компонента; запись внутри updateTask защищена этим номером.
+// Механизм один на всех вызывающих: шторка, setStatus деталей (своего seq там
+// нет), перетаскивание, форма правки — отдельной сверки в компонентах не нужно.
+const _mutationSeq = new Map<string, number>();
+
+// Зафиксировать начатую мутацию задачи; вернуть её номер
+function beginMutation(taskId: string): number {
+  const seq = (_mutationSeq.get(taskId) ?? 0) + 1;
+  _mutationSeq.set(taskId, seq);
+  return seq;
+}
+
+// Ответ ещё последний: более новая акция для задачи не начиналась
+function isLatestMutation(taskId: string, seq: number): boolean {
+  return _mutationSeq.get(taskId) === seq;
+}
+
 function updateTaskOffline(taskId: string, dto: UpdateTaskDto): Task {
   const cur = _tasks.find(t => t.id === taskId);
   const next = cur ? applyUpdateLocally(cur, dto) : undefined;
@@ -404,10 +428,18 @@ function updateTaskOffline(taskId: string, dto: UpdateTaskDto): Task {
 }
 
 export async function updateTask(taskId: string, dto: UpdateTaskDto): Promise<Task> {
-  if (offlineEnabled() && !isOnline()) return updateTaskOffline(taskId, dto);
+  if (offlineEnabled() && !isOnline()) {
+    // Офлайн-акция тоже «последняя» для задачи: запоздавший успех online-запроса,
+    // отправленного до обрыва, не применится поверх свежей локальной записи
+    beginMutation(taskId);
+    return updateTaskOffline(taskId, dto);
+  }
+  const seq = beginMutation(taskId);
   try {
     const task = await api.tasks.update(taskId, dto);
-    upsertOpened(task);
+    // Поздний успех устаревшей акции (пока летел, начата более новая) — не
+    // применяем: иначе стор оседает в устаревшей колонке/статусе (M2-W2Tд)
+    if (isLatestMutation(taskId, seq)) upsertOpened(task);
     return task;
   } catch (e) {
     if (offlineEnabled() && e instanceof OfflineError) return updateTaskOffline(taskId, dto);

@@ -54,6 +54,7 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
     // assignments — УЖЕ РЕЗОЛВНУТЫЕ модели агентных мест (null = решает CLI): по ним пикеры
     // подписывают пункт «По умолчанию (<модель>)», не зная про слоты и оверрайды.
     [HttpGet]
+    [ProjectCapability(ProjectCapabilityArea.Platform)] // проекция каталога по проекту не трогает файлов (сторож G1)
     public async Task<IActionResult> Get([FromQuery] string? projectId, CancellationToken ct)
     {
         // B4 (фича «Запрещённые провайдеры в локальных проектах»): проектный каталог.

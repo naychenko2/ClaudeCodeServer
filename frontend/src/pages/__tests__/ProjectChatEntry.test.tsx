@@ -1009,6 +1009,72 @@ describe('M2-E2 · projectEntryRace: два тапа и запоздалый о�
     expect(getNav()?.chatId).toBe('chatP2');
     expect(pushCount - pushBeforeBack, 'на повторе ровно одна запись').toBe(1);
   });
+
+  // M2-E2д-4 (блокер поколений, доработка c8a3a396): сверка id не различает старый
+  // и новый полёт ОДНОГО id. Трасса: тап #/chats/X → полёт A → «назад» (намерение
+  // снято, M2-E2д-2) → повторный тап X (дедуп пропускает, намерение снова X) →
+  // полёт B → запоздалый REJECT A проходит сверку id (X === X): гасит свежее
+  // намерение и уводит в раздел «Чаты», успех B отбрасывается уже сверкой id
+  // (намерение null) — человек остаётся в разделе, чат не открывается. Без
+  // поколения полёта сценарий «первый запрос отвалился, повторил» ломается
+  // именно там, где повтор осмыслен. Кандидат 7 (идемпотентность): повторный
+  // тап во время полёта B — дедуп, третьего запроса нет.
+  // Мутация: убрать сверку поколения в catch (App.openNotificationUrl) → кейс
+  // краснеет на «чат открыт полётом B».
+  it('M2-E2д-4: отмена → повтор того же id — запоздалый REJECT старого полёта не гасит свежий intent', async () => {
+    // Обычный переход заранее: запись-источник в истории для «назад»
+    m.getChat.mockImplementation(async (id: string) => (id === 'chatP1' ? projectChatP1 : null));
+    await mountApp();
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/chats/chatP1' } }));
+    });
+    await flush();
+    expect(getNav()?.screen, 'обычный переход состоялся').toBe('project');
+    // С этого момента chats.get «полетел»: два ПОСЛЕДОВАТЕЛЬНЫХ полёта одного
+    // chatP2 — A ждёт управляемого reject, B управляемого resolve
+    let rejectA: ((e: Error) => void) | null = null;
+    let resolveB: ((v: unknown) => void) | null = null;
+    const flightA = new Promise((_v, rej) => { rejectA = rej; });
+    const flightB = new Promise(res => { resolveB = res; });
+    let p2Calls = 0;
+    m.getChat.mockImplementation((id: string) => {
+      if (id !== 'chatP2') return Promise.resolve(null);
+      p2Calls++;
+      return p2Calls === 1 ? flightA : flightB;
+    });
+    const pushBeforeBack = pushCount;
+    // Полёт A: запрос chatP2 в ожидании
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/chats/chatP2' } }));
+    });
+    await flush();
+    // «Назад» в полёте A: намерение снято (отмена M2-E2д-2)
+    win().history.back();
+    await flush();
+    expect(getNav()?.screen, '«назад» сработал').toBe('chats');
+    // Повторный тап того же id: намерение снято — дедуп пропускает, полёт B
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/chats/chatP2' } }));
+    });
+    await flush();
+    // Кандидат 7 (идемпотентность): второй тап во время полёта B — дедуп,
+    // третьего запроса нет
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/chats/chatP2' } }));
+    });
+    await flush();
+    expect(p2Calls, 'ровно два полёта (A и B), дедуп работает').toBe(2);
+    // Запоздалый REJECT полёта A приходит ПОСЛЕ взлёта полёта B
+    rejectA?.(new Error('offline'));
+    await flush();
+    // Полёт B резолвится: свежий intent пережил reject полёта A
+    resolveB?.(projectP2Chat);
+    await flush();
+    expect(getNav()?.project?.id, 'чат открыт полётом B, а не выбит в раздел').toBe('p2');
+    expect(getNav()?.chatId, 'чат открыт полётом B').toBe('chatP2');
+    expect(pushCount - pushBeforeBack, 'записей истории ровно одна (B)').toBe(1);
+    expect(store.get('cc_open_chat') ?? null, 'проектный чат не пишет личную подмену').toBeNull();
+  });
 });
 
 // ═══ 5. возврат (c2, №14): источник под проектной записью ═══

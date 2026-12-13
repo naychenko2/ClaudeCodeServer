@@ -917,4 +917,33 @@ describe('M2-B3: гейт действий карточки', () => {
     const c = mountCard({ online: false });
     expect(findNodeByAttr(c, 'title', 'Действия с чатом'), 'офлайн-карточка показала «⋮»').toBeNull();
   });
+
+  // M2-B3д-2 (блокер 1): «Тема» — запись (PUT реестра и переноса, Right=Write);
+  // читателю бэк ответил бы 403 — пункт выключен с причиной единого гейта,
+  // а не активен с гарантированным отказом. Кейсы по одному: меню карточки —
+  // портал в body, две живые карточки дали бы две строки «Тема» и поиск
+  // взял бы первую
+  it('тема под гейтом записи: запрещённая — пункт disabled с причиной', () => {
+    const pick = vi.fn();
+    const c = mountCard({ onPickSubject: pick, subjectHint: 'без темы', subjectDeniedReason: 'Только владелец и редактор проекта' });
+    openCardMenu(c);
+    const row = menuRowPrefixed('Тема');
+    expect(row, 'строка «Тема» в меню карточки').not.toBeNull();
+    const p = reactProps(row!) as { disabled?: boolean };
+    expect(p.disabled, 'запрещённая тема не disabled').toBe(true);
+    expect(textNodes(row!).join(''), 'причина отказа не показана на пункте «Тема»').toContain('Только владелец и редактор проекта');
+    // В живом UI disabled-кнопка клика не получает вовсе — вызова выбора нет
+    expect(pick, 'onPickSubject зван при запрещённой теме').not.toHaveBeenCalled();
+  });
+
+  it('тема без причины отказа: пункт активен — клик открывает выбор темы', () => {
+    const pick = vi.fn();
+    const c = mountCard({ onPickSubject: pick, subjectHint: 'Деплой ✦', subjectDeniedReason: null });
+    openCardMenu(c);
+    const row = menuRowPrefixed('Тема');
+    expect(row, 'активный пункт «Тема» не найден').not.toBeNull();
+    expect((reactProps(row!) as { disabled?: boolean }).disabled, 'активный пункт «Тема» disabled').toBeFalsy();
+    act(() => { (reactProps(row!)!.onClick as (e: unknown) => void)({ stopPropagation: () => {} }); });
+    expect(pick, 'клик по активному «Тема» не вызвал onPickSubject').toHaveBeenCalledTimes(1);
+  });
 });

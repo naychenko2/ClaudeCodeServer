@@ -234,6 +234,11 @@ interface Props {
   onPickSubject?: (anchor: DOMRect) => void;
   subjectHint?: string;
   subjectTitle?: string;
+  // Причина недоступности «Темы» участнику (M2-B3д-2, блокер 1): «Тема» — запись
+  // (PUT реестра и переноса), значение считает единый гейт (chatActionDeniedReason)
+  // у списка — тот же источник, что у шапки и сегмента. Ложится на пункт так же,
+  // как rename/archive: задана причина — пункт выключен с этой подсказкой
+  subjectDeniedReason?: string | null;
   // Переименование чата прямо в карточке (пункт меню «Переименовать»). Не задан —
   // пункта нет. Отклонённый промис оставляет карточку в режиме правки с набранным
   // текстом: имя не сохранилось, и молча выкидывать пользователя из ввода нельзя
@@ -347,7 +352,7 @@ const ChatCardMemo = memo(ChatCardView, sameCardProps);
 function ChatCardView({
   session: s, isActive, isMobile, mobileRow = false, isLastRow = false, showPreview, fallbackName, online, hovered, workflowRunning,
   agentsRunning: agentsRunningProp, bgCommandRunning: bgCommandRunningProp, uncommitted,
-  onSelect, onHover, onDelete, onTogglePin, tags, onAssignTags, onPickSubject, subjectHint, subjectTitle,
+  onSelect, onHover, onDelete, onTogglePin, tags, onAssignTags, onPickSubject, subjectHint, subjectTitle, subjectDeniedReason,
   onRename, onAddToWall, onArchive, renameDeniedReason, archiveDeniedReason, deleteDeniedReason, tagsDeniedReason, notifyDeniedReason, dossierDeniedReason, expiryDeniedReason, onSaveAsNote, onEdited, leadingInset = 0, swipeOpen, onSwipeToggle, featureRole, inFeatureGroup,
 }: Props) {
   // Персоны и механики карточка читает из сторов напрямую — подписка своя, иначе
@@ -539,11 +544,11 @@ function ChatCardView({
   const canRename = !!onRename && !taskChat;
   // Причина недоступности действия в этой карточке (QA-P1, QA-P1F): значения приходят из
   // единого гейта (chatActionDeniedReason у списка), здесь только сопоставление ключа
-  // с его причиной. Ключей без причины (pin/wall/subject) в таблице нет — они null
+  // с его причиной. Ключей без причины (pin/wall) в таблице нет — они null
   const deniedReason = (k: ChatActionKey): string | null =>
     ({ rename: renameDeniedReason, archive: archiveDeniedReason, delete: deleteDeniedReason,
       tags: tagsDeniedReason, notify: notifyDeniedReason, dossier: dossierDeniedReason,
-      expiry: expiryDeniedReason } as Partial<Record<ChatActionKey, string | null>>)[k] ?? null;
+      expiry: expiryDeniedReason, subject: subjectDeniedReason } as Partial<Record<ChatActionKey, string | null>>)[k] ?? null;
 
   // «Вики» (WM-4). Доступность действия считает хук: флаг llm-wiki, чат в проекте, роль не
   // отказана (тот же гейт «только владелец», что у настроек вики — ветка ownerSettingsDeniedReason
@@ -1584,7 +1589,11 @@ function ChatCardView({
             <MenuItem
               icon={<Layers size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
               label="Тема"
-              hint={subjectHint}
+              // Запрещённое действие — подпись причины вместо состояния выбора
+              // (тот же приём, что у rename/archive): иначе читатель видит активный
+              // пункт, а сервер отвечает 403 (PUT реестра и переноса — Right=Write)
+              hint={deniedReason('subject') ?? subjectHint}
+              disabled={!!deniedReason('subject')}
               isMobile={isMobile}
               action={visAction('subject')}
               // Якорь — у закрывающегося меню, как у тегов

@@ -476,15 +476,16 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
         reloadSubjects();
       });
   };
-  // Новая тема из выбора: заводится и сразу принимает чат
-  const createSubjectFor = (s: Session, name: string) => {
+  // Новая тема из выбора: заводится и сразу принимает чат. Отказ НЕ гасим
+  // (M2-B3д-2, блокер 2): промис уходит телу выбора — оно покажет тост с серверным
+  // текстом и сохранит ввод; выбор закрывается только успехом (тот же контракт,
+  // что у сегмента и шапки). persistSubjects при отказе сам откатывает реестр
+  const createSubjectFor = (s: Session, name: string): Promise<unknown> =>
     persistSubjects(subjects, addEdits(subjects, name))
       .then(fresh => {
         const created = fresh.find(t => t.name.trim().toLowerCase() === name.trim().toLowerCase());
         if (created) moveChatSubject(s, { subjectId: created.id });
-      })
-      .catch(() => {});
-  };
+      });
 
   useEffect(() => { if (loaded) onSessionsChanged?.(sessions.length); }, [loaded, sessions.length, onSessionsChanged]);
   // Полный список сессий прокидывается владельцу для плашки «Ветка от …»: при любом
@@ -1491,7 +1492,9 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
         onDelete={() => setDeleteTarget(s)}
         tags={chatTagsSorted(s, registry).map(name => ({ name, color: tagColor(registry, name) }))}
         onAssignTags={online ? anchor => setTagMenu(prev => prev?.sessionId === s.id ? null : { sessionId: s.id, anchor }) : undefined}
-        // Тема — у корня ветки: у вложенного чата пункта нет; офлайн — тоже нет
+        // Тема — у корня ветки: у вложенного чата пункта нет; офлайн — тоже нет.
+        // Роль фильтрует единый гейт: читателю пункт выключен с причиной
+        // (subjectDeniedReason — тот же chatActionDeniedReason, что у шапки и сегмента)
         onPickSubject={online && rootOf(s).id === s.id
           ? anchor => setSubjectMenu(prev => prev?.sessionId === s.id ? null : { sessionId: s.id, anchor })
           : undefined}
@@ -1520,6 +1523,8 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
         notifyDeniedReason={chatActionDeniedReason('notify', project, s, myUserId)}
         dossierDeniedReason={chatActionDeniedReason('dossier', project, s, myUserId)}
         expiryDeniedReason={chatActionDeniedReason('expiry', project, s, myUserId)}
+        // «Тема» — запись (M2-B3д-2, блокер 1): тот же диспетчер, что у шапки и сегмента
+        subjectDeniedReason={chatActionDeniedReason('subject', project, s, myUserId)}
         onSaveAsNote={online && notesOn ? () => handleSaveAsNote(s) : undefined}
         swipeOpen={openSwipeId === s.id}
         onSwipeToggle={open => setOpenSwipeId(open ? s.id : null)}
@@ -1773,7 +1778,8 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
           registry={subjects}
           onClose={() => setSubjectMenu(null)}
           onPick={id => { setSubjectMenu(null); moveChatSubject(subjectTarget, { subjectId: id }); }}
-          onCreate={name => { setSubjectMenu(null); createSubjectFor(subjectTarget, name); }}
+          // Закрытие — только успехом: на отказе выбор остаётся открытым с вводом
+          onCreate={name => createSubjectFor(subjectTarget, name).then(() => { setSubjectMenu(null); })}
           onRelease={() => { setSubjectMenu(null); moveChatSubject(subjectTarget, { release: true }); }}
         />
       )}

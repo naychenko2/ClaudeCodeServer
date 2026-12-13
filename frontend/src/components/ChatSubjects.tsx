@@ -92,11 +92,14 @@ export function SubjectPickerBody({ chat, registry, isMobile, autoFocusCreate, o
           Десктоп — 180, а не больше: худший случай под потолком меню 360 (рамка 12, статус 28,
           разделители 2×9, поле 36, строка ошибки 28, «Вернуть автоматике» с подсказкой 56)
           оставляет списку ~182; со списком 220 последний пункт уходил под прокрутку меню */}
+      {/* Блокировка выбора на время создания (M2-B3д-2, блокер 3): клик по теме в
+          полёте PUT реестра запускал перенос, успех создания замещал заказ — выбор
+          человека терялся молча; весь список гасится до ответа */}
       <div style={{ maxHeight: isMobile ? 5.5 * 44 : 180, overflowY: 'auto' }}>
         {sortedSubjects(registry).map(t => (
-          <MenuItem key={t.id} isMobile={isMobile} label={row(t.name, t.id === current)} onClick={() => onPick(t.id)} />
+          <MenuItem key={t.id} isMobile={isMobile} label={row(t.name, t.id === current)} disabled={creating} onClick={() => onPick(t.id)} />
         ))}
-        <MenuItem isMobile={isMobile} label={row('Без темы', current === null)} onClick={() => onPick(null)} />
+        <MenuItem isMobile={isMobile} label={row('Без темы', current === null)} disabled={creating} onClick={() => onPick(null)} />
       </div>
       <MenuSep />
       {/* Новая тема — заводится и сразу принимает чат одним действием */}
@@ -141,6 +144,9 @@ export function SubjectPickerBody({ chat, registry, isMobile, autoFocusCreate, o
             icon={<Sparkles size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
             label="Вернуть автоматике"
             hint="AI разложит чат при следующем проходе"
+            // Тот же полёт создания: release — тоже выбор, замещать его заказом
+            // создания нельзя (блокер 3)
+            disabled={creating}
             onClick={onRelease}
           />
         </>

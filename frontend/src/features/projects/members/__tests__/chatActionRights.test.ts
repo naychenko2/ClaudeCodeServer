@@ -152,6 +152,33 @@ describe('проводка в карточку и список', () => {
   });
 });
 
+// M2-B3д-2 (блокер 1): третий вход — обычный список чатов — проведён через тот же
+// ролевой гейт, что шапка и сегмент: «Тема» — запись (PUT реестра и переноса),
+// читателю пункт выключен с причиной, а не активен с гарантированным 403.
+// Мутация «гейт снят» (subject не в таблице сопоставления карточки / список не
+// передаёт причину / сегмент и шапка зовут гейт без проекта и чата) — эти кейсы красные
+describe('проводка «Темы» на трёх входах (M2-B3д-2)', () => {
+  const card = readFileSync(new URL('../../../../components/ChatCard.tsx', import.meta.url), 'utf8');
+  const list = readFileSync(new URL('../../../../components/SessionList.tsx', import.meta.url), 'utf8');
+  const segment = readFileSync(new URL('../../../../components/ProjectChatsSegment.tsx', import.meta.url), 'utf8');
+  const bar = readFileSync(new URL('../../../../components/chat/ChatHeaderBar.tsx', import.meta.url), 'utf8');
+  it('список: карточка кладёт причину единого гейта на пункт «Тема»', () => {
+    expect(card).toContain('subject: subjectDeniedReason');
+    expect(card).toContain(`disabled={!!deniedReason('subject')}`);
+    expect(card).toContain(`hint={deniedReason('subject') ?? subjectHint}`);
+    expect(list).toContain(`subjectDeniedReason={chatActionDeniedReason('subject', project, s, myUserId)}`);
+  });
+  it('сегмент и шапка зовут гейт с проектом и чатом — роль читается', () => {
+    expect(segment).toContain("entry: 'segment', online: online && !!project, project, chat, myUserId,");
+    expect(bar).toContain("entry: 'header', online, project, chat: session, myUserId, channels: headerChannels");
+  });
+  it('создание темы: все три входа закрывают выбор только успехом (блокер 2)', () => {
+    expect(list).toContain('onCreate={name => createSubjectFor(subjectTarget, name).then(() => { setSubjectMenu(null); })}');
+    expect(segment).toContain('onCreate={name => createSubjectFor(subjectFor.chat, name).then(() => { setSubjectFor(null); })}');
+    expect(bar).toContain('onCreate={name => createSubjectFor(name).then(() => { setSubjectMenu(null); })}');
+  });
+});
+
 describe('проводка гейта «Голоса» (QA-P1F, остаток M1)', () => {
   const panel = readFileSync(new URL('../../../../components/ChatPanel.tsx', import.meta.url), 'utf8');
   const composer = readFileSync(new URL('../../../../components/Composer.tsx', import.meta.url), 'utf8');

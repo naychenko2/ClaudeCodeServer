@@ -263,14 +263,20 @@ function Owner(props: {
   );
 }
 
-async function mountOwner(projectId: string, listSession: Session, headerSession: Session) {
+async function mountOwner(projectId: string, listSession: Session, headerSession: Session,
+  ownerLog?: ProjectSubject[][]) {
   const host = doc.createElement('div');
   doc.getElementById('root')!.appendChild(host);
   const root = createRoot(host as unknown as HTMLElement);
   mounted.push({ root, host });
   const project = { id: projectId, name: 'Проект тем', subjectRegistry: [], tagRegistry: [] } as unknown as Project;
   await act(async () => {
-    root.render(createElement(Owner, { project, listSession, headerSession }));
+    root.render(createElement(Owner, {
+      project, listSession, headerSession,
+      // Журнал проводок владельцу: отдельная от серверного реестра проверка,
+      // что ответ replace дошёл до владельца (иначе шапка создаёт от устаревшего prop)
+      onSubjectsChanged: ownerLog ? (fresh => { ownerLog.push(fresh); }) : undefined,
+    }));
   });
   // Список чатов и реестр приехали: два такта микроочереди под act
   await act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); });
@@ -390,10 +396,16 @@ describe('M2-B3д-5 · блокер 1: третий вход (список) пр
       return { ...chat, ...patch };
     }) as never);
 
-    await mountOwner(pid, listChat, headerChat);
+    const ownerLog: ProjectSubject[][] = [];
+    await mountOwner(pid, listChat, headerChat, ownerLog);
     // «А» — из списка: «⋮» карточки → «Тема» → ввод → «Создать»
     await openListSubjectMenu(listChat.name);
     await createSubject('Работа');
+    // Проводка владельцу (блокер 1): ответ replace списка дошёл до владельца —
+    // без неё шапка ниже создавала бы от устаревшего prop (пропа SessionList
+    // удалена — проба краснеет здесь, не дожидаясь серверной проверки)
+    expect(ownerLog.some(reg => reg.some(s => s.name === 'Работа')),
+      'владелец не получил реестр после создания из списка').toBe(true);
     // «Б» — из шапки: prop проекта владельца к этому моменту обновлён проводкой списка
     await openHeaderSubjectMenu();
     await createSubject('Семья');

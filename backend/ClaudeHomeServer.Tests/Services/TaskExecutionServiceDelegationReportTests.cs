@@ -1247,6 +1247,34 @@ public class TaskExecutionServiceDelegationReportTests : IDisposable
         hint.HintLength.Should().BeGreaterThan(0, "длина текста подсказки — метрика пилота A/B");
     }
 
+    // Хвост вердикта 04d50901: report_hint — след ПЕРЕДАННОЙ подсказки, запись в журнал
+    // идёт только после успешной отправки. Чат-адресат вынут из реестра в окне
+    // CompletionCardWrittenHook (между записанной карточкой и реакцией) —
+    // SendOrEnqueueAsync бросает «Сессия не найдена», а ложной записи о доставке
+    // в журнале не остаётся. Мутация: вернуть запись журнала до SendOrEnqueueAsync —
+    // этот тест краснеет.
+    [Fact]
+    public async Task Доклад_ТумблерВкл_СбойОтправки_ЖурналБезЗаписи()
+    {
+        var (task, parent, epic) = await ArrangeFeatureReportAsync();
+        _sut.ReportHintsEnabled = true;
+        // Реестр SessionManager достаётся тем же white-box-приёмом, что у StubProcess.
+        // Удаление именно в шове: если вынуть чат до доставки, часть 1 доклада не найдёт
+        // адресат и заведёт новый чат вместо сбоя отправки.
+        var registry = (System.Collections.IDictionary)typeof(SessionManager)
+            .GetProperty("_sessions", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(_sessions)!;
+        _sut.CompletionCardWrittenHook = () => { registry.Remove(parent.Id); return Task.CompletedTask; };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => _sut.TryDeliverCompletionAsync(task));
+
+        Sent<GuestTextMessage>().Should().ContainSingle("карточка доклада записана — сбой именно на отправке реакции");
+        _journal.Read(task.OwnerId!, epic.Id).Entries
+            .Should().NotContain(e => e.Kind == "report_hint",
+                "подсказка не передана — ложной записи о доставке нет");
+    }
+
     // Тумблер выключен (дефолт конфига тестов): 0 блоков доставки — реакция прежняя,
     // журнал не пишется (c3).
     [Fact]

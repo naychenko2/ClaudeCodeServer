@@ -3063,20 +3063,24 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             isSearch: false, now: DateTime.UtcNow, deliveryEnabled: ReportHintsEnabled,
             reviewTargets: hintTargets);
         if (hint is not null)
-        {
             prompt += "\n\n" + hint;
-            // След пилота A/B: report_hint (TaskId, StageId, источник, длина) — запись
-            // журнала вне ActivityKinds: report_silent не гасит и продвижение не считает.
-            _tasks.AppendReportHintJournal(task, task.Stage?.StageId,
-                OrchestratorReportHint.ResolveHintSource(task, hintEpic, hintEpic?.Workflow)
-                    ?? OrchestratorReportHint.SourceStale,
-                hint.Length);
-        }
         var deferred = await _sessions.SendOrEnqueueAsync(targetSessionId, prompt,
             senderPersonaId: delegator?.Id, silent: true, suppressTasksExecute: true,
             staffNote: DelegatorReactionStaffNote,
             kind: Sessions.PendingKind.Report,
             reportTaskId: task.Id);
+        if (hint is not null)
+        {
+            // След пилота A/B: report_hint (TaskId, StageId, источник, длина) — запись
+            // журнала вне ActivityKinds: report_silent не гасит и продвижение не считает.
+            // Пишется только после успешной отправки (доработка d59d1e5d, хвост вердикта
+            // 04d50901): при исключении SendOrEnqueueAsync ложной записи о переданной
+            // подсказке не остаётся. Фолбэк ?? SourceStale убран — недостижим:
+            // ResolveHintSource даёт null только вне фичи, а hint != null ⇒ task.FeatureId задан.
+            _tasks.AppendReportHintJournal(task, task.Stage?.StageId,
+                OrchestratorReportHint.ResolveHintSource(task, hintEpic, hintEpic?.Workflow)!,
+                hint.Length);
+        }
         _log.LogInformation("Доклад Z задачи {TaskId}: отправлен (гостевая реплика + реакция{Deferred}) в чат {SessionId}",
             task.Id, deferred ? " отложена — чат занят" : "", targetSessionId);
     }

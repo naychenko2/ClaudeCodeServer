@@ -950,8 +950,9 @@ describe('WorkspacePage: шторка панелей закрывается пр
   // ═════ M2-S0 · единый допуск, шторка и события (пути 1–5, 9–14, c1/c3) ═════
 
   // Путь 4 + c1: каталог строится резолвером (K1) — строка без тела не
-  // заканчивается заглушкой, а ключа без тела в каталоге нет вовсе. notes
-  // включён в SUBSET, но мобильного тела не имеет (придёт W1P).
+  // заканчивается заглушкой, а ключа без тела в каталоге нет вовсе.
+  // M2-W3: notes (W1P) и video (W1V) подключены швами W1 — «Заметки» и «Эфир»
+  // теперь в каталоге с телами.
   // Мутация «вернуть default-ветку switch со заглушкой» красит кейс.
   it('путь 4: в каталоге нет заглушки «Панель на компьютере» и ключей без тела', async () => {
     const { root, container } = await mountAdult();
@@ -965,8 +966,10 @@ describe('WorkspacePage: шторка панелей закрывается пр
       const bodyText = textNodes((globalThis as any).document.body as never).join(' ');
       expect(bodyText.includes('Панель на компьютере'), 'заглушка вернулась в каталог').toBe(false);
       const sheetText = textNodes(sheet as never).join(' ');
-      expect(sheetText.includes('Заметки'), 'ключ без тела (notes) попал в каталог').toBe(false);
-      expect(sheetText.includes('Эфир'), 'ключ без тела (video) попал в каталог').toBe(false);
+      // Подключённые швы W1: notes в SUBSET-подсистемах — строка появилась
+      // (пара K1↔K2 в живом рендере); video в SUBSET выключена — «Эфир» нет
+      expect(sheetText.includes('Заметки'), 'шов W1P (notes) не в каталоге').toBe(true);
+      expect(sheetText.includes('Эфир'), 'видео выключена — «Эфир» в каталоге').toBe(false);
       // Строки с телами на месте (K1↔K2 в живом рендере)
       expect(sheetText.includes('Файлы')).toBe(true);
       expect(sheetText.includes('Изменения')).toBe(true);
@@ -977,12 +980,14 @@ describe('WorkspacePage: шторка панелей закрывается пр
   // Путь 5 (K4): сохранённый ключ, которого нет в разрешённом наборе,
   // откатывается на первый разрешённый — шторка открывается на «Файлах»,
   // а не на пустом теле. Мутация «снять проверку набора в resolveSheetPanel»
-  // красит кейс: шторка встаёт на notes с пустым телом.
+  // красит кейс: шторка встаёт на несуществующую панель.
+  // M2-W3: 'notes' теперь в наборе (шов W1P подключён) — чужой ключ 'chats'
+  // (сегмент проекта, в набор панелей не входит).
   it('путь 5: недействительный сохранённый ключ откатывается на первый разрешённый', async () => {
     const { root, container } = await mountAdult();
     try {
-      // 'notes' — ключ прежнего каталога (заглушка), в новом наборе его нет
-      setPanelSheet('p1d', { panel: 'notes', height: 'full', folder: null });
+      // 'chats' — сегмент проекта, в мобильном наборе панелей его нет
+      setPanelSheet('p1d', { panel: 'chats', height: 'full', folder: null });
       const panelsBtn = findNodeByAttr(container as any, 'aria-label', 'Панели');
       act(() => { (reactProps(panelsBtn!) as { onClick?: () => void }).onClick!(); });
       expect(sheetInBody(), 'шторка не открылась').not.toBeNull();

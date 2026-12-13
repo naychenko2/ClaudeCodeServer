@@ -1,9 +1,9 @@
 // M2-S0 · сторожа мобильного шва (разрез 63897123 §2):
 //  • K1↔K2 (сторожа а/б, c1): каждая строка resolveMobilePanels имеет тело в
 //    реестре mobilePanelBodies (или модалку/плагин) — и обратная пара: каждый
-//    ключ реестра достижим из набора. Заглушек нет: ключи без тела (notes,
-//    video, chats, toc, pluginPanels-маркер, personal-sound в проекте) в набор
-//    не попадают вовсе.
+//    ключ реестра достижим из набора. Заглушек нет: ключи без тела (chats, toc,
+//    pluginPanels-маркер, personal-sound в проекте) в набор не попадают вовсе.
+//    M2-W3: notes и video подключены швами W1 — строки есть, тела в реестре.
 //  • Матрица (c2): личные файлы не проектные; у ребёнка 0 ключей вне снимка;
 //    у пользователя нет hygiene и личной фермы; на устройстве нет запрещённых
 //    серверных функций; у офлайн-файлов есть причина.
@@ -248,12 +248,16 @@ describe('M2-S0 K1↔K2: пара «строка ↔ тело» в обе сто
     }
   });
 
-  it('заглушек нет: ключи без тела (notes/video/chats/toc/маркер) в набор не попадают', () => {
-    // notes и video ВКЛЮЧЕНЫ (все подсистемы) — но тел у них нет, строк нет
+  it('заглушек нет: ключи без тела (chats/toc/маркер/personal-sound) в набор не попадают', () => {
+    // M2-W3: notes и video подключены швами W1 (тела в реестре) — строки есть;
+    // остальным ключам тела нет — строк нет
     const keys = keysOf(resolveMobilePanels(projScope(serverProject), depsAll));
-    for (const ghost of ['notes', 'video', 'chats', 'toc', 'pluginPanels', 'personal-sound']) {
+    for (const ghost of ['chats', 'toc', 'pluginPanels', 'personal-sound']) {
       expect(keys, `ключ-заглушка ${ghost} попал в набор`).not.toContain(ghost);
     }
+    // Подключённые швы W1: строка есть у каждого (пара K1↔K2 в прямую сторону)
+    expect(keys).toContain('notes');
+    expect(keys).toContain('video');
     // И реестр тел не обещает больше, чем даёт резолвер (пара в обратную сторону)
     for (const k of REGISTRY_STATIC_KEYS) {
       if (MOBILE_SLOT_KEYS.includes(k)) continue; // вклад слота: доступен по defAvailable
@@ -302,8 +306,9 @@ describe('M2-S0 K3/K4: рельса и актуальность сохранён
 
   it('resolveSheetPanel: неизвестный/чужой ключ откатывается на первый разрешённый', () => {
     const entries = resolveMobilePanels(projScope(serverProject, chatA, true), depsAll);
-    // Сохранённый ключ, которого нет в наборе (старая раскладка с notes) → files
-    expect(resolveSheetPanel('notes', null, entries, 'chatA')).toBe('files');
+    // Сохранённый ключ, которого нет в наборе (старая раскладка с chats —
+    // сегмент проекта, в набор панелей не входит) → files
+    expect(resolveSheetPanel('chats', null, entries, 'chatA')).toBe('files');
     // Пустой набор — слоя нет ('')
     expect(resolveSheetPanel('files', null, [], 'chatA')).toBe('');
     // Не-сессионная панель живёт в области, не в чате: другой чат её не сбрасывает

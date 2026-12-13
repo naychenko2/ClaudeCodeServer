@@ -11,9 +11,9 @@
 // MobileSheet, тела панелей свой заголовок не рисуют — «окна в окне» нет.
 // Каталог «Все панели» — группы строк 48 из записей набора; недоступный пункт
 // (устройство не в сети) показан с причиной, строка не пропадает молча.
-import { useMemo, type ReactNode } from 'react';
+import { useEffect, useMemo, type ReactNode } from 'react';
 import { LayoutGrid, Wrench, type LucideIcon } from 'lucide-react';
-import { C, FS, R, SP } from '../../lib/design';
+import { C, FONT, FS, R, SP } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { MobileSheet } from '../../components/ui/MobileSheet';
 import { CountBadge } from '../../components/ui/CountBadge';
@@ -91,6 +91,11 @@ export function MobilePanelSheet({ entries, railKeys, mode, onMode, panel, onPan
   ariaLabel?: string;
 }) {
   const entryByKey = useMemo(() => new Map(entries.map(e => [e.key, e])), [entries]);
+  // Допуск в шторке (M2-W3): renderBody вызывается ТОЛЬКО по ключу разрешённого
+  // набора — запретное тело не монтируется (0 запросов и 0 запусков тела), а
+  // сохранённая панель, запрет которой наступил при открытой шторке, рисует
+  // различимое состояние вместо молчаливой пустоты или чужого тела.
+  const panelAllowed = entryByKey.has(panel);
   // Группы каталога из записей набора: сессия разговора, содержимое проекта,
   // инструменты. Пустая группа не рисуется; порядок групп — сверху вниз.
   const groups = useMemo(() => {
@@ -108,6 +113,19 @@ export function MobilePanelSheet({ entries, railKeys, mode, onMode, panel, onPan
     ? 'Все панели'
     : (SHEET_SELF_HEADED.includes(panel) ? undefined : (SHEET_SCREEN_TITLES[panel] ?? panelMetaResolved(panel as PanelKey).title));
   const headerBack = mode !== 'all' && SHEET_SCREEN_KEYS.includes(panel) ? () => onMode('all') : undefined;
+  // Фокус-возврат (M2-W3): шторка запоминает активный элемент на момент открытия
+  // (кнопка «Панели» хоста) и при закрытии возвращает фокус на него — клавиатурный
+  // путь «открыл → Esc/крестик → фокус там же, где начал». Смена панели/высоты
+  // фокус не трогает; размонтирование шторки — восстановление.
+  useEffect(() => {
+    const prev = document.activeElement;
+    return () => {
+      // Duck-typing вместо instanceof HTMLElement: в node-тестах (fakeDom)
+      // глобального HTMLElement нет, а focus() есть у элементов fakeDom
+      const el = prev as { focus?: () => void } | null;
+      if (el && typeof el.focus === 'function') el.focus();
+    };
+  }, []);
   return (
     <MobileSheet
       onClose={onClose}
@@ -163,9 +181,18 @@ export function MobilePanelSheet({ entries, railKeys, mode, onMode, panel, onPan
             </div>
           ))}
         </div>
-      ) : (
+      ) : panelAllowed ? (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           {renderBody(panel)}
+        </div>
+      ) : (
+        /* Различимое «пусто» (M2-W3): тело ключа вне набора не монтируется —
+           причина видна, а не молчаливая пустота или чужое тело */
+        <div style={{
+          flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
+          padding: SP.md, color: C.textMuted, fontFamily: FONT.sans, fontSize: FS.md, textAlign: 'center',
+        }}>
+          Панель недоступна в этой области
         </div>
       )}
     </MobileSheet>

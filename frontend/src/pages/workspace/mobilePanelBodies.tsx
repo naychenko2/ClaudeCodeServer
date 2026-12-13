@@ -9,6 +9,10 @@
 // Тела перенесены из WorkspacePage один в один (ветки прежнего switch): открытие
 // содержимого (файл/дифф/коммит/задача) закрывает шторку и ставит возврат —
 // ctx.requestReturn(); «назад» вернёт шторку на ту же панель/высоту/папку.
+//
+// M2-W3: подключены швы W1 — notes (W1P: projectLibraryBody, единый вход
+// каталога и REVEAL) и video (W1V: BroadcastBody, один живой кадр через общий
+// оверлей).
 import type { ReactNode } from 'react';
 import type { AuthState, Persona, Project, ProjectService, Session, SkillsData, Task } from '../../types';
 import type { TerminalInfo } from '../../lib/terminalSignalr';
@@ -32,6 +36,10 @@ import { SheetBody } from './sheetScreenKit';
 import { buildCodeGraph } from '../../lib/codeGraph';
 import { C } from '../../lib/design';
 import { PROJECT_SHEET_TOOLS } from './panelCatalog';
+// Швы W1 (M2-W3): подключение экспортов — тела правки не получают
+import { projectLibraryBody } from './mobileBodies/project';
+import { BroadcastBody } from './mobileBodies/broadcast';
+import { isSubsystemEnabled } from '../../lib/subsystems';
 
 // Контекст тела: всё, что панель в шторке берёт у хозяина. Поля разделены на
 // данные (проект/сессия/состояние) и колбэки (уходы из шторки с возвратом).
@@ -228,6 +236,23 @@ export const MOBILE_BODIES: Record<string, Body> = {
   // Вклады слота: тело рисует подсистема (def.render) — путь ContextSheet.LibrarySheet
   characters: (ctx) => ctx.defRender('characters'),
   voices: (ctx) => ctx.defRender('voices'),
+  // W1P (шов mobileBodies/project): заметки ТЕКУЩЕГО проекта, единый вход каталога
+  // и REVEAL; characters/voices выше — тот же шов через defRender
+  notes: (ctx) => projectLibraryBody('notes', ctx),
+  // W1V (шов mobileBodies/broadcast): эфир, один живой кадр общего оверлея.
+  // subsystemOn — общий стор-геттер (тот же, что у хоста в deps резолвера):
+  // резолвер выдаёт ключ только при включённой подсистеме, тело — только по
+  // строке набора (откат resolveSheetPanel), поэтому гейт BroadcastBody
+  // получает фактическое состояние, а не константу
+  video: (ctx) => (
+    <BroadcastBody
+      subsystemOn={isSubsystemEnabled('video')}
+      allowed
+      scopeKey={`project:${ctx.project.id}`}
+      chatId={ctx.session?.id ?? null}
+      onClose={ctx.closeSheet}
+    />
+  ),
   // Псевдоключ «Инструменты» (PROJECT_SHEET_TOOLS): у панели нет своей записи в
   // реестре — это экран из каталога, а не панель рельса
   [PROJECT_SHEET_TOOLS]: (ctx) => (

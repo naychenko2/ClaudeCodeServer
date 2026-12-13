@@ -65,11 +65,13 @@ export interface MobilePanelDeps {
 }
 
 // Ключи с СТАТИЧНЫМ мобильным телом (реестр mobilePanelBodies.tsx). У ключа
-// вне трёх нижних таблиц строки в мобильном наборе нет: нет тела — нет строки
-// (notes, video и т.п. придут отдельными шагами волн W1 строкой реестра).
+// вне трёх нижних таблиц строки в мобильном наборе нет: нет тела — нет строки.
+// M2-W3: подключены швы W1 — notes (W1P, mobileBodies/project) и video (W1V,
+// mobileBodies/broadcast); plan/agents/context/personal-sound — после решения
+// по личной области (швы W1C/W1L требуют хост-контекста).
 export const MOBILE_BODY_KEYS: readonly string[] = [
   'files', 'tasks', 'changes', 'team', 'skills', 'graph', 'arch', 'knowledge', 'docs',
-  'dossiers', 'chatContext', 'terminal', 'preview', PROJECT_SHEET_TOOLS,
+  'dossiers', 'chatContext', 'terminal', 'preview', 'notes', 'video', PROJECT_SHEET_TOOLS,
 ];
 
 // Ключи-модалки: тело — прежняя модалка меню «⋯ Ещё» (тот же гейт isAvailable).
@@ -251,3 +253,34 @@ export function resolveSheetPanel(
 let sheetHostActive = false;
 export function setMobileSheetHost(active: boolean): void { sheetHostActive = active; }
 export function mobileSheetHostActive(): boolean { return sheetHostActive; }
+
+// Конкурентность шторки (sheetRace, M2-W3): один замок на действие по ключу
+// «область|чат|панель», поколение области для отбрасывания запоздалых ответов.
+// Образец — createSessionRace (mobileBodies/session.tsx): двойной тап схлопывается
+// в одно действие; смена области/чата поднимает поколение, и поздний результат
+// ушедшей области не применяется; отказ освобождает замок — повтор делает человек.
+export interface SheetRace {
+  // Поставить текущий ключ области (область|чат): поколение растёт
+  adopt(nextKey: string): void;
+  // Текущее поколение — снимается ДО начала запроса
+  generation(): number;
+  // Ответ ещё текущий: совпали ключ и поколение
+  isCurrent(gen: number, key: string): boolean;
+  // Замок действия по ключу: повторный вызов того же ключа в полёте первого —
+  // false (одно действие на область); другой ключ проходит
+  tryBegin(key: string): boolean;
+  end(key: string): void;
+}
+
+export function createSheetRace(): SheetRace {
+  let gen = 0;
+  let key: string | null = null;
+  const busy = new Set<string>();
+  return {
+    adopt(nextKey: string) { gen += 1; key = nextKey; },
+    generation() { return gen; },
+    isCurrent(g, k) { return g === gen && k === key; },
+    tryBegin(k: string) { if (busy.has(k)) return false; busy.add(k); return true; },
+    end(k: string) { busy.delete(k); },
+  };
+}

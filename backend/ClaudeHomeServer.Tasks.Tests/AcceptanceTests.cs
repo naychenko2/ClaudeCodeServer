@@ -1335,6 +1335,143 @@ public class AcceptanceTests : IDisposable
     }
 
     [Fact]
+    public void ЗакрытыйШаг_НовыйКритерий_ОтказПараНеИзменена()
+    {
+        // Доработка 8 (находка дубль-финала 5661bfed): входящий acceptance, отличающийся от
+        // хранимого, у ЗАКРЫТОЙ карточки отбрасывался молча — ответ 200, карточка не менялась.
+        // Для интерфейса это регресс: у закрытой задачи доступна «Изменить», смена «Покрывает»
+        // отправляет acceptance — правка терялась без ошибки. После фикса: закрытая карточка
+        // (Done, не переоткрыта) + отличающийся acceptance → 400 с текстом «Карточка закрыта»,
+        // пара «снимок + свидетельства» не тронута. Мутация «отключить отказ» красит пробу:
+        // Update вернулась бы штатно (Should().Throw — красное) либо молча проглотил правку.
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var step = StepOf(epic, new AcceptanceCriterion("c1", "критерий", ["R1"]));
+        _sut.Update(step.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Evidence: [Ev("c1")]));
+
+        var act = () => _sut.Update(step.Id, new UpdateTaskRequest(Acceptance:
+            [new AcceptanceCriterion("c1", "новый критерий", ["R1"])]));
+
+        act.Should().Throw<InvalidOperationException>().Which.Message
+            .Should().Contain("закрыта").And.Contain("переоткройте");
+        var after = _sut.GetById(step.Id)!;
+        after.Status.Should().Be(TaskItemStatus.Done);
+        after.Acceptance.Single().Text.Should().Be("критерий", "снимок закрытой карточки не перезаписан");
+        after.Evidence.Select(e => e.CriterionId).Should().Equal(new[] { "c1" },
+            "свидетельства не тронуты");
+    }
+
+    [Fact]
+    public void ЗакрытаяЛичнаяЗадача_НовыйКритерий_ОтказКарточкаНеИзменена()
+    {
+        // Тот же контракт для ЛИЧНОЙ задачи (без фичи): отказ до записи, пара не тронута.
+        // Воспроизведено пробой находки 5661bfed: закрытая личная задача ← новый критерий.
+        var task = _sut.Create(null, "u", new CreateTaskRequest("личная",
+            Acceptance: [new("c1", "критерий")]));
+        _sut.Update(task.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Evidence: [Ev("c1")]));
+
+        var act = () => _sut.Update(task.Id, new UpdateTaskRequest(
+            Acceptance: [new("c1", "новый критерий")]));
+
+        act.Should().Throw<InvalidOperationException>().Which.Message
+            .Should().Contain("закрыта").And.Contain("переоткройте");
+        var after = _sut.GetById(task.Id)!;
+        after.Acceptance.Single().Text.Should().Be("критерий");
+        after.Evidence.Select(e => (e.CriterionId, e.How)).Should()
+            .Equal(new List<(string CriterionId, string How)> { ("c1", "прогон") });
+    }
+
+    [Fact]
+    public void ЗакрытыйЭпик_НовоеТребованиеR_ОтказЭпикНеИзменён()
+    {
+        // Тот же контракт для ЭПИКА (role=feature): закрытый эпик ← новое R — отказ,
+        // список требований не расширен. Мутация «отключить отказ» красит пробу:
+        // R3 попал бы в хранимый список (Equal("R1","R2") — красное).
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        _sut.Update(epic.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Evidence: [Ev("R1"), Ev("R2")]));
+
+        var act = () => _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+            [new("R1", "первое"), new("R2", "второе"), new("R3", "третье")]));
+
+        act.Should().Throw<InvalidOperationException>().Which.Message
+            .Should().Contain("закрыта").And.Contain("переоткройте");
+        _sut.GetById(epic.Id)!.Acceptance.Select(c => c.Id).Should().Equal("R1", "R2");
+    }
+
+    [Fact]
+    public void ЗакрытаяКарточка_ПакетAcceptanceИEvidence_ОтказЦеликомПараНеИзменена()
+    {
+        // Худший случай находки 5661bfed: запрос {acceptance: новый, evidence: новый} одним
+        // пакетом. До фикса: текст молча отбрасывался, а свидетельство мержилось в снимок —
+        // пара рассогласована (снимок старый, свидетельство новое), ответ 200. После фикса:
+        // отказ ЦЕЛИКОМ до записи — ни снимок, ни свидетельства не меняются.
+        var epic = EpicWithRequirements(("R1", "первое"));
+        var step = StepOf(epic, new AcceptanceCriterion("c1", "критерий", ["R1"]));
+        _sut.Update(step.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Evidence: [Ev("c1")]));
+
+        var act = () => _sut.Update(step.Id, new UpdateTaskRequest(
+            Acceptance: [new("c2", "новый критерий", ["R1"])],
+            Evidence: [new("c1", "новая проверка", "новый результат")]));
+
+        act.Should().Throw<InvalidOperationException>().Which.Message.Should().Contain("закрыта");
+        var after = _sut.GetById(step.Id)!;
+        after.Acceptance.Select(c => c.Id).Should().Equal(new[] { "c1" },
+            "снимок не перезаписан, c2 не добавлен");
+        after.Evidence.Select(e => (e.CriterionId, e.How, e.Result)).Should()
+            .Equal(new List<(string CriterionId, string How, string Result)> { ("c1", "прогон", "ок") },
+                "свидетельство не заменено — рассогласованной пары не осталось");
+    }
+
+    [Fact]
+    public void ЗакрытыйШаг_ЭхоAcceptance_УспехПараНеИзменена()
+    {
+        // Пункт 2 доработки 8: acceptance, ИДЕНТИЧНЫЙ хранимому (эхо-контракт MCP-клиентов —
+        // поле пересылается целиком), — успех, пара не трогается. Эхо собрано заново из
+        // хранимого списка и ПЕРЕВЁРНУТО: сравнение по смыслу (SameCriteria — множество
+        // троек, Covers как множества строк) не даёт ложного отказа из-за порядка.
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var step = StepOf(epic,
+            new AcceptanceCriterion("c1", "критерий", ["R1"]),
+            new AcceptanceCriterion("c2", "второй критерий"));
+        _sut.Update(step.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Evidence: [Ev("c1"), Ev("c2")]));
+
+        var echo = _sut.GetById(step.Id)!.Acceptance
+            .Select(c => new AcceptanceCriterion(c.Id, c.Text, c.Covers is null ? null : [.. c.Covers]))
+            .Reverse().ToList();
+
+        var after = _sut.Update(step.Id, new UpdateTaskRequest(Acceptance: echo))!;
+
+        after.Status.Should().Be(TaskItemStatus.Done);
+        after.Acceptance.Select(c => c.Id).Should().Equal(new[] { "c1", "c2" },
+            "эхо не перезаписывает снимок — порядок хранимого списка сохранён");
+        after.Evidence.Select(e => e.CriterionId).Should().Equal(new[] { "c1", "c2" });
+    }
+
+    [Fact]
+    public void ОткрытаяКарточка_СменаКритериев_Применяется()
+    {
+        // Контроль доработки 8: гейт работает ТОЛЬКО на закрытых карточках — открытая
+        // критерии меняет свободно, как раньше. Мутация «распространить отказ на все
+        // карточки» красит пробу. Переоткрытие с правкой критерия в том же запросе —
+        // существующая проба ПереоткрытаяНеФинальнаяКарточка_НовыеКритерииПрименяются
+        // (доработка 7) и пересборка снимка при повторном закрытии в
+        // ЗакрытыйФинал_АпдейтСПолемAcceptance_ИсторическаяПараНеизменна.
+        var epic = EpicWithRequirements(("R1", "первое"));
+        var step = StepOf(epic, new AcceptanceCriterion("c1", "критерий", ["R1"]));
+
+        var updated = _sut.Update(step.Id, new UpdateTaskRequest(
+            Acceptance: [new("c1", "исправленный критерий", ["R1"])],
+            Status: TaskItemStatus.InProgress))!;
+
+        updated.Acceptance.Single().Text.Should().Be("исправленный критерий");
+        updated.Status.Should().Be(TaskItemStatus.InProgress);
+    }
+
+    [Fact]
     public async Task Гонка_ПравкаREпикаИЗаписьEvidenceЭпика_СвидетельствоПоСтаромуТекстуНеВыживает()
     {
         // Доработка 6 (дельта-ревью b1b03fcd, major 2): ветка эпика в UpdateInternal ловила

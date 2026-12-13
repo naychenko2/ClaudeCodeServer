@@ -3077,6 +3077,32 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // closingFinal/переоткрытие (в том числе не-финальное).
         bool immutableClosedPair = wasDone && !reopeningFinal
             && effective.Status == TaskItemStatus.Done;
+        // Отказ вместо молчаливого пропуска acceptance у закрытой карточки (доработка 8,
+        // находка дубль-финала 5661bfed): входящий acceptance, ОТЛИЧАЮЩИЙСЯ от хранимого,
+        // отбрасывался молча — ответ 200, карточка не менялась. Хуже пакет
+        // {acceptance: новый, evidence: новый}: текст оставался старый, свидетельство
+        // заменялось мержем в снимок — пара «снимок + свидетельства» рассогласована.
+        // Для интерфейса это регресс: у закрытой задачи доступна «Изменить», смена
+        // «Покрывает» отправляет acceptance — правка терялась без ошибки.
+        // Теперь: карточка закрыта (Done, не переоткрыта) и incoming acceptance отличается
+        // от хранимого (сравнение по смыслу — SameCriteria, Covers как множества) — отказ
+        // целиком (400, контроллер маппит InvalidOperationException в BadRequest) ДО любой
+        // записи: ни снимок, ни свидетельства не меняются. Идентичный acceptance
+        // (эхо-контракт MCP-клиентов, поле пересылается целиком) — успех, пара не
+        // трогается. Для финала сравнение по РУЧНОЙ части: R-копии — проекция эпика,
+        // полная эхо-пересылка не даёт ложного отказа (та же семантика, что у гейта
+        // исполнителя выше). Переоткрытие (reopeningFinal) и выход из Done этим же
+        // запросом под замок не попадают — критерии применяются как раньше.
+        if (immutableClosedPair && newAcceptance is not null)
+        {
+            var storedManual = finalEpic is null
+                ? task.Acceptance
+                : AcceptanceRules.StripEpicCopies(task.Acceptance, finalEpic.Acceptance);
+            if (!AcceptanceRules.SameCriteria(newAcceptance, storedManual))
+                throw new InvalidOperationException(
+                    "Карточка закрыта: критерии приёмки менять нельзя — сначала переоткройте задачу, " +
+                    "затем измените критерии. Идентичный список (эхо сохранённых критериев) допустим.");
+        }
         // Свидетельства ПИШУТСЯ только когда апдейт их реально меняет (доработка 5,
         // дельта-ревью 64806b2c, majors 1-2). Триггеры записи: явные свидетельства
         // (req.Evidence), смена критериев (newAcceptance — сброс устаревших по снимок→новый

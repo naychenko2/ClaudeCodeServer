@@ -13,6 +13,13 @@ namespace ClaudeHomeServer.Tasks.Tests;
 // вердикта проверяющего. Инвариант: поиск не принимает и не возвращает код — суждение о коде
 // выносит проверка (второй review пары) по тем же reviewOf.
 //
+// Признак — ЯВНЫЙ флаг WorkflowStage.NoVerdict (замораживается в маршрут при подтверждении и
+// копируется в слепок задачи при создании). Структурное правило «review → review» НЕ читается:
+// оно ловит pilot-double-local-review (у проверяющего настоящий вердикт) и перечитывает
+// старые accepted — запрещено брифом. Слепки без флага читаются как раньше.
+// Присланный вердикт-суждение поиска ОТКЛОНЯЕТСЯ явно до мутации (accepted молча не
+// нормализуется); поиск закрывается без вердикта, withdrawn разрешён.
+//
 // Покрытые группы:
 // • SearchThenCheck — пара проходит насквозь на четырёх графах брифа (полный, быстрый,
 //   параллельный, пилот): после Done поиска без принятия проверка реально создаётся и
@@ -21,14 +28,17 @@ namespace ClaudeHomeServer.Tasks.Tests;
 //   витков, проверка оценивает новую сдачу, чужая линия не продвигается.
 // • SearchAccounting — один завершённый поиск: 0 принятий/замечаний/возвратов/витков в
 //   счётчиках, стадии, сверке, сводке; поиск не входит в знаменатель вердиктов.
-//   Переименование этапов, исторический accepted без перезаписи данных, обычное ревью и
-//   записи без слепка — прежняя семантика.
+//   Двойное локальное ревью (accepted сохраняется и считается), переименование этапов,
+//   переподтверждение маршрута без перечитания, записи без слепка — прежняя семантика.
+// • ОтказПоиска — присланные accepted/accepted_with_remarks/returned отклоняются до мутации,
+//   карточка цела, журнал пуст; withdrawn разрешён.
 // • CloseRace — два закрытия через барьер: один переход в Done, 0 ложных вердиктов;
 //   мутация «снять замок» краснеет.
 // • Журнал шести путей — ни one accepted/accepted_with_remarks/returned-записи журнала.
 //
-// Мутации (копия scripts/mutation-copy.sh): predicates и Normalization в SearchReviewPair,
-// замк в UpdateInternal, фильтры searchIds в FeatureProjector/WithdrawMergeTail.
+// Мутации (копия scripts/mutation-copy.sh): predicate и отказ в SearchReviewPair, копия
+// флага в BuildStageSnapshot/Resolve, замок в UpdateInternal, фильтры searchIds в
+// FeatureProjector/WithdrawMergeTail, подавление предупреждения в FeatureVerdict.Warning.
 public class SearchReviewTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), $"searchrev_{Guid.NewGuid():N}");
@@ -59,6 +69,7 @@ public class SearchReviewTests : IDisposable
     // ─── Фикстуры: маршруты-пары из брифа (четыре графа) ────────────────────────────────────
 
     // Граф маршрута: этапы, id этапа поиска, id этапа проверки, параллельный ли (две линии).
+    // Этапы поиска помечены ЯВНЫМ флагом NoVerdict — признак из брифа, а не из рёбер.
     private static (List<RouteStage> Stages, string SearchId, string CheckId, bool Parallel) GraphOf(string name) =>
         name switch
         {
@@ -66,7 +77,7 @@ public class SearchReviewTests : IDisposable
             "full" => ([
                 new RouteStage { Id = "plan", Role = TaskRoles.Plan, Title = "План" },
                 new RouteStage { Id = "step", Role = TaskRoles.Step, Lane = "back", Title = "Разработка", After = ["plan"] },
-                new RouteStage { Id = "search", Role = TaskRoles.Review, Title = "Поиск", After = ["step"] },
+                new RouteStage { Id = "search", Role = TaskRoles.Review, Title = "Поиск", NoVerdict = true, After = ["step"] },
                 new RouteStage { Id = "check", Role = TaskRoles.Review, Title = "Проверка", After = ["search"] },
                 new RouteStage { Id = "final", Role = TaskRoles.Final, Title = "Финал", After = ["check"] },
                 new RouteStage { Id = "merge", Role = TaskRoles.Merge, Title = "Мерж", After = ["final"] },
@@ -75,7 +86,7 @@ public class SearchReviewTests : IDisposable
             "fast" => ([
                 new RouteStage { Id = "plan", Role = TaskRoles.Plan, Title = "План" },
                 new RouteStage { Id = "step", Role = TaskRoles.Step, Lane = "back", Title = "Разработка", After = ["plan"] },
-                new RouteStage { Id = "search", Role = TaskRoles.Review, Title = "Поиск", After = ["step"] },
+                new RouteStage { Id = "search", Role = TaskRoles.Review, Title = "Поиск", NoVerdict = true, After = ["step"] },
                 new RouteStage { Id = "check", Role = TaskRoles.Review, Title = "Проверка", After = ["search"] },
                 new RouteStage { Id = "merge", Role = TaskRoles.Merge, Title = "Мерж", After = ["check"] },
             ], "search", "check", false),
@@ -84,9 +95,9 @@ public class SearchReviewTests : IDisposable
                 new RouteStage { Id = "plan", Role = TaskRoles.Plan, Title = "План" },
                 new RouteStage { Id = "step-back", Role = TaskRoles.Step, Lane = "back", Title = "Бэк", After = ["plan"] },
                 new RouteStage { Id = "step-front", Role = TaskRoles.Step, Lane = "front", Title = "Фронт", After = ["plan"] },
-                new RouteStage { Id = "search-back", Role = TaskRoles.Review, Title = "Поиск · бэк", After = ["step-back"] },
+                new RouteStage { Id = "search-back", Role = TaskRoles.Review, Title = "Поиск · бэк", NoVerdict = true, After = ["step-back"] },
                 new RouteStage { Id = "check-back", Role = TaskRoles.Review, Title = "Проверка · бэк", After = ["search-back"] },
-                new RouteStage { Id = "search-front", Role = TaskRoles.Review, Title = "Поиск · фронт", After = ["step-front"] },
+                new RouteStage { Id = "search-front", Role = TaskRoles.Review, Title = "Поиск · фронт", NoVerdict = true, After = ["step-front"] },
                 new RouteStage { Id = "check-front", Role = TaskRoles.Review, Title = "Проверка · фронт", After = ["search-front"] },
                 new RouteStage { Id = "merge", Role = TaskRoles.Merge, Title = "Мерж", After = ["check-back", "check-front"] },
             ], "search-back", "check-back", true),
@@ -94,7 +105,7 @@ public class SearchReviewTests : IDisposable
             "pilot" => ([
                 new RouteStage { Id = "plan", Role = TaskRoles.Plan, Title = "План" },
                 new RouteStage { Id = "step", Role = TaskRoles.Step, Lane = "back", Title = "Разработка", After = ["plan"] },
-                new RouteStage { Id = "search", Role = TaskRoles.Review, Title = "Поиск · Илья", After = ["step"] },
+                new RouteStage { Id = "search", Role = TaskRoles.Review, Title = "Поиск · Илья", NoVerdict = true, After = ["step"] },
                 new RouteStage { Id = "check", Role = TaskRoles.Review, Title = "Проверка · Ника", After = ["search"] },
                 new RouteStage { Id = "final", Role = TaskRoles.Final, Title = "Финал", After = ["check"] },
                 new RouteStage { Id = "merge", Role = TaskRoles.Merge, Title = "Мерж", After = ["final"] },
@@ -133,7 +144,7 @@ public class SearchReviewTests : IDisposable
         Notes = notes,
     };
 
-    private TaskItem All(string featureId) => _tasks.GetById(featureId)!;
+    private TaskItem All(string id) => _tasks.GetById(id)!;
 
     private FeatureRun Run(TaskItem epic) =>
         FeatureProjector.BuildCore(epic,
@@ -163,15 +174,20 @@ public class SearchReviewTests : IDisposable
             MkStep(epic, "S2", "front");
         }
 
-        // Поиск сдаёт кандидатов с поданным accepted — нормализация снимает вердикт,
-        // сдача (resultMarkdown) остаётся.
+        // Присланный accepted для поиска ОТКЛОНЯЕТСЯ до мутации (поправка 13.12 п.3): карточка
+        // цела. Штатное закрытие поиска — без вердикта; сдача (resultMarkdown) остаётся.
         var search = MkReview(epic, searchId, step.Id);
+        Record.Exception(() => _tasks.Update(search.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, ResultMarkdown: "кандидаты",
+            Verification: Verdict(TaskVerdicts.Accepted, "кандидаты выписаны"))))
+            .Should().BeOfType<InvalidOperationException>();
+        All(search.Id).Status.Should().Be(TaskItemStatus.Todo, "отказ — без частичной записи");
+
         var closed = _tasks.Update(search.Id, new UpdateTaskRequest(
             Status: TaskItemStatus.Done,
-            ResultMarkdown: "список кандидатов: A, B, C",
-            Verification: Verdict(TaskVerdicts.Accepted, "кандидаты выписаны")));
+            ResultMarkdown: "список кандидатов: A, B, C"));
         closed!.Status.Should().Be(TaskItemStatus.Done, "завершение поиска — штатный переход");
-        closed.Verification.Should().BeNull("поиск не принимает код: вердикт снят до записи");
+        closed.Verification.Should().BeNull("поиск не принимает код: вердикта нет");
         closed.ResultMarkdown.Should().Contain("кандидатов", "сдача поиска сохраняется");
 
         // До решения проверки: 0 принятий, 0 витков поиска, знаменатель вердиктов пуст.
@@ -216,10 +232,10 @@ public class SearchReviewTests : IDisposable
         _tasks.Update(stepBack.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         _tasks.Update(stepFront.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
 
-        // Круг 1: поиск (вердикт снят) → проверка вернула.
+        // Круг 1: поиск (без вердикта) → проверка вернула.
         var search1 = MkReview(epic, searchId, stepBack.Id);
         _tasks.Update(search1.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
-            Verification: Verdict(TaskVerdicts.Accepted)));
+            ResultMarkdown: "кандидаты круга 1"));
         var check1 = MkReview(epic, checkId, stepBack.Id);
         _tasks.Update(check1.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
             Verification: Verdict(TaskVerdicts.Returned, "находки по контракту")));
@@ -233,14 +249,18 @@ public class SearchReviewTests : IDisposable
         Chain(runA, "S1").Outcome.Should().Be("returned", "возврат проверки жив");
         Chain(runA, "S1").Rounds.Should().ContainSingle();
 
-        // Круг 2: второй поиск сдаёт кандидатов — снова с поданным accepted. Возврат не снимается,
+        // Круг 2: второй поиск сдаёт кандидатов — снова без вердикта. Возврат не снимается,
         // лишний виток не появляется.
         var search2 = _tasks.Create(null, Owner, new CreateTaskRequest(
             "Поиск (круг 2)", FeatureId: epic.Id, Role: TaskRoles.Review,
             StageId: searchId, ReviewOf: [rework.Id]))!;
-        var closed2 = _tasks.Update(search2.Id, new UpdateTaskRequest(
-            Status: TaskItemStatus.Done, Verification: Verdict(TaskVerdicts.Accepted, "повторный список")));
+        var closed2 = _tasks.Update(search2.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
+            ResultMarkdown: "повторный список кандидатов"));
         closed2!.Verification.Should().BeNull("второй поиск тоже не принимает код");
+        // Присланный accepted второго поиска отклоняется до мутации — как и в круге 1.
+        Record.Exception(() => _tasks.Update(search2.Id, new UpdateTaskRequest(
+            Verification: Verdict(TaskVerdicts.Accepted))))
+            .Should().BeOfType<InvalidOperationException>();
         var runB = Run(epic);
         Chain(runB, "S1").Rounds.Should().ContainSingle("второй поиск не добавляет виток");
         Chain(runB, "S1").Outcome.Should().Be("returned", "возврат снят нельзя завершением поиска");
@@ -260,7 +280,7 @@ public class SearchReviewTests : IDisposable
         // Чужая линия не продвинулась: её поиск закрыт без вердикта, проверки нет.
         var searchFront = MkReview(epic, "search-front", stepFront.Id);
         _tasks.Update(searchFront.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
-            Verification: Verdict(TaskVerdicts.Accepted)));
+            ResultMarkdown: "кандидаты фронта"));
         var runD = Run(epic);
         Chain(runD, "S2").Outcome.Should().NotBe("accepted");
         runD.StepProgress.Accepted.Should().Be(1, "принят только бэк");
@@ -277,7 +297,11 @@ public class SearchReviewTests : IDisposable
         _tasks.Update(step.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         var search = MkReview(epic, searchId, step.Id);
         _tasks.Update(search.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
-            Verification: Verdict(TaskVerdicts.Accepted, "кандидаты")));
+            ResultMarkdown: "кандидаты"));
+        // Административное снятие поиска (withdrawn разрешён отказу) тоже не попадает в
+        // счётчики: поиск — не знаменатель вердиктов ни при каком исходе.
+        _tasks.Update(search.Id, new UpdateTaskRequest(
+            Verification: Verdict(TaskVerdicts.Withdrawn, "снят постановщиком")));
 
         var run = Run(epic);
 
@@ -285,11 +309,11 @@ public class SearchReviewTests : IDisposable
         run.Verdicts.Accepted.Should().Be(0);
         run.Verdicts.AcceptedWithRemarks.Should().Be(0);
         run.Verdicts.Returned.Should().Be(0);
-        run.Verdicts.Withdrawn.Should().Be(0);
+        run.Verdicts.Withdrawn.Should().Be(0, "поиск, снятый как withdrawn, не считается снятием шага");
         run.StepProgress.Accepted.Should().Be(0);
         run.StepProgress.Total.Should().Be(1, "знаменатель — шаги, не поиск");
         run.ReturnsBySource.Review.Count.Should().Be(0);
-        run.ReturnsBySource.Review.Remarks.Should().Be(0, "замечаний поиска нет: accepted_with_remarks тоже снят");
+        run.ReturnsBySource.Review.Remarks.Should().Be(0, "замечаний поиска нет");
         run.ReturnsBySource.Qa.Count.Should().Be(0);
         run.ReturnsBySource.Final.Count.Should().Be(0);
 
@@ -322,15 +346,17 @@ public class SearchReviewTests : IDisposable
         _tasks.Update(step.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
         var search1 = MkReview(epic, searchId, step.Id);
         _tasks.Update(search1.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
-            Verification: Verdict(TaskVerdicts.Accepted)));
+            ResultMarkdown: "кандидаты"));
 
-        // Этапы переименованы (заголовок — не признак): маршрут подтверждён заново.
+        // Этапы переименованы (заголовок — не признак): маршрут подтверждён заново; флаг
+        // поиска переживает переименование (копия этапа сохраняет NoVerdict).
         var renamed = stages
             .Select(s => s.Id is "search" or "check"
                 ? new RouteStage
                 {
                     Id = s.Id, Role = s.Role, Lane = s.Lane, After = s.After,
                     Presence = s.Presence, Show = s.Show, Approval = s.Approval, Executor = s.Executor,
+                    NoVerdict = s.NoVerdict,
                     Title = s.Id == searchId ? "Искатель" : "Ревизор",
                 }
                 : s)
@@ -343,16 +369,48 @@ public class SearchReviewTests : IDisposable
 
         var search2 = MkReview(epic, searchId, step.Id);
         var closed = _tasks.Update(search2.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
-            Verification: Verdict(TaskVerdicts.Accepted)));
-        closed!.Verification.Should().BeNull("после переименования этап всё ещё поиск");
+            ResultMarkdown: "кандидаты после переименования"));
+        closed!.Verification.Should().BeNull("после переименования этап всё ещё поиск: признак — флаг, не имя");
+        // Отказ по-прежнему в силе: флаг пережил переименование, вердикт-суждение отклоняется.
+        Record.Exception(() => _tasks.Update(search2.Id, new UpdateTaskRequest(
+            Verification: Verdict(TaskVerdicts.Accepted))))
+            .Should().BeOfType<InvalidOperationException>();
         Run(epic).Verdicts.Accepted.Should().Be(0);
     }
 
     [Fact]
-    public void SearchAccounting_ИсторическийAccepted_НеПерезаписанИНеСчитается()
+    public void SearchAccounting_ДвойноеЛокальноеРевью_AcceptedСохраняетсяИСчитается()
     {
-        // Легаси-маршрут без пары: один review-этап. Задача рождается НЕ поиском (наследника
-        // review нет) и закрывается принятым вердиктом — прежняя семантия.
+        // pilot-double-local-review (поправка 13.12 п.1): два review-этапа, связанных ребром.
+        // Структурное правило «review → review» поймало бы первый review как поиск — флаг НЕ
+        // читается: настоящий вердикт Ильи сохраняется и считается.
+        var epic = MkEpic([
+            new RouteStage { Id = "plan", Role = TaskRoles.Plan, Title = "План" },
+            new RouteStage { Id = "step", Role = TaskRoles.Step, Lane = "back", Title = "Разработка", After = ["plan"] },
+            new RouteStage { Id = "review-ilya", Role = TaskRoles.Review, Title = "Ревью · Илья", After = ["step"] },
+            new RouteStage { Id = "review-nika", Role = TaskRoles.Review, Title = "Ревью · Ника", After = ["review-ilya"] },
+            new RouteStage { Id = "merge", Role = TaskRoles.Merge, Title = "Мерж", After = ["review-nika"] },
+        ]);
+        var step = MkStep(epic, "S1", "back");
+        _tasks.Update(step.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        var review = MkReview(epic, "review-ilya", step.Id);
+        var closed = _tasks.Update(review.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
+            Verification: Verdict(TaskVerdicts.Accepted, "илья принял")));
+
+        closed!.Verification!.Verdict.Should().Be(TaskVerdicts.Accepted,
+            "без флага NoVerdict это не поиск: accepted записан");
+        var run = Run(epic);
+        run.Verdicts.Accepted.Should().Be(1, "двойное локальное ревью — обычное принятие");
+        run.StepProgress.Accepted.Should().Be(1);
+        Chain(run, "S1").Rounds.Should().ContainSingle().Which.Verdict.Should().Be(TaskVerdicts.Accepted);
+    }
+
+    [Fact]
+    public void SearchAccounting_ПереподтверждениеМаршрутаНеПеречитываетПринятия()
+    {
+        // Старый слепок без флага: маршрут переподтверждён так, что у review-этапа появился
+        // review-наследник. Признак живёт в СЛепКЕ задачи, а не в текущем маршруте — принятие
+        // не перечитывается и данные не перезаписываются (запрет брифа на ретроспективу).
         var epic = MkEpic([
             new RouteStage { Id = "plan", Role = TaskRoles.Plan, Title = "План" },
             new RouteStage { Id = "step", Role = TaskRoles.Step, Lane = "back", Title = "Разработка", After = ["plan"] },
@@ -364,11 +422,9 @@ public class SearchReviewTests : IDisposable
         var review = MkReview(epic, "review", step.Id);
         _tasks.Update(review.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
             Verification: Verdict(TaskVerdicts.Accepted)));
-        All(review.Id).Verification!.Verdict.Should().Be(TaskVerdicts.Accepted,
-            "без пары в маршруте это обычное ревью — вердикт законен");
+        Run(epic).Verdicts.Accepted.Should().Be(1);
 
-        // Маршрут подтверждён заново: у review-этапа появляется review-наследник (проверка).
-        // Задача структурно распознаётся как поиск — без перезаписи её данных.
+        // Маршрут переподтверждён: у review-этапа теперь есть review-наследник (проверка).
         _tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
         {
             TemplateId = "test", Scope = "global",
@@ -383,28 +439,17 @@ public class SearchReviewTests : IDisposable
             ConfirmedVersion = 2, ConfirmedAt = DateTime.UtcNow,
         }, onlyIfUnconfirmed: false, source: WorkflowConfirmationSources.Human);
 
-        // Данные не перезаписаны: исторический accepted на месте (миграции нет).
-        All(review.Id).Verification!.Verdict.Should().Be(TaskVerdicts.Accepted);
-
-        // Но потребители его не считают: 0 принятий, 0 витков, исход стадии — null.
-        var run = Run(epic);
-        run.Verdicts.Accepted.Should().Be(0, "исторический accepted поиска — не принятие");
-        run.StepProgress.Accepted.Should().Be(0);
-        Chain(run, "S1").Rounds.Should().BeEmpty();
-        run.Stages.First(s => s.Id == "review").Verdict.Should().BeNull();
-
-        // Запоздалая запись вердикта (returned) не восстанавливается и не перезаписывает:
-        // нормализация снимает её до стора, историческая запись остаётся как есть.
-        _tasks.Update(review.Id, new UpdateTaskRequest(Verification: Verdict(TaskVerdicts.Returned)));
         All(review.Id).Verification!.Verdict.Should().Be(TaskVerdicts.Accepted,
-            "данные не перезаписываются ни в какую сторону");
-        Run(epic).Verdicts.Returned.Should().Be(0);
+            "данные не перезаписаны ни в какую сторону");
+        var run = Run(epic);
+        run.Verdicts.Accepted.Should().Be(1, "принятие не перечитано: флага у старого слепка нет");
+        Chain(run, "S1").Rounds.Should().ContainSingle().Which.Verdict.Should().Be(TaskVerdicts.Accepted);
     }
 
     [Fact]
     public void SearchAccounting_ОбычноеРевьюИЗаписьБезСлепка_СемантикаПрежняя()
     {
-        // Обычное ревью (маршрут без пары): accepted считается принятием — семантика прежняя.
+        // Обычное ревью (маршрут без флага): accepted считается принятием — семантика прежняя.
         var epic = MkEpic([
             new RouteStage { Id = "plan", Role = TaskRoles.Plan, Title = "План" },
             new RouteStage { Id = "step", Role = TaskRoles.Step, Lane = "back", Title = "Разработка", After = ["plan"] },
@@ -437,6 +482,48 @@ public class SearchReviewTests : IDisposable
         legacyRun.StepProgress.Accepted.Should().Be(1);
     }
 
+    // ─── ОтказПоиска: присланный вердикт-суждение отклоняется до мутации ───────────────────
+
+    [Theory]
+    [InlineData(TaskVerdicts.Accepted)]
+    [InlineData(TaskVerdicts.AcceptedWithRemarks)]
+    [InlineData(TaskVerdicts.Returned)]
+    public void ОтказПоиска_ПрисланныйВердиктОтклоняетсяДоМутации(string verdict)
+    {
+        var (stages, searchId, _, _) = GraphOf("fast");
+        var epic = MkEpic(stages);
+        var step = MkStep(epic, "S1", "back");
+        _tasks.Update(step.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        var search = MkReview(epic, searchId, step.Id);
+
+        var ex = Record.Exception(() => _tasks.Update(search.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Verification: Verdict(verdict))));
+        ex.Should().BeOfType<InvalidOperationException>()
+            .Which.Message.Should().Contain("Этап поиска закрывается без вердикта-суждения");
+
+        All(search.Id).Status.Should().Be(TaskItemStatus.Todo, "отказ — без частичной записи");
+        All(search.Id).Verification.Should().BeNull();
+        Journal(epic.Id).Where(e => e.Kind == "verdict" && e.TaskId == search.Id)
+            .Should().BeEmpty("отказ не оставляет записей в журнале");
+    }
+
+    [Fact]
+    public void ОтказПоиска_WithdrawnРазрешён()
+    {
+        // withdrawn — административное снятие, не суждение о коде: поиск его не отклоняет
+        // (тот же путь, по которому снятие хвоста при мерже доходит до задач).
+        var (stages, searchId, _, _) = GraphOf("fast");
+        var epic = MkEpic(stages);
+        var step = MkStep(epic, "S1", "back");
+        _tasks.Update(step.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        var search = MkReview(epic, searchId, step.Id);
+
+        var closed = _tasks.Update(search.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
+            Verification: Verdict(TaskVerdicts.Withdrawn, "снят постановщиком")))!;
+        closed.Status.Should().Be(TaskItemStatus.Done);
+        closed.Verification!.Verdict.Should().Be(TaskVerdicts.Withdrawn, "withdrawn поиска не снимается");
+    }
+
     // ─── CloseRace: два закрытия через барьер ──────────────────────────────────────────────
 
     [Fact]
@@ -464,6 +551,9 @@ public class SearchReviewTests : IDisposable
                 release.Wait(TimeSpan.FromSeconds(10));
             }
         };
+        // Второе закрытие шлёт запоздалый accepted: под замком оно отклоняется до мутации,
+        // наружу — исключение, которое тест перехватывает и проверяет.
+        Exception? rejectB = null;
         try
         {
             var barrier = new Barrier(2);
@@ -479,26 +569,35 @@ public class SearchReviewTests : IDisposable
             var taskB = Task.Run(() =>
             {
                 barrier.SignalAndWait();
-                return _tasks.Update(search.Id, new UpdateTaskRequest(
-                    Status: TaskItemStatus.Done,
-                    Verification: Verdict(TaskVerdicts.Accepted, "запоздалая запись")));
+                try
+                {
+                    _tasks.Update(search.Id, new UpdateTaskRequest(
+                        Status: TaskItemStatus.Done,
+                        Verification: Verdict(TaskVerdicts.Accepted, "запоздалая запись")));
+                    return (Exception?)null;
+                }
+                catch (InvalidOperationException ex) { return ex; }
             });
 
             inLock.Wait(TimeSpan.FromSeconds(5)).Should()
                 .BeTrue("первое закрытие должно дойти до шва внутри замка");
-            var other = hookThread == aThread ? taskB : taskA;
+            Task other = hookThread == aThread ? taskB : taskA;
             var finished = await Task.WhenAny(Task.Delay(300), other);
             finished.Should().NotBe(other,
                 "второе закрытие сериализуется замком по ключу задачи: состояние перечитывается под защитой");
 
             release.Set();
             await Task.WhenAll(taskA, taskB);
+            rejectB = await taskB;
         }
         finally
         {
             _tasks.CloseInterleaveHook = null;
             release.Set();
         }
+
+        rejectB.Should().NotBeNull("запоздалый accepted отклонён, а не записан");
+        rejectB!.Message.Should().Contain("Этап поиска закрывается без вердикта-суждения");
 
         var stored = All(search.Id);
         stored.Status.Should().Be(TaskItemStatus.Done);
@@ -523,20 +622,31 @@ public class SearchReviewTests : IDisposable
         _tasks.Update(step.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
 
         // Путь Update (двери REST PUT / tasks_update / tasks_complete и внутренний Update —
-        // один вход TaskManager.Update): закрытие с поданным accepted.
+        // один вход TaskManager.Update): присланный accepted ОТКЛОНЯЕТСЯ до мутации; штатное
+        // закрытие — без вердикта; повторная запись в Done вердикта не добавляет.
         var s1 = MkReview(epic, searchId, step.Id);
+        Record.Exception(() => _tasks.Update(s1.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
+            Verification: Verdict(TaskVerdicts.Accepted))))
+            .Should().BeOfType<InvalidOperationException>();
+        All(s1.Id).Status.Should().Be(TaskItemStatus.Todo, "отказ — без частичной записи");
         _tasks.Update(s1.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
-            Verification: Verdict(TaskVerdicts.Accepted)));
-        // Повторная запись в Done с accepted_with_remarks — вердикт снова не пишется.
-        _tasks.Update(s1.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
-            Verification: Verdict(TaskVerdicts.AcceptedWithRemarks)));
-        // Путь BornDone: создание закрытым с accepted.
-        var s2 = _tasks.Create(null, Owner, new CreateTaskRequest(
+            ResultMarkdown: "кандидаты"));
+        _tasks.Update(s1.Id, new UpdateTaskRequest(ResultMarkdown: "кандидаты (уточнено)"));
+        All(s1.Id).Verification.Should().BeNull();
+
+        // Путь BornDone: создание закрытым с accepted — отказ, карточка не создана;
+        // создание закрытым без вердикта — штатно.
+        Record.Exception(() => _tasks.Create(null, Owner, new CreateTaskRequest(
             "Поиск рождённым закрытым", FeatureId: epic.Id, Role: TaskRoles.Review,
             StageId: searchId, ReviewOf: [step.Id], Status: TaskItemStatus.Done,
-            Verification: Verdict(TaskVerdicts.Accepted)))!;
+            Verification: Verdict(TaskVerdicts.Accepted))))
+            .Should().BeOfType<InvalidOperationException>();
+        var s2 = _tasks.Create(null, Owner, new CreateTaskRequest(
+            "Поиск рождённым закрытым", FeatureId: epic.Id, Role: TaskRoles.Review,
+            StageId: searchId, ReviewOf: [step.Id], Status: TaskItemStatus.Done))!;
         s2.Verification.Should().BeNull();
-        // Путь TailWithdrawn: снятие хвоста — withdrawn сохраняется (не снят нормализацией,
+
+        // Путь TailWithdrawn: снятие хвоста — withdrawn сохраняется (не снят отказом,
         // не «успех»).
         var s3 = MkReview(epic, searchId, step.Id);
         var result = _tasks.WithdrawMergeTail(epic.Id, ["S1"], Owner);

@@ -70,13 +70,14 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
 
         var steps = children.Where(t => t.Role is TaskRoles.Step or TaskRoles.Rework).ToList();
         var reviews = children.Where(t => t.Role == TaskRoles.Review).ToList();
-        // B1: id задач-поисков (ревью-пара «Поиск → Проверка», структурный признак
-        // SearchReviewPair). Этап поиска не выносит суждения о коде: в знаменатель вердиктов
-        // (verdictBearing/прогресс), в витки (verdictTasks → FeatureStepAccounting), в возвраты
-        // по источникам и в исход стадии он не входит. Признак структурный (рёбра маршрута),
-        // а не по имени; записи без слепка этапом поиска не считаются (легаси-семантика цела).
+        // B1: id задач-поисков (ревью-пара «Поиск → Проверка», явный флаг NoVerdict в слепке
+        // этапа — SearchReviewPair). Этап поиска не выносит суждения о коде: в знаменатель
+        // вердиктов (verdictBearing/прогресс), в витки (verdictTasks → FeatureStepAccounting),
+        // в возвраты по источникам и в исход стадии он не входит. Признак — флаг, а не имя и
+        // не структура рёбер: записи без слепка и слепки до фичи поиском не считаются
+        // (легаси-семантика цела, старые accepted перечитываются как раньше).
         var searchIds = reviews
-            .Where(t => SearchReviewPair.IsSearchStage(t, epic.Workflow))
+            .Where(t => SearchReviewPair.IsSearchStage(t))
             .Select(t => t.Id)
             .ToHashSet(StringComparer.Ordinal);
         var qa = children.Where(t => t.Role == TaskRoles.Qa).ToList();

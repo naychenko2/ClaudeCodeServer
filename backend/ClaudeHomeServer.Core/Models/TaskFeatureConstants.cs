@@ -130,10 +130,14 @@ public static class FeatureVerdict
         + "Задайте verification.verdict (accepted · accepted_with_remarks · returned · withdrawn).";
 
     // Условие: задача фичи (featureId != null) с ролью review/qa/final, закрытая без вердикта.
+    // B1: этап поиска (явный флаг NoVerdict в слепке, SearchReviewPair) закрывается без
+    // вердикта намеренно — совет «задайте verification.verdict» был бы ложной подсказкой
+    // против инварианта. Единственная точка для всех дверей (REST PUT, MCP update/complete).
     public static string? Warning(TaskItem task) =>
         task.FeatureId is not null
             && task.Role is TaskRoles.Review or TaskRoles.Qa or TaskRoles.Final
             && string.IsNullOrEmpty(task.Verification?.Verdict)
+            && task.Stage?.NoVerdict != true
             ? WarningText
             : null;
 }

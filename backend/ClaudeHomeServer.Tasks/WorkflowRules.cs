@@ -174,6 +174,12 @@ public static class WorkflowRules
             if (stage.Executor is { } executor && !WorkflowStageExecutors.All.Contains(executor))
                 errors.Add($"{label}: неизвестный Executor «{executor}». Допустимы: {string.Join(", ", WorkflowStageExecutors.All)}.");
 
+            // Явный признак поиска (B1): только у review — ревью-пара «поиск → проверка» есть пара
+            // РЕвью-этапов; NoVerdict на прочих ролях — ошибка разметки, молча отбрасывать нельзя
+            // (тот же принцип, что у Show/Approval/Executor выше).
+            if (stage.NoVerdict == true && role != TaskRoles.Review)
+                errors.Add($"{label}: NoVerdict задаётся только у этапа review.");
+
             // Кого звать — одно: специальность ИЛИ конкретная персона (разрез §1).
             // Specialty=None — «не задана», не выбор, с PersonaId не конфликтует.
             if (stage.Specialty is { } specialty && specialty != PersonaSpecialty.None &&

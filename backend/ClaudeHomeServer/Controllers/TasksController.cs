@@ -936,9 +936,7 @@ public class TasksController(
     private ObjectResult WithWarning(TaskItem task)
     {
         var json = JsonNode.Parse(JsonSerializer.Serialize(task, FeatureJsonOptions))!.AsObject();
-        // B1: этап поиска закрывается без вердикта намеренно — предупреждение «нет вердикта»
-        // для него ложная подсказка и не дописывается (тот же признак, что у MCP CompleteResponse).
-        if (FeatureVerdict.Warning(task) is { } warning && !tasks.IsSearchReviewStage(task))
+        if (FeatureVerdict.Warning(task) is { } warning)
             json["warning"] = warning;
         return Ok(json);
     }

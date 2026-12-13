@@ -87,6 +87,15 @@ public class WorkflowStage
     // interview|plan|design; null — дефолт StageGates (staff у штаб-фичи, task у прочих).
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Executor { get; set; }
+    // Явный признак этапа поиска (B1, ревью-пара «поиск → проверка»): этап сдаёт кандидатов
+    // ревью, суждения о коде не выносит — закрывается без вердикта. Допустим только у review
+    // (валидация WorkflowRules); замораживается в RouteStage при подтверждении и копируется в
+    // StageSnapshot при создании задачи. Структурное правило «review → review» НЕ применяется:
+    // оно ловит pilot-double-local-review (у проверяющего там настоящий вердикт) и перечитывает
+    // старые accepted — запрещено брифом. Слепки без флага читаются как «не задано» (миграции
+    // нет). Аддитивное nullable-поле: WhenWritingNull — формат старых записей и бэкапа не меняется.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? NoVerdict { get; set; }
     // Кого звать: подсказка оркестратору и предзаполнение personaId (разрез §3 TaskManager.Create).
     // Взаимоисключимо с PersonaId (валидирует WorkflowRules).
     public PersonaSpecialty? Specialty { get; set; }
@@ -417,6 +426,12 @@ public class RouteStage
     public bool? Approval { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Executor { get; set; }
+    // Признак поиска (B1): копируется WorkflowGraph.Resolve из этапа шаблона рядом с гейтами в
+    // момент подтверждения — правка шаблона после подтверждения признак не меняет. null —
+    // записи до этой фичи: читаются как «не поиск». Аддитивное nullable-поле: WhenWritingNull —
+    // формат старых записей и бэкапа не меняется.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? NoVerdict { get; set; }
 }
 
 // Слепок этапа на задаче фичи (TaskItem.Stage, разрез §1/§4, инварианты И3/И4): пишет только
@@ -454,4 +469,10 @@ public class StageSnapshot
     // Уже после WorkflowRules.NormalizeStall.
     public int? StallMinutes { get; set; }
     public string? StallPolicy { get; set; }
+    // Явный признак поиска (B1): копируется TaskManager.BuildStageSnapshot из замороженного
+    // RouteStage.NoVerdict; единственное основание отличать поиск от обычного ревью. Слепки
+    // до этой фичи поля не содержат — читаются как «не задано» без миграции. Аддитивное
+    // nullable-поле: WhenWritingNull — формат старых записей не меняется.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? NoVerdict { get; set; }
 }

@@ -2,60 +2,40 @@ using ClaudeHomeServer.Models;
 
 namespace ClaudeHomeServer.Services.Tasks;
 
-// B1 (эпик «Этап поиска ревью-пары без вердикта „принято“»): ревью-пара «Поиск → Проверка».
-// Этап поиска не выносит суждения о коде: он только выписывает кандидатов, а вердикт «принято»
-// выносит проверка (второй ревью пары) по тем же reviewOf.
-//
-// ОДИН структурный признак — IsSearchStage: review-задача, чей этап в ПОДТВЕРЖДЁННОМ маршруте
-// эпика (слепок задачи Stage.StageId) имеет прямого наследника, который тоже review (ребро
-// After). Признак не читает ни название, ни заголовок, ни модель, ни персону: порядок пар
-// задаётся рёбрами (After), а не позицией в списке, поэтому пары параллельных линий каждая
-// находит своим ребром. Запись без слепка (Stage == null или пустой StageId) или без
-// подтверждённого маршрута поиском НЕ является — прежняя семантика обычного ревью сохраняется
-// (миграции нет, старые данные не переписываются).
-//
-// ОДНА нормализация — NormalizeVerdict: суждения о коде (accepted / accepted_with_remarks /
-// returned) у этапа поиска снимаются до любой записи в стор и журнал. withdrawn не снимается:
-// это административное снятие (хвост при мерже), а не суждение о коде. Единственная точка
-// вызова — TaskManager: Create (рождение закрытым) и UpdateCore (все публичные двери — REST
-// PUT, tasks_update, tasks_complete — и внутренние закрытия). Запоздалая запись не восстановит
-// снятый вердикт: актуальное состояние перечитывается под замком закрытия (TaskManager).
+// B1 (ревью-пара «поиск → проверка», эпик 61b051c8): единый структурный признак и единая
+// защита от суждения о коде у этапа поиска. Признак — ЯВНЫЙ флаг WorkflowStage.NoVerdict
+// (WorkflowRules: допустим только у review), замороженный в RouteStage при подтверждении
+// маршрута (WorkflowGraph.Resolve) и скопированный в StageSnapshot при создании задачи
+// (TaskManager.BuildStageSnapshot). Ни имя, ни модель, ни персона не читаются; структурное
+// правило «review → review» НЕ применяется — оно ловит pilot-double-local-review (у
+// проверяющего там настоящий вердикт) и перечитывает старые accepted ретроспективно.
+// Слепки до фичи флага не содержат: читаются как «не поиск» — прежняя семантика без миграции.
 public static class SearchReviewPair
 {
-    // Структурный признак «этап поиска»: review-задача подтверждённого маршрута, у которой есть
-    // прямой review-наследник (проверка пары). Роль и линия этапа сверяются со слепком задачи;
-    // порядок — по рёбрам After (не по позиции в списке).
-    public static bool IsSearchStage(TaskItem task, FeatureWorkflow? route)
+    // Структурный признак этапа поиска: роль review и ЯВНО выставленный флаг в слепке этапа.
+    // Задачам без слепка и слепкам без флага признак не присваивается.
+    public static bool IsSearchStage(TaskItem task)
     {
         ArgumentNullException.ThrowIfNull(task);
-        if (task.Role != TaskRoles.Review) return false;
-        // Слепок этапа пишет только TaskManager.Create; у записей без слепка (легаси) признак
-        // не выводится — они остаются обычным ревью.
-        if (task.Stage is not { } stage || string.IsNullOrEmpty(stage.StageId)) return false;
-        var stages = route?.Stages;
-        if (stages is null || stages.Count == 0) return false;
-        // Свой этап в подтверждённом маршруте: Id — из слепка; роль и линия этапа должны
-        // совпадать с ролью задачи и слепком (у review-этапа линия не задаётся — null с обеих сторон).
-        var own = stages.FirstOrDefault(s => string.Equals(s.Id, stage.StageId, StringComparison.Ordinal));
-        if (own is null || own.Role != TaskRoles.Review) return false;
-        if (!string.Equals(own.Lane, stage.Lane, StringComparison.Ordinal)) return false;
-        // Признак пары — ребро: существует прямой наследник, который тоже review (проверка).
-        // Обычный ревью без review-наследника поиском не является.
-        return stages.Any(s => s.Role == TaskRoles.Review
-            && s.After.Contains(own.Id, StringComparer.Ordinal));
+        return task.Role == TaskRoles.Review && task.Stage is { NoVerdict: true };
     }
 
-    // Нормализация перед записью: вердикт-суждение о коде у этапа поиска снимается целиком
-    // (null — вердикта нет ни в сторе, ни в журнале). Не поиск, либо вердикт не суждение
-    // (withdrawn, null) — возвращается как есть. Вызывается ТОЛЬКО из TaskManager (Create и
-    // UpdateCore) — второй точки записи суждения о коде у поиска быть не должно.
-    public static TaskVerification? NormalizeVerdict(
-        TaskItem task, FeatureWorkflow? route, TaskVerification? verification)
+    // Явный отказ присланным вердиктам-суждениям поиска (поправка 13.12, п.3: accepted молча
+    // НЕ нормализуем): вызывающий получает внятный отказ ДО мутации, запись не происходит.
+    // Поиск закрывается без вердикта; withdrawn — административное снятие, не суждение о коде,
+    // разрешено. Вызывается из единственных точек до мутации (TaskManager.UpdateCore/Create),
+    // покрывая все пути закрытия (RestDone/UpdateDone/CompleteDone/RouteDone/BornDone;
+    // TailWithdrawn вердикт поиска не шлёт вовсе — снимает хвост шагов).
+    public static void EnsureNoJudgmentVerdict(TaskItem task, TaskVerification? verification)
     {
-        if (verification is null) return null;
+        if (verification is null) return;
+        if (!IsSearchStage(task)) return;
         if (verification.Verdict is not (TaskVerdicts.Accepted or TaskVerdicts.AcceptedWithRemarks
                 or TaskVerdicts.Returned))
-            return verification;
-        return IsSearchStage(task, route) ? null : verification;
+            return;
+        throw new InvalidOperationException(
+            "Этап поиска закрывается без вердикта-суждения: поиск не принимает и не возвращает код, "
+            + $"суждение выносит проверка пары. Присланный вердикт «{verification.Verdict}» для поиска "
+            + "отклонён; закрытие — без вердикта, снятие (withdrawn) разрешено.");
     }
 }

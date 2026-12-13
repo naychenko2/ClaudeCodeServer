@@ -655,10 +655,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             task.Verification = null;
             task.Outcome = null;
         }
-        // B1: поиск, рождённый закрытым (BornDone), — суждение о коде снимается до вставки в
-        // словарь (ту же единственную точку нормализации, что у UpdateCore). Слепок этапа уже
-        // выставлен (ApplyWorkflowStage выше) — признак читает его; withdrawn не снимается.
-        task.Verification = SearchReviewPair.NormalizeVerdict(task, RouteOf(task), task.Verification);
+        // B1: поиск, рождённый закрытым (BornDone), вердикта-суждения не несёт: явный отказ
+        // ДО вставки в словарь (та же единственная точка, что у UpdateCore; поправка 13.12 п.3 —
+        // accepted молча не нормализуем). Слепок этапа уже выставлен (ApplyWorkflowStage выше).
+        SearchReviewPair.EnsureNoJudgmentVerdict(task, task.Verification);
         // Самоснятие при рождении (§8.4 путь 5): тот же гард, что в Update. Вердикт живёт только
         // у рождённой закрытой задачи (обнулён выше) — гард смотрит на оставленный вердикт.
         // Исполнитель здесь — создатель, назначивший задачу себе (task.PersonaId == CreatedByPersonaId):
@@ -1052,16 +1052,6 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         return epic?.Workflow?.Stages.FirstOrDefault(s => s.Id == stage.StageId)?.Approval;
     }
 
-    // B1: подтверждённый маршрут эпика задачи — для структурного признака SearchReviewPair.
-    // null — у задачи нет фичи или маршрут ещё не подтверждён (легаси): признак «не поиск».
-    private FeatureWorkflow? RouteOf(TaskItem task) =>
-        task.FeatureId is null ? null : _tasks.GetValueOrDefault(task.FeatureId)?.Workflow;
-
-    // B1: структурный признак «этап поиска» у сохранённой задачи. Двери (REST/MCP) гасят им
-    // предупреждение «нет вердикта»: поиск закрывается без вердикта намеренно, и совет
-    // «задайте verification.verdict» был бы ложной подсказкой против инварианта.
-    public bool IsSearchReviewStage(TaskItem task) => SearchReviewPair.IsSearchStage(task, RouteOf(task));
-
     // S-AP (пункт 5): поиск артефакта плана штаб-фичи по маркеру версии (хаб Run/Edit —
     // DecideStageResult на нём). null — артефакта этой версии нет (волна ещё не стартовала
     // или фичи нет): вызывающий пропускает решение, перепланирование не блокирует.
@@ -1244,6 +1234,9 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 StageId = routeStage.Id,
                 Lane = routeStage.Lane,
                 After = routeStage.After.ToList(),
+                // Признак поиска (B1) читается из ЗАМОРОЖЕННОГО маршрута, а не из шаблона:
+                // слепок не зависит от наличия шаблона (ветка выше — шаблон удалён).
+                NoVerdict = routeStage.NoVerdict,
             };
         }
         return new StageSnapshot
@@ -1254,6 +1247,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             StageId = routeStage.Id,
             Lane = routeStage.Lane,
             After = routeStage.After.ToList(),
+            NoVerdict = routeStage.NoVerdict,
             Specialty = stage.Specialty,
             PersonaId = Trimmed(stage.PersonaId),
             Prompt = stage.Prompt,
@@ -2676,7 +2670,8 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // Закрытие (переход в Done) сериализуется по ключу задачи (B1): остальное правка идёт
         // как раньше — закрытие единственная ситуация двух писателей об одной и той же записи.
         // Под замком состояние перечитывается (тело UpdateCore читает задачу своей первой
-        // строкой), поэтому запоздалый вердикт нормализуется заново и не восстанавливается.
+        // строкой), поэтому запоздалая запись вердикта отклоняется до мутации (B1) и переход
+        // в Done записывается в журнал один раз.
         if (req.Status != TaskItemStatus.Done)
             return UpdateCore(id, req, effectiveColumn, isAgentCall, callerIsExecutor,
                 denyFeatureClose, denyFeatureReopen, tenantOwnerId, callerSessionId, staffPlanWriter);
@@ -2696,12 +2691,12 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     {
         var task = _tasks.GetValueOrDefault(id);
         if (task is null) return null;
-        // B1: этап поиска не выносит суждения о коде — ЕДИНСТВЕННАЯ нормализация до всех гейтов
-        // и записей: REST PUT, tasks_update, tasks_complete и внутреннее Update покрыты этой
-        // одной точкой. Вердикт снимается из req до валидаторов (effVerdict видит очищенное
-        // состояние) и до присваивания task.Verification; гард merge_tail ниже читает уже
-        // нормализованный вердикт.
-        req = req with { Verification = SearchReviewPair.NormalizeVerdict(task, RouteOf(task), req.Verification) };
+        // B1: этап поиска не выносит суждения о коде — ЕДИНСТВЕННАЯ точка до всех гейтов и
+        // записей: REST PUT, tasks_update, tasks_complete и внутреннее Update покрыты ею.
+        // Присланный вердикт-суждение (accepted/accepted_with_remarks/returned) ОТКЛОНЯЕТСЯ
+        // явно до мутации (поправка 13.12 п.3: молча не нормализуем — агент не узнал бы, что
+        // разметка не легла); поиск закрывается без вердикта, withdrawn разрешён.
+        SearchReviewPair.EnsureNoJudgmentVerdict(task, req.Verification);
         // Эпик фичи закрывает только человек: чат-исполнитель любой задачи и делегированный ход (вызыватель
         // считает denyFeatureClose) переводить role=feature в Done не вправе. Проверка до мутаций.
         if (denyFeatureClose && task.Role == TaskRoles.Feature
@@ -3276,12 +3271,11 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 .ToList();
             var steps = featureTasks.Where(t => t.Role is TaskRoles.Step or TaskRoles.Rework).ToList();
             // B1: тот же учёт, что показал ключи фронту (проектор исключает задачи-поиски из
-            // витков) — второй точки правды «какой ревью-виток живой» здесь нет: структурно
-            // распознанный поиск хвост и снятие не решает.
-            var epicRoute = _tasks.GetValueOrDefault(featureId)?.Workflow;
+            // витков) — второй точки правды «какой ревью-виток живой» здесь нет: поиск по
+            // явному флагу слепка хвост и снятие не решает.
             var verdictTasks = featureTasks
                 .Where(t => t.Role is TaskRoles.Review or TaskRoles.Qa or TaskRoles.Final)
-                .Where(t => !SearchReviewPair.IsSearchStage(t, epicRoute))
+                .Where(t => !SearchReviewPair.IsSearchStage(t))
                 .ToList();
             var index = FeatureStepAccounting.IndexChains(steps, verdictTasks);
 

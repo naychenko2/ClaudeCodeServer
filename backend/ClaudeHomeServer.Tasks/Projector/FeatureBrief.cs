@@ -706,10 +706,10 @@ public static class FeatureBrief
     {
         var count = 0;
         // B1: этап поиска суждения о коде не выносит — его вердикт (даже исторический accepted
-        // без перезаписи данных) в порог принятых голосов не входит: признак структурный
-        // (маршрут эпика), имя и модель не читаются.
+        // без перезаписи данных) в порог принятых голосов не входит: признак — явный флаг
+        // NoVerdict слепка, имя, модель и рёбра маршрута не читаются.
         foreach (var t in AllTasksOf(run))
-            if (!SearchReviewPair.IsSearchStage(t, run.Epic.Workflow)
+            if (!SearchReviewPair.IsSearchStage(t)
                 && t.Verification is { } v && FeatureProjector.IsAcceptance(v.Verdict) && v.VerifiedAt > after)
                 count++;
         return count;

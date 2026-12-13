@@ -12,19 +12,28 @@ using Microsoft.Extensions.DependencyInjection;
 namespace ClaudeHomeServer.Tests.Services;
 
 // B1 (эпик «Этап поиска ревью-пары без вердикта „принято“»): шесть путей закрытия задачи-поиска
-// не записывают вердикт-суждение ни в хранилище, ни в журнал. Двери (по образцу
-// TasksToolsetParityTests — состав и лимиты схем MCP не меняются):
-// • RestDone     — PUT /api/tasks/{id} со status=done и verification.verdict=accepted;
-// • UpdateDone   — MCP tasks_update со status=done и accepted_with_remarks;
-// • CompleteDone — MCP tasks_complete с accepted: сдача (resultMarkdown) сохраняется, вердикт нет;
+// не несут вердикта-суждения ни в ответе, ни в хранилище, ни в журнале. Признак — ЯВНЫЙ флаг
+// NoVerdict (замораживается в маршрут при подтверждении, копируется в слепок при создании);
+// присланный вердикт-суждение ОТКЛОНЯЕТСЯ до мутации (поправка 13.12 п.3 — молча не
+// нормализуется). Двери (по образцу TasksToolsetParityTests — состав и лимиты схем MCP не
+// меняются, описание verification дополнено):
+// • RestDone     — PUT /api/tasks/{id}: со status=done и accepted — 400 с текстом отказа;
+//   без вердикта — 200, карточка закрыта, предупреждения нет;
+// • UpdateDone   — MCP tasks_update: accepted_with_remarks — isError; без вердикта — штатно;
+// • CompleteDone — MCP tasks_complete: accepted — isError; сдача (resultMarkdown) без
+//   вердикта — сохраняется, ответа-предупреждения нет;
 // • RouteDone    — внутренний вызов TaskManager.Update (путь TaskBridge/внутренних закрытий);
-// • BornDone     — создание сразу закрытым (TaskManager.Create) с вердиктом;
+// • BornDone     — создание сразу закрытым (TaskManager.Create): с вердиктом — отказ,
+//   карточка не создаётся;
 // • TailWithdrawn — снятие хвоста при мерже: withdrawn СОХРАНЁН, не «успех».
-// Предупреждение «нет вердикта» (FeatureVerdict.Warning) для поиска не дописывается: совет
-// задать вердикт был бы ложной подсказкой против инварианта.
+// Предупреждение «нет вердикта» (FeatureVerdict.Warning) для поиска не выдаётся: совет задать
+// вердикт был бы ложной подсказкой против инварианта (единственная точка — FeatureVerdict).
 //
-// Мутации: снять нормализацию в TaskManager.UpdateCore/Create (пути 1–5 краснеют); снять
-// сохранение withdrawn у снятия хвоста (TailWithdrawn краснеет).
+// Мутации: снять отказ в TaskManager.UpdateCore/Create (пути 1–5 краснеют); снять копию
+// флага в BuildStageSnapshot/Resolve (признак гаснет — краснеют учёт и отказ); снять замок
+// закрытия (CloseRace, Tasks.Tests); снять сохранение withdrawn у снятия хвоста (TailWithdrawn
+// краснеет); снять подавление предупреждения в FeatureVerdict.Warning (RestDone/CompleteDone
+// краснеют).
 [Trait("Category", "Integration")]
 [Trait("Category", "Host")]
 public class SearchReviewPathsTests : IClassFixture<TestWebApplicationFactory>
@@ -80,7 +89,8 @@ public class SearchReviewPathsTests : IClassFixture<TestWebApplicationFactory>
         return (text, isError);
     }
 
-    // Эпик с подтверждённым маршрутом пары «Поиск → Проверка» (ai-home-fast-track-local-review).
+    // Эпик с подтверждённым маршрутом пары «Поиск → Проверка» (ai-home-fast-track-local-review):
+    // у этапа поиска ЯВНЫЙ флаг NoVerdict — единственный признак (имя и рёбра не читаются).
     private async Task<(string ProjectId, string SessionId, string EpicId, string StepId, string SearchId)>
         MkPairFeatureAsync(string tag)
     {
@@ -95,7 +105,7 @@ public class SearchReviewPathsTests : IClassFixture<TestWebApplicationFactory>
             [
                 new RouteStage { Id = "plan", Role = TaskRoles.Plan, Title = "План" },
                 new RouteStage { Id = "step", Role = TaskRoles.Step, Lane = "back", Title = "Разработка", After = ["plan"] },
-                new RouteStage { Id = "search", Role = TaskRoles.Review, Title = "Поиск", After = ["step"] },
+                new RouteStage { Id = "search", Role = TaskRoles.Review, Title = "Поиск", NoVerdict = true, After = ["step"] },
                 new RouteStage { Id = "check", Role = TaskRoles.Review, Title = "Проверка", After = ["search"] },
                 new RouteStage { Id = "merge", Role = TaskRoles.Merge, Title = "Мерж", After = ["check"] },
             ],
@@ -123,10 +133,24 @@ public class SearchReviewPathsTests : IClassFixture<TestWebApplicationFactory>
     {
         var (_, _, epicId, _, searchId) = await MkPairFeatureAsync("rest");
 
-        var resp = await _client.PutAsJsonAsync($"/api/tasks/{searchId}", new
+        // Присланный accepted отклоняется ДО мутации: 400, карточка цела, журнал пуст.
+        var denied = await _client.PutAsJsonAsync($"/api/tasks/{searchId}", new
         {
             status = "done",
             verification = new { verdict = "accepted", notes = "кандидаты выписаны" },
+        });
+        denied.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var deniedBody = JsonDocument.Parse(await denied.Content.ReadAsStringAsync());
+        deniedBody.RootElement.GetProperty("error").GetString()
+            .Should().Contain("Этап поиска закрывается без вердикта-суждения");
+        Tasks.GetById(searchId)!.Status.Should().Be(TaskItemStatus.Todo, "отказ — без частичной записи");
+        VerdictEntries(epicId, searchId).Should().BeEmpty("в журнале ни одного вердикта поиска");
+
+        // Штатное закрытие поиска — без вердикта: 200, ложного предупреждения нет.
+        var resp = await _client.PutAsJsonAsync($"/api/tasks/{searchId}", new
+        {
+            status = "done",
+            resultMarkdown = "список кандидатов: A, B, C",
         });
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
         var body = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
@@ -144,17 +168,27 @@ public class SearchReviewPathsTests : IClassFixture<TestWebApplicationFactory>
     {
         var (_, sessionId, epicId, _, searchId) = await MkPairFeatureAsync("update");
 
-        var (text, isError) = await CallToolAsync(sessionId, "tasks_update", new
+        var (deniedText, deniedError) = await CallToolAsync(sessionId, "tasks_update", new
         {
             id = searchId,
             status = "done",
             verification = new { verdict = "accepted_with_remarks", notes = "кандидаты с пометками" },
         });
-        isError.Should().BeFalse($"tasks_update не отказывает, а нормализует: {text}");
+        deniedError.Should().BeTrue($"tasks_update отклоняет вердикт-суждение поиска: {deniedText}");
+        deniedText.Should().Contain("Этап поиска закрывается без вердикта-суждения");
+        Tasks.GetById(searchId)!.Status.Should().Be(TaskItemStatus.Todo, "отказ — без частичной записи");
+
+        var (text, isError) = await CallToolAsync(sessionId, "tasks_update", new
+        {
+            id = searchId,
+            status = "done",
+            resultMarkdown = "кандидаты с пометками",
+        });
+        isError.Should().BeFalse($"штатное закрытие без вердикта проходит: {text}");
 
         var stored = Tasks.GetById(searchId)!;
         stored.Status.Should().Be(TaskItemStatus.Done);
-        stored.Verification.Should().BeNull("tasks_update-путь: accepted_with_remarks снят");
+        stored.Verification.Should().BeNull("tasks_update-путь: вердикта-суждения у поиска нет");
         VerdictEntries(epicId, searchId).Should().BeEmpty();
     }
 
@@ -163,17 +197,24 @@ public class SearchReviewPathsTests : IClassFixture<TestWebApplicationFactory>
     {
         var (_, sessionId, epicId, _, searchId) = await MkPairFeatureAsync("complete");
 
+        var (deniedText, deniedError) = await CallToolAsync(sessionId, "tasks_complete", new
+        {
+            id = searchId,
+            verification = new { verdict = "accepted" },
+        });
+        deniedError.Should().BeTrue($"tasks_complete отклоняет вердикт-суждение поиска: {deniedText}");
+        deniedText.Should().Contain("Этап поиска закрывается без вердикта-суждения");
+
         var (text, isError) = await CallToolAsync(sessionId, "tasks_complete", new
         {
             id = searchId,
             resultMarkdown = "список кандидатов: A, B, C",
-            verification = new { verdict = "accepted" },
         });
-        isError.Should().BeFalse($"tasks_complete не отказывает, а нормализует: {text}");
+        isError.Should().BeFalse($"закрытие без вердикта проходит: {text}");
 
         var stored = Tasks.GetById(searchId)!;
         stored.Status.Should().Be(TaskItemStatus.Done);
-        stored.Verification.Should().BeNull("tasks_complete-путь: accepted снят");
+        stored.Verification.Should().BeNull("tasks_complete-путь: вердикта-суждения у поиска нет");
         stored.ResultMarkdown.Should().Contain("кандидатов", "сдача поиска (кандидаты) сохраняется");
         JsonDocument.Parse(text).RootElement.TryGetProperty("warning", out _)
             .Should().BeFalse("ответ без ложной подсказки задать вердикт");
@@ -184,7 +225,7 @@ public class SearchReviewPathsTests : IClassFixture<TestWebApplicationFactory>
     public void RouteDone_ВнутреннийUpdateНеЗаписываетВердиктПоиска()
     {
         // Внутренний путь закрытия (тот же вход TaskManager.Update, что зовут TaskBridge и
-        // внутренние закрытия маршрута) — нормализация одна на все двери.
+        // внутренние закрытия маршрута) — отказ один на все двери.
         var epic = Tasks.Create(null, OwnerId, new CreateTaskRequest(
             "Фича route " + Guid.NewGuid().ToString("N")[..6], Role: TaskRoles.Feature));
         Tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
@@ -193,7 +234,7 @@ public class SearchReviewPathsTests : IClassFixture<TestWebApplicationFactory>
             Stages =
             [
                 new RouteStage { Id = "step", Role = TaskRoles.Step, Lane = "back", Title = "Разработка" },
-                new RouteStage { Id = "search", Role = TaskRoles.Review, Title = "Поиск", After = ["step"] },
+                new RouteStage { Id = "search", Role = TaskRoles.Review, Title = "Поиск", NoVerdict = true, After = ["step"] },
                 new RouteStage { Id = "check", Role = TaskRoles.Review, Title = "Проверка", After = ["search"] },
             ],
             ConfirmedVersion = 1, ConfirmedAt = DateTime.UtcNow,
@@ -204,12 +245,17 @@ public class SearchReviewPathsTests : IClassFixture<TestWebApplicationFactory>
         var search = Tasks.Create(null, OwnerId, new CreateTaskRequest(
             "Поиск", FeatureId: epic.Id, Role: TaskRoles.Review, StageId: "search", ReviewOf: [step.Id]))!;
 
-        var closed = Tasks.Update(search.Id, new UpdateTaskRequest(
+        var ex = Record.Exception(() => Tasks.Update(search.Id, new UpdateTaskRequest(
             Status: TaskItemStatus.Done,
             Verification: new TaskVerification
             {
                 Verdict = TaskVerdicts.Accepted, VerifiedAt = DateTime.UtcNow, Notes = "внутренний путь",
-            }));
+            })));
+        ex.Should().BeOfType<InvalidOperationException>();
+        Tasks.GetById(search.Id)!.Status.Should().Be(TaskItemStatus.Todo, "отказ — без частичной записи");
+
+        var closed = Tasks.Update(search.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, ResultMarkdown: "кандидаты"));
         closed!.Status.Should().Be(TaskItemStatus.Done);
         closed.Verification.Should().BeNull();
         VerdictEntries(epic.Id, search.Id).Should().BeEmpty();
@@ -226,7 +272,7 @@ public class SearchReviewPathsTests : IClassFixture<TestWebApplicationFactory>
             Stages =
             [
                 new RouteStage { Id = "step", Role = TaskRoles.Step, Lane = "back", Title = "Разработка" },
-                new RouteStage { Id = "search", Role = TaskRoles.Review, Title = "Поиск", After = ["step"] },
+                new RouteStage { Id = "search", Role = TaskRoles.Review, Title = "Поиск", NoVerdict = true, After = ["step"] },
                 new RouteStage { Id = "check", Role = TaskRoles.Review, Title = "Проверка", After = ["search"] },
             ],
             ConfirmedVersion = 1, ConfirmedAt = DateTime.UtcNow,
@@ -235,13 +281,19 @@ public class SearchReviewPathsTests : IClassFixture<TestWebApplicationFactory>
             "Шаг S1", FeatureId: epic.Id, Role: TaskRoles.Step, StepRef: "S1", Lane: "back"))!;
         Tasks.Update(step.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
 
-        var born = Tasks.Create(null, OwnerId, new CreateTaskRequest(
+        // Рождение закрытым с вердиктом-суждением — отказ ДО вставки: карточка не создаётся.
+        var ex = Record.Exception(() => Tasks.Create(null, OwnerId, new CreateTaskRequest(
             "Поиск рождённым закрытым", FeatureId: epic.Id, Role: TaskRoles.Review,
             StageId: "search", ReviewOf: [step.Id], Status: TaskItemStatus.Done,
             Verification: new TaskVerification
             {
                 Verdict = TaskVerdicts.Accepted, VerifiedAt = DateTime.UtcNow,
-            }))!;
+            })));
+        ex.Should().BeOfType<InvalidOperationException>();
+
+        var born = Tasks.Create(null, OwnerId, new CreateTaskRequest(
+            "Поиск рождённым закрытым", FeatureId: epic.Id, Role: TaskRoles.Review,
+            StageId: "search", ReviewOf: [step.Id], Status: TaskItemStatus.Done))!;
         born.Status.Should().Be(TaskItemStatus.Done);
         born.Verification.Should().BeNull("рождение закрытым не несёт вердикта поиска");
         VerdictEntries(epic.Id, born.Id).Should().BeEmpty();
@@ -258,7 +310,7 @@ public class SearchReviewPathsTests : IClassFixture<TestWebApplicationFactory>
             Stages =
             [
                 new RouteStage { Id = "step", Role = TaskRoles.Step, Lane = "back", Title = "Разработка" },
-                new RouteStage { Id = "search", Role = TaskRoles.Review, Title = "Поиск", After = ["step"] },
+                new RouteStage { Id = "search", Role = TaskRoles.Review, Title = "Поиск", NoVerdict = true, After = ["step"] },
                 new RouteStage { Id = "check", Role = TaskRoles.Review, Title = "Проверка", After = ["search"] },
             ],
             ConfirmedVersion = 1, ConfirmedAt = DateTime.UtcNow,
@@ -270,7 +322,7 @@ public class SearchReviewPathsTests : IClassFixture<TestWebApplicationFactory>
             "Поиск", FeatureId: epic.Id, Role: TaskRoles.Review, StageId: "search", ReviewOf: [step.Id]))!;
 
         // Снятие хвоста при мерже: голова цепочки снимается вердиктом withdrawn (Origin=merge_tail).
-        // Нормализация поиска его НЕ снимает: withdrawn — административное снятие, не суждение.
+        // Отказ поиска его НЕ трогает: withdrawn — административное снятие, не суждение.
         var result = Tasks.WithdrawMergeTail(epic.Id, ["S1"], OwnerId);
         result.Withdrawn.Should().Contain(t => t.Id == step.Id, "хвост снят");
 

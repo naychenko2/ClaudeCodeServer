@@ -23,7 +23,7 @@ public static class WorkflowGraph
     // Show/Approval/Executor (разрез d605d245 §2.1) — аддитивные nullable-поля этапа:
     // нормализация их не трогает, Resolve копирует в RouteStage рядом с Id/Role/Lane/Title.
     public sealed record Node(string Id, string Role, string? Lane, string? Title, string Presence, List<string> After,
-        bool? Show = null, bool? Approval = null, string? Executor = null);
+        bool? Show = null, bool? Approval = null, string? Executor = null, bool? NoVerdict = null);
 
     // Состояния этапа маршрута (разрез §1.7).
     public static class StageStates
@@ -60,7 +60,8 @@ public static class WorkflowGraph
             var after = stage?.After is { } explicitAfter
                 ? explicitAfter.Select(a => a?.Trim() ?? "").ToList()
                 : i == 0 ? [] : [result[i - 1].Id];
-            result.Add(new Node(id, role, lane, title, presence, after, stage?.Show, stage?.Approval, stage?.Executor));
+            result.Add(new Node(id, role, lane, title, presence, after, stage?.Show, stage?.Approval,
+                stage?.Executor, stage?.NoVerdict));
         }
         return result;
     }
@@ -104,6 +105,9 @@ public static class WorkflowGraph
             {
                 Id = node.Id, Role = node.Role, Lane = node.Lane, Title = node.Title, After = after,
                 Presence = node.Presence, Show = node.Show, Approval = node.Approval, Executor = node.Executor,
+                // Признак поиска (B1) замораживается тем же моментом: правка шаблона после
+                // подтверждения не переопределяет, что было подтверждено.
+                NoVerdict = node.NoVerdict,
             });
         }
         return route;

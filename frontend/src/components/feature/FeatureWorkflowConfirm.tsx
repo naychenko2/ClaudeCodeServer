@@ -50,7 +50,8 @@ import {
   stageReasonLines, templateUpdateText, toggleGate, updateExplainText,
   type ConfirmedRoute, type RecommendAnswer, type RequestRef, type StageGateChoice,
 } from './FeatureWorkflowConfirmModel';
-import type { WorkflowProposal, WorkflowStage, WorkflowTemplateEntry, WorkflowTemplateScope } from '../../features/workflowTemplates/types';
+import { FeatureRouteAgent } from './FeatureRouteAgent';
+import type { WorkflowChangeRequest, WorkflowProposal, WorkflowStage, WorkflowTemplateEntry, WorkflowTemplateScope } from '../../features/workflowTemplates/types';
 
 export interface FeatureWorkflowConfirmProps {
   // id эпика: ключ состояния и обеих ручек. Смена — выбор сбрасывается.
@@ -75,6 +76,9 @@ export interface FeatureWorkflowConfirmProps {
   // Шторку закрыли — страница снимает свой флаг запроса (R-F05). Пока флаг не снят, он
   // остаётся true, и повторное «Подтвердить» не открывает шторку снова (мёртвая кнопка).
   onSheetClosed?: () => void;
+  // Pending-заявка агентской смены (эпик.workflowChangeRequest, M6): ждёт решения человека —
+  // в тихом режиме блок рисуется, не сворачиваясь в строку.
+  pendingRequest?: WorkflowChangeRequest | null;
 }
 
 interface SelectedKey { id: string; scope: WorkflowTemplateScope }
@@ -97,7 +101,7 @@ const SHEET_HINT_EDITED = 'Это ваш выбор шаблона. Пока м�
 const GATES_FROZEN_FALLBACK = 'Маршрут уже подтверждён — показ и согласование меняются только до подтверждения.';
 
 export function FeatureWorkflowConfirm({
-  featureId, projectId, proposal, confirmed: confirmedState, isMobile, quiet, routeRequired, sheetOpenRequest, onSheetClosed,
+  featureId, projectId, proposal, confirmed: confirmedState, isMobile, quiet, routeRequired, sheetOpenRequest, onSheetClosed, pendingRequest,
 }: FeatureWorkflowConfirmProps): React.ReactElement {
   const [entries, setEntries] = useState<WorkflowTemplateEntry[] | null>(null);
   const [selKey, setSelKey] = useState<SelectedKey | null>(null);
@@ -387,6 +391,8 @@ export function FeatureWorkflowConfirm({
   // шаблон подтверждённого маршрута изменился; ошибка и идущий запрос блок не прячут.
   const blockState = routeBlockState(routeRequired, rawProposal, confirmed ?? null);
   const actionable = (!!shownProposal && !confirmed) || !!localProposal || !!updateText
+    // М6: заявка агентской смены ждёт решения человека — блок не сворачивается в строку.
+    || (pendingRequest?.state ?? '').trim() === 'pending'
     || blockState === 'none' || !!errorText || busyConfirm || busyRecommend || busyKeep;
   // Пока каталог не загружен, имя шаблона неизвестно: строку не рисуем, иначе она мигнёт id → имя.
   const lineReady = !!confirmed && !loading;
@@ -688,6 +694,10 @@ export function FeatureWorkflowConfirm({
         {sheetOpen && (
           <WorkflowRouteSheet onClose={closeSheet} footer={sheetFooter}>
             {isConfirmed && !updateCardOn && lineReady && confirmedRow(false)}
+            {/* М6: смена агентом в шторке — между строкой маршрута и редактором. */}
+            {isConfirmed && !updateCardOn && (
+              <FeatureRouteAgent featureId={featureId} isMobile={isMobile} entries={entries} />
+            )}
             {doubt && (
               <div data-testid="feature-workflow-confirm-doubt" style={{ fontSize: FS.sm, color: C.warningText }}>
                 Сомневаюсь: {doubt}.
@@ -884,6 +894,13 @@ export function FeatureWorkflowConfirm({
           {reasonBlock}
           {gatesBlock}
         </>
+      )}
+
+      {/* М6: смена маршрута агентом (мандат, заявка, журнал) — только у подтверждённого
+          маршрута: до подтверждения агенту менять нечего. Состояние блок несёт сам
+          (GET workflow), каталог — общий с этим блоком. */}
+      {isConfirmed && (
+        <FeatureRouteAgent featureId={featureId} isMobile={isMobile} entries={entries} />
       )}
 
       {errorText && (

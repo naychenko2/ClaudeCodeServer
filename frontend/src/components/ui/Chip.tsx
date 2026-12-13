@@ -41,7 +41,9 @@ export function Chip({
   // решает сам через useIsMobile; явный false держит десктоп-вид.
   isMobile?: boolean;
   // aria-pressed для toggle-чипа как для КНОПКИ-переключателя (чипы-вкладки
-  // макета project.html: aria-pressed на каждой чип-кнопке). Не задан — атрибута нет.
+  // макета project.html: aria-pressed на каждой чип-кнопке). Атрибут живёт в обеих
+  // toggle-ветках (с D2 — и в десктопной: чипы формы «Разрешить агенту…» должны быть
+  // слышны скринридеру на широкой ширине, QA 43fa6c1c). Не задан — атрибута нет.
   ariaPressed?: boolean;
 }) {
   const detected = useIsMobile();
@@ -124,6 +126,7 @@ export function Chip({
         onClick={onClick}
         title={title}
         aria-disabled={disabled ? 'true' : undefined}
+        aria-pressed={ariaPressed}
         style={{
           padding: large ? '7px 13px' : '4px 10px',
           borderRadius: R.pill,

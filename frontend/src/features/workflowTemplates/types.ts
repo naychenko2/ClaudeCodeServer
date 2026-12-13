@@ -11,6 +11,9 @@
 // их проверяет stageErrors.
 
 import type { ModelTierValue } from '../../types';
+// ConfirmedRoute — тип подтверждённого маршрута модели блока (FeatureWorkflowConfirmModel):
+// ответ GET workflow несёт его же. Импорт type-only: в рантайме связь размыкается компилятором.
+import type { ConfirmedRoute } from '../../components/feature/FeatureWorkflowConfirmModel';
 
 // Область шаблона: без projectId — глобальная, с projectId — проектная (ScopeOf в контроллере).
 export type WorkflowTemplateScope = 'global' | 'project';
@@ -25,10 +28,11 @@ export type WorkflowStallPolicy = 'nudge-alert' | 'alert' | 'stop-alert';
 
 // Источник подтверждения маршрута (серверный WorkflowConfirmationSources, B3/разрез 6c51a42a §1):
 // human — ручное подтверждение (ручка confirm), model — авто-выбор пригодного предложения модели,
-// default — авто-выбор кодового «Полного цикла», когда пригодного ответа не было. Строки, а не
+// default — авто-выбор кодового «Полного цикла», когда пригодного ответа не было, agent —
+// агентская смена по мандату (M2, разрез 6fa30f10 §1). Строки, а не
 // union значений: поле source типизировано строкой (тот же приём, что role/presence) — незнакомая
 // строка при чтении не ломает показ, её источник выводится из autoConfirmed (фолбэк, как на бэке).
-export const CONFIRMATION_SOURCES = ['human', 'model', 'default'] as const;
+export const CONFIRMATION_SOURCES = ['human', 'model', 'default', 'agent'] as const;
 export type ConfirmationSource = (typeof CONFIRMATION_SOURCES)[number];
 
 // Ссылка на версию шаблона: у проектного шаблона — от какого глобального он форкнут (BasedOn).
@@ -202,3 +206,106 @@ export interface WorkflowTemplateEntry {
 // (itemMetaLine), basedOn/…/diffFromPreset — для тулбара.
 export type WorkflowEntryMeta = Pick<WorkflowTemplateEntry,
   'stageCount' | 'parallelColumns' | 'usageCount' | 'basedOn' | 'basedOnLatestVersion' | 'diffFromPreset'>;
+
+// ─── Мандат агентской смены маршрута (M2/M3, разрез 6fa30f10 §1–§2) ───
+// Зеркалят серверные FeatureWorkflowMandate/FeatureWorkflowChangeRequest/FeatureWorkflowChange
+// (backend/ClaudeHomeServer.Core/Models/WorkflowTemplate.cs:266–336); поля — camelCase, как их
+// отдаёт сервер. Состояния (state) — строки, не union (тот же приём, что role/presence):
+// незнакомая строка при чтении не ломает показ.
+
+// Мандат: максимум один активный на эпик, одноразовый. Действует, только пока отпечаток
+// текущего маршрута равен baseFingerprint (смена маршрута гасит его автоматически) и не
+// истёк expiresAt (expired — производный, в state не входит).
+export interface WorkflowMandate {
+  id: string;
+  issuedAt: string;
+  issuedByUserId: string;
+  // Абсолютное время истечения (1..168 ч от выдачи, по умолчанию 24 ч).
+  expiresAt: string;
+  baseFingerprint: string;
+  // Целевой шаблон и его область; null — тот же шаблон, что в маршруте, разрешены только пропуски.
+  targetTemplateId?: string | null;
+  targetScope?: string | null;
+  // Что агент МОЖЕТ снять: подмножество optional-этапов цели.
+  allowedSkips: string[];
+  requestId?: string | null;
+  requestFingerprint?: string | null;
+  // Текст человека (≤200) — зачем выдан.
+  reason?: string | null;
+  // 'active' | 'used' | 'revoked' (FeatureWorkflowMandateStates).
+  state: string;
+  usedAt?: string | null;
+  usedChangeId?: string | null;
+}
+
+// Заявка агентской смены маршрута: максимум одна pending на эпик. reason — НЕдоверенный
+// текст агента (≤500): показывается простым текстом, серверным диффом не заменяется.
+export interface WorkflowChangeRequest {
+  id: string;
+  requestedAt: string;
+  bySessionId?: string | null;
+  actorUserId?: string | null;
+  personaId?: string | null;
+  templateId: string;
+  scope: string;
+  skipped: string[];
+  reason: string;
+  // Отпечатки маршрута на момент подачи (CAS при одобрении) и ЦЕЛЕВОГО маршрута заявки.
+  baseFingerprint: string;
+  fingerprint: string;
+  // 'pending' | 'approved' | 'rejected' | 'superseded' (FeatureWorkflowChangeRequestStates).
+  state: string;
+}
+
+// Снимок маршрута в записях журнала: подмножество FeatureWorkflow, нужное фронту
+// (описание «что изменилось» и откат). Полный серверный объект шире.
+export interface RouteSnapshot {
+  templateId: string;
+  scope?: string;
+  stages?: RouteStage[];
+  skipped?: string[];
+  confirmedVersion?: number;
+}
+
+// Запись журнала смены маршрута: последние 10. previous — маршрут, что действовал ДО записи.
+export interface WorkflowChange {
+  id: string;
+  at: string;
+  // WorkflowConfirmationSources: 'human' — подтверждение/откат/одобрение человека;
+  // 'agent' — применение мандата агентом.
+  source: string;
+  actorUserId?: string | null;
+  sessionId?: string | null;
+  personaId?: string | null;
+  mandateId?: string | null;
+  requestId?: string | null;
+  reason?: string | null;
+  previous: RouteSnapshot;
+  // 'change' | 'rollback' (FeatureWorkflowChangeKinds).
+  kind: string;
+}
+
+// Тело POST /api/tasks/{id}/workflow/mandate (M3, TaskWorkflowController.MandateRequest):
+// templateId — целевой шаблон (null/пусто — тот же, что в маршруте); skipped — этапы, которые
+// человек РАЗРЕШАЕТ снять агенту; expiresInHours 1..168 (по умолчанию 24); reason ≤200.
+export interface MandateIssueBody {
+  templateId?: string | null;
+  skipped?: string[] | null;
+  expiresInHours?: number | null;
+  reason?: string | null;
+}
+
+// Ответ GET /api/tasks/{id}/workflow (TaskWorkflowController.WorkflowState, M3): состояние
+// эпика на момент вызова. history — НОВЫЕ ПЕРВЫМИ (порядок сервера, ≤10); в агрегате эпика
+// (workflowHistory) порядок обратный — старшие в начале.
+export interface WorkflowRouteState {
+  proposal?: WorkflowProposal | null;
+  confirmed?: ConfirmedRoute | null;
+  templateUpdate?: unknown;
+  updateAvailable?: boolean;
+  mandate?: WorkflowMandate | null;
+  // Только актуальная pending-заявка (решённые/вытесненные сервер не отдаёт).
+  pendingRequest?: WorkflowChangeRequest | null;
+  history?: WorkflowChange[] | null;
+  lastChange?: WorkflowChange | null;
+}

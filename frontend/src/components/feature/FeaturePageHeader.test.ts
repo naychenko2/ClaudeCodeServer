@@ -10,7 +10,7 @@ import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { FeaturePageAlert, FeaturePageToolbar } from './FeaturePageHeader';
+import { FeaturePageAlert, FeaturePageToolbar, FeaturePageWorkflowConfirm } from './FeaturePageHeader';
 import { alarmView } from '../chat/feature/featureTruthModel';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../chat/__tests__/fakeDom';
 import type { FeatureAttention, FeatureRun } from '../../types/featureRun';
@@ -570,5 +570,77 @@ describe('FeaturePageToolbar: «Закрыть без проверки» на э
     expect(btn, 'обычный «Закрыть» на месте').not.toBeNull();
     await act(async () => { (reactProps(btn as never)!.onClick as () => void)(); });
     expect(updateTaskCalls, 'тело PUT: без outcome').toEqual([{ id: 'f1', dto: { status: 'done' } }]);
+  });
+});
+
+// М6: метка агентской смены в строке «Маршрут» шапки (макет route-change-mandate):
+// pending-заявка → «· заявка агента» (важнее); последняя смена от агента → «· изменил агент».
+// Данные — из агрегата эпика; каталог шаблонов — заглушка (useTemplateName его зовёт).
+vi.mock('../../features/workflowTemplates/api', () => ({
+  workflowTemplatesApi: {
+    listTemplates: () => Promise.resolve([]),
+    getWorkflowState: () => Promise.resolve({}),
+  },
+}));
+
+describe('FeaturePageWorkflowConfirm: строка «Маршрут» с меткой агента (M6)', () => {
+  const CONFIRMED = {
+    templateId: 'parallel', scope: 'global', stages: [], skipped: [], confirmedVersion: 2,
+  };
+
+  const runWith = (epicOver: Record<string, unknown>) => mkRun({
+    state: 'running',
+    epic: { id: 'f1', title: 'Фича', role: 'feature', status: 'inProgress', routeRequired: true, workflow: CONFIRMED, ...epicOver },
+  });
+
+  const rowText = async (epicOver: Record<string, unknown>) => {
+    const run = runWith(epicOver);
+    const { container } = mount(createElement(FeaturePageWorkflowConfirm, {
+      run, featureId: 'f1', isMobile: false,
+    }));
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    const row = findNodeByAttr(container, 'data-testid', 'feature-route-row');
+    expect(row, 'строка «Маршрут» на месте').not.toBeNull();
+    return textNodes(row!).join('');
+  };
+
+  it('последняя смена от агента → «изменил агент»', async () => {
+    const t = await rowText({
+      // Журнал эпика — в порядке стора: старые в начале.
+      workflowHistory: [
+        { id: 'c1', at: '2026-12-12T10:00:00Z', source: 'human', previous: { templateId: 'parallel' }, kind: 'change' },
+        { id: 'c2', at: '2026-12-12T12:15:00Z', source: 'agent', previous: { templateId: 'parallel' }, kind: 'change' },
+      ],
+    });
+    expect(t).toContain('изменил агент');
+    expect(t).toContain('Маршрут:');
+  });
+
+  it('pending-заявка → «заявка агента», важнее метки смены', async () => {
+    const t = await rowText({
+      workflowChangeRequest: { id: 'r1', requestedAt: '2026-12-12T12:15:00Z', templateId: 'parallel', scope: 'global', skipped: [], reason: '', baseFingerprint: '', fingerprint: '', state: 'pending' },
+      workflowHistory: [
+        { id: 'c2', at: '2026-12-12T12:15:00Z', source: 'agent', previous: { templateId: 'parallel' }, kind: 'change' },
+      ],
+    });
+    expect(t).toContain('заявка агента');
+    expect(t).not.toContain('изменил агент');
+  });
+
+  it('ручная смена или чистый журнал → метки агента нет', async () => {
+    const t = await rowText({
+      workflowHistory: [
+        { id: 'c1', at: '2026-12-12T10:00:00Z', source: 'human', previous: { templateId: 'parallel' }, kind: 'change' },
+      ],
+    });
+    expect(t).not.toContain('агент');
+    expect(t).toContain('Маршрут:');
+  });
+
+  it('решённая заявка (не pending) метки не даёт', async () => {
+    const t = await rowText({
+      workflowChangeRequest: { id: 'r1', requestedAt: '2026-12-12T12:15:00Z', templateId: 'parallel', scope: 'global', skipped: [], reason: '', baseFingerprint: '', fingerprint: '', state: 'rejected' },
+    });
+    expect(t).not.toContain('агент');
   });
 });

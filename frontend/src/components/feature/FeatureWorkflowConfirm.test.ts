@@ -26,6 +26,7 @@ const catalog = vi.hoisted(() => ({
 }));
 vi.mock('../../features/workflowTemplates/api', () => ({
   workflowTemplatesApi: {
+    getWorkflowState: () => Promise.resolve({ mandate: null, pendingRequest: null, history: [], lastChange: null }),
     listTemplates: () => (catalog.listGate ?? Promise.resolve()).then(() => catalog.entries),
     confirmWorkflow: () => catalog.confirm(),
     recommendWorkflow: () => catalog.recommend(),
@@ -227,6 +228,18 @@ describe('FeatureWorkflowConfirm: состояние «предложения н
     const c2 = await renderBlock({ confirmed: { ...CONFIRMED, source: 'human' }, quiet: true });
     expect(text(c2)).toContain('подтверждено человеком');
     expect(text(c2)).not.toContain('авто');
+  });
+
+  it('D1: подтверждённый маршрут после агентской смены — строка «изменил агент» (агрегат несёт confirmationSource)', async () => {
+    // Строка блока получает epic.workflow как есть (FeaturePageHeader:1349,1362): источник —
+    // в confirmationSource, не в source. До правки модель читала только source и роняла
+    // строку в «подтверждено человеком» (QA 43fa6c1c, D1).
+    catalog.entries = [entry(fullCycle(3))];
+    const c = await renderBlock({ confirmed: { ...CONFIRMED, confirmationSource: 'agent', skipped: [] }, quiet: true });
+    expect(text(c)).toContain('изменил агент');
+    expect(text(c)).not.toContain('подтверждено человеком');
+    // Агентская смена — не автоподбор: бейдж «авто» не показывается.
+    expect(text(c)).not.toContain('авто');
   });
 
   it('перерисовка с none на confirmed: строка подтверждённого, Select скрыт (тихий режим)', async () => {

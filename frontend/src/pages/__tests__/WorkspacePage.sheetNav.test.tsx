@@ -29,6 +29,8 @@ import { setAllSubsystems, SUBSYSTEMS } from '../../lib/subsystems';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../../components/chat/__tests__/fakeDom';
 import { __test as sessionsListTest } from '../../lib/sessionsList';
 import { setPanelSheet } from '../../lib/panelSheetState';
+// Z-1: сидинг состава контекста чата (чип-ссылка — вход в handleOpenReader на мобиле)
+import { applyContextUpdated } from '../../lib/chatContext';
 
 // ── localStorage / sessionStorage: их читают модули при импорте (workspaceState,
 //     panelStackState, taskFilters), до module-level кода теста ──
@@ -235,6 +237,21 @@ vi.mock('../../lib/api', () => {
       if (prop === 'knowledge') return ns({ getStatus: () => Promise.resolve({ datasetId: null, documents: [], total: 0 }) });
       if (prop === 'skills') return ns({ list: () => Promise.resolve(null) });
       if (prop === 'watchdogs') return ns({ snapshot: () => Promise.resolve({ sessions: [], projects: [] }) });
+      // Z-1: стор заметок (lib/notes.ts) читает api.notes.list при открытии FileViewer
+      // (useNotesByFile): без этой ветки deep-прокси вернул бы null и _notes стор
+      // отравился бы для следующих кейсов файла («notes is not iterable»)
+      if (prop === 'notes') return ns({
+        list: () => Promise.resolve([]),
+        folders: () => Promise.resolve([]),
+      });
+      // Z-1: ридер — проба «выход в ридер» гонит живой useReaderPanel (embedCheck → /read);
+      // без этой ветки deep-прокси вернул бы null и .then упал на res.embeddable/res.ok
+      // Ответ /read — ВЕТКА ОШИБКИ: статья (ReaderArticle) требует scrollTo у узла,
+      // которого в fakeDom нет; для пробы важен сам факт открытия ридера, не контент
+      if (prop === 'reader') return ns({
+        embedCheck: () => Promise.resolve({ embeddable: false }),
+        read: () => Promise.resolve({ ok: false, error: { code: 'unreachable' } }),
+      });
       return deep(null);
     },
   });
@@ -601,6 +618,82 @@ describe('WorkspacePage: шторка панелей закрывается пр
       expect(clickByLabel(sheetInBody(), 'Открыть файл'),
         'шторка вернулась не на панель «Файлы»').not.toBeNull();
     } finally { root.unmount(); }
+  });
+
+  // Z-1 (R-М134 minor 1): системный «ВПЕРЁД» на снимок с файлом закрывает шторку —
+  // видимость шторки зеркалит направление навигации: «назад» открывает её (М-1),
+  // «вперёд» на файл не оставляет одновременно «файл открыт + шторка открыта».
+  // Мутация: убрать else-ветку (f !== null → setPanelSheetOpen(false)) из onPop —
+  // после «вперёд» шторка остаётся, кейс краснеет
+  it('системный «вперёд» на снимок с файлом: шторка закрывается (Z-1)', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      setPanelSheet('p1d', { panel: 'files', height: 'full', folder: null });
+      const win = globalThis as any;
+      const seedSnapshot = { screen: 'project', project, view: 'sidebar', file: null, task: null };
+      const fileSnapshot = { screen: 'project', project, view: 'sidebar', file: 'big.txt', task: null };
+      win.window.history.state = seedSnapshot;
+      const panelsBtn = findNodeByAttr(container as any, 'aria-label', 'Панели');
+      expect(panelsBtn, 'кнопки «Панели» в шапке телефона нет').not.toBeNull();
+      act(() => { (reactProps(panelsBtn!) as { onClick?: () => void }).onClick!(); });
+      expect(sheetInBody(), 'шторки после «Панелей» нет').not.toBeNull();
+      const openFile = clickByLabel(sheetInBody(), 'Открыть файл');
+      expect(openFile, 'кнопки «Открыть файл» в панели «Файлы» шторки нет').not.toBeNull();
+      act(() => { openFile!(); });
+      expect(sheetInBody(), 'шторка не закрылась после тапа по файлу').toBeNull();
+      // Системный «назад» на снимок без файла: шторка возвращается (М-1)
+      act(() => { win.window.dispatchEvent({ type: 'popstate', state: seedSnapshot }); });
+      expect(sheetInBody(), '«назад» не вернул шторку (М-1)').not.toBeNull();
+      // Системный «вперёд» на снимок с файлом: файл открыт — шторки быть не должно (Z-1)
+      act(() => { win.window.dispatchEvent({ type: 'popstate', state: fileSnapshot }); });
+      expect(sheetInBody(), '«вперёд» оставил шторку открытой поверх файла (Z-1)').toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // Z-1 (R-М134 minor 2): не-навигационный выход из «файла, открытого из шторки»
+  // («Открыть в ридере» — чип-ссылка контекста чата) снимает флаг возврата: иначе
+  // следующий системный «назад» где-то ещё поднимает шторку из ниоткуда (класс В3).
+  // Мутация: убрать setPanelSheetReturn(false) из handleOpenReader — флаг переживает
+  // экран, «назад» открывает шторку, кейс краснеет
+  it('выход в ридер из файла, открытого из шторки: системный «назад» шторку не поднимает (Z-1)', async () => {
+    // Сидинг контекста: чип-ссылка в шапке чата — мобильный вход в handleOpenReader
+    applyContextUpdated({
+      type: 'context_updated', sessionId: 'chatK',
+      entries: [{ type: 'url', id: 'https://ex.io/page', title: 'Ex.io' }],
+    } as any);
+    const { root, container } = await mountAdult();
+    try {
+      setPanelSheet('p1d', { panel: 'files', height: 'full', folder: null });
+      const win = globalThis as any;
+      const seedSnapshot = { screen: 'project', project, view: 'sidebar', file: null, task: null };
+      win.window.history.state = seedSnapshot;
+      const panelsBtn = findNodeByAttr(container as any, 'aria-label', 'Панели');
+      expect(panelsBtn, 'кнопки «Панели» в шапке телефона нет').not.toBeNull();
+      act(() => { (reactProps(panelsBtn!) as { onClick?: () => void }).onClick!(); });
+      expect(sheetInBody(), 'шторки после «Панелей» нет').not.toBeNull();
+      const openFile = clickByLabel(sheetInBody(), 'Открыть файл');
+      expect(openFile, 'кнопки «Открыть файл» в панели «Файлы» шторки нет').not.toBeNull();
+      act(() => { openFile!(); });
+      expect(sheetInBody(), 'шторка не закрылась после тапа по файлу').toBeNull();
+      // Чип-ссылка в шапке чата (пока файл открыт — чат в DOM под display:none):
+      // тап ведёт в handleOpenReader — файл закрыт, ридер открыт
+      const chip = findNodeByAttr(container as any, 'title', 'https://ex.io/page');
+      expect(chip, 'чип-ссылки контекста чата нет').not.toBeNull();
+      act(() => {
+        (reactProps(chip!) as { onClick?: (ev: any) => void }).onClick!(
+          { currentTarget: { getBoundingClientRect: () => ({ top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 }) } } as any);
+      });
+      await act(async () => { vi.advanceTimersByTime(100); }); // embedCheck → /read
+      // Ридер открыт: экран пушит запись '#/reader/{url}' (ReaderMobileScreen)
+      expect(win.window.location.hash, 'ридер не открылся (в адресе нет /reader/)').toContain('/reader/');
+      // Системный «назад» на снимок без файла: шторка НЕ появляется — флаг снят (Z-1)
+      act(() => { win.window.dispatchEvent({ type: 'popstate', state: seedSnapshot }); });
+      expect(sheetInBody(), '«назад» поднял шторку после выхода в ридер (Z-1)').toBeNull();
+    } finally {
+      // Стор модульный (на всё время жизни файла) — не щекотать контекст chatK соседним кейсам
+      applyContextUpdated({ type: 'context_updated', sessionId: 'chatK', entries: [] } as any);
+      root.unmount();
+    }
   });
 
   // Minor вердикта: «Обзор» не показывает панели выключенных подсистем — тот же

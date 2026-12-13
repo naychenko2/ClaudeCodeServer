@@ -2853,6 +2853,11 @@ const windowWidth = useWindowWidth();
       if (f === null && panelSheetReturnRef.current) {
         setPanelSheetReturn(false);
         setPanelSheetOpen(true);
+      } else if (f !== null) {
+        // Z-1 (R-М134 minor 1): видимость шторки зеркалит направление навигации —
+        // «вперёд» на снимок С файлом закрывает её, иначе файл остаётся открытым
+        // ПОД шторкой (её поднял предыдущий «назад» на снимок без файла)
+        setPanelSheetOpen(false);
       }
       setSelectedTaskId(s.task ?? null);
       setProjectBoard(!!s.board);   // режим доски проекта из снимка истории
@@ -3116,6 +3121,10 @@ const windowWidth = useWindowWidth();
     setOpenFileDiffMode(false);
     setGitStagePath(null);
     setFileFullscreen(false);
+    // Z-1 (R-М134 minor 2): не-навигационный выход из «файла, открытого из шторки» —
+    // снимаем флаг возврата, иначе он переживает экран и следующий системный «назад»
+    // где-то ещё поднимет шторку из ниоткуда (класс дефекта В3)
+    setPanelSheetReturn(false);
     reader.actions.openUrl(url);
   };
 
@@ -3143,6 +3152,9 @@ const windowWidth = useWindowWidth();
     setOpenCommitSha(null);
     setOpenCommitFile(null);
     setSelectedTaskId(null);
+    // Z-1 (R-М134 minor 2): то же снятие флага в handleOpenReader — выход из
+    // «файла/коммита, открытого из шторки» к чату не должен оставлять возврат
+    setPanelSheetReturn(false);
     if (isMobile) setMobileView('chat');
     navReplace({ screen: 'project', project, view: isMobile ? 'chat' : 'sidebar', file: null, task: null });
   };

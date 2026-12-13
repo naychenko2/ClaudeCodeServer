@@ -521,6 +521,9 @@ export function TasksPanel({ project, selectedTaskId, onSelect, isMobile, boardM
             quickAddProjectId={project.id}
             scope="project"
             inlineToolbar={false}
+            /* M2-W2T: настройка колонок на мобиле — тап по кнопке в ленте чипов
+               (проп шёл в панель от воркспейса, но на мобиле не использовался) */
+            onEditColumns={onEditColumns}
           />
         ) : boardMode ? (
           isMobile ? (

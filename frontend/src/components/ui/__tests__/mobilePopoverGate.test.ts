@@ -65,8 +65,6 @@ const ALLOW: Record<string, string> = {
     'палитра проектов открывается из ProjectRail — десктопный воркспейс (DesktopWorkspace)',
   'features/projects/ProjectRail.tsx':
     'рельса проектов живёт в десктопном воркспейсе (DesktopWorkspace); порталы — drag-призрак и контекстное меню рельсы',
-  'features/tasks/board/BoardColumnsDialog.tsx':
-    'редактор колонок доски — центрированный модальный диалог (fixed inset:0 + центрирование): модалка — допустимый мобильный паттерн',
   'features/tasks/DueDatePicker.tsx':
     'открытый дефект аудита d44f530d п.2 (календарь срока — fixed-поповер у чипа в мобильных диалогах): убрать запись из списка, когда дефект будет исправлен',
   'features/tasks/TaskHoverCard.tsx':

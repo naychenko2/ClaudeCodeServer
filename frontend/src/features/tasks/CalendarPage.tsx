@@ -363,21 +363,14 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
     <PageCanvas>
       <HubHeader value="calendar" onTab={onHubTab} auth={auth} onLogout={onLogout} />
 
-      {isMobile && personalTask ? (
-        /* Х4: карточка задачи — вложенный экран, а не модалка: заменяет календарь
-           и имеет свой «назад» (screens-hub.md `task`); TaskDetailsModal — только десктоп */
-        <div style={{ flex: 1, minHeight: 0 }}>
-          <TaskDetailsPane
-            key={personalTask.id}
-            task={personalTask}
-            isMobile
-            startInEdit={personalEdit}
-            onBack={closePersonalTask}
-            onOpenSession={handleOpenSession}
-            onDeleted={closePersonalTask}
-          />
-        </div>
-      ) : (
+      {/* M2-W2T: ветка календаря при открытой карточке НЕ размонтируется, а скрывается
+          (display: contents/none) — день, фильтр, прокрутка списка, выбранный день
+          месяца и колонка доски живут в состоянии своих компонентов и переживают
+          вложенный экран: возврат из карточки возвращает экран как был
+          (screens-hub.md «tasks»: «Вернуть день, фильтр, прокрутку»). Раньше
+          ternary уничтожал ветку — скролл-узел и selectedDay CalendarMonth
+          пересоздавались с нуля, и человек терял контекст календаря. */}
+      <div style={{ display: isMobile && personalTask ? 'none' : 'contents' }}>
         <>
           {/* Мобила: переключатель вида и фильтры закреплены над скролл-областью */}
           {isMobile && (
@@ -399,7 +392,7 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
           )}
 
           {isMobile ? (
-            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+            <div data-testid="cal-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
               {/* Предел здесь — страховка для широкого планшета; на телефоне он не достигается,
                   поэтому боковой padding на том же элементе безвреден */}
               <div style={{ maxWidth: CONTENT_MAX_W, margin: '0 auto', padding: '0 16px', boxSizing: 'border-box' }}>
@@ -445,6 +438,22 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
         </div>
           )}
         </>
+      </div>
+
+      {isMobile && personalTask && (
+        /* Х4: карточка задачи — вложенный экран, а не модалка (screens-hub.md `task`);
+           календарь под ней скрыт, но жив (см. display: contents выше). TaskDetailsModal — только десктоп */
+        <div style={{ flex: 1, minHeight: 0 }}>
+          <TaskDetailsPane
+            key={personalTask.id}
+            task={personalTask}
+            isMobile
+            startInEdit={personalEdit}
+            onBack={closePersonalTask}
+            onOpenSession={handleOpenSession}
+            onDeleted={closePersonalTask}
+          />
+        </div>
       )}
 
       {/* Мобила: FAB «+». ЛЕВЫЙ нижний угол — правый занят глобальным AiLauncher (⌘/Ctrl+K),

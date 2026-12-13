@@ -14,8 +14,9 @@
 // аватар и точки входа. Старый раздел (#/specialties, SpecialtiesPage) живёт
 // до отдельной задачи на замену маршрута.
 //
-// Раскладка: ≥601px — две панели (список-рейл + карточка); ≤600px (360/390) —
-// один экран: список, по тапу — визитка с кнопкой «Назад» (useIsMobile).
+// Раскладка по единому порогу (useIsMobile, MOBILE_MAX): выше — две панели
+// (список-рейл + карточка); мобильная полоса — один экран: список, по тапу —
+// визитка с кнопкой «Назад».
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Camera, ChevronLeft, CloudOff, LayoutGrid, Search } from 'lucide-react';
 import type { SpecialtyCatalogEntry, SpecialtyPromptSectionsCatalog } from '../../types';

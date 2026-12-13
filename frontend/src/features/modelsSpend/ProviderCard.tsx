@@ -542,7 +542,7 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
           и свежесть+шеврон (правая группа, держится у правого края). Внешний ряд —
           flex-start, чтобы правая группа не съезжала в центр, когда левая ушла на
           вторую строку. Раньше пилюли скрывались гейтом !isMobile, но сетка уже
-          двухколоночная от MOBILE_MAX=600 — то есть пилюли пропадали именно там, где
+          двухколоночная от MOBILE_MAX — то есть пилюли пропадали именно там, где
           карточка уже самая узкая. Разрешаем перенос вместо того, чтобы прятать. */}
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7, flexWrap: 'wrap', minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', flex: '1 1 auto', minWidth: 0 }}>

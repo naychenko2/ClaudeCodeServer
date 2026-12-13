@@ -44,8 +44,8 @@ public static class WorkflowTemplateMeta
         return t.Stages.Select((s, i) => JsonSerializer.Serialize(new
         {
             s.Role, nodes[i].Id, nodes[i].After, s.Lane, s.Title, s.Presence, s.Specialty, s.PersonaId,
-            s.Prompt, s.TierStrong, s.TierMedium, s.TierWeak, s.DefaultTier, s.DisallowedTools,
-            s.McpAllow, s.StallMinutes, s.StallPolicy, s.Show, s.Approval, s.Executor,
+            s.Prompt, s.OnReportPrompt, s.TierStrong, s.TierMedium, s.TierWeak, s.DefaultTier,
+            s.DisallowedTools, s.McpAllow, s.StallMinutes, s.StallPolicy, s.Show, s.Approval, s.Executor,
             s.EffortStrong, s.EffortMedium, s.EffortWeak, s.RequireRequirements,
         }, Cmp)).ToList();
     }

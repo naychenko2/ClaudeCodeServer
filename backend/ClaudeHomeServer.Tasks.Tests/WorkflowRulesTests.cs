@@ -663,4 +663,75 @@ public class WorkflowRulesTests
         ValidateOne(stage).Should().ContainSingle()
             .Which.Should().Contain("неизвестный Executor «boss»").And.Contain("этап «plan»");
     }
+
+    // ─── «Оркестратору после доклада» (фича 446f75cc, разрез f7f0b82b §1) ───────
+
+    // Лимит жёсткий и проверяется ДО записи: 600 — граница (проходит), 601 — ошибка.
+    // Рекомендованные 300–500 знаков — подсказка фронта, не отказ.
+    [Fact]
+    public void OnReportPrompt_ГраницаЛимита_600Проходит601Ошибка()
+    {
+        var stage = Stage();
+        stage.OnReportPrompt = new string('т', WorkflowRules.OnReportPromptLimit);
+        ValidateOne(stage).Should().BeEmpty("600 — граница допустимого");
+
+        stage.OnReportPrompt = new string('т', WorkflowRules.OnReportPromptLimit + 1);
+        ValidateOne(stage).Should().ContainSingle()
+            .Which.Should().Contain("длиннее 600");
+    }
+
+    // Длина меряется после Trim (вердикт Ники 7e46dc67): Normalize обрезает края перед записью,
+    // фронт и превью считают так же. По сырой длине 600 знаков + краевой пробел отклонялись
+    // при сохранении, хотя UI разрешал.
+    [Fact]
+    public void OnReportPrompt_ДлинаПослеТримма_КраевойПробелНеЛомитСохранение()
+    {
+        var stage = Stage();
+        // 600 знаков + краевые пробелы и перенос: после trim — ровно лимит, сохранение разрешено.
+        stage.OnReportPrompt = " \n " + new string('т', WorkflowRules.OnReportPromptLimit) + " \n ";
+        ValidateOne(stage).Should().BeEmpty("длина меряется после Trim, как в Normalize");
+
+        // После trim больше лимита — ошибка, даже если краевой мусор маскирует её в сырой строке.
+        stage.OnReportPrompt = " " + new string('т', WorkflowRules.OnReportPromptLimit + 1);
+        ValidateOne(stage).Should().ContainSingle()
+            .Which.Should().Contain("длиннее 600");
+    }
+
+    // Поле допустимо у всех ролей КРОМЕ merge: мерж закрывает фичу действием человека,
+    // адресата реакции у него нет.
+    [Theory]
+    [InlineData(TaskRoles.Cut)]
+    [InlineData(TaskRoles.Design)]
+    [InlineData(TaskRoles.Plan)]
+    [InlineData(TaskRoles.Step)]
+    [InlineData(TaskRoles.Review)]
+    [InlineData(TaskRoles.Qa)]
+    [InlineData(TaskRoles.Final)]
+    [InlineData(TaskRoles.Interview)]
+    public void OnReportPrompt_ВсеРолиКромеMerge_Допустимы(string role)
+    {
+        var stage = Stage(role);
+        stage.OnReportPrompt = "сверь критерии сдачи";
+
+        ValidateOne(stage).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void OnReportPrompt_РольMerge_ОтклоненаДоЗаписи()
+    {
+        var stage = Stage(TaskRoles.Merge);
+        stage.OnReportPrompt = "текст";
+
+        ValidateOne(stage).Should().ContainSingle()
+            .Which.Should().Contain("merge");
+    }
+
+    [Fact]
+    public void OnReportPrompt_ПробельнаяСтрока_НеОшибка()
+    {
+        var stage = Stage();
+        stage.OnReportPrompt = "   ";
+
+        ValidateOne(stage).Should().BeEmpty("пусто → null делает Normalize, валидатор не спотыкается");
+    }
 }

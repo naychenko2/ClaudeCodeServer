@@ -44,6 +44,11 @@ public static class WorkflowRules
     // Лимит текста промпта этапа (разрез §1).
     public const int PromptLimit = 4000;
 
+    // Лимит текста этапа «Оркестратору после доклада» (фича 446f75cc, разрез f7f0b82b §1):
+    // жёсткий, проверяется в Validate ДО записи (стор — Save до Normalize/Commit). Рекомендованные
+    // 300–500 знаков — подсказка фронта, не отказ; проверка на сервере обязательна.
+    public const int OnReportPromptLimit = 600;
+
     // Лимит имени этапа (G7, решение контракта a5d0c76e): 1..40 после обрезки.
     public const int TitleLimit = 40;
 
@@ -206,6 +211,20 @@ public static class WorkflowRules
             if (stage.Prompt?.Length > PromptLimit)
             {
                 errors.Add($"{label}: текст промпта этапа длиннее {PromptLimit} символов");
+            }
+
+            // «Оркестратору после доклада» (фича 446f75cc): допустим у всех ролей КРОМЕ merge —
+            // мерж закрывает фичу действием человека, адресата реакции у него нет. Длина — тем же
+            // жёстким лимитом, что у Prompt: проверка на сервере обязательна (разрез f7f0b82b §1).
+            if (!string.IsNullOrWhiteSpace(stage.OnReportPrompt))
+            {
+                if (role == TaskRoles.Merge)
+                    errors.Add($"{label}: текст «Оркестратору после доклада» не допустим у роли merge.");
+                // Длина — после Trim: Normalize обрезает края перед записью (WorkflowTemplateStore),
+                // фронт считает так же. По сырой строке 600 знаков + краевой пробел давали бы 400
+                // при том, что UI говорит «можно сохранить» (вердикт Ники 7e46dc67).
+                if (stage.OnReportPrompt.Trim().Length > OnReportPromptLimit)
+                    errors.Add($"{label}: текст «Оркестратору после доклада» длиннее {OnReportPromptLimit} символов");
             }
 
             // Имя этапа (G7): длина проверяется по каждому; требования группы (обязательность

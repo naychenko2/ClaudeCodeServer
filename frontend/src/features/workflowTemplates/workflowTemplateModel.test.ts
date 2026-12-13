@@ -25,6 +25,7 @@ import {
   titleRequired,
 } from './workflowTemplateModel';
 import { workflowTemplatesApi } from './api';
+import { canSave } from './workflowEditorLogic';
 import type { WorkflowStage, WorkflowTemplate } from './types';
 
 beforeEach(() => {
@@ -182,6 +183,22 @@ describe('round-trip show/approval/executor/interview через saveTemplate', 
     expect(Object.keys(body.stages[0])).not.toContain('show');
     expect(Object.keys(body.stages[0])).not.toContain('approval');
     expect(Object.keys(body.stages[0])).not.toContain('executor');
+  });
+
+  // Фича 446f75cc: сохранение и повторное открытие сохраняют оба разных текста —
+  // тело PUT несёт prompt и onReportPrompt независимо друг от друга.
+  it('prompt и onReportPrompt round-trip: оба разных текста уходят в тело (после normalizeForSave)', async () => {
+    request.mockResolvedValue(undefined);
+    const { normalizeForSave } = await import('./workflowEditorLogic');
+    const t = tpl([stage({ role: 'step', prompt: 'исполнителю', onReportPrompt: 'оркестратору' })], { version: 2 });
+    await workflowTemplatesApi.saveTemplate(normalizeForSave(t));
+    const body = JSON.parse((request.mock.calls[0]![1] as ReqOpts).body!);
+    expect(body.stages[0]).toMatchObject({ prompt: 'исполнителю', onReportPrompt: 'оркестратору' });
+    // очистка подсказки → null: поле в тело уходит пустым, соседний prompt цел
+    const cleared = tpl([stage({ role: 'step', prompt: 'исполнителю', onReportPrompt: '   ' })], { version: 2 });
+    await workflowTemplatesApi.saveTemplate(normalizeForSave(cleared));
+    const body2 = JSON.parse((request.mock.calls[1]![1] as ReqOpts).body!);
+    expect(body2.stages[0]).toMatchObject({ prompt: 'исполнителю', onReportPrompt: null });
   });
 });
 
@@ -468,5 +485,39 @@ describe('Р-Ф-2.39: адресная метка этапа в ошибках',
     ]));
     expect(e[0]).toMatch(/^этап «Приёмка»: /);
     expect(e[1]).toMatch(/^этап «qa» \(qa-b\): /);
+  });
+});
+
+// Подсказка оркестратору после доклада (фича 446f75cc): лимит 600 после обрезки краёв —
+// зеркала серверного WorkflowRules.OnReportPromptLimit (шаг back) и счётчика поля.
+describe('подсказка оркестратору: лимит 600 (длина после trim)', () => {
+  it('600 допустимо, в том числе с краевыми пробелами; 601 — ошибка с адресной меткой', () => {
+    expect(stageErrors(tpl([stage({ role: 'step', onReportPrompt: 'а'.repeat(600) })]))).toEqual([]);
+    expect(stageErrors(tpl([stage({ role: 'step', onReportPrompt: `  ${'а'.repeat(600)}  ` })]))).toEqual([]);
+    expect(stageErrors(tpl([stage({ role: 'step', onReportPrompt: 'а'.repeat(601) })])))
+      .toEqual(['этап «step»: текст подсказки оркестратору длиннее 600 символов']);
+  });
+
+  it('null, undefined, пустая строка и строка из пробелов — «поле не задано», без ошибки', () => {
+    for (const v of [null, undefined, '', '   ', '\n\t ']) {
+      expect(stageErrors(tpl([stage({ role: 'step', onReportPrompt: v as string | null })]))).toEqual([]);
+    }
+  });
+
+  it('ошибка привязана к этапу так же, как ошибка промпта (Title, повтор роли)', () => {
+    const long = 'а'.repeat(601);
+    expect(stageErrors(tpl([stage({ role: 'step', title: 'Фронт', onReportPrompt: long })]))[0])
+      .toMatch(/^этап «Фронт»: текст подсказки оркестратору/);
+    const e = stageErrors(tpl([
+      stage({ role: 'qa', id: 'qa-a', onReportPrompt: long }),
+      stage({ role: 'qa', id: 'qa-b', onReportPrompt: long }),
+    ]));
+    expect(e.map(x => x.split(':')[0])).toEqual(['этап «qa» (qa-a)', 'этап «qa» (qa-b)']);
+  });
+
+  it('601 блокирует сохранение (canSave), 600 — нет', () => {
+    const t = (v: string) => tpl([stage({ role: 'step', onReportPrompt: v })]);
+    expect(canSave(t('а'.repeat(601)))).toBe(false);
+    expect(canSave(t('а'.repeat(600)))).toBe(true);
   });
 });

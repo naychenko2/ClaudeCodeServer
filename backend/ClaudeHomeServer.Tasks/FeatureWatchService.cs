@@ -71,6 +71,11 @@ public sealed class FeatureWatchService(
     // из-за Math.Max(1,…) не даёт субминутного).
     internal Func<PeriodicTimer>? TimerFactory;
 
+    // Подсказка оркестратору после доклада (фича 446f75cc, пилот A/B): значение конфига
+    // читается в единственной точке OrchestratorReportHint.IsDeliveryEnabled; дефолт false
+    // до итога пилота. internal set — шов тестов (групповые строки при флаге ON, c4).
+    internal bool ReportHintsEnabled { get; set; } = OrchestratorReportHint.IsDeliveryEnabled(config);
+
     // Замок тика и действий кнопок: тик и «Продолжить» не могут уйти вдвоём (инвариант
     // «после эскалации — ни одного напоминания и ни одной второй эскалации»).
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -421,7 +426,13 @@ public sealed class FeatureWatchService(
             if (taken.Count > 0)
             {
                 var text0 = BuildCardText(now, epic, featureTasks, lastActivity, snapshot);
-                foreach (var line in ReportLines(taken))
+                // Фича 446f75cc: при флаге ON — тот же единственный сборщик, что и у карточки
+                // снятия паузы (OrchestratorReportHint.BuildGroupLines, TaskExecutionService);
+                // при OFF — прежний ReportLines. Совпадение формулировок двух путей даёт одна
+                // функция (комментарий выше: «свой текст про доклады не пишем»).
+                foreach (var line in ReportHintsEnabled
+                             ? (IEnumerable<string>)OrchestratorReportHint.BuildGroupLines(taken)
+                             : ReportLines(taken))
                     text0 += line;
                 if (!await SendAlarmCardAsync(sender, key, text0))
                 {

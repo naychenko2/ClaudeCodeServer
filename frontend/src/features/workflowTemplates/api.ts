@@ -16,6 +16,7 @@ import type {
   ConfirmWorkflowBody, MandateIssueBody, WorkflowChangeRequest, WorkflowMandate,
   WorkflowProposal, WorkflowRouteState, WorkflowTemplate, WorkflowTemplateEntry,
 } from './types';
+import type { ReportHintPreviewRequest } from './reportHintPreview';
 
 // Строка запроса области: без параметра — глобальная, с параметром — проектная (ScopeOf на бэке).
 function scopeQs(projectId?: string): string {
@@ -52,6 +53,16 @@ export const workflowTemplatesApi = {
   // ключ пресета сервер берёт из builtInKey шаблона, id — id шаблона (builtin-*).
   resetBuiltIn: (id: string) =>
     request<WorkflowTemplate>(`/workflow-templates/${encodeURIComponent(id)}/reset`, { method: 'POST' }),
+
+  // Предпросмотр подсказки оркестратору после доклада (фича 446f75cc, разрез f7f0b82b §1):
+  // сервер строит тот же блок, что и реакция на доклад, — на синтетической задаче из тела.
+  // Ничего не пишет: ни шаблон, ни ход. Тело — из черновика (buildPreviewRequest), отказ
+  // приходит как есть (промис с ошибкой request()), разбор — на экране (раннер
+  // reportHintPreview.ts), не здесь.
+  reportHintPreview: (req: ReportHintPreviewRequest) =>
+    request<{ text?: string | null } | null>(
+      '/workflow-templates/report-hint-preview', { method: 'POST', body: JSON.stringify(req) },
+    ),
 
   // Подбор маршрута (B4b, с B3 — разрез 6c51a42a): запускает рекомендатель. Сервер отвечает
   // состоянием эпика на момент вызова { proposal, confirmed } (TaskWorkflowController.WorkflowState):

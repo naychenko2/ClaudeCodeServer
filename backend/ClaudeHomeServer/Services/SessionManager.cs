@@ -1866,9 +1866,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // плана тем же путём, что и план штаба — обёртка по образцу остальных (тело в
     // TeamPlanService.PublishTeamPlanAsync): версия, файл плана, стадия Confirming и
     // рассылка TeamPlanMessage — одна точка на оба источника плана.
+    // versionBase — база версии из снимка вызывающего (ревью 04b9d872); null — база
+    // берётся из переданной сессии (адаптер перечитывает состояние под замком волны).
     internal Task PublishTeamPlanAsync(string sessionId, Session session, TeamImplementPlan plan,
-        bool fromHuman) =>
-        _teamPlan.PublishTeamPlanAsync(sessionId, session, plan, fromHuman);
+        bool fromHuman, int? versionBase = null) =>
+        _teamPlan.PublishTeamPlanAsync(sessionId, session, plan, fromHuman, versionBase);
 
     // Обработчики волны переехали в вертикаль (шаг 2г-4, волна 1): их держит
     // TeamCoordinator, а ядро отдаёт его одной ссылкой вместо четырёх публичных
@@ -2830,6 +2832,17 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         var stage = TeamStageReader.Read(sessionId, team, _teamHistory, _teamRunState, _tasks, _log);
         var wave = TeamStageReader.ReadWave(sessionId, team, _tasks);
         return (stage, wave.WaveNumber, wave.PlannedWaves);
+    }
+
+    // 2A (шаг фичи «требования фичи и сходимость»): флаг требований этапа интервью для
+    // промпта координатора — тот же реестр задач, что у ReadTeamPromptState (TeamStageReader).
+    // Нет сессии или режима — false: «по ситуации».
+    bool ITeamNotifier.InterviewRequiresRequirements(string sessionId)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var entry)
+            || entry.Info.TeamImplement is not { } team)
+            return false;
+        return TeamStageReader.ReadRequirementsFlag(team.FeatureId, _tasks);
     }
 
     // === Четыре шва данных «штаб → ядро» (этап 4, шаг 2г-3б) ===

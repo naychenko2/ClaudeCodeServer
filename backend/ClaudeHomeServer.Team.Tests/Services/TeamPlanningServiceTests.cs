@@ -460,6 +460,97 @@ public class TeamPlanningServiceTests : IDisposable
         plan.Subtasks[1].Wave.Should().Be(2, "номер волны строкой тоже принимается");
     }
 
+    // --- Трассировка «требование → под-задача» (разрез §1, шаг 2B) ---
+
+    [Fact]
+    public void ParsePlan_ТрассировкаAcceptance_СвязиЕдутЗаПодзадачейНеПозицией()
+    {
+        var dev = MakePersona("Денис", "Бэкенд");
+        var front = MakePersona("Кира", "Frontend-разработчик");
+        // Две под-задачи с РАЗНЫМИ требованиями, в обратном порядке (фронт первой):
+        // связь acceptance привязана к элементу JSON, а не к позиции в списке.
+        var raw = $$"""
+            {"summary":"s","subtasks":[
+              {"title":"Кнопка","executorPersonaId":"{{front.Id}}","executorRationale":"UI",
+               "wave":1,"acceptance":["R2"]},
+              {"title":"Эндпоинт","executorPersonaId":"{{dev.Id}}","executorRationale":"бэк",
+               "wave":1,"acceptance":["R1","R3"]}]}
+            """;
+
+        var plan = TeamPlanningService.ParsePlan(raw, "req", [dev, front], out _)!;
+
+        plan.Subtasks[0].Title.Should().Be("Кнопка");
+        plan.Subtasks[0].Acceptance.Should().Equal(new[] { "R2" }, "перестановка не меняет соответствие");
+        plan.Subtasks[1].Title.Should().Be("Эндпоинт");
+        plan.Subtasks[1].Acceptance.Should().Equal("R1", "R3");
+    }
+
+    [Fact]
+    public void ParsePlan_БезAcceptance_СсылкиНеИзвлекаютсяИзТекста()
+    {
+        var dev = MakePersona("Денис", "Бэкенд");
+        // R упоминается в свободном тексте (doneCriteria/goal) — но не в поле acceptance:
+        // связи не извлекаются из текста, под-задача остаётся без трассировки.
+        var raw = $$"""
+            {"summary":"s","subtasks":[
+              {"title":"t","executorPersonaId":"{{dev.Id}}","executorRationale":"r","wave":1,
+               "goal":"покрой R1","doneCriteria":"R2 закрыт"}]}
+            """;
+
+        var subtask = TeamPlanningService.ParsePlan(raw, "req", [dev], out _)!.Subtasks[0];
+
+        subtask.Acceptance.Should().BeNull("связи берутся только из структурированного поля acceptance");
+    }
+
+    [Fact]
+    public void ParsePlan_AcceptanceПустымСписком_Null()
+    {
+        var dev = MakePersona("Денис", "Бэкенд");
+        var raw = $$"""
+            {"summary":"s","subtasks":[
+              {"title":"t","executorPersonaId":"{{dev.Id}}","executorRationale":"r","wave":1,"acceptance":[]}]}
+            """;
+
+        TeamPlanningService.ParsePlan(raw, "req", [dev], out _)!.Subtasks[0].Acceptance
+            .Should().BeNull("пустой список — связей нет (null), а не пустая коллекция (сверка 2B)");
+    }
+
+    [Fact]
+    public void BuildPlannerPrompt_СТребованиямиФичи_НесётСписокRИПравилоAcceptance()
+    {
+        var dev = TeamPlanningService.BuildCard(MakePersona("Денис", "Бэкенд"));
+        List<(string Id, string Text)> requirements =
+        [
+            ("R1", "первое требование"),
+            ("R2", "второе требование"),
+        ];
+
+        var prompt = TeamPlanningService.BuildPlannerPrompt("Сделай экспорт", [dev],
+            requirements: requirements);
+
+        prompt.Should().Contain("ТРЕБОВАНИЯ ФИЧИ", "планировщик видит доступные R дословно");
+        prompt.Should().Contain("- R1: первое требование");
+        prompt.Should().Contain("- R2: второе требование");
+        prompt.Should().Contain("5a.", "правило заполнения acceptance — в нумерации правил");
+        prompt.Should().Contain("\"acceptance\":[\"R1\"]", "форма ответа содержит поле связи");
+    }
+
+    [Fact]
+    public void BuildPlannerPrompt_БезТребований_ПромптПрежний()
+    {
+        var dev = TeamPlanningService.BuildCard(MakePersona("Денис", "Бэкенд"));
+
+        // Фичи без требований: ни блок R, ни правило 5a, ни поле в форме ответа —
+        // контракт ответа прежний («без ссылок прежний результат»)
+        var withoutArg = TeamPlanningService.BuildPlannerPrompt("Сделай экспорт", [dev]);
+        var withEmpty = TeamPlanningService.BuildPlannerPrompt("Сделай экспорт", [dev],
+            requirements: []);
+
+        withoutArg.Should().NotContain("ТРЕБОВАНИЯ ФИЧИ");
+        withoutArg.Should().NotContain("acceptance");
+        withEmpty.Should().Be(withoutArg, "пустой список требований эквивалентен отсутствию");
+    }
+
     [Fact]
     public void ParsePlan_БольшеПотолка_Обрезается()
     {

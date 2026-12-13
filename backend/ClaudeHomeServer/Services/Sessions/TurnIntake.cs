@@ -1212,8 +1212,11 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // C1c (I5): стадия/волна — из единого читателя через шов ITeamNotifier
             // (швы читателя принадлежат ядру сессий; здесь их нет). Шов всегда
             // сконструирован (Lazy от SessionManager), но на всякий случай — фолбэк.
+            // requireRequirements (шаг 2A): флаг этапа интервью — список R1…Rn в протоколе.
             var (stage, wave, plannedWaves) = _teamNotifier.Value.ReadTeamPromptState(entry.Info.Id);
-            result += "\n\n" + Team.TeamImplementPrompts.CoordinatorTurn(team, stage, wave, plannedWaves);
+            var requireRequirements = _teamNotifier.Value.InterviewRequiresRequirements(entry.Info.Id);
+            result += "\n\n" + Team.TeamImplementPrompts.CoordinatorTurn(team, stage, wave, plannedWaves,
+                requireRequirements);
         }
 
         // Магслова oh-my-claudecode (ultrawork, ralph, autopilot…): хук keyword-detector

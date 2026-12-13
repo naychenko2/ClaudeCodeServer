@@ -96,6 +96,16 @@ public class WorkflowStage
     // нет). Аддитивное nullable-поле: WhenWritingNull — формат старых записей и бэкапа не меняется.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public bool? NoVerdict { get; set; }
+    // Флаг требований фичи (шаг 2A фичи «требования фичи и сходимость»): true — результат
+    // этапа (бриф интервью / нарезка) предлагает нумерованный список проверяемых требований
+    // R1…Rn; false/нет — «по ситуации». НЕ подменяет Presence/Approval: это отдельный флаг
+    // состава результата. Допустим только у ролей interview|cut (WorkflowRules.RequirementsRoles),
+    // у прочих — ошибка валидации. Копируется в RouteStage (WorkflowGraph.Resolve) и в слепок
+    // (TaskManager.BuildStageSnapshot) как заморозка: подтверждённый маршрут не читает свежую
+    // настройку задним числом. Аддитивное nullable-поле: WhenWritingNull — формат старых
+    // записей и бэкапа не меняется, BackupSchema.Version не растёт.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RequireRequirements { get; set; }
     // Кого звать: подсказка оркестратору и предзаполнение personaId (разрез §3 TaskManager.Create).
     // Взаимоисключимо с PersonaId (валидирует WorkflowRules).
     public PersonaSpecialty? Specialty { get; set; }
@@ -432,6 +442,11 @@ public class RouteStage
     // формат старых записей и бэкапа не меняется.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public bool? NoVerdict { get; set; }
+    // Флаг требований фичи (шаг 2A): заморожен в момент подтверждения рядом с Show/Approval
+    // (WorkflowGraph.Resolve) — правка шаблона после подтверждения не меняет подтверждённый
+    // маршрут. null — записи до шага 2A: читаются как «по ситуации» без миграции.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RequireRequirements { get; set; }
 }
 
 // Слепок этапа на задаче фичи (TaskItem.Stage, разрез §1/§4, инварианты И3/И4): пишет только
@@ -475,4 +490,11 @@ public class StageSnapshot
     // nullable-поле: WhenWritingNull — формат старых записей не меняется.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public bool? NoVerdict { get; set; }
+    // Флаг требований фичи этапа (шаг 2A): копируется из RouteStage (заморозка подтверждённого
+    // маршрута, не из текущего шаблона) при создании задачи — исполнитель читает только слепок
+    // (И4), а подтверждённый маршрут не читает свежую настройку задним числом. Слепки до шага
+    // 2A его не содержат — читаются как «по ситуации» без миграции. Аддитивное nullable-поле:
+    // WhenWritingNull — формат старых записей не меняется.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RequireRequirements { get; set; }
 }

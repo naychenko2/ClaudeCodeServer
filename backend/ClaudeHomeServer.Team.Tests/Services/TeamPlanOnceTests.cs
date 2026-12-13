@@ -14,6 +14,8 @@ using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 
 namespace ClaudeHomeServer.Tests.Services;
@@ -291,6 +293,330 @@ public class TeamPlanOnceTests : IDisposable
             "принятая правка видна в ленте и остаётся в истории");
     }
 
+    // === Покрытие требованиями (разрез «требования фичи и сходимость» §2.3, шаг 3A,
+    // критерий c2 — встроенный вид плана) ===
+    // До создания задач (карточка Confirming, step-задач в трекере нет) карточка считается
+    // по критериям под-задач именно этой опубликованной версии (acceptance планировщика,
+    // связи шага 2B): R1 покрыт, R2 нет — team_plan несёт [R2]; следующая версия с обоими
+    // — []. Покрытие — предупреждение: условия Run не меняются.
+    [Fact]
+    public async Task ВстроенныйПлан_ПокрытиеТребованийДоСозданияЗадач()
+    {
+        var (session, _) = await MakeStabAsync("coverage-embedded");
+        var epicId = Team(session.Id).FeatureId!;
+        _tasks.Update(epicId, new UpdateTaskRequest(Acceptance:
+        [
+            new AcceptanceCriterion("R1", "первое"),
+            new AcceptanceCriterion("R2", "второе"),
+        ]));
+
+        // v1: планировщик отметил под-задачу связью на R1 — R2 не покрыт ни одной.
+        _planner.Answer = """
+            {"summary":"Тестовый план","subtasks":[
+              {"title":"Шаг","goal":"Цель шага","doneCriteria":"тесты зелёные","acceptance":["R1"]}]}
+            """;
+        var (plan, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "вводная", UserId);
+        reason.Should().BeNull();
+        plan.Should().NotBeNull();
+
+        // «До создания задач»: step-задач фичи в трекере нет — карточка посчитана по
+        // критериям под-задач плана, не по шагам трекера.
+        _tasks.GetByOwner(UserId).Should().NotContain(
+            t => t.FeatureId == epicId && t.Role == TaskRoles.Step,
+            "arrange: волна не роздана — задач ещё нет");
+
+        var card = Sent<TeamPlanMessage>().Last(m => m.PlanId == plan!.Id);
+        card.Plan.Version.Should().Be(1);
+        card.Plan.UncoveredRequirementIds.Should().Equal(new[] { "R2" },
+            "требование без связи в под-задачах — непокрытое");
+
+        // v2 через «Изменить план»: следующая версия покрывает оба требования → [].
+        _planner.Answer = """
+            {"summary":"Тестовый план v2","subtasks":[
+              {"title":"Шаг","goal":"Цель шага","doneCriteria":"тесты зелёные","acceptance":["R1"]},
+              {"title":"Шаг 2","goal":"Цель 2","doneCriteria":"тесты зелёные","acceptance":["R2"]}]}
+            """;
+        var edited = await _sessions.RespondTeamPlanAsync(session.Id, plan!.Id,
+            TeamPlanDecision.Edit, feedback: "покрой R2", userId: UserId);
+        edited.Should().NotBeNull("правка на подтверждении — легальный вход в перепланирование");
+        var v2 = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        v2.Plan.Version.Should().Be(2, "перепланирование — версия vN+1");
+        v2.Plan.UncoveredRequirementIds.Should().BeEmpty(
+            "следующая версия с обоими требованиями отдаёт []");
+
+        // Run не отклоняется покрытием (условия запуска не меняются).
+        var ran = await _sessions.RespondTeamPlanAsync(session.Id, v2.PlanId,
+            TeamPlanDecision.Run, userId: UserId);
+        ran.Should().NotBeNull();
+    }
+
+    // Контракт 3A на Run: отсутствие поля (у фичи нет R — расчёт пропущен) и непокрытый R
+    // Run НЕ отклоняют — покрытие только предупреждение (разрез §2.3: «блокировки нет
+    // в v1, только предупреждение»).
+    [Fact]
+    public async Task ВстроенныйПлан_ОтсутствиеПоляИНепокрытыйR_RunНеОтклоняют()
+    {
+        // Фича без требований: поля у карточки нет вовсе.
+        var (session, _) = await MakeStabAsync("coverage-embedded-noR");
+        _planner.Answer = """
+            {"summary":"Тестовый план","subtasks":[
+              {"title":"Шаг","goal":"Цель шага","doneCriteria":"тесты зелёные"}]}
+            """;
+        var (plan, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "вводная", UserId);
+        reason.Should().BeNull();
+        Sent<TeamPlanMessage>().Last(m => m.PlanId == plan!.Id).Plan.UncoveredRequirementIds
+            .Should().BeNull("без R поля нет (контракт 3A)");
+        var ran = await _sessions.RespondTeamPlanAsync(session.Id, plan!.Id,
+            TeamPlanDecision.Run, userId: UserId);
+        ran.Should().NotBeNull("отсутствие покрытия не отклоняет Run");
+
+        // Фича с требованиями и непокрытым R2: [R2] — предупреждение, Run проходит.
+        var (session2, _) = await MakeStabAsync("coverage-embedded-uncovered");
+        var epicId = Team(session2.Id).FeatureId!;
+        _tasks.Update(epicId, new UpdateTaskRequest(Acceptance:
+        [
+            new AcceptanceCriterion("R1", "первое"),
+            new AcceptanceCriterion("R2", "второе"),
+        ]));
+        _planner.Answer = """
+            {"summary":"Тестовый план","subtasks":[
+              {"title":"Шаг","goal":"Цель шага","doneCriteria":"тесты зелёные","acceptance":["R1"]}]}
+            """;
+        var (plan2, reason2) = await _sessions.CreateTeamPlanAsync(session2.Id, "вводная", UserId);
+        reason2.Should().BeNull();
+        Sent<TeamPlanMessage>().Last(m => m.PlanId == plan2!.Id).Plan.UncoveredRequirementIds
+            .Should().Equal("R2");
+        var ran2 = await _sessions.RespondTeamPlanAsync(session2.Id, plan2!.Id,
+            TeamPlanDecision.Run, userId: UserId);
+        ran2.Should().NotBeNull("непокрытый R не отклоняет Run");
+    }
+
+    // === Конкурентность (шаг 3A, критерий c3 / ревью 04b9d872): LatePlanCoverage ===
+    // Поздний вызов — тот, у которого БАЗА вызывающего (версия, которую он видел
+    // в начале планирования — продуктовый путь CreateTeamPlanAsync снимает её до
+    // вызова планировщика) СТАРЕ актуальной: база v1 при актуальной v2 — публикация молча
+    // пропускается, состояние и лента остаются на новой версии с её списком. Гард
+    // НЕЗАВИСИМ от fromHuman (ревью 04b9d872: раньше версия считалась по живому
+    // состоянию, и на человеческом пути гард не срабатывал никогда). Мутация
+    // «снятие гарда базы» → красный: старая карточка публикуется и откатывает
+    // состояние (PlanCardId/PlanVersion на stale-card).
+    [Fact]
+    public async Task LatePlanCoverage_ПоздняяСтараяВерсияНеПодменяетНовую()
+    {
+        var (session, _) = await MakeStabAsync("late-plan-coverage-publisher");
+        var epicId = Team(session.Id).FeatureId!;
+        _tasks.Update(epicId, new UpdateTaskRequest(Acceptance:
+        [
+            new AcceptanceCriterion("R1", "первое"),
+            new AcceptanceCriterion("R2", "второе"),
+        ]));
+
+        // v1: R1 покрыт, R2 нет → [R2].
+        _planner.Answer = """
+            {"summary":"Тестовый план","subtasks":[
+              {"title":"Шаг","goal":"Цель шага","doneCriteria":"тесты зелёные","acceptance":["R1"]}]}
+            """;
+        var (plan, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "вводная", UserId);
+        reason.Should().BeNull();
+        Sent<TeamPlanMessage>().Last(m => m.PlanId == plan!.Id).Plan.UncoveredRequirementIds
+            .Should().Equal(new[] { "R2" });
+
+        // v2 через «Изменить план»: покрывает оба → [].
+        _planner.Answer = """
+            {"summary":"Тестовый план v2","subtasks":[
+              {"title":"Шаг","goal":"Цель шага","doneCriteria":"тесты зелёные","acceptance":["R1"]},
+              {"title":"Шаг 2","goal":"Цель 2","doneCriteria":"тесты зелёные","acceptance":["R2"]}]}
+            """;
+        var edited = await _sessions.RespondTeamPlanAsync(session.Id, plan!.Id,
+            TeamPlanDecision.Edit, feedback: "покрой R2", userId: UserId);
+        edited.Should().NotBeNull();
+        var v2 = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        v2.Plan.Version.Should().Be(2, "arrange: перепланирование — версия vN+1");
+        v2.Plan.UncoveredRequirementIds.Should().BeEmpty("arrange: новая версия покрывает оба");
+
+        // Поздний ПУБЛИКАЦИОННЫЙ вызов: база вызывающего v1 (продуктовый путь —
+        // CreateTeamPlanAsync снимает её до вызова планировщика и передаёт публикации),
+        // актуальная v2.
+        var stale = new TeamImplementPlan
+        {
+            Id = "stale-card",
+            Request = "старая вводная",
+            Summary = "старый план",
+            Subtasks = [new TeamImplementSubtask { Id = "S1", Title = "старый шаг" }],
+        };
+        await _sessions.PublishTeamPlanAsync(session.Id, _sessions.GetById(session.Id)!, stale,
+            fromHuman: false, versionBase: 1);
+
+        // Состояние и лента — по-прежнему новая версия с её списком.
+        var team = Team(session.Id);
+        team.PlanCardId.Should().Be(v2.PlanId, "поздняя старая версия не подменяет новую");
+        team.PlanVersion.Should().Be(2, "версия на состоянии не откатывается");
+        var visible = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        visible.PlanId.Should().Be(v2.PlanId, "в ленте видна новая версия");
+        visible.Plan.UncoveredRequirementIds.Should().BeEmpty("с её списком []");
+    }
+
+    // === Свежесть (ревью f447e073, major 1 / доработка 3A): гард версии не отбрасывает
+    // свежую публикацию. После публикации v2 приходит СВЕЖАЯ публикация новой вводной
+    // (добавочный план Э5, staff с авто-волнами): она продолжает нумерацию итерации (v3)
+    // и создаёт карточку. До правки версия считалась v1, гард молча её отбрасывал —
+    // вводная терялась без карточки и без волны.
+    // Мутация «вернуть v1 непубликующей публикации» (снять continuation нумерации) →
+    // красный: карточки нет, PlanCardId остаётся на v2.
+    [Fact]
+    public async Task СвежийПланПриОпубликованнойV2_СоздаётКарточку()
+    {
+        var (session, backend) = await MakeStabAsync("fresh-after-v2");
+        _planner.Answer = PlanAnswer;
+        var (plan, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "вводная", UserId);
+        reason.Should().BeNull();
+        plan.Should().NotBeNull();
+
+        // v2 через «Изменить план»: перепланирование — версия vN+1.
+        var edited = await _sessions.RespondTeamPlanAsync(session.Id, plan!.Id,
+            TeamPlanDecision.Edit, feedback: "покрой R2", userId: UserId);
+        edited.Should().NotBeNull();
+        var v2 = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        v2.Plan.Version.Should().Be(2, "arrange: перепланирование — версия vN+1");
+        Team(session.Id).PlanVersion.Should().Be(2, "arrange: v2 — актуальная версия");
+
+        // Свежая публикация: добавочный план новой вводной (fromHuman). Приходит с
+        // Version=1 итерации — гард не должен считать её «поздней старой».
+        var fresh = new TeamImplementPlan
+        {
+            Id = "fresh-card",
+            Request = "новая вводная",
+            Summary = "свежий план",
+            Subtasks =
+            [
+                new TeamImplementSubtask
+                {
+                    Id = "F1", Title = "шаг", Goal = "цель шага", ExecutorPersonaId = backend.Id,
+                },
+            ],
+        };
+        fresh.Version.Should().Be(1, "arrange: публикация приходит с v1");
+        await _sessions.PublishTeamPlanAsync(session.Id, _sessions.GetById(session.Id)!, fresh,
+            fromHuman: true);
+
+        // Карточка создана: нумерация продолжается, состояние перешло на неё.
+        var card = Sent<TeamPlanMessage>().LastOrDefault(m => m.PlanId == "fresh-card");
+        card.Should().NotBeNull("свежая публикация не отбрасывается гардом версии");
+        card!.Plan.Version.Should().Be(3, "свежая публикация продолжает нумерацию итерации");
+        var team = Team(session.Id);
+        team.PlanCardId.Should().Be("fresh-card");
+        team.PlanVersion.Should().Be(3, "версия на состоянии не откатывается");
+    }
+
+    // === Снимок до публикации v2 (ревью f447e073, major 2 / доработка 3A / ревью
+    // 04b9d872, major): гард сравнивает БАЗУ вызывающего (снимок до перечитывания) с
+    // АКТУАЛЬНОЙ из стора. На продуктовом пути сессия снимается до вызова планировщика
+    // (CreateTeamPlanAsync захватывает базу до планировщика), поздний публикатор несёт
+    // снимок ДО публикации новой версии: база v1 при актуальной v2 → тихий выход.
+    // Гард НЕЗАВИСИМ от fromHuman: прежде (8d934104d) версия считалась по живому
+    // состоянию, и на человеческом пути (fromHuman=true, «Изменить план» —
+    // TeamDecisionService.cs:586) гард не срабатывал никогда — поздняя старая карточка
+    // подменяла новую; теория покрывает оба пути кнопки. Снимок в тесте ДЕТАЧИТ (JSON
+    // round-trip, как sessions.json): живая ссылка GetById — тот же объект и дефект бы
+    // маскировала.
+    // Мутация «база из живого состояния» (читать callerVersion после перечитывания) →
+    // красный: гард не срабатывает, "stale-card" подменяет v2.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LatePlanCoverage_ПоздняяСтараяКарточкаСоСнимкомДоV2_НеПодменяетНовую(
+        bool fromHuman)
+    {
+        var (session, _) = await MakeStabAsync("late-plan-presnapshot");
+        _planner.Answer = PlanAnswer;
+        var (plan, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "вводная", UserId);
+        reason.Should().BeNull();
+
+        // Снимок сессии ДО публикации v2 (detached — «свежего» снимка на продуктовом
+        // пути у позднего публикатора нет).
+        var opts = new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() } };
+        var preV2 = JsonSerializer.Deserialize<Session>(
+            JsonSerializer.Serialize(_sessions.GetById(session.Id)!, opts), opts)!;
+        preV2.TeamImplement!.PlanVersion.Should().Be(1, "arrange: снимок до публикации v2");
+
+        // v2 через «Изменить план».
+        var edited = await _sessions.RespondTeamPlanAsync(session.Id, plan!.Id,
+            TeamPlanDecision.Edit, feedback: "покрой R2", userId: UserId);
+        edited.Should().NotBeNull();
+        var v2 = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        v2.Plan.Version.Should().Be(2, "arrange: перепланирование — версия vN+1");
+
+        // Поздняя публикация СТАРОЙ карточки со старым снимком: гард обязан сработать
+        // на обоих путях — агентском (fromHuman=false) и человеческом («Изменить
+        // план» — fromHuman=true, ревью 04b9d872).
+        var stale = new TeamImplementPlan
+        {
+            Id = "stale-card",
+            Request = "старая вводная",
+            Summary = "старый план",
+            Subtasks = [new TeamImplementSubtask { Id = "S1", Title = "старый шаг" }],
+        };
+        await _sessions.PublishTeamPlanAsync(session.Id, preV2, stale, fromHuman);
+
+        // Состояние и лента — по-прежнему на новой версии: поздняя старая карточка не
+        // подменяет PlanCardId/PlanVersion.
+        var team = Team(session.Id);
+        team.PlanCardId.Should().Be(v2.PlanId, "поздняя старая карточка не подменяет новую");
+        team.PlanVersion.Should().Be(2, "версия на состоянии не откатывается");
+        Sent<TeamPlanMessage>().Last(m => !m.Resolved).PlanId.Should().Be(v2.PlanId,
+            "поздняя публикация не добавляет карточку в ленту");
+    }
+
+    // === Продуктовый путь (ревью f9648bd6, обязательный пункт): база версии ЗАХВАТЫВАЕТСЯ
+    // до вызова планировщика (TeamPlanService.cs:106) и передаётся публикации (:162). Проба:
+    // во время долгого вызова планировщика параллельный путь публикует v2 (поднимает
+    // PlanVersion в сторе), поздний план НЕ переподписывает опубликованную версию — гард
+    // сравнивает базу вызывающего (v1, снятую до планировщика) с актуальной из стора (v2).
+    // Мутация «снять передачу versionBase в TeamPlanService.cs:162» → красный: база станет
+    // живой (== v2), гард не сработает, поздняя карточка опубликуется (Version=3), а
+    // состояние откатится на неё (PlanCardId/PlanVersion).
+    [Fact]
+    public async Task ПродуктовыйПуть_V2ВоВремяПланировщика_ПозднийПланНеПереподписывает()
+    {
+        var (session, _) = await MakeStabAsync("product-path-version-base");
+        _planner.Answer = PlanAnswer;
+        var (v1, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "вводная", UserId);
+        reason.Should().BeNull();
+        v1.Should().NotBeNull();
+        Team(session.Id).PlanVersion.Should().Be(1, "arrange: v1 опубликован");
+
+        // Параллельный путь во ВРЕМЯ вызова планировщика публикует v2 (проба ревью:
+        // поднять PlanVersion в сторе — здесь публикуется настоящая карточка, версия
+        // поднимается вместе с ней).
+        var parallel = new TeamImplementPlan
+        {
+            Id = "parallel-v2",
+            Request = "параллельная вводная",
+            Summary = "параллельный план",
+            Subtasks = [new TeamImplementSubtask { Id = "P1", Title = "шаг", Goal = "цель" }],
+        };
+        _planner.Answer = """
+            {"summary":"Поздний план","subtasks":[
+              {"title":"Шаг","goal":"Цель шага","doneCriteria":"тесты зелёные"}]}
+            """;
+        _planner.DuringPlan = () =>
+            _sessions.PublishTeamPlanAsync(session.Id, _sessions.GetById(session.Id)!, parallel,
+                fromHuman: false);
+
+        var (late, reason2) = await _sessions.CreateTeamPlanAsync(session.Id, "вторая вводная", UserId);
+        reason2.Should().BeNull("планировщик ответил — поздняя карточка про публикацию, не про отказ");
+        late.Should().NotBeNull("план построен: гард действует на публикации, не на постройке");
+
+        // Поздняя карточка молча пропущена: опубликованная v2 не переподписана.
+        var team = Team(session.Id);
+        team.PlanVersion.Should().Be(2, "версия не откатывается на позднюю карточку");
+        team.PlanCardId.Should().Be("parallel-v2", "опубликованная версия не переподписана");
+        Sent<TeamPlanMessage>().Should().NotContain(m => m.PlanId == late!.Id,
+            "поздняя (старая) карточка не попадает в ленту: база вызывающего v1 < актуальной v2");
+        Sent<TeamPlanMessage>().Last(m => !m.Resolved).PlanId.Should().Be("parallel-v2",
+            "в ленте по-прежнему опубликованная v2");
+    }
+
     // === T1d: промпт координатора запрещает plan-задачу ===
     //
     // Мутация «удалить строку из TeamImplementPrompts» → красный.
@@ -504,6 +830,25 @@ public class TeamPlanOnceTests : IDisposable
         _planner.Calls.Should().Be(0);
     }
 
+    // Семантика хука CountingPlanner (минор R-3A дельта 3, 6d1390a6): DuringPlan
+    // срабатывает ОДИН раз и сбрасывается — повторные вызовы планировщика идут без
+    // него. Мутация — вернуть срабатывание на каждый вызов → тест красный (счётчик
+    // срабатываний 3 вместо 1).
+    [Fact]
+    public async Task CountingPlanner_ХукDuringPlanСрабатываетОдинРазИСбрасывается()
+    {
+        var planner = new CountingPlanner { Answer = "ок" };
+        var fired = 0;
+        planner.DuringPlan = () => { fired++; return Task.CompletedTask; };
+
+        await planner.RunAsync("plan", "промпт");
+        await planner.RunAsync("plan", "промпт");
+        await planner.RunAsync("plan", "промпт");
+
+        fired.Should().Be(1, "хук срабатывает один раз и сбрасывается: повторные вызовы — без него");
+        planner.Calls.Should().Be(3, "счётчик считает все вызовы, хук на него не влияет");
+    }
+
     // Планировщик с счётчиком вызовов (образец — StubPlanner TeamBlockerResolveTests).
     // Счётчик — Interlocked: в мутированном прогоне гонки два входа доходят до
     // планировщика параллельно, потерянный инкремент скрыл бы дубль.
@@ -513,16 +858,36 @@ public class TeamPlanOnceTests : IDisposable
         public int Calls => Volatile.Read(ref _calls);
         public string Answer = "{}";
 
+        // Хук ВО ВРЕМЯ вызова планировщика: ждётся перед возвратом ответа. Сценарии
+        // гонок (параллельная публикация во время долгого планирования) — окно гонки
+        // строго внутри вызова, без задержек и Task.Delay.
+        // Срабатывает ОДИН раз и сбрасывается: RunAsync атомарно забирает хук
+        // (Interlocked.Exchange), повторные вызовы идут без него — повторный вызов
+        // планировщика (фолбэк-ветка, второй прогон в том же тесте) опубликовал бы
+        // лишнюю версию (минор R-3A дельта 3, 6d1390a6).
+        // Запись — через Interlocked.Exchange (полный барьер): видимость записи для
+        // потока, исполняющего RunAsync, формально гарантирована — RunAsync забирает хук
+        // тем же Interlocked.Exchange (хвост R-2A дельта, e130ea0f).
+        private Func<Task>? _duringPlan;
+        public Func<Task>? DuringPlan
+        {
+            get => _duringPlan;
+            set => Interlocked.Exchange(ref _duringPlan, value);
+        }
+
         public bool UsesLocal(string actionKey) => false;
         public bool HasFreeRoute(string actionKey) => false;
         public bool HasRoute(string actionKey) => true;
         public string DescribeRoute(string actionKey, string? fallbackModel) => "claude";
 
-        public Task<string> RunAsync(string actionKey, string prompt, string? fallbackModel = null,
+        public async Task<string> RunAsync(string actionKey, string prompt, string? fallbackModel = null,
             string? ownerId = null, object? jsonFormat = null, CancellationToken ct = default)
         {
             Interlocked.Increment(ref _calls);
-            return Task.FromResult(Answer);
+            // Взять и очистить: хук ждёт ровно один вызов — первый дошедший до него.
+            var hook = Interlocked.Exchange(ref _duringPlan, null);
+            if (hook is not null) await hook();
+            return Answer;
         }
 
         public Task<string?> RunLocalOrChosenAsync(string actionKey, string prompt, string? ownerId = null,

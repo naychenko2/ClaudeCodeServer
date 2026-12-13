@@ -1,4 +1,5 @@
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Prompts;
 using ClaudeHomeServer.Services.Turn;
 using FluentAssertions;
@@ -103,5 +104,46 @@ public class OrchestratorDirectiveParityTests
         text.Should().NotContain("можешь сам");
         text.Should().NotContain("вызови Task");
         text.Should().NotContain("используй Agent");
+    }
+
+    // ─── 2A (шаг фичи «требования фичи и сходимость»): строка R1…Rn у интервью ───────────
+    // Фейк шва IFeatureInterviewStage (тот же предикат, что у Tasks-реализации: открытое
+    // интервью + флаг RequireRequirements из слепка). Флаг есть — секция дополняется строкой
+    // про список требований; флага нет — только базовая строка этапа («по ситуации»).
+
+    private sealed class FakeInterviewStage(bool open, bool require) : IFeatureInterviewStage
+    {
+        public bool HasOpenInterview(string ownerId, string chatId) => open;
+        public bool InterviewRequiresRequirements(string ownerId, string chatId) => open && require;
+    }
+
+    [Fact]
+    public async Task Секция_ИнтервьюSFlegomTrebovanij_DopnyaetStrokoyR1Rn()
+    {
+        var contributor = new OrchestratorDirectiveContributor(new FakeInterviewStage(open: true, require: true));
+        var ctx = Ctx(new Session { Id = "chat-dir" }, orchestratorRole: true);
+
+        var section = (await contributor.BuildAsync(ctx, "привет"))!.Sections.Single();
+
+        section.Text.Should().StartWith(OrchestratorDirective.SectionText,
+            "строки добавляются к секции, не заменяют её");
+        section.Text.Should().Contain(OrchestratorDirective.InterviewStageLine);
+        section.Text.Should().Contain(OrchestratorDirective.InterviewRequirementsLine)
+            .And.Contain("R1…Rn", "при флаге этап просит список требований в брифе");
+        section.Text.Should().Contain("человек или постановщик",
+            "Acceptance эпика пишет человек или постановщик — правку эпика не поручают");
+    }
+
+    [Fact]
+    public async Task Секция_ИнтервьюBFezFlaga_TolkoBazovnayaStroka()
+    {
+        var contributor = new OrchestratorDirectiveContributor(new FakeInterviewStage(open: true, require: false));
+        var ctx = Ctx(new Session { Id = "chat-dir" }, orchestratorRole: true);
+
+        var section = (await contributor.BuildAsync(ctx, "привет"))!.Sections.Single();
+
+        section.Text.Should().Contain(OrchestratorDirective.InterviewStageLine);
+        section.Text.Should().NotContain(OrchestratorDirective.InterviewRequirementsLine,
+            "флага нет — «по ситуации»: результат без списка R1…Rn допускается");
     }
 }

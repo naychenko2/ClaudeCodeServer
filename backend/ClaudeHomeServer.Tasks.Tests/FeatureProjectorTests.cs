@@ -166,6 +166,76 @@ public class FeatureProjectorTests
             .Throw<ArgumentException>("чужая задача обязана падать явно, а не фильтроваться молча");
     }
 
+    // ─── Покрытие требованиями (разрез «требования фичи и сходимость» §2.3, шаг 3A) ───────
+
+    // Build считает FeatureCoverage.Of ДО Slim: поле видно в ответе (Build → SlimRun).
+    // R закрывают только шаги (step/rework): автокритерии финала (Covers=[свой id]) и
+    // ревью с Covers R НЕ закрывают — сверка с FeatureCoverageTests (контракт c1).
+    [Fact]
+    public void Build_ПокрытиеТребований_ЧитаетсяПоШагамДоSlim()
+    {
+        var epic = new TaskItem
+        {
+            Id = "epic-cov", Role = TaskRoles.Feature,
+            Acceptance =
+            [
+                new AcceptanceCriterion("R1", "первое"),
+                new AcceptanceCriterion("R2", "второе"),
+                new AcceptanceCriterion("R3", "третье"),
+            ],
+        };
+        var step = new TaskItem
+        {
+            Id = "s1", FeatureId = "epic-cov", Role = TaskRoles.Step,
+            Acceptance = [new AcceptanceCriterion("c1", "критерий", ["R2"])],
+        };
+        // Финал с автокритериями: копия требований эпика (Covers=[свой id]).
+        var final = new TaskItem
+        {
+            Id = "f1", FeatureId = "epic-cov", Role = TaskRoles.Final,
+            Acceptance =
+            [
+                new AcceptanceCriterion("R1", "первое", ["R1"]),
+                new AcceptanceCriterion("R2", "второе", ["R2"]),
+                new AcceptanceCriterion("R3", "третье", ["R3"]),
+            ],
+        };
+        var review = new TaskItem
+        {
+            Id = "r1", FeatureId = "epic-cov", Role = TaskRoles.Review,
+            Acceptance = [new AcceptanceCriterion("c1", "критерий", ["R1"])],
+        };
+
+        var run = FeatureProjector.Build(epic, [epic, step, final, review]);
+
+        run.UncoveredRequirementIds.Should().Equal(new[] { "R1", "R3" },
+            "шаг закрывает только R2; автокритерии финала и ревью R не закрывают; " +
+            "порядок — по эпику");
+    }
+
+    // Контракт 3A на границах: без R поля нет (null, WhenWritingNull — в JSON поля не
+    // будет); при полном покрытии — [] (пустой список, а не отсутствие поля).
+    [Fact]
+    public void Build_БезТребованийПоляНет_ПолноеПокрытиеПустойСписок()
+    {
+        var epicNoR = new TaskItem { Id = "epic-nor", Role = TaskRoles.Feature };
+        FeatureProjector.Build(epicNoR, [epicNoR]).UncoveredRequirementIds.Should().BeNull(
+            "без R расчёт пропущен — поля нет");
+
+        var epic = new TaskItem
+        {
+            Id = "epic-full", Role = TaskRoles.Feature,
+            Acceptance = [new AcceptanceCriterion("R1", "первое")],
+        };
+        var step = new TaskItem
+        {
+            Id = "s1", FeatureId = "epic-full", Role = TaskRoles.Step,
+            Acceptance = [new AcceptanceCriterion("c1", "критерий", ["R1"])],
+        };
+        FeatureProjector.Build(epic, [epic, step]).UncoveredRequirementIds.Should().BeEmpty(
+            "полное покрытие — []");
+    }
+
     // ─── Б1: стадии конвейера и честный мерж ───────────────────────────────────────────────
 
     // Финал accepted, merge-задачи нет → merge НЕ done (active, а не done).

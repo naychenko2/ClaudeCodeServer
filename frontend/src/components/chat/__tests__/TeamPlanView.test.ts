@@ -203,3 +203,69 @@ describe('TeamPlanView — подтверждение плана без бюдж
   });
 
 });
+
+// 3F (разрез «требования фичи и сходимость» §2.3, шаг 3A): предупреждение о
+// непокрытых требованиях на карточке плана — ПЕРЕД «Запустить». Статические
+// проверки текста, позиции и доступности кнопки; клик и смену версии покрывает
+// TeamPlanView.coverage.test.ts (fakeDom — там воспроизводится reactProps onClick).
+describe('TeamPlanView — 3F: непокрытые требования', () => {
+  // Карточка на подтверждении с TeamPlanContext: canAct=true — кнопка «Запустить»
+  // в доступном состоянии (та же ветка, что в проде)
+  const renderConfirm = (planOver: Partial<TeamPlan>): string => {
+    const ctx: import('../contexts').TeamPlanChatContext = {
+      autoWaves: false, waveNumber: 0, planCardId: 'plan1',
+      executorPersonaIds: [], onRespond: () => {},
+    };
+    const html = renderToStaticMarkup(
+      createElement(ChatOpenFileContext.Provider, { value: () => {} },
+        createElement(TeamPlanContext.Provider, { value: ctx },
+          createElement(TeamPlanView, { item: card(planOver), online: true }))));
+    // SSR-разделители соседних текстовых выражений (<!-- -->) не должны мешать
+    // проверке подстроки — снимаем комментарии
+    return html.replace(/<!--[\s\S]*?-->/g, '');
+  };
+
+  it('[R2, R3] — точная строка ПЕРЕД «Запустить»; кнопка не заблокирована', () => {
+    const html = renderConfirm({ uncoveredRequirementIds: ['R2', 'R3'] });
+    expect(html).toContain('Нет шага для требований: R2, R3');
+    const noticeAt = html.indexOf('Нет шага для требований: R2, R3');
+    const runAt = html.indexOf('Запустить');
+    expect(runAt, 'кнопка «Запустить» на месте').toBeGreaterThan(-1);
+    expect(noticeAt, 'предупреждение стоит перед кнопкой').toBeLessThan(runAt);
+    // Доступность кнопки не меняется предупреждением: тег «Запустить» без disabled
+    const tagStart = html.lastIndexOf('<button', runAt);
+    const tag = html.slice(tagStart, html.indexOf('>', tagStart));
+    expect(tag).not.toContain('disabled');
+  });
+
+  it('[] — полное покрытие: плашки нет, карточка прежняя', () => {
+    const html = renderConfirm({ uncoveredRequirementIds: [] });
+    expect(html).not.toContain('Нет шага');
+    expect(html).toContain('Запустить');
+  });
+
+  it('поля нет (легаси-ответ без 3A) — плашки нет, карточка прежняя', () => {
+    const html = renderConfirm({});
+    expect(html).not.toContain('Нет шага');
+    expect(html).toContain('Запустить');
+  });
+
+  it('один непокрытый id — единственное число; кнопка на месте', () => {
+    const html = renderConfirm({ uncoveredRequirementIds: ['R5'] });
+    expect(html).toContain('Нет шага для требования: R5');
+    expect(html).toContain('Запустить');
+  });
+
+  it('порядок — как вернул сервер: [R3, R2] печатается без пересортировки', () => {
+    const html = renderConfirm({ uncoveredRequirementIds: ['R3', 'R2'] });
+    expect(html).toContain('Нет шага для требований: R3, R2');
+    expect(html).not.toContain('R2, R3');
+  });
+
+  it('текст — только об отсутствии связи: без «проверено» и утверждений о выполнении', () => {
+    const html = renderConfirm({ uncoveredRequirementIds: ['R2', 'R3'] });
+    expect(html).not.toContain('проверено');
+    expect(html).not.toContain('выполнено');
+    expect(html).not.toContain('выполнены');
+  });
+});

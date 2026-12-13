@@ -16,37 +16,75 @@ import { act, createElement } from 'react';
 
 // Состояние фейкового сервера и тела PUT — в vi.hoisted: фабрика vi.mock для lib/offline
 // исполняется раньше тела модуля и не видит обычные let.
-const h = vi.hoisted(() => ({
-  server: {
-    id: 'g1', name: 'Мой процесс', description: '', version: 1, builtInKey: null,
-    stages: [{ role: 'cut', presence: 'on' as const }, { role: 'review', presence: 'on' as const }],
-  },
-  puts: [] as Record<string, unknown>[],
-}));
+// Шаг 2F: сервер умеет и второй шаблон (server2 — смена формы при летящем сохранении),
+// и управляемые ответы (holdNext + pending): следующий PUT не отвечает сразу, а ждёт
+// release() — так проверяется запоздалый ответ старой формы (formSeq).
+const h = vi.hoisted(() => {
+  type Stage = { role: string; presence: string; requireRequirements?: boolean | null };
+  type Tpl = { id: string; name: string; description: string; version: number; builtInKey: null; stages: Stage[] };
+  return {
+    server: {
+      id: 'g1', name: 'Мой процесс', description: '', version: 1, builtInKey: null,
+      stages: [{ role: 'cut', presence: 'on' }, { role: 'review', presence: 'on' }] as Stage[],
+    } as Tpl,
+    server2: null as Tpl | null,
+    puts: [] as Record<string, unknown>[],
+    holdNext: false,
+    pending: [] as { release: () => void }[],
+  };
+});
 
 vi.mock('../../lib/offline', () => ({
   // Копия контракта живого REST: GET отдаёт строки-обёртки (scope + template + мета),
   // PUT с expectedVersion ≠ текущей версии — тот же текст 409, что у стора
   // («шаблон изменился: версия N, ожидалась M»); expectedVersion отсутствует —
   // без проверки (правило стора «null — без проверки»: именно так и затирают чужое).
+  // Сохранение берёт имя и этапы из тела (редактор шлёт шаблон целиком — с флагом
+  // requireRequirements этапа). holdNext — ответ откладывается до release() (управляемый ответ).
   request: async (url: string, options?: { method?: string; body?: string }) => {
     const method = (options?.method ?? 'GET').toUpperCase();
     if (method === 'GET') {
-      return [{
+      const entries: Record<string, unknown>[] = [{
         scope: 'global', projectId: null,
         template: { ...h.server, stages: [...h.server.stages] },
         stageCount: h.server.stages.length,
       }];
+      if (h.server2) entries.push({
+        scope: 'global', projectId: null,
+        template: { ...h.server2, stages: [...h.server2.stages] },
+        stageCount: h.server2.stages.length,
+      });
+      return entries;
     }
     const body = JSON.parse(options!.body!) as Record<string, unknown>;
     h.puts.push(body);
-    const expected = body.expectedVersion as number | null | undefined;
-    if (expected !== null && expected !== undefined && expected !== h.server.version) {
-      throw Object.assign(
-        new Error(`шаблон изменился: версия ${h.server.version}, ожидалась ${expected}.`), { status: 409 });
+    // PUT адресного шаблона: id — из URL (g2 — второй шаблон теста запоздалого ответа).
+    const idMatch = /^\/workflow-templates\/([^/?]+)/.exec(url);
+    const second = !!idMatch && decodeURIComponent(idMatch[1]) === 'g2';
+    const apply = () => {
+      const cur = second ? h.server2 : h.server;
+      if (!cur) throw Object.assign(new Error('шаблон не найден'), { status: 404 });
+      const expected = body.expectedVersion as number | null | undefined;
+      if (expected !== null && expected !== undefined && expected !== cur.version) {
+        throw Object.assign(
+          new Error(`шаблон изменился: версия ${cur.version}, ожидалась ${expected}.`), { status: 409 });
+      }
+      const saved = {
+        ...cur,
+        name: body.name as string,
+        stages: (body.stages as typeof cur.stages) ?? cur.stages,
+        version: cur.version + 1,
+      };
+      if (second) h.server2 = saved; else h.server = saved;
+      return { ...saved, stages: [...saved.stages] };
+    };
+    if (h.holdNext && !second) {
+      h.holdNext = false;
+      return new Promise<unknown>((resolve, reject) => {
+        h.pending.push({ release: () => { try { resolve(apply()); } catch (e) { reject(e); } } });
+      });
     }
-    h.server = { ...h.server, name: body.name as string, version: h.server.version + 1 };
-    return { ...h.server, stages: [...h.server.stages] };
+    return apply();
   },
 }));
 vi.mock('../../lib/specialties', () => ({ useSpecialtyCatalog: () => [] }));
@@ -96,6 +134,9 @@ afterEach(() => {
     id: 'g1', name: 'Мой процесс', description: '', version: 1, builtInKey: null,
     stages: [{ role: 'cut', presence: 'on' as const }, { role: 'review', presence: 'on' as const }],
   };
+  h.server2 = null;
+  h.holdNext = false;
+  h.pending = [];
   h.puts = [];
 });
 afterAll(() => { uninstallFakeDom(); });
@@ -142,5 +183,96 @@ describe('Ф-2.19: параллельная внешняя правка — 409,
     expect(h.server.name).toBe('Мой процесс (внешняя правка)');
     expect(t).toContain('Мой процесс (внешняя правка)');
     expect(t).toContain('Мой процесс (моя правка)');
+  });
+});
+
+// ─── Шаг 2F: флаг требований (requireRequirements) — конкурентность ───
+// LateTemplateRequirementsReply: две формы и управляемые ответы фейкового сервера
+// (holdNext + release). Запоздалый ответ старой формы не меняет новую (счётчик formSeq
+// в saveGuarded); 409 не затирает ввод. Мутация: снять проверку activeKey в saveGuarded
+// (workflowEditorLogic.ts:196) → первый тест краснеет (draft подменяется чужим шаблоном).
+describe('2F: запоздалый ответ старой формы и 409 — флаг требований не утекает', () => {
+  it('LateTemplateRequirementsReply: запоздалый ответ старой формы не меняет новую', async () => {
+    installFakeDom();
+    h.server2 = {
+      id: 'g2', name: 'Второй процесс', description: '', version: 1, builtInKey: null,
+      stages: [{ role: 'interview', presence: 'on' }, { role: 'plan', presence: 'on' }],
+    };
+    const m = mount(createElement(WorkflowTemplatesEditor, { canWrite: true, isAdmin: true, mcpChoices: [] }));
+    mounted = m;
+    await flush(); // GET → в списке «Мой процесс» (cut, review) и «Второй процесс» (interview, plan)
+
+    // 1. Открыли g1, выбрали этап «Разрез», включили «Запросить список» в настройке.
+    click(buttonByText(m.container, 'Мой процесс')!);
+    click(findNodeByAttr(m.container, 'aria-label', 'Этап «Разрез»')!);
+    click(buttonByText(m.container, 'Запросить список')!);
+
+    // 2. «Сохранить»: PUT в полёте — ответ управляемый, ждёт release().
+    h.holdNext = true;
+    click(buttonByText(m.container, 'Сохранить')!);
+    await flush();
+    expect(h.puts.length, 'PUT отправлен один').toBe(1);
+    expect(h.pending.length, 'ответ удерживается').toBe(1);
+    const putStages = h.puts[0].stages as { requireRequirements?: boolean }[];
+    expect(putStages[0].requireRequirements).toBe(true);
+    // Соседний этап (review) не меняется: флаг ушёл только в выбранный «Разрез».
+    expect(putStages[1].requireRequirements).toBeUndefined();
+
+    // 3. Пока PUT в полёте — переключились на другой шаблон (formSeq вырос), и лишь
+    // потом отпускаем ответ.
+    click(buttonByText(m.container, 'Второй процесс')!);
+    await act(async () => {
+      h.pending[0].release();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    await flush();
+
+    // 4. Ответ пришёл: флаг записался в СТАРЫЙ шаблон (на сервере g1 — v2 с флагом),
+    // список обновился штатно — «Мой процесс» теперь v2.
+    expect(h.server.version).toBe(2);
+    expect(h.server.stages[0].requireRequirements).toBe(true);
+    expect(text(m)).toContain('v2');
+
+    // 5. Новая форма цела: редактор всё ещё показывает g2 (в ленте есть «Интервью»,
+    // нет «Разреза»), и её interview-этап — всё ещё «по ситуации»: флаг старой формы не перетёк.
+    expect(buttonByText(m.container, 'Разрез')).toBeNull();
+    const ivRow = findNodeByAttr(m.container, 'aria-label', 'Этап «Интервью»');
+    expect(ivRow, 'форма — g2: в её ленте есть этап «Интервью»').not.toBeNull();
+    click(ivRow!);
+    expect(buttonByText(m.container, 'Запросить список')!.attributes['aria-pressed']).toBe('false');
+    expect(buttonByText(m.container, 'По ситуации')!.attributes['aria-pressed']).toBe('true');
+  });
+
+  it('409: отказ не затирает ввод — тумблер остался «Запросить список», показана плашка конфликта', async () => {
+    installFakeDom();
+    const m = mount(createElement(WorkflowTemplatesEditor, { canWrite: true, isAdmin: true, mcpChoices: [] }));
+    mounted = m;
+    await flush();
+
+    // 1. Открыли g1, выбрали «Разрез», включили «Запросить список».
+    click(buttonByText(m.container, 'Мой процесс')!);
+    click(findNodeByAttr(m.container, 'aria-label', 'Этап «Разрез»')!);
+    click(buttonByText(m.container, 'Запросить список')!);
+
+    // 2. Внешняя правка (v1 → v2) — редактор о ней не знает.
+    await request('/workflow-templates/g1', {
+      method: 'PUT',
+      body: JSON.stringify({ ...h.server, name: 'Мой процесс (внешняя правка)', expectedVersion: 1 }),
+    });
+    expect(h.server.version).toBe(2);
+
+    // 3. «Сохранить» → 409 (expectedVersion=1): штатная плашка и перечитывание списка.
+    click(buttonByText(m.container, 'Сохранить')!);
+    await flush();
+
+    // 4. Отказ виден, но ввод не затёрт: настройка открыта, тумблер — «Запросить список».
+    const t = text(m);
+    expect(t).toContain('Шаблон изменён в другом окне — теперь это v2');
+    expect(t).toContain('Загрузить v2 — мои правки пропадут');
+    const seg = buttonByText(m.container, 'Запросить список');
+    expect(seg, 'настройка этапа осталась открытой с тумблером').not.toBeNull();
+    expect(seg!.attributes['aria-pressed']).toBe('true');
+    // Перечитывание состоялось: список показывает содержимое сервера (v2 с чужим именем).
+    expect(t).toContain('Мой процесс (внешняя правка)');
   });
 });

@@ -813,6 +813,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
                       "chats_report_up тому, кто её поставил (blocker: true — работа встала).");
         AppendPregateRule(sb, task);
         AppendStageSection(sb, task);
+        AppendRequirementsSection(sb, task);
         AppendInterviewBriefSection(sb, interviewBrief);
         return ToLf(sb.ToString());
     }
@@ -864,6 +865,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             sb.AppendLine(RenderRulesTemplate(template, aliases, categoryProfilesPath));
             AppendPregateRule(sb, task);
             AppendStageSection(sb, task);
+            AppendRequirementsSection(sb, task);
             AppendInterviewBriefSection(sb, interviewBrief);
             AppendContextSection(sb, task);
             return sb.ToString();
@@ -940,6 +942,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             sb.AppendLine($"Профили категорий (какой уровень и как формулировать) — `{categoryProfilesPath}`.");
         AppendPregateRule(sb, task);
         AppendStageSection(sb, task);
+        AppendRequirementsSection(sb, task);
         AppendInterviewBriefSection(sb, interviewBrief);
         AppendContextSection(sb, task);
         return sb.ToString();
@@ -974,6 +977,86 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         sb.AppendLine("## Бриф интервью");
         sb.AppendLine();
         sb.AppendLine(interviewBrief.Trim());
+    }
+
+    // ─── Требования фичи (шаг 2A фичи «требования фичи и сходимость») ───────────────────
+    // Секция «## Требования фичи» в постановке (BuildPrompt): три роли — три текста, после
+    // секции ЭТАП. Секция только ДОБАВЛЯЕТСЯ к постановке: ПРАВИЛА/ДЕЛЕГИРОВАНИЕ/ЭТАП не
+    // тронуты ни байтом (тот же принцип, что у секций ЭТАП и Брифа). Флаг и ссылки читаются
+    // только из слепка/критериев задачи (И4), шаблон на постановку не влияет. Без R секции
+    // нет — новых обязательств у задачи не появляется.
+
+    // cut с флагом этапа RequireRequirements=true (заморожен в подтверждённом маршруте):
+    // результат этапа предлагает список R1…Rn. Предложение, не запись: Acceptance эпика
+    // пишет человек или постановщик — исполнитель эпик сам не правит и другим не поручает.
+    internal const string CutRequirementsText =
+        "Этап нарезки требует список требований фичи: предложи в результате (resultMarkdown " +
+        "tasks_complete) нумерованный список проверяемых требований R1…Rn — по одной строке " +
+        "в виде «R1. <условие>»: каждое требование измеримо, по результату можно ответить " +
+        "«выполнено / не выполнено». Это предложение: Acceptance эпика пишет человек или " +
+        "постановщик — в эпик сам не записывай и правку эпика исполнителям не поручай.";
+
+    // step: называет требования, которые закрывают его собственные критерии приёмки (Covers).
+    // Контракт свидетельств — по criterionId каждого критерия (AcceptanceEvidence), а id
+    // критериев шага — вида c{n}, не R: текст просит указывать R в ПОЛЕ result, чтобы
+    // «свидетельство по R» не читалось как criterionId=R.
+    internal static string StepRequirementsText(IReadOnlyList<string> ids) =>
+        $"Твои критерии приёмки покрывают требования фичи: {string.Join(", ", ids)}. " +
+        "Сходимость считается по ним: результат обязан закрывать каждое перечисленное " +
+        "требование. Свидетельство передаётся по criterionId каждого критерия приёмки; " +
+        "в его поле result указывай, к какому из перечисленных R оно относится. " +
+        "Acceptance эпика не правь: его пишет человек или постановщик.";
+
+    // final: свидетельство по каждому R. Наличие критерия или записи о свидетельстве — не
+    // доказательство: истинность требования подтверждает только фактический вывод прогона.
+    internal static string FinalRequirementsText(IReadOnlyList<string> ids) =>
+        $"По каждому требованию фичи из твоих критериев ({string.Join(", ", ids)}) приложи " +
+        "в отчёт свидетельство: фактический вывод прогона — команда, цифры тестов, результат " +
+        "сборки. Наличие критерия или записи о свидетельстве — не доказательство: истинность " +
+        "требования подтверждает только фактическое свидетельство. Свидетельство недостаточно " +
+        "или противоречит заявленному — не закрывай задачу: tasks_complete с вердиктом " +
+        "verification «returned» и причиной «contract».";
+
+    private static void AppendRequirementsSection(StringBuilder sb, TaskItem task)
+    {
+        if (task.Role == TaskRoles.Cut)
+        {
+            // Флаг — только из слепка (И4): «по ситуации» — и null, и false, секции нет.
+            if (task.Stage?.RequireRequirements != true) return;
+            sb.AppendLine();
+            sb.AppendLine("## Требования фичи");
+            sb.AppendLine(CutRequirementsText);
+            return;
+        }
+        if (task.Role == TaskRoles.Step)
+        {
+            // Трассировка «требование → критерий» шага: Covers его собственных критериев.
+            var ids = task.Acceptance
+                .SelectMany(c => c.Covers ?? [])
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (ids.Count == 0) return;
+            sb.AppendLine();
+            sb.AppendLine("## Требования фичи");
+            sb.AppendLine(StepRequirementsText(ids));
+            return;
+        }
+        if (task.Role == TaskRoles.Final)
+        {
+            // R-копии финала: id критерия совпадает с id требования эпика
+            // (AcceptanceRules.AssembleFinal вертикали Tasks), Covers=[свой id] — маркер
+            // IsEpicCopy. Признак читается с модели (спина), без ссылки на вертикаль
+            // (дефект 8fab024d): root-сервисы не зависят от Services.Tasks напрямую.
+            var ids = task.Acceptance
+                .Where(c => c.IsEpicCopy)
+                .Select(c => c.Id)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (ids.Count == 0) return;
+            sb.AppendLine();
+            sb.AppendLine("## Требования фичи");
+            sb.AppendLine(FinalRequirementsText(ids));
+        }
     }
 
     // Подстановка плейсхолдеров шаблона. Пустое значение убирает СТРОКУ целиком: иначе

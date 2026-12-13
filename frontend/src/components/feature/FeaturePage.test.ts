@@ -3647,3 +3647,115 @@ describe('Ш4б: состояния и тексты шапки', () => {
     expect(has(c, 'feature-counters-line'), 'строки нет').toBe(false);
   });
 });
+
+// 3F (разрез «требования фичи и сходимость» §2.3, шаг 3A): предупреждение о
+// непокрытых требованиях на странице фичи. Данные — из run (серверный счёт 3A,
+// без пересчёта на фронте): тот же компонент FeatureCoverageNotice, что и на
+// карточке плана, — одинаковый ответ даёт одинаковый текст (c2). Кнопки и
+// обработчики страницы не меняются: запуск покрытием не гейтится.
+describe('3F: непокрытые требования на странице фичи', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    pageTest.reset();
+    indexTest.reset();
+    backNavTest.reset();
+    personaMap.clear();
+    mockIndex.features = [feat()];
+    mockIndex.chats = {};
+    mockChats.clear();
+    openChatCalls.length = 0;
+    openChatHook.fn = null;
+    recFeatureReturnCalls.length = 0;
+    mockGetFeature.pending = false;
+    mockGetFeature.result = pageData();
+    mockGetFeature.error = null;
+    mockGetFeature.calls = [];
+    mockGetFeature.perCall = [];
+    mockMergeFeature.calls = [];
+    mockHold.calls = [];
+    toasts.length = 0;
+    indexTest.setIndex('p1', mockIndex as FeaturesIndex);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    uninstallFakeDom();
+    vi.restoreAllMocks();
+  });
+
+  const noticeNode = (c: ReturnType<typeof render>) =>
+    findNodeByAttr(c, 'data-testid', 'feature-coverage-notice');
+  const noticeText = (c: ReturnType<typeof render>): string | null => {
+    const n = noticeNode(c);
+    return n ? textNodes(n as never).join('') : null;
+  };
+  // Страница с run и списком непокрытых требований; undefined — поля нет вовсе
+  // (легаси-ответ: WhenWritingNull на бэке не пишет его)
+  const runWith = (ids: string[] | undefined): FeaturePageData => {
+    const d = pageData();
+    if (ids !== undefined) d.run = { ...d.run, uncoveredRequirementIds: ids } as never;
+    return d;
+  };
+
+  it('[R2, R3] — точная строка на странице; вёрстка переносима (без nowrap и фикс-ширин)', async () => {
+    mockGetFeature.result = runWith(['R2', 'R3']);
+    const c = render({});
+    await settle();
+    expect(noticeText(c), 'плашка непокрытых требований').toBe('Нет шага для требований: R2, R3');
+    // Длинный список переносится: плашка не задаёт nowrap и не фиксирует ширину —
+    // на 360 текст переносится, горизонтального переполнения не будет
+    const st = (reactProps(noticeNode(c)!)!.style ?? {}) as Record<string, string | number | undefined>;
+    expect(st.whiteSpace, 'текст переносится — nowrap нет').toBeUndefined();
+    expect(st.width, 'фиксированной ширины нет').toBeUndefined();
+    expect(st.minWidth, 'минимальной ширины нет').toBeUndefined();
+  });
+
+  it('то же на мобильной раскладке (360): плашка на месте — один приём на обе ветки', async () => {
+    mockGetFeature.result = runWith(['R2', 'R3']);
+    const c = render({ isMobile: true });
+    await settle();
+    expect(noticeText(c), 'мобила: плашка видна').toBe('Нет шага для требований: R2, R3');
+  });
+
+  it('[] — полное покрытие: плашки нет', async () => {
+    mockGetFeature.result = runWith([]);
+    const c = render({});
+    await settle();
+    expect(noticeNode(c), 'полное покрытие — плашки нет').toBeNull();
+  });
+
+  it('поля нет (легаси-ответ без 3A) — плашки нет, страница прежняя', async () => {
+    mockGetFeature.result = runWith(undefined);
+    const c = render({});
+    await settle();
+    expect(noticeNode(c), 'без поля — плашки нет').toBeNull();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-hero-title'), 'страница отрисована').not.toBeNull();
+  });
+
+  it('перезапрос страницы: старый список не переживает новый ответ', async () => {
+    mockGetFeature.result = runWith(['R2', 'R3']);
+    const c = render({});
+    await settle();
+    expect(noticeText(c), 'исходный снимок').toBe('Нет шага для требований: R2, R3');
+    // Новый снимок (пересчёт на сервере): id другие — старые обязаны исчезнуть
+    mockGetFeature.result = runWith(['R5']);
+    await act(async () => { refetchFeaturePage('f1'); });
+    await settle();
+    expect(noticeText(c), 'старые R исчезли, видны только новые').toBe('Нет шага для требования: R5');
+    // Покрытие закрылось полностью (поля нет) — плашки нет вовсе
+    mockGetFeature.result = runWith(undefined);
+    await act(async () => { refetchFeaturePage('f1'); });
+    await settle();
+    expect(noticeNode(c), 'покрытие полное — плашки нет').toBeNull();
+  });
+
+  it('текст — только об отсутствии связи: без «проверено» и утверждений о выполнении', async () => {
+    mockGetFeature.result = runWith(['R2', 'R3']);
+    const c = render({});
+    await settle();
+    const text = noticeText(c)!;
+    expect(text).not.toContain('проверено');
+    expect(text).not.toContain('выполнено');
+    expect(text).not.toContain('выполнены');
+  });
+});

@@ -100,12 +100,16 @@ public static class SplitBridgeProtocol
     /// <summary>
     /// Разбор ровно одного полного кадра (одно сообщение — один кадр, как
     /// <see cref="DeviceExecFrames.TryDecode"/>). Ложь — битый кадр: неизвестный канал,
-    /// длина не совпала с данными, данные сверх потолка.
+    /// длина не совпала с данными, данные сверх потолка, хвост после кадра. При лжи
+    /// <paramref name="frame"/> всегда default (эталон — <see cref="DesktopProtocol.TryDecode"/>):
+    /// вызывающий не читает полурассобранный кадр по отрицательному вердикту (RP-1u п.1).
     /// </summary>
     public static bool TryDecode(ReadOnlyMemory<byte> message, out SplitBridgeFrame frame)
     {
         var verdict = TryParseFrame(message, out frame, out var consumed);
-        return verdict == Parse.Parsed && consumed == message.Length;
+        if (verdict == Parse.Parsed && consumed == message.Length) return true;
+        frame = default;
+        return false;
     }
 
     /// <summary>Операция кадра для проверки стороны: канал → имя операции <see cref="SplitBridgeOps"/>.</summary>

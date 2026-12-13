@@ -115,6 +115,28 @@ public sealed class SplitBridgeProtocolTests
     }
 
     [Fact]
+    public void TryDecode_КадрСХвостом_ОтказИFrameПустой()
+    {
+        // Два кадра одним сообщением: разбор потока их берёт по одному, но одно сообщение —
+        // один кадр, и хвост делает сообщение битым. При ложном вердикте frame всегда
+        // default (эталон DesktopProtocol.TryDecode, RP-1u п.1): вызывающий не читает
+        // полурассобранный кадр — раньше TryDecode оставляла его заполненным
+        var first = Frame(SplitBridgeChannel.Stdin, 1, "первый");
+        var second = Frame(SplitBridgeChannel.Exit, 2, "второй");
+        var stream = first.Concat(second).ToArray();
+
+        SplitBridgeProtocol.TryParseFrame(stream, out var parsed, out var consumed)
+            .Should().Be(SplitBridgeProtocol.Parse.Parsed);
+        consumed.Should().Be(first.Length, "поток разбирается по кадрам штатно");
+        parsed.Sequence.Should().Be(1);
+
+        SplitBridgeProtocol.TryDecode(stream, out var frame).Should().BeFalse(
+            "хвост после кадра: одно сообщение — один кадр");
+        frame.Should().Be(default(SplitBridgeFrame),
+            "при ложном вердикте frame всегда default (RP-1u п.1)");
+    }
+
+    [Fact]
     public void PayloadКадра_СрезБуфераБезМатериализации()
     {
         // RP-1 п.9: разбор zero-copy — payload кадра есть срез исходного буфера, а копия;

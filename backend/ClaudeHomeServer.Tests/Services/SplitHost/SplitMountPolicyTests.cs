@@ -279,4 +279,28 @@ public sealed class SplitMountPolicyTests
         SplitMountPolicy.CheckMount(new SplitMount("relative/path", "/work", false),
             SplitHostRole.Outer, Ctx, Owner).Should().NotBeNull("путь тома — абсолютный");
     }
+
+    [Fact]
+    public void ГенераторыКлючейПрофиля_НеСекретныеКаталоги()
+    {
+        // Сторож SecretDirectories (RP-1u п.8): список секретных каталогов приватен,
+        // согласованность с генераторами ключей держалась только комментарием. Перечислены
+        // имена генераторов сервера (LlmProviderRegistry: ключ реестра «claude»/«claude-N»,
+        // подписки пула «sub-{key}»; песочница — «default» или имя профиля хоста, то есть
+        // снова ключ реестра) — ни одно из них не должно попадать под фильтр секретных
+        // каталогов. Новый генератор или новый секретный список, столкнувшийся с именем
+        // генератора, покрасит этот тест: согласование проверяется явно, а не комментарием
+        var generatorNames = new[] { "claude", "claude-1", "claude-2", "sub-anthropic", "sub-claude", "default" };
+        foreach (var name in generatorNames)
+        {
+            SplitMountPolicy.CheckMount(new SplitMount($"{ProfilesRoot}/{name}", "/profile", false),
+                SplitHostRole.Inner, Ctx, name).Should().BeNull(
+                $"ключ генератора «{name}» — не секретный каталог: маунт профиля владельца проходит");
+        }
+
+        // Fail-closed в обратную сторону: секретный каталог в пути — отказ любой роли (У9)
+        SplitMountPolicy.CheckMount(new SplitMount($"{ProfilesRoot}/.ssh", "/profile", false),
+            SplitHostRole.Inner, Ctx, ".ssh").Should().NotBeNull(
+            "каталог с ключами и учётными данными не монтируется ни одной роли (У9)");
+    }
 }

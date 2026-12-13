@@ -47,19 +47,43 @@ public sealed class SplitBridgeGuardTests
         SplitBridgeOps.StdinOps.Concat(SplitBridgeOps.OuterDenied)
             .Should().BeEquivalentTo(SplitBridgeOps.All,
                 "классификация покрывает весь перечень операций: без пробелов и без дублей");
+
+        // Сторож связывает IsAllowed с перечнями (RP-1u п.3): провайдинг-хардкод, не
+        // читающий StdinOps, красит сборку — из наружной стороны допускается РОВНО
+        // членство в StdinOps, а не «то, что сейчас разрешено по факту»
+        foreach (var op in SplitBridgeOps.All)
+            SplitBridgeOps.IsAllowed(SplitBridgeSide.Outer, op)
+                .Should().Be(SplitBridgeOps.StdinOps.Contains(op),
+                    $"IsAllowed(Outer, «{op}») должен совпадать с членством в StdinOps");
+    }
+
+    [Fact]
+    public void ПеречниОпераций_ЗащищеныОтМутации()
+    {
+        // RP-1u п.2: перечни обёрнуты в Array.AsReadOnly — приведение к IList<string>
+        // не даёт изменить общий набор фильтра стороны через публичный API
+        ((IList<string>)SplitBridgeOps.All).IsReadOnly.Should().BeTrue("All — защищённый перечень");
+        ((IList<string>)SplitBridgeOps.StdinOps).IsReadOnly.Should().BeTrue("StdinOps — защищённый перечень");
+        ((IList<string>)SplitBridgeOps.OuterDenied).IsReadOnly.Should().BeTrue("OuterDenied — защищённый перечень");
     }
 
     [Fact]
     public void КаналыКадра_ЗеркалятКаналИсполнения()
     {
         // Кадровка моста — тот же формат кадра, что у канала исполнения (DeviceExecProtocol):
-        // числа каналов не должны разойтись, иначе слушатель пары прочитает чужой канал
-        ((byte)SplitBridgeChannel.Stdin).Should().Be((byte)DeviceExecFrameChannel.Stdin);
-        ((byte)SplitBridgeChannel.Stdout).Should().Be((byte)DeviceExecFrameChannel.Stdout);
-        ((byte)SplitBridgeChannel.Stderr).Should().Be((byte)DeviceExecFrameChannel.Stderr);
-        ((byte)SplitBridgeChannel.Exit).Should().Be((byte)DeviceExecFrameChannel.Exit);
-        ((byte)SplitBridgeChannel.StdinEof).Should().Be((byte)DeviceExecFrameChannel.StdinEof);
-        ((byte)SplitBridgeChannel.Control).Should().Be((byte)DeviceExecFrameChannel.Control);
+        // числа каналов не должны разойтись, иначе слушатель пары прочитает чужой канал.
+        // Зеркалирование — перебор по enum (RP-1u п.4), а не захардкоженная таблица: новый
+        // канал моста без зеркала в DeviceExecFrameChannel (или с другим числом) красит
+        // сборку, зеркало не нужно добавлять вручную
+        foreach (var channel in Enum.GetValues<SplitBridgeChannel>())
+        {
+            var name = channel.ToString();
+            var mirrored = Enum.TryParse<DeviceExecFrameChannel>(name, out var mirror);
+            mirrored.Should().BeTrue(
+                $"канал моста «{name}» обязан иметь зеркало в DeviceExecFrameChannel — новый канал есть осознанная правка, а не побочный эффект");
+            ((byte)channel).Should().Be((byte)mirror,
+                $"канал «{name}»: числа каналов моста и исполнения не должны разойтись");
+        }
     }
 
     [Fact]

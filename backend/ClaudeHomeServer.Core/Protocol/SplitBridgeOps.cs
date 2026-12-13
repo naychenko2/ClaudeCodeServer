@@ -43,8 +43,10 @@ public static class SplitBridgeOps
     /// <summary>Служебный кадр (рукопожатие, состояние пары): изнутри — да, снаружи — нет.</summary>
     public const string Control = "control";
 
+    // Перечни обёрнуты в Array.AsReadOnly (RP-1u п.2): публичное IReadOnlyList не должен
+    // допускать приведение к string[] и мутацию общего состояния фильтра стороны
     public static readonly IReadOnlyList<string> All =
-        [Stdin, StdinEof, Stdout, Stderr, Exit, Control];
+        Array.AsReadOnly(new[] { Stdin, StdinEof, Stdout, Stderr, Exit, Control });
 
     /// <summary>
     /// Операции, разрешённые наружной стороне: ровно stdin и его конец — единственное, что
@@ -52,7 +54,7 @@ public static class SplitBridgeOps
     /// <see cref="All"/> явно отнесена к стороне — здесь либо в <see cref="OuterDenied"/>;
     /// операция без явной классификации наружной стороной по умолчанию не допускается.
     /// </summary>
-    public static readonly IReadOnlyList<string> StdinOps = [Stdin, StdinEof];
+    public static readonly IReadOnlyList<string> StdinOps = Array.AsReadOnly(new[] { Stdin, StdinEof });
 
     /// <summary>
     /// Операции, запрещённые наружной стороне: дополнение <see cref="StdinOps"/> в пределах
@@ -62,7 +64,8 @@ public static class SplitBridgeOps
     /// весь перечень без пробелов и пересечений — новая операция без явного решения о
     /// стороне красит сборку.
     /// </summary>
-    public static readonly IReadOnlyList<string> OuterDenied = [Stdout, Stderr, Exit, Control];
+    public static readonly IReadOnlyList<string> OuterDenied =
+        Array.AsReadOnly(new[] { Stdout, Stderr, Exit, Control });
 
     /// <summary>
     /// Годится ли операция <paramref name="op"/> от стороны <paramref name="side"/>. Незнакомая

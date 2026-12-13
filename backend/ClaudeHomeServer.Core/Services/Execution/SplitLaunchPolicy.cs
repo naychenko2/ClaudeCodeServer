@@ -173,9 +173,11 @@ public static class SplitLaunchPolicy
         "--effort" => value is "low" or "medium" or "high" or "xhigh" or "max"
             ? null : $"--effort только low|medium|high|xhigh|max (получено «{value}»)",
         "--model" => value.Length > 0 ? null : "--model с пустым значением",
-        // --session-id (RP-1 п.4): id сессии заводит сервер и он UUID — политика сверяет
-        // формат; родственность id сессии держит менеджер, выдающий id и собирающий argv (OC-2A)
-        "--session-id" => Guid.TryParse(value, out _) ? null
+        // --session-id (RP-1 п.4, RP-1u п.5): id сессии заводит сервер и он UUID — требуется
+        // каноническая D-форма (36 символов с дефисами) и непустой id: Guid.TryParse мягче
+        // и принял бы «{…}», форму без дефисов и Guid.Empty. Родственность id сессии
+        // держит менеджер, выдающий id и собирающий argv (OC-2A)
+        "--session-id" => IsCanonicalSessionId(value) ? null
             : $"--session-id — только UUID сессии чата (его заводит сервер): «{value}» формату не соответствует",
         "--allowedTools" => value.Length > 0 ? null : "--allowedTools с пустым значением",
         "--tools" => value.Length == 0 ? null : "Внутренние инструменты отключены: --tools= только пустой (эталон tools: [])",
@@ -190,18 +192,26 @@ public static class SplitLaunchPolicy
         _ => null, // незнакомый флаг отсеян в CheckArgs до входа сюда
     };
 
+    // Канонический UUID D-формы (RP-1u п.5): 36 символов с дефисами, не Guid.Empty.
+    // TryParseExact("D") отвергает «{…}» и форму без дефисов, Guid.Empty — не id сессии
+    private static bool IsCanonicalSessionId(string value) =>
+        Guid.TryParseExact(value, "D", out var parsed) && parsed != Guid.Empty;
+
     /// <summary>
     /// Проверка окружения запуска: профиль Claude (<see cref="ConfigDirKey"/>) — ровно один
-    /// абсолютный путь. Список (в стоке OpenCode умеет несколько папок configDirs и
+    /// абсолютный контейнерный путь. Список (в стоке OpenCode умеет несколько папок configDirs и
     /// автопереход между ними) — отказ (У2/П6); разделители списка — «;» и «,». «:»
     /// разделителем НЕ является (RP-1 п.8): на Linux это легитимный символ пути, на
     /// Windows — часть диск-префикса; проверка по PathSeparator давала бы ложный отказ.
     ///
-    /// Привязка значения к корню стенда и профилю владельца (<c>ProfilesRoot/owner</c>)
-    /// здесь не выполняется (RP-1 п.14): это ответственность менеджера пары (OC-2A) —
-    /// он собирает окружение из того же контекста, что и маунты (SplitMountContext),
-    /// поэтому профиль и CLAUDE_CONFIG_DIR не могут разойтись; политика сверяет
-    /// форму: один путь, абсолютный, не список.
+    /// Семантика значения зафиксирована (RP-1u п.9, для OC-2A): это контейнерный путь
+    /// — профиль монтируется внутренней роли таблицей §2.1 (<c>ProfilesRoot/owner</c> →
+    /// <c>/profile</c>), а внутренний Claude запускается ВНУТРИ контейнера: хостовый
+    /// путь для него недостижим, и CLI завёл бы там пустой профиль вместо родного.
+    /// Привязка значения к маунту профиля — ответственность менеджера пары (OC-2A,
+    /// RP-1 п.14): он собирает окружение из того же контекста, что и маунты
+    /// (SplitMountContext), поэтому профиль и CLAUDE_CONFIG_DIR не могут разойтись;
+    /// политика сверяет форму: один путь, абсолютный, не список.
     /// </summary>
     public static string? CheckEnv(IReadOnlyDictionary<string, string> serverEnv)
     {
@@ -210,7 +220,7 @@ public static class SplitLaunchPolicy
         if (string.IsNullOrWhiteSpace(dir))
             return "CLAUDE_CONFIG_DIR пуст: профиль Claude не определён";
         if (!Path.IsPathFullyQualified(dir))
-            return "CLAUDE_CONFIG_DIR должен быть абсолютным путём профиля владельца";
+            return "CLAUDE_CONFIG_DIR должен быть абсолютным путём — контейнерным путём профиля во внутреннем контейнере";
         if (dir.Contains(';') || dir.Contains(','))
             return "CLAUDE_CONFIG_DIR списком запрещён (У2): профиль — ровно один путь, автопереход между папками недопустим";
         return null;
@@ -245,7 +255,11 @@ public static class SplitLaunchPolicy
         if (files.Count > MaxFileCount)
             return $"Файловых аргументов {files.Count} — потолок {MaxFileCount}";
 
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        // Дубли — регистронезависимо (RP-1u п.6): каталог запуска может лежать на
+        // case-insensitive ФС, и там «a.txt» и «A.txt» — один файл: второй тихо
+        // подменил бы первый. Отказ строже на case-sensitive ФС — приемлемая цена
+        // (имена файловых аргументов отличаются по смыслу, а не регистром)
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in files)
         {
             // RP-1 п.7: проверка «.»/«..» ТОЧНАЯ, а не Contains("..") — «a..b.txt»
@@ -258,7 +272,7 @@ public static class SplitLaunchPolicy
             // «:» в имени запрещено кроссплатформенно (RP-1 п.7): на Windows «:» в имени —
             // диск/альтернативный поток, а файлы всё равно пишет сервер
             if (file.Name.Contains(':'))
-                return "Имя файлового аргумента не содержит «:» — в именах файлов Windows «:» означает диск или альтернативный поток";
+                return "Имя файлового аргумента не должно содержать «:» — в именах файлов Windows «:» означает диск или альтернативный поток";
 
             // Дубли имён — отказ: содержимое второго файла подменило бы первый
             if (!seen.Add(file.Name))

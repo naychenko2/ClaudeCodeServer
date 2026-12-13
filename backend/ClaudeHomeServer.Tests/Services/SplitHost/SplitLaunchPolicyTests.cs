@@ -29,10 +29,12 @@ public sealed class SplitLaunchPolicyTests
         string? resumeSessionId = null,
         IReadOnlyDictionary<string, string>? env = null,
         IReadOnlyList<SplitFileArgument>? files = null)
+        // CLAUDE_CONFIG_DIR — контейнерный путь профиля (RP-1u п.9): внутренний Claude
+        // запускается внутри контейнера, профиль монтируется таблицей §2.1 в /profile
         => new(args ?? ReferenceArgs, resumeSessionId,
             env ?? new Dictionary<string, string>
             {
-                [SplitLaunchPolicy.ConfigDirKey] = "/stand/profiles/owner",
+                [SplitLaunchPolicy.ConfigDirKey] = "/profile",
                 ["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:9/gw/llm/t/abc",
                 ["CLAUDE_CODE_ENTRYPOINT"] = "opencode",
             },
@@ -110,7 +112,7 @@ public sealed class SplitLaunchPolicyTests
         // прокси и сокет хоста — всё это «приехало» в параметры запуска
         var dirty = new Dictionary<string, string>
         {
-            [SplitLaunchPolicy.ConfigDirKey] = "/stand/profiles/owner",
+            [SplitLaunchPolicy.ConfigDirKey] = "/profile",
             ["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:9/gw/llm/t/abc",
             ["ANTHROPIC_API_KEY"] = "sk-ant-secret",
             ["ANTHROPIC_AUTH_TOKEN"] = "token-secret",
@@ -140,7 +142,7 @@ public sealed class SplitLaunchPolicyTests
 
         // Из allow-list — только серверные ключи
         built["ANTHROPIC_BASE_URL"].Should().Be("http://127.0.0.1:9/gw/llm/t/abc");
-        built[SplitLaunchPolicy.ConfigDirKey].Should().Be("/stand/profiles/owner");
+        built[SplitLaunchPolicy.ConfigDirKey].Should().Be("/profile");
         built.Count.Should().Be(2);
     }
 
@@ -170,8 +172,9 @@ public sealed class SplitLaunchPolicyTests
             "без профиля Claude читает домашний каталог — путь собирает только сервер");
 
         var single = Request(env: new Dictionary<string, string>
-            { [SplitLaunchPolicy.ConfigDirKey] = "/stand/profiles/owner" });
-        SplitLaunchPolicy.Check(single).Should().BeNull();
+            { [SplitLaunchPolicy.ConfigDirKey] = "/profile" });
+        SplitLaunchPolicy.Check(single).Should().BeNull(
+            "один абсолютный контейнерный путь профиля — штатная форма (RP-1u п.9)");
 
         // Одиночный путь с «:» — легитимен: путь абсолютный, список не задан. Значение
         // из системной временной папки — абсолютное на обеих ОС и содержит «:» (символ
@@ -195,6 +198,11 @@ public sealed class SplitLaunchPolicyTests
     [InlineData("--fork-session")]
     [InlineData("--session-id=ne-uuid")]
     [InlineData("--session-id=")]
+    // RP-1u п.5: Guid.TryParse мягче канонической D-формы — «{…}», id без дефисов
+    // и Guid.Empty не id сессии чата, отказ
+    [InlineData("--session-id={11111111-2222-3333-4444-555555555555}")]
+    [InlineData("--session-id=11111111222233334444555555555555")]
+    [InlineData("--session-id=00000000-0000-0000-0000-000000000000")]
     public void ЗначениеИлиФлагВнеЭталона_Отказ(string flag)
     {
         // Значения эталонных флагов и родственники запретов — отказ: политика сверяет
@@ -230,6 +238,13 @@ public sealed class SplitLaunchPolicyTests
             [new SplitFileArgument("prompt.txt", "один"), new SplitFileArgument("prompt.txt", "два")]);
         SplitLaunchPolicy.Check(duplicates).Should().NotBeNull(
             "дубли имён файловых аргументов — подмена содержимого: сервер пишет файлы в каталог запуска");
+
+        // Дубли, отличающиеся регистром (RP-1u п.6): на case-insensitive ФС «prompt.txt»
+        // и «PROMPT.TXT» — один файл, второй подменил бы первый
+        var caseDuplicate = Request(files:
+            [new SplitFileArgument("prompt.txt", "один"), new SplitFileArgument("PROMPT.TXT", "два")]);
+        SplitLaunchPolicy.Check(caseDuplicate).Should().NotBeNull(
+            "имена, отличающиеся регистром, — дубли на case-insensitive ФС (RP-1u п.6)");
 
         var tooBig = Request(files: [new SplitFileArgument("big.txt", new string('x', SplitLaunchPolicy.MaxFileBytes + 1))]);
         SplitLaunchPolicy.Check(tooBig).Should().NotBeNull(

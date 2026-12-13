@@ -105,6 +105,12 @@ export interface LibrarySelectionScope {
 
 // Причина отказа для показывающего слой: conflict — 409-конфликт (заметку
 // изменили, пока открыто): не перезаписываем, повтор — за человеком.
+// В проводке тела «Заметки» 409 при открытии недостижим по построению
+// (открытие — чтение; NoteConflictError приходит только при сохранении):
+// ветка сохранена как страховка generic-контракта хозяина (open может
+// вернуть обещание и отклониться чем угодно) — требование о конфликте
+// закрыто на контроллере заметок при сохранении (хвост M2-W1P, п.4:
+// решение — не удалять, задокументировать).
 export interface LibrarySelectionReject {
   reason: string;
   conflict: boolean;
@@ -164,8 +170,13 @@ export function createLibrarySelection(host: LibrarySelectionHost): LibrarySelec
       try {
         await host.open(path);
       } catch (e) {
-        // Отказ: выбор откатывается (человек повторит сам), ввод не трогаем.
-        if (generation === gen) selected = null;
+        // Запоздалый отказ после смены области не показываем: баннер старой
+        // области не имеет права появиться в новом теле (хвост M2-W1P, п.1);
+        // выбор в этой ситуации уже откатан самим retarget.
+        if (generation !== gen) return false;
+        // Отказ в текущей области: выбор откатывается (человек повторит сам),
+        // ввод не трогаем.
+        selected = null;
         const err = e as { status?: number; name?: string; message?: string };
         host.onReject?.({
           reason: err?.message ?? 'Не удалось открыть заметку',
@@ -177,8 +188,10 @@ export function createLibrarySelection(host: LibrarySelectionHost): LibrarySelec
       // применяем (выбор уже принадлежит новой области).
       if (generation !== gen) return false;
       // Открытие применено: выбор не «залипает» — повторный тап по той же
-      // заметке после возврата работает.
-      selected = null;
+      // заметке после возврата работает. Маркер снимаем, только если он всё
+      // ещё наш: пока шло открытие, мог начаться выбор другого объекта —
+      // запоздалый resolve A не стирает маркер B (хвост M2-W1P, п.2).
+      if (selected === path) selected = null;
       return true;
     },
     deselect(): void {
@@ -224,9 +237,14 @@ function ProjectNotesMobileBody({ ctx }: { ctx: MobileBodyCtx }) {
     });
   }
   // Смена области (проект/чат) — новое поколение: запоздалое открытие
-  // старой области отбрасывается. Ревизия в тело не приходит — хранится в
-  // scope по умолчанию (null); контроллер сверяет её, когда хозяин передаст.
+  // старой области отбрасывается, и старый баннер причины не переживает
+  // смену области (хвост M2-W1P, п.5). Ревизия в тело не приходит —
+  // хранится в scope по умолчанию (null): «отсев по ревизии» в этой
+  // проводке всегда null===null. Источник ревизии даст интегратор при
+  // включении projectLibraryBody в реестр K2 (шаг W3, хвост M2-W1P, п.6) —
+  // контроллер сверяет её, едва она появится.
   useEffect(() => {
+    setReason(null);
     selRef.current?.retarget({ projectId: ctx.project.id, sessionId: ctx.session?.id ?? null });
   }, [ctx.project.id, ctx.session?.id]);
   return (

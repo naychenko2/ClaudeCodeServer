@@ -17,7 +17,13 @@
 //  • project.tsx: в libraryGate убрать проверку scope.kind !== 'project' → краснеет
 //    «личная область — 0 целей» и DOM-проба «при запрете 0 запросов»;
 //  • project.tsx: в select убрать сверку поколения (generation !== gen → false) →
-//    краснеют пробы libraryRace «поздний A не виден в B» (чат и ревизия).
+//    краснеют пробы libraryRace «поздний A не виден в B» (чат и ревизия);
+//  • project.tsx: в catch select убрать сверку поколения перед onReject →
+//    краснеет «запоздалый отказ A ... не зовёт onReject» (хвост п.1);
+//  • project.tsx: в успешной ветке select вернуть безусловное selected = null →
+//    краснеет «resolve A не стирает маркер B ...» (хвост п.2);
+//  • project.tsx: убрать setReason(null) из эффекта смены области →
+//    краснеет «старый баннер причины не переживает смену проекта» (хвост п.5).
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import { act, createElement, type ReactElement, type ReactNode } from 'react';
 import { installFakeDom, mount, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../../../components/chat/__tests__/fakeDom';
@@ -95,6 +101,7 @@ import type { ProjectLibraryKey, ProjectLibraryGateDeps, ProjectLibraryRow } fro
 
 // ── Фикстуры ──
 const PROJECT_A = { id: 'p1', name: 'Проект A', rootPath: '/a', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };
+const PROJECT_B = { id: 'p2', name: 'Проект B', rootPath: '/b', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };
 
 // Две одноимённые заметки разных проектов: список обязан показывать только
 // заметку текущего projectId (фильтр source), а не «безымянный общий список».
@@ -152,7 +159,8 @@ async function tick(): Promise<void> {
   await act(async () => { await vi.advanceTimersByTimeAsync(100); });
 }
 
-let root: { unmount: () => void } | null = null;
+// render — перерендер того же тела с новым ctx (смена области в смонтированном теле).
+let root: { unmount: () => void; render: (el: ReactNode) => void } | null = null;
 
 // Смонтировать элемент и запомнить root для выгрузки. Тела projectLibraryBody
 // возвращают ReactNode по контракту K2 — для mount приводим к элементу.
@@ -349,6 +357,23 @@ describe('projectLibraryBody: единый вход, данные текущег
     expect(loaded.n, 'загрузка так же 0').toBe(0);
   });
 
+  it('смена области в том же теле: старый баннер причины не переживает смену проекта (хвост п.5)', async () => {
+    installFakeDom();
+    notesMock.push(NOTE_A);
+    // Хозяин отклоняет открытие — баннер причины появляется в теле проекта A.
+    const openFileFromTree = vi.fn(() => {
+      throw Object.assign(new Error('Заметка недоступна'), {});
+    });
+    const container = mountEl(projectLibraryBody('notes', makeCtx({ openFileFromTree })));
+    await tick();
+    await tapRow(container, 'Смета проекта');
+    expect(findNodeByAttr(container, 'data-library-reason', ''), 'баннер на отказе').not.toBeNull();
+    // Смена области (проект A → B) в том же смонтированном теле.
+    act(() => { root!.render(projectLibraryBody('notes', makeCtx({ project: PROJECT_B, openFileFromTree }))); });
+    await tick();
+    expect(findNodeByAttr(container, 'data-library-reason', ''), 'баннер старой области сброшен').toBeNull();
+  });
+
   it('прослушивание события не выбор: REVEAL не двигает состояние и не зовёт хозяина (c2)', async () => {
     installFakeDom();
     notesMock.push(NOTE_A);
@@ -415,6 +440,39 @@ describe('libraryRace: конкурентность выбора', () => {
     sel2.retarget({ projectId: 'p1', sessionId: 's1', revision: 'r2' });
     d2.resolve();
     expect(await pA2).toBe(false);
+  });
+
+  it('запоздалый отказ A после смены области не зовёт onReject — чужой баннер не появляется (хвост п.1)', async () => {
+    const onReject = vi.fn();
+    const d = deferred();
+    const open = vi.fn(() => d.promise);
+    const sel = createLibrarySelection({ open, onReject });
+    sel.retarget({ projectId: 'p1', sessionId: 's1' });
+    const pA = sel.select('notes/a.md');
+    // Смена области, пока открытие A в полёте: отказ придёт уже в новом поколении.
+    sel.retarget({ projectId: 'p1', sessionId: 's2' });
+    d.reject(Object.assign(new Error('старый отказ'), { status: 409 }));
+    expect(await pA, 'запоздалый отказ отброшен').toBe(false);
+    expect(onReject, 'баннер старой области не появляется в новом теле').not.toHaveBeenCalled();
+  });
+
+  it('resolve A не стирает маркер B при двух одновременных открытиях (хвост п.2)', async () => {
+    const dA = deferred();
+    const dB = deferred();
+    const open = vi.fn()
+      .mockImplementationOnce(() => dA.promise)
+      .mockImplementationOnce(() => dB.promise);
+    const sel = createLibrarySelection({ open });
+    sel.retarget({ projectId: 'p1', sessionId: 's1' });
+    const pA = sel.select('notes/a.md');
+    const pB = sel.select('notes/b.md');
+    dA.resolve();
+    expect(await pA).toBe(true);
+    expect(sel.selected, 'маркер B цел — запоздалый resolve A его не тронул').toBe('notes/b.md');
+    dB.resolve();
+    expect(await pB).toBe(true);
+    expect(sel.selected).toBe(null);
+    expect(open, 'хозяин зван по разу на каждый объект').toHaveBeenCalledTimes(2);
   });
 
   it('отказ (409): причина передана, выбор откатан, автоматических повторов 0; повтор — человек (c3)', async () => {

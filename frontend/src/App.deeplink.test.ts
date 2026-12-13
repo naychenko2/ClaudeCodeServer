@@ -665,6 +665,43 @@ describe('App: смена hash на чат внутри приложения —
     expect(win.sessionStorage.getItem('cc_pending_project_chat'), 'наш «назад» задублирован каналом выбора').toBe(null);
     expect(wsWakeups, 'наш «назад» задублирован пробуждением').toHaveLength(0);
   });
+
+  // Доработка по возврату дельта-ревью 11c98624: обход истории к записи {feature, chatId} —
+  // страница фичи, открытая из чата («Фича →», navPush WorkspacePage.tsx:2985; тот же класс
+  // — канал чипа вне проекта, App.tsx:1318). Снимок записи несёт ОБА поля, а адрес (toHash,
+  // nav.ts:62-73) — лишь сегмент /feature/: chatId в адрес не кладётся. Тест выше («наш
+  // „назад“») закрывает только однополевую запись {chatId} — класс {feature, chatId} был
+  // слепой зоной: snapshotMatchesHash сверял chatId, которого в адресе нет, со своей же
+  // записью не совпадал, маркер обхода не ставился, гейт (App.tsx:1024) пропускал
+  // cc-open-url — страница повторо-открывалась: дубль записи (navPush, WorkspacePage.tsx:2985)
+  // и стёртый указатель «← К чату» (clearBackNav, WorkspacePage.tsx:2964).
+  it('обход истории к записи {feature, chatId} — страница фичи не переоткрывается (R-дельта 11c98624)', async () => {
+    const win = globalThis as any;
+    await openProjectInsideApp();
+    // Запись E: снимок с feature И chatId, адрес той же записи — только /feature/
+    const snapshot = { screen: 'project', project, view: 'chat', feature: 'f1', chatId: 'chat-1' };
+    win.window.history.state = snapshot;
+    win.window.location.hash = '#/project/p1/feature/f1';
+    // Порядок настоящего обхода: popstate (несёт снимок записи), затем hashchange того же
+    // цикла — тот же порядок, что у теста выше.
+    const reopened: unknown[] = [];
+    const onOpenFeature = (e: Event) => { reopened.push((e as CustomEvent).detail); };
+    win.window.addEventListener('cc-open-feature', onOpenFeature);
+    win.window.dispatchEvent({ type: 'popstate', state: snapshot });
+    win.window.dispatchEvent(new Event('hashchange'));
+    await act(async () => { vi.advanceTimersByTime(100); });
+    win.window.removeEventListener('cc-open-feature', onOpenFeature);
+    // КЛЮЧЕВОЕ: обход уже восстановлен popstate — повторного открытия страницы быть не
+    // должно. Страница переоткрывается только по cc-open-feature (обработчик
+    // onOpenFeature): именно он зовёт clearBackNav (WorkspacePage.tsx:2964) и navPush
+    // (2985) — ноль диспатчей значит запись не продублирована и указатель «← К чату»
+    // не стёрт. До правки здесь прилетал {featureId, fromChatId: null, fromChat: false}
+    // из-за несхожести chatId.
+    expect(reopened, 'обход истории к записи {feature, chatId} повторо-открыл страницу фичи: chatId в адрес не кладётся, маркер обхода не поставился').toHaveLength(0);
+    // Снимок записи цел: обход его не перезаписал (чат и фича на месте).
+    expect(getNav()?.feature, 'feature пропал из снимка записи при обходе').toBe('f1');
+    expect(getNav()?.chatId, 'chatId пропал из снимка записи при обходе').toBe('chat-1');
+  });
 });
 
 // ═══ ee2959e0: внешний hashchange на под-адрес раздела «Специальности» ═══════════════════

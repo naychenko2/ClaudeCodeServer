@@ -132,8 +132,18 @@ function snapshotMatchesHash(s: NavSnapshot | null, hash: string): boolean {
   if (!s || !t || s.screen !== t.screen) return false;
   if (s.screen === 'project') {
     // Адрес несёт только id проекта: полное совпадение снимка невозможно,
-    // сверяем глубокие поля, которые toHash кладёт сегментами
-    return (s.chatId ?? null) === (t.chatId ?? null)
+    // сверяем глубокие поля, которые toHash кладёт сегментами. Приоритет
+    // сегментов у toHash: task > file > board > feature > chatId — chatId
+    // попадает в адрес, только когда ни одно из полей выше не задано.
+    // Страница фичи из чата несёт в снимке {feature, chatId} (navPush
+    // WorkspacePage), а в адресе — лишь /feature/{fid}: сверять chatId,
+    // которого в адресе нет, значит НИКОГДА не совпадать со своей же
+    // записью — настоящий обход истории к такой записи не ставил бы маркер
+    // обхода, гейт пропускал бы cc-open-url, и страница повторо-открывалась
+    // бы (дубль записи, стёртый указатель «← К чату»). Поэтому chatId
+    // сверяем только когда toHash его действительно кладёт в адрес.
+    const chatIdInHash = !s.task && !s.file && !s.board && !s.feature;
+    return (chatIdInHash ? (s.chatId ?? null) === (t.chatId ?? null) : true)
       && (s.task ?? null) === (t.taskId ?? null)
       && (s.file ?? null) === (t.file ?? null)
       && (s.board ?? false) === (t.board ?? false)

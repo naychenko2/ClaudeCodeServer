@@ -173,8 +173,10 @@ export const imageKindApi: ContextKindApi = {
     title: 'Картинка',
     hint: 'черновик «Новая картинка»',
     icon: <ImageIcon size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />,
-    // Черновик становится основным объектом сам (фокус нити → контекст), панель не прыгает
-    run: ctx => { void createDraft(enterScope(ctx.projectId, ctx.sessionId), ctx.sessionId, '', 'none'); },
+    // Черновик становится основным объектом сам (фокус нити → контекст), панель не прыгает.
+    // Результат по факту (дефект 7a0472f9): createDraft отдаёт результат мутации стора —
+    // false при отказе, причину тостует сам стор
+    run: ctx => createDraft(enterScope(ctx.projectId, ctx.sessionId), ctx.sessionId, '', 'none'),
   },
   priceSalt: (ctx, actionId) => {
     const found = actionOf(ctx, actionId);

@@ -832,16 +832,25 @@ function AdultComposer({
   // промпт ложится в поле — человек продолжит в панели «Контекст» или отправит репликой.
   // Прямой запуск с промптом (идущая карточка в ленте) — quote→startJob-цепочка
   // контекстного механизма; шторка её не дублирует (см. отчёт Ч6).
-  const handleGenerate = (kind: GenKind, text: string) => {
+  // Результат по факту (дефект 7a0472f9): тост «Черновик создан» — только после того,
+  // как create.run вернул true; при отказе (false) причину человек видит на месте — её
+  // тостует стор мутации вида, а неожиданное отклонение ловится здесь и не уходит
+  // в необработанное
+  const handleGenerate = async (kind: GenKind, text: string): Promise<void> => {
     const api = getKindApi(kind);
     if (!api?.create) {
       const label = kind === 'image' ? 'картинку' : kind === 'audio' ? 'звук' : 'видео';
       showToast('Генерация', `Пока нельзя создать: ${label}`, 'error');
       return;
     }
-    api.create.run({ projectId: project?.id ?? null, sessionId, isMobile: true });
     setText(text);
-    showToast(api.create.title, 'Черновик создан — продолжите в панели «Контекст»');
+    try {
+      const ok = await api.create.run({ projectId: project?.id ?? null, sessionId, isMobile: true });
+      if (!ok) return; // причина отказа — на месте, сторами мутаций вида
+      showToast(api.create.title, 'Черновик создан — продолжите в панели «Контекст»');
+    } catch (e) {
+      showToast('Генерация', (e as Error)?.message || 'Не удалось создать черновик', 'error');
+    }
   };
   // Меню с якорем само Esc не ловит
   useEffect(() => {

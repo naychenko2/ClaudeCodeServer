@@ -10,7 +10,8 @@
 //     действие даёт 1 вызов в свою область, при запрете операции или отключённой сборке 0 вызовов;
 //     смена области не подставляет проект;
 //   • c4: videoRace: двойное нажатие → 1 запрос, поздний A не меняет B; отказ, конфликт и
-//     повторное открытие → 0 автоматических повторов, текст сохранён.
+//     повторное открытие → 0 автоматических повторов, текст сохранён; сбой чтения при кеша →
+//     причина видна во вкладке, повтор перечитывает фильм (force, 1 запрос).
 // Окружение — node + linkedom (как mobileBoard.test.tsx): ширина 360, мобильная ветка.
 // Подмена транспорта: методы videoApi — счётчики-спайы; kit.request — маршрутизатор с логом
 // (озвучка зовёт ручки «Звука» напрямую); fake-сервер фильма держит ревизию и отказывает 409
@@ -18,7 +19,10 @@
 //
 // Мутации (в копии, scripts/mutation-copy.sh):
 //   • убрать проверку поколения в filmApply (store/videoStore.ts) → красный «поздний A не меняет B»;
-//   • убрать дубль-блокировку в filmBegin (if (_filmOps.has(k)) return null) → красный «двойное нажатие».
+//   • убрать дубль-блокировку в filmBegin (if (_filmOps.has(k)) return null) → красный «двойное нажатие»;
+//   • убрать сверку поколения из успешного ответа loadFilm → красные пробы видеоRace-чтения (store/videoStore.test.ts);
+//   • убрать force из retry-таймера сбоя чтения → красный «повтор перечитывает фильм при кеша»;
+//   • убрать баннер film.error из FilmTab → красный «причина видна во вкладке».
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
@@ -87,7 +91,7 @@ const { videoApi, ERR } = await import('../api');
 const { CATALOG, FILM_PATH, PREFS, QUOTE, film, scene, threads, version } = await import('../mocks');
 const {
   __resetVideoStore, __applyThreads, __setFilm, __setScopeData, getFilm, getThreadsState,
-  patchFilm, getPendingAny,
+  patchFilm, loadFilm, getPendingAny,
 } = await import('../store/videoStore');
 const { __applyChatContext, __resetChatContextStore } = await import('../../../lib/chatContext/store');
 const { __resetGenDrafts } = await import('../../../lib/genDrafts');
@@ -596,5 +600,26 @@ describe('c4 · VideoMobile: videoRace', () => {
     const before = s.settings.mock.calls.length;
     await act(async () => { await sleep(700); });
     expect(s.settings.mock.calls.length).toBe(before);
+  });
+
+  it('сбой чтения при кеша: причина видна во вкладке, повтор перечитывает фильм', async () => {
+    seedScene(PID, SID);
+    __setFilm(SID, FILM_PATH, film());
+    const s = stubs();
+    s.filmState.mockRejectedValue(Object.assign(new Error('сервер недоступен'), { status: 503 }));
+    // Принудительное чтение (например, переподключение) упало: кеш пережил сбой
+    await loadFilm(PID, SID, FILM_PATH, true);
+    expect(getFilm(SID, FILM_PATH).state?.revision).toBe('9f2c');
+    expect(getFilm(SID, FILM_PATH).error).toContain('сервер недоступен');
+    const ctx: Ctx = { projectId: PID, sessionId: SID, isMobile: true, onClose: () => {} };
+    await render(createElement(FilmTab, { ctx, path: FILM_PATH, editor: { workWith: () => {}, afterNewScene: () => {} } }));
+    // Отказ при наличии кеша не тихий: вкладка показывает, что данные из кеша, и причину
+    expect((doc.querySelector('[data-video-film-read-error]')?.textContent ?? '')).toContain('сервер недоступен');
+    // Повтор по таймеру идёт с force — реальный запрос, а не ранний выход; успех снимает отказ
+    s.filmState.mockResolvedValue(film({ revision: 'after-retry' }));
+    await act(async () => { await sleep(2100); });
+    expect(s.filmState).toHaveBeenCalledTimes(2);
+    expect(getFilm(SID, FILM_PATH).state?.revision).toBe('after-retry');
+    expect(doc.querySelector('[data-video-film-read-error]')).toBeNull();
   });
 });

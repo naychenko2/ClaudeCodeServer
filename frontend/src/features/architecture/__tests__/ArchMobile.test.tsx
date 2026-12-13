@@ -10,7 +10,9 @@
 //  • graphRace: два нажатия «Сохранить» — 1 запись (дубль по узлу+версии+значению);
 //    A→B с поздним A — 0 изменений B (защита поколения отбрасывает ответ старого
 //    поколения); конфликт 409 не теряет правку (ввод в форме, повтор — вручную,
-//    от новой версии).
+//    от новой версии); ключ записи не переживает эпоху: после пересоздания экрана
+//    (шторку закрыли и открыли, PUT отбит по эпохе) повтор с тем же значением —
+//    НОВЫЙ PUT, а не молчаливый выход в дубль-проверку (доработка M2-W2G, блокер 2).
 // Окружение — node + fakeDom (паттерн broadcast.test.tsx); стор architectureStore —
 // настоящий; управляемы api.projects.architectureModel/architectureSaveModel
 // (через мок aihome_shell/kit — оба модуль их берут оттуда) и useSubsystem.
@@ -389,5 +391,54 @@ describe('graphRace — дубль, поколение, конфликт (c3)', 
     expect(h.saveCalls[1].baseVersion).toBe('v10');
     const sent = JSON.parse(h.saveCalls[1].content) as { state: { model: { systems: Record<string, unknown>[] } } };
     expect(sent.state.model.systems[0].description).toBe('Моя правка');
+  });
+
+  // Блокер 2 доработки M2-W2G: ключ записи не должен переживать эпоху. Трасса:
+  // PUT в полёте → шторку закрыли и открыли заново (эффект монтирования сдвигает
+  // saveEpoch) → loadArchitecture при status='ready' выходит рано (модель не
+  // перечитана) → ответ PUT отбит по эпохе, finally ключ не чистит → правка того
+  // же узла с тем же значением попадает в дубль-проверку и молча возвращает false:
+  // «Сохранить» не делает ничего — без баннера и без запроса.
+  itArch('ключ записи не переживает эпоху: после пересоздания экрана повтор — новый PUT', async () => {
+    const c = await setup();
+    await openCard(c, 'sys-1');
+    clickTestId(c, 'arch-fields-open');
+    await flush();
+    h.saveMode = 'deferred';
+    typeField(c, 'Описание', 'Правка А');
+    clickTestId(c, 'arch-save');
+    await flush();
+    expect(h.saveCalls.length).toBe(1);
+    // шторка закрыта и открыта заново: новый экземпляр экрана, его эффект
+    // монтирования сдвигает saveEpoch. Модули НЕ сбрасываем — защиты модульного
+    // уровня (saveEpoch/inflightKey) обязаны пережить пересоздание компонента
+    act(() => { liveRoot!.unmount(); });
+    liveRoot = null;
+    const re = mount(createElement(Comp.ArchitectureMobileTree, { projectId: 'p-arch' }));
+    liveRoot = re.root;
+    await flush();
+    // ответ PUT прежней эпохи приходит — отбрасывается; модель не перечитана
+    // (loadArchitecture при status='ready' вышел бы рано, запроса к файлу нет)
+    act(() => { h.saveResolvers[0].res(h.saveResult); });
+    await flush();
+    expect(h.saveCalls.length).toBe(1);
+    expect(h.modelCalls.length).toBe(1);
+    // законная новая запись: тот же узел и то же значение — PUT обязан уйти
+    await openCard(re.container, 'sys-1');
+    clickTestId(re.container, 'arch-fields-open');
+    await flush();
+    typeField(re.container, 'Описание', 'Правка А');
+    clickTestId(re.container, 'arch-save');
+    await flush();
+    expect(h.saveCalls.length).toBe(2);
+    // фаза записи видима: PUT в полёте (saveMode='deferred') — кнопка «Сохранить»
+    // заблокирована (disabled/loading). Молчаливый no-op — это return до
+    // setPhase('saving'): без запроса И без блокировки кнопки
+    const saveBtn = findNodeByAttr(re.container, 'data-testid', 'arch-save');
+    expect(saveBtn, 'кнопка записи на месте').not.toBeNull();
+    expect(reactProps(saveBtn!)!.disabled, 'фаза saving видима: кнопка заблокирована, пока PUT в полёте').toBe(true);
+    expect(h.saveCalls[1].baseVersion).toBe('v1');
+    const sent = JSON.parse(h.saveCalls[1].content) as { state: { model: { systems: Record<string, unknown>[] } } };
+    expect(sent.state.model.systems[0].description).toBe('Правка А');
   });
 });

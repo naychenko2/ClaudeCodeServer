@@ -69,7 +69,10 @@ public static class AcceptanceRules
     // существующее требование эпика (ValidateCovers), а id требования эпика среди
     // ручных не встречается. Маркер переживает удаление R из эпика: устаревшая копия
     // узнаётся и после того, как id пропал из списка требований.
-    public static bool IsEpicCopy(AcceptanceCriterion c) => c.Covers?.Contains(c.Id) == true;
+    // Реализация признака — в модели (спина, дефект 8fab024d): root-сервисы читают
+    // AcceptanceCriterion.IsEpicCopy без ссылки на эту вертикаль. Здесь — делегат,
+    // чтобы вызовы внутри Tasks не менялись.
+    public static bool IsEpicCopy(AcceptanceCriterion c) => c.IsEpicCopy;
 
     // Отсечение R-копий финала из входящего/хранящегося списка: и текущие (id ∈ требования
     // эпика — клиент переслал эхо), и устаревшие (маркер IsEpicCopy). Остаток — ручная

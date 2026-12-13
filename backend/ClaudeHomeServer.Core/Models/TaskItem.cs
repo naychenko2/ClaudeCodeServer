@@ -447,7 +447,15 @@ public class StageDecision
 // сериализуется без этого поля. Ссылки сверяются с эпиком в TaskManager (неизвестный/чужой R —
 // отказ); у автокритериев финала Covers=[свой id] — копия требования эпика.
 public record AcceptanceCriterion(string Id, string Text,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? Covers = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? Covers = null)
+{
+    // Маркер автокопии требования эпика (собирает AcceptanceRules.AssembleFinal вертикали Tasks):
+    // Covers ссылается на САМА себя. Ручные критерии так не помечены. Единственный источник
+    // признака — здесь, в модели (спине): root-сервисы читают его без ссылки на вертикаль
+    // (дефект 8fab024d). JsonIgnore — признак производный, в хранении не появляется.
+    [JsonIgnore]
+    public bool IsEpicCopy => Covers?.Contains(Id) == true;
+}
 
 // Свидетельство по критерию: How — чем проверено, Result — что получилось (вывод, цифры).
 public record AcceptanceEvidence(string CriterionId, string How, string Result);

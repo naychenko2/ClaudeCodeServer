@@ -1040,9 +1040,11 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         if (task.Role == TaskRoles.Final)
         {
             // R-копии финала: id критерия совпадает с id требования эпика
-            // (AcceptanceRules.AssembleFinal), Covers=[свой id] — маркер IsEpicCopy.
+            // (AcceptanceRules.AssembleFinal вертикали Tasks), Covers=[свой id] — маркер
+            // IsEpicCopy. Признак читается с модели (спина), без ссылки на вертикаль
+            // (дефект 8fab024d): root-сервисы не зависят от Services.Tasks напрямую.
             var ids = task.Acceptance
-                .Where(AcceptanceRules.IsEpicCopy)
+                .Where(c => c.IsEpicCopy)
                 .Select(c => c.Id)
                 .Distinct(StringComparer.Ordinal)
                 .ToList();

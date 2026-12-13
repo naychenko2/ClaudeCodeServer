@@ -81,10 +81,10 @@ public sealed class SplitBridgeProtocolTests
         var bytes = Frame(SplitBridgeChannel.Stdin, 1, "данные");
 
         // Ни заголовка целиком, ни тела: «Incomplete» — слушатель ждёт байты, соединение живёт
-        SplitBridgeProtocol.TryParseFrame(bytes.AsSpan(0, 5), out _, out var consumed)
+        SplitBridgeProtocol.TryParseFrame(bytes.AsMemory(0, 5), out _, out var consumed)
             .Should().Be(SplitBridgeProtocol.Parse.Incomplete);
         consumed.Should().Be(0);
-        SplitBridgeProtocol.TryParseFrame(bytes.AsSpan(0, SplitBridgeProtocol.HeaderBytes + 2), out _, out consumed)
+        SplitBridgeProtocol.TryParseFrame(bytes.AsMemory(0, SplitBridgeProtocol.HeaderBytes + 2), out _, out consumed)
             .Should().Be(SplitBridgeProtocol.Parse.Incomplete);
 
         // Дочитали — кадр разобран, consumed равлен длине кадра
@@ -106,12 +106,32 @@ public sealed class SplitBridgeProtocolTests
         consumed1.Should().Be(first.Length);
         frame1.Channel.Should().Be(SplitBridgeChannel.Stdin);
 
-        var rest = stream.AsSpan(consumed1);
+        var rest = stream.AsMemory(consumed1);
         SplitBridgeProtocol.TryParseFrame(rest, out var frame2, out var consumed2)
             .Should().Be(SplitBridgeProtocol.Parse.Parsed);
         consumed2.Should().Be(second.Length);
         frame2.Channel.Should().Be(SplitBridgeChannel.Exit);
         frame2.Sequence.Should().Be(2);
+    }
+
+    [Fact]
+    public void PayloadКадра_СрезБуфераБезМатериализации()
+    {
+        // RP-1 п.9: разбор zero-copy — payload кадра есть срез исходного буфера, а копия;
+        // проверка стороны идёт по заголовку до чтения payload: кадр, отвергнутый для
+        // наружной стороны, не стоит слушателю копирования МиБ данных
+        var bytes = Frame(SplitBridgeChannel.Stdout, 1, "исходный-текст");
+        SplitBridgeProtocol.TryDecode(bytes, out var frame).Should().BeTrue();
+
+        // Правим буфер после разбора: копия держала бы старое значение, срез видит изменение
+        bytes[SplitBridgeProtocol.HeaderBytes] = (byte)'X';
+        frame.Payload.ToArray()[0].Should().Be((byte)'X',
+            "payload — zero-copy срез буфера: разбор его не материализует");
+
+        // Кадр отвергнутой стороны слушатель не читает: сторона решается каналом, не трогая payload
+        SplitBridgeProtocol.IsFrameAllowed(SplitBridgeSide.Outer, frame).Should().BeFalse(
+            "Stdout из наружной стороны — отказ по заголовку, payload не читается");
+        SplitBridgeProtocol.IsFrameAllowed(SplitBridgeSide.Inner, frame).Should().BeTrue();
     }
 
     [Fact]

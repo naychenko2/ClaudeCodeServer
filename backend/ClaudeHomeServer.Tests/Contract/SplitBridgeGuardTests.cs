@@ -8,8 +8,9 @@ namespace ClaudeHomeServer.Tests.Contract;
 /// Сторож split-моста (OC-ISO, разрез §2.2 У4; образец — RelayProtocolGuardTests/G6):
 /// перечень операций моста замкнут, числа каналов зеркалят канал исполнения. Новая операция
 /// или канал без правки allow-list ниже красит сборку. Правка allow-list — осознанное
-/// решение с ревью, а не побочный эффект. Сторона операций (кто что шлёт) проверяется
-/// кадровыми тестами SplitBridgeProtocolTests — здесь только замкнутость перечня.
+/// решение с ревью, а не побочный эффект. Кто что шлёт — проверяется кадровыми тестами
+/// SplitBridgeProtocolTests; здесь — замкнутость перечня и явная классификация каждой
+/// операции по стороне (RP-1 п.10: новая операция ⇒ явно в StdinOps или OuterDenied).
 /// </summary>
 public sealed class SplitBridgeGuardTests
 {
@@ -29,6 +30,23 @@ public sealed class SplitBridgeGuardTests
         Constants(typeof(SplitBridgeOps)).Should().BeEquivalentTo(AllowedOperations,
             "новая операция split-моста — только с правкой allow-list сторожа");
         SplitBridgeOps.All.Should().BeEquivalentTo(AllowedOperations);
+    }
+
+    [Fact]
+    public void КаждаяОперация_РовноОднаСторона()
+    {
+        // Механический сторож (RP-1 п.10): новая операция обязан явно отнесена к стороне —
+        // в StdinOps (разрешено снаружи) либо в OuterDenied (запрещено). Операция вне
+        // классификации красит сборку: решение о стороне — осознанная правка с ревью,
+        // а не побочный эффект добавления в All. Сам IsAllowed default-deny (снаружи
+        // пропущены только StdinOps), но сторож не даёт перечням разойтись с All
+        foreach (var op in SplitBridgeOps.All)
+            (SplitBridgeOps.StdinOps.Contains(op) ^ SplitBridgeOps.OuterDenied.Contains(op)).Should()
+                .BeTrue($"операция «{op}» должна входить ровно в один набор: StdinOps или OuterDenied");
+
+        SplitBridgeOps.StdinOps.Concat(SplitBridgeOps.OuterDenied)
+            .Should().BeEquivalentTo(SplitBridgeOps.All,
+                "классификация покрывает весь перечень операций: без пробелов и без дублей");
     }
 
     [Fact]

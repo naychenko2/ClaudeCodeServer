@@ -18,11 +18,28 @@ public interface ISplitHostLauncher
     /// Поднимает пару контейнеров сессии (внутренний Claude и мост к наружной заглушке) и
     /// открывает его stdio. Ключ сессии — «владелец/сессия» (У13): пути, имена контейнеров
     /// и сокет не пересекаются между владельцами.
+    ///
+    /// Отмена во время запуска (<paramref name="cancellationToken"/>, RP-1 п.11): если
+    /// отмена пришла до завершения подъёма, реализация обязана погасить уже поднятые
+    /// контейнеры и сокет сессии и выбросить OperationCanceledException — полуребённой
+    /// пары не остаётся и ключ сессии не занимает. Контракт исполняет SplitHostManager
+    /// (OC-2A); потребитель вправе считать отменённый StartAsync не запустившим сессию.
     /// </summary>
     Task<ISplitHostSession> StartAsync(SplitHostRequest request, CancellationToken cancellationToken = default);
 }
 
-/// <summary>Что запустить: владелец, ключ сессии и проверенные параметры внутреннего Claude.</summary>
+/// <summary>
+/// Что запустить: владелец, ключ сессии и проверенные параметры внутреннего Claude.
+///
+/// Формат ключей (RP-1 п.12): <paramref name="OwnerId"/> — строгий один сегмент пути:
+/// без «/» и «\», не «.» и не «..» (иначе per-owner-граница У13 не определима: «a/../b»
+/// схлопнулось бы в «b», «owner/» — в «owner»); <paramref name="SessionKey"/> —
+/// «владелец/сессия»: часть владельца — тот же строгий один сегмент, часть сессии —
+/// идентификатор сессии чата. Имена контейнеров, сокет и пути маунтов строятся из ключа
+/// и не должны пересекаться между владельцами. Формат проверяет при получении реализация
+/// (SplitHostManager, OC-2A); <see cref="SplitMountPolicy"/> независимо сверяет ownerId
+/// ещё раз перед сборкой маунтов внутренней роли.
+/// </summary>
 public sealed record SplitHostRequest(string OwnerId, string SessionKey, SplitLaunchRequest Launch);
 
 /// <summary>
@@ -36,6 +53,12 @@ public sealed class SplitHostRefusedException(string message) : Exception(messag
 /// потребитель: <see cref="DisposeAsync"/> (а также <see cref="StopAsync"/>) гасит оба
 /// контейнера и сокет сессии (У14 — сироты не остаются после «Стоп», удаления чата
 /// и смерти бэкенда). Обрыв канала гасит пару без резервного запуска (У12).
+///
+/// Идемпотентность (RP-1 п.11): <see cref="StopAsync"/> и <see cref="DisposeAsync"/>
+/// идемпотентны — повторные вызовы, вызовы параллельно друг с другом и вызовы после
+/// уже вышедшего внутреннего процесса завершаются без исключения и без повторного
+/// «убийства» контейнеров; после первого завершённого вызова пара погашена. Контракт
+/// исполняет реализация (SplitHostManager, OC-2A).
 /// </summary>
 public interface ISplitHostSession : IAsyncDisposable
 {
@@ -54,6 +77,10 @@ public interface ISplitHostSession : IAsyncDisposable
     /// <summary>Ждать выхода внутреннего процесса и вернуть его код выхода.</summary>
     Task<int> WaitExitAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>Погасить пару по причине (остановка хода, удаление чата, обрыв моста).</summary>
+    /// <summary>
+    /// Погасить пару по причине (остановка хода, удаление чата, обрыв моста). Идемпотентно
+    /// (RP-1 п.11): повторные вызовы и вызовы после <see cref="IAsyncDisposable.DisposeAsync"/>
+    /// безвредны — пара гарантированно погашена после первого завершённого вызова.
+    /// </summary>
     Task StopAsync(string reason, CancellationToken cancellationToken = default);
 }

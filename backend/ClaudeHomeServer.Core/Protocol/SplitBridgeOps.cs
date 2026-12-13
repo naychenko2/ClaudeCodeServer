@@ -47,17 +47,30 @@ public static class SplitBridgeOps
         [Stdin, StdinEof, Stdout, Stderr, Exit, Control];
 
     /// <summary>
-    /// Операции, запрещённые наружной стороне: из неё пропущены ровно <see cref="Stdin"/> и
-    /// <see cref="StdinEof"/>. Чужой <see cref="Exit"/> — ложное завершение хода и повод для
-    /// резервного запуска (У12); <see cref="Control"/> — команда через мост (У4).
+    /// Операции, разрешённые наружной стороне: ровно stdin и его конец — единственное, что
+    /// наружная сторона шлёт в мост. Публичны для сторожа (RP-1 п.10): каждая операция
+    /// <see cref="All"/> явно отнесена к стороне — здесь либо в <see cref="OuterDenied"/>;
+    /// операция без явной классификации наружной стороной по умолчанию не допускается.
     /// </summary>
-    private static readonly string[] OuterDenied = [Stdout, Stderr, Exit, Control];
+    public static readonly IReadOnlyList<string> StdinOps = [Stdin, StdinEof];
+
+    /// <summary>
+    /// Операции, запрещённые наружной стороне: дополнение <see cref="StdinOps"/> в пределах
+    /// <see cref="All"/>. Чужой <see cref="Exit"/> — ложное завершение хода и повод для
+    /// резервного запуска (У12); <see cref="Control"/> — команда через мост (У4). Публичны
+    /// для сторожа (RP-1 п.10): SplitBridgeGuardTests сверяет, что классификация покрывает
+    /// весь перечень без пробелов и пересечений — новая операция без явного решения о
+    /// стороне красит сборку.
+    /// </summary>
+    public static readonly IReadOnlyList<string> OuterDenied = [Stdout, Stderr, Exit, Control];
 
     /// <summary>
     /// Годится ли операция <paramref name="op"/> от стороны <paramref name="side"/>. Незнакомая
-    /// операция (нет в <see cref="All"/>) — отказ с любой стороны.
+    /// операция (нет в <see cref="All"/>) — отказ с любой стороны. Наружная сторона — только
+    /// <see cref="StdinOps"/> (default-deny): операция без явной классификации сама по себе
+    /// наружу не открывается, её сторона решается явной правкой перечней.
     /// </summary>
     public static bool IsAllowed(SplitBridgeSide side, string? op) =>
         op is not null && All.Contains(op) &&
-        (side == SplitBridgeSide.Inner || !OuterDenied.Contains(op));
+        (side == SplitBridgeSide.Inner || StdinOps.Contains(op));
 }

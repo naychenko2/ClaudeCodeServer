@@ -148,15 +148,17 @@ public sealed class SplitLaunchPolicyTests
     public void СписокConfigDir_Отказ()
     {
         // Список папок профиля (в стоке OpenCode умеет configDirs и автопереход между
-        // папками — У2/П6): отказ; ровно один абсолютный путь — проходит
-        var list = Request(env: new Dictionary<string, string>
-            { [SplitLaunchPolicy.ConfigDirKey] = $"/stand/profiles/a{Path.PathSeparator}/stand/profiles/b" });
-        SplitLaunchPolicy.Check(list).Should().NotBeNull(
-            "configDir списком — автопереход между папками недопустим (У2)");
-
+        // папками — У2/П6): отказ; ровно один абсолютный путь — проходит. Разделители
+        // списка — «;» и «,»; «:» разделителем НЕ является (RP-1 п.8): на Linux это
+        // легитимный символ пути, на Windows — часть диск-префикса
         var semicolon = Request(env: new Dictionary<string, string>
             { [SplitLaunchPolicy.ConfigDirKey] = "/stand/profiles/a;/stand/profiles/b" });
-        SplitLaunchPolicy.Check(semicolon).Should().NotBeNull();
+        SplitLaunchPolicy.Check(semicolon).Should().NotBeNull(
+            "configDir списком — автопереход между папками недопустим (У2)");
+
+        var comma = Request(env: new Dictionary<string, string>
+            { [SplitLaunchPolicy.ConfigDirKey] = "/stand/profiles/a,/stand/profiles/b" });
+        SplitLaunchPolicy.Check(comma).Should().NotBeNull("запятая — тоже разделитель списка папок");
 
         var relative = Request(env: new Dictionary<string, string>
             { [SplitLaunchPolicy.ConfigDirKey] = "profiles/owner" });
@@ -170,6 +172,14 @@ public sealed class SplitLaunchPolicyTests
         var single = Request(env: new Dictionary<string, string>
             { [SplitLaunchPolicy.ConfigDirKey] = "/stand/profiles/owner" });
         SplitLaunchPolicy.Check(single).Should().BeNull();
+
+        // Одиночный путь с «:» — легитимен: путь абсолютный, список не задан. Значение
+        // из системной временной папки — абсолютное на обеих ОС и содержит «:» (символ
+        // пути на Linux, диск-префикс на Windows) — платформа-независимая проверка
+        var colon = Request(env: new Dictionary<string, string>
+            { [SplitLaunchPolicy.ConfigDirKey] = Path.Combine(Path.GetTempPath(), "pro:files") });
+        SplitLaunchPolicy.Check(colon).Should().BeNull(
+            "«:» в пути — легитимный символ, а не разделитель configDirs (RP-1 п.8)");
     }
 
     [Theory]
@@ -183,6 +193,8 @@ public sealed class SplitLaunchPolicyTests
     [InlineData("--verbose=yes")]
     [InlineData("--allow-dangerously-skip-permissions")]
     [InlineData("--fork-session")]
+    [InlineData("--session-id=ne-uuid")]
+    [InlineData("--session-id=")]
     public void ЗначениеИлиФлагВнеЭталона_Отказ(string flag)
     {
         // Значения эталонных флагов и родственники запретов — отказ: политика сверяет
@@ -202,6 +214,22 @@ public sealed class SplitLaunchPolicyTests
 
         var dotDot = Request(files: [new SplitFileArgument("..", "промпт")]);
         SplitLaunchPolicy.Check(dotDot).Should().NotBeNull();
+
+        // «a..b» — легитимное имя: проверка «.»/«..» точная, а не Contains("..") (RP-1 п.7)
+        var dotsInName = Request(files: [new SplitFileArgument("a..b.txt", "промпт")]);
+        SplitLaunchPolicy.Check(dotsInName).Should().BeNull(
+            "«a..b.txt» — имя файла без разделителей: Contains(\"..\") отвергал его сверхстрого");
+
+        // «:» в имени — отказ (RP-1 п.7): на Windows «:» в имени — диск/альтернативный поток
+        var colonName = Request(files: [new SplitFileArgument("pro:mpt.txt", "промпт")]);
+        SplitLaunchPolicy.Check(colonName).Should().NotBeNull(
+            "«:» в имени файлового аргумента — имя файла Windows не допускает");
+
+        // Дубли имён — отказ (RP-1 п.6): второй файл с тем же именем тихо подменил бы первый
+        var duplicates = Request(files:
+            [new SplitFileArgument("prompt.txt", "один"), new SplitFileArgument("prompt.txt", "два")]);
+        SplitLaunchPolicy.Check(duplicates).Should().NotBeNull(
+            "дубли имён файловых аргументов — подмена содержимого: сервер пишет файлы в каталог запуска");
 
         var tooBig = Request(files: [new SplitFileArgument("big.txt", new string('x', SplitLaunchPolicy.MaxFileBytes + 1))]);
         SplitLaunchPolicy.Check(tooBig).Should().NotBeNull(

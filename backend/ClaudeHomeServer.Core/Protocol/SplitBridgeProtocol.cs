@@ -21,7 +21,9 @@ public enum SplitBridgeChannel : byte
     Control = 9,
 }
 
-/// <summary>Кадр split-моста. Номера данных идут с 1 подряд, у каждой стороны свои.</summary>
+/// <summary>Кадр split-моста. Номера данных идут с 1 подряд, у каждой стороны свои.
+/// Payload — срез буфера разбора, не копия (zero-copy, RP-1 п.9): действителен, пока
+/// вызывающий не начнёт использовать или перезаписать буфер повторно.</summary>
 public readonly record struct SplitBridgeFrame(
     SplitBridgeChannel Channel, ulong Sequence, ReadOnlyMemory<byte> Payload);
 
@@ -65,23 +67,32 @@ public static class SplitBridgeProtocol
         return buffer;
     }
 
-    /// <summary>Инкрементальный разбор из буфера потока: кадр, число потреблённых байт и вердикт.</summary>
+    /// <summary>
+    /// Инкрементальный разбор из буфера потока: кадр, число потреблённых байт и вердикт.
+    ///
+    /// Zero-copy (RP-1 п.9): payload кадра — срез исходного буфера, а не копия; разбор
+    /// кадра, который слушатель отвергнет по стороне (<see cref="IsFrameAllowed"/>), не
+    /// материализует МиБ данных. Проверка стороны идёт по заголовку — до чтения payload;
+    /// срез действителен, пока вызывающий не перезапишет буфер, поэтому кадр не держат
+    /// дальше одной итерации разбора.
+    /// </summary>
     public static Parse TryParseFrame(
-        ReadOnlySpan<byte> buffer, out SplitBridgeFrame frame, out int consumed)
+        ReadOnlyMemory<byte> buffer, out SplitBridgeFrame frame, out int consumed)
     {
         frame = default;
         consumed = 0;
         if (buffer.Length < HeaderBytes) return Parse.Incomplete;
 
-        var channel = (SplitBridgeChannel)buffer[0];
+        var header = buffer.Span;
+        var channel = (SplitBridgeChannel)header[0];
         if (!Enum.IsDefined(channel)) return Parse.Refused;
 
-        var sequence = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(buffer.Slice(1, 8));
-        var length = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(buffer.Slice(9, 4));
+        var sequence = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(header.Slice(1, 8));
+        var length = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(header.Slice(9, 4));
         if (length > MaxPayloadBytes) return Parse.Refused;
         if (buffer.Length < HeaderBytes + length) return Parse.Incomplete;
 
-        frame = new SplitBridgeFrame(channel, sequence, buffer.Slice(HeaderBytes, (int)length).ToArray());
+        frame = new SplitBridgeFrame(channel, sequence, buffer.Slice(HeaderBytes, (int)length));
         consumed = HeaderBytes + (int)length;
         return Parse.Parsed;
     }
@@ -93,7 +104,7 @@ public static class SplitBridgeProtocol
     /// </summary>
     public static bool TryDecode(ReadOnlyMemory<byte> message, out SplitBridgeFrame frame)
     {
-        var verdict = TryParseFrame(message.Span, out frame, out var consumed);
+        var verdict = TryParseFrame(message, out frame, out var consumed);
         return verdict == Parse.Parsed && consumed == message.Length;
     }
 

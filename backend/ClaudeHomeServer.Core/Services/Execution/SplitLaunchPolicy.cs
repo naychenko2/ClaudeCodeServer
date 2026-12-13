@@ -115,6 +115,10 @@ public static class SplitLaunchPolicy
     /// (<see cref="ForbiddenFlags"/>) — отказ с явным текстом; <c>--resume</c> — только с id
     /// родной сессии чата (<paramref name="resumeSessionId"/>): чужой id или resume без
     /// своего id — отказ (У1, седьмой запрет).
+    ///
+    /// Пустой argv здесь не отвергается (RP-1 п.5): полный эталонный argv с обязательными
+    /// флагами собирает менеджер пары (OC-2A) — политика сверяет каждый пришедший токен,
+    /// но не дублирует таблицу полноты запуска менеджера.
     /// </summary>
     public static string? CheckArgs(IReadOnlyList<string> args, string? resumeSessionId)
     {
@@ -169,7 +173,10 @@ public static class SplitLaunchPolicy
         "--effort" => value is "low" or "medium" or "high" or "xhigh" or "max"
             ? null : $"--effort только low|medium|high|xhigh|max (получено «{value}»)",
         "--model" => value.Length > 0 ? null : "--model с пустым значением",
-        "--session-id" => value.Length > 0 ? null : "--session-id с пустым значением",
+        // --session-id (RP-1 п.4): id сессии заводит сервер и он UUID — политика сверяет
+        // формат; родственность id сессии держит менеджер, выдающий id и собирающий argv (OC-2A)
+        "--session-id" => Guid.TryParse(value, out _) ? null
+            : $"--session-id — только UUID сессии чата (его заводит сервер): «{value}» формату не соответствует",
         "--allowedTools" => value.Length > 0 ? null : "--allowedTools с пустым значением",
         "--tools" => value.Length == 0 ? null : "Внутренние инструменты отключены: --tools= только пустой (эталон tools: [])",
         "--setting-sources" => value.Length == 0 ? null : "--setting-sources= только пустой (эталон settingSources: [])",
@@ -186,7 +193,15 @@ public static class SplitLaunchPolicy
     /// <summary>
     /// Проверка окружения запуска: профиль Claude (<see cref="ConfigDirKey"/>) — ровно один
     /// абсолютный путь. Список (в стоке OpenCode умеет несколько папок configDirs и
-    /// автопереход между ними) — отказ (У2/П6).
+    /// автопереход между ними) — отказ (У2/П6); разделители списка — «;» и «,». «:»
+    /// разделителем НЕ является (RP-1 п.8): на Linux это легитимный символ пути, на
+    /// Windows — часть диск-префикса; проверка по PathSeparator давала бы ложный отказ.
+    ///
+    /// Привязка значения к корню стенда и профилю владельца (<c>ProfilesRoot/owner</c>)
+    /// здесь не выполняется (RP-1 п.14): это ответственность менеджера пары (OC-2A) —
+    /// он собирает окружение из того же контекста, что и маунты (SplitMountContext),
+    /// поэтому профиль и CLAUDE_CONFIG_DIR не могут разойтись; политика сверяет
+    /// форму: один путь, абсолютный, не список.
     /// </summary>
     public static string? CheckEnv(IReadOnlyDictionary<string, string> serverEnv)
     {
@@ -196,7 +211,7 @@ public static class SplitLaunchPolicy
             return "CLAUDE_CONFIG_DIR пуст: профиль Claude не определён";
         if (!Path.IsPathFullyQualified(dir))
             return "CLAUDE_CONFIG_DIR должен быть абсолютным путём профиля владельца";
-        if (dir.Contains(';') || dir.Contains(',') || dir.Contains(Path.PathSeparator))
+        if (dir.Contains(';') || dir.Contains(','))
             return "CLAUDE_CONFIG_DIR списком запрещён (У2): профиль — ровно один путь, автопереход между папками недопустим";
         return null;
     }
@@ -217,10 +232,12 @@ public static class SplitLaunchPolicy
     }
 
     /// <summary>
-    /// Проверка файловых аргументов: имя — только имя файла (без разделителей и «..»),
-    /// содержимое — с потолком <see cref="MaxFileBytes"/>, число — с потолком
-    /// <see cref="MaxFileCount"/>. Файл сверх потолка — отказ, а не урезание: тихо
-    /// обрезанный промпт или конфиг был бы подменой.
+    /// Проверка файловых аргументов: имя — только имя файла (без разделителей, «.»/«..»
+    /// и «:»), содержимое — с потолком <see cref="MaxFileBytes"/>, число — с потолком
+    /// <see cref="MaxFileCount"/>. Дубли имён — отказ (RP-1 п.6): сервер пишет файлы
+    /// в каталог запуска, и второй файл с тем же именем тихо подменил бы первый.
+    /// Файл сверх потолка — отказ, а не урезание: тихо обрезанный промпт или конфиг
+    /// был бы подменой.
     /// </summary>
     public static string? CheckFiles(IReadOnlyList<SplitFileArgument>? files)
     {
@@ -228,12 +245,25 @@ public static class SplitLaunchPolicy
         if (files.Count > MaxFileCount)
             return $"Файловых аргументов {files.Count} — потолок {MaxFileCount}";
 
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var file in files)
         {
+            // RP-1 п.7: проверка «.»/«..» ТОЧНАЯ, а не Contains("..") — «a..b.txt»
+            // легитимное имя; без разделителей «..» не образует перехода
             if (string.IsNullOrWhiteSpace(file.Name) ||
                 file.Name.Contains('/') || file.Name.Contains('\\') ||
-                file.Name == "." || file.Name == ".." || file.Name.Contains(".."))
+                file.Name == "." || file.Name == "..")
                 return $"Имя файлового аргумента «{file.Name}» — только имя файла без путей";
+
+            // «:» в имени запрещено кроссплатформенно (RP-1 п.7): на Windows «:» в имени —
+            // диск/альтернативный поток, а файлы всё равно пишет сервер
+            if (file.Name.Contains(':'))
+                return "Имя файлового аргумента не содержит «:» — в именах файлов Windows «:» означает диск или альтернативный поток";
+
+            // Дубли имён — отказ: содержимое второго файла подменило бы первый
+            if (!seen.Add(file.Name))
+                return $"Имя файлового аргумента «{file.Name}» встречается дважды: дубли имён — отказ (подмена содержимого)";
+
             if (System.Text.Encoding.UTF8.GetByteCount(file.Content) > MaxFileBytes)
                 return $"Файловый аргумент «{file.Name}» длиннее потолка {MaxFileBytes} байт";
         }

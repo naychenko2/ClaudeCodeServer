@@ -479,3 +479,68 @@ describe('M2-B3д-5 · блокер 3: гонка до ответа — очер
     expect(showToast, 'гонка закрыта не была — отказ creation-пути').not.toHaveBeenCalled();
   });
 });
+
+describe('M2-B3д-6 · блокер: старый ответ перечитывания не затирает свежий реестр', () => {
+  // Трасса блокера: перечитывание монтажа (GET#1) уходит ДО записи из шапки;
+  // ответ PUT приходит, и только потом GET#1 — с реестром, снятым до «Работы».
+  // Защита на b760d696c одна — inflight на момент прихода: её к этому моменту
+  // уже нет, старый ответ затирает slot.fresh, и следующий PUT (любой вход)
+  // строится от базы без первой темы — сервер перестроит реестр из запроса,
+  // «Работа» стёрта, её чаты возвращены в «без темы»
+  it('GET#1 ушёл до PUT, пришёл после ответа PUT — база следующей записи несёт первую тему', async () => {
+    const pid = 'p-cross-3';
+    const listChat = sess('ch-list3', 'Чат списка', pid);
+    const headerChat = sess('ch-head3', 'Чат шапки', pid);
+    (listProjectSessions as ReturnType<typeof vi.fn>).mockResolvedValue([listChat]);
+    const server = serverSemantics();
+    // GET#1 — медленный: ответ удерживается до команды теста; в момент его
+    // отправки реестр пуст — так он и был на сервере. Дальнейшие перечитывания
+    // отвечают текущим состоянием сервера
+    let listCalls = 0;
+    const staleGets: ((v: ProjectSubject[]) => void)[] = [];
+    apiImpl.set('projects.subjects.list', (() => {
+      listCalls++;
+      return listCalls === 1
+        ? new Promise<ProjectSubject[]>(resolve => { staleGets.push(resolve); })
+        : Promise.resolve([...server.serverReg]);
+    }) as never);
+    apiImpl.set('projects.subjects.replace', server.replace as never);
+    apiImpl.set('projects.subjects.moveSession', ((p: string, sid: string, body: unknown) => {
+      const chat = sid === listChat.id ? listChat : headerChat;
+      const patch = 'release' in (body as object)
+        ? { subjectId: null, subjectSource: null }
+        : { subjectId: (body as { subjectId: string | null }).subjectId, subjectSource: 'human' };
+      return { ...chat, ...patch };
+    }) as never);
+
+    await mountOwner(pid, listChat, headerChat);
+    // GET#1 ушёл при монтаже — ДО любой записи
+    expect(listCalls, 'перечитывание монтажа не отправлено').toBe(1);
+    expect(staleGets.length, 'ответ GET#1 не удержан — гонка не смоделирована').toBe(1);
+
+    // «A» из шапки через очередь: PUT#1 ответил — общий источник несёт «Работу»
+    await openHeaderSubjectMenu();
+    await createSubject('Работа');
+    await pressEscape();
+    await flush(24);
+    expect(server.serverReg.map(s => s.name), 'PUT#1 из шапки не доехал').toContain('Работа');
+
+    // Медленный GET#1 приходит ПОСЛЕ ответа PUT#1 и несёт старый реестр (без «Работы»)
+    await act(async () => { staleGets[0]([]); });
+    await flush(24);
+
+    // «Б» из списка: следующий PUT строится от базы очереди и обязан нести «Работу»
+    await openListSubjectMenu(listChat.name);
+    await createSubject('Семья');
+    await flush(24);
+
+    const replaceCalls = callsOf('projects.subjects.replace');
+    expect(replaceCalls.length, 'PUT не отправлен дважды').toBe(2);
+    expect((replaceCalls[1].args[1] as { id?: string; name?: string }[]).map(e => e.name),
+      'второй PUT ушёл от устаревшей базы — старый ответ перечитывания затёр slot.fresh')
+      .toContain('Работа');
+    expect(server.serverReg.map(s => s.name), 'серверный реестр потерял первую тему')
+      .toEqual(expect.arrayContaining(['Работа', 'Семья']));
+    expect(showToast, 'создание из двух входов не отказывает').not.toHaveBeenCalled();
+  });
+});

@@ -98,9 +98,15 @@ interface RegistrySlot {
   fresh: ProjectSubject[] | null;
   // Цепочка записей: следующая операция ждёт ответа предыдущей (успех или отказ)
   chain: Promise<unknown>;
-  // PUT в полёте или в очереди: перечитывание входа не спорит с ней и не затирает
-  // общий источник ответом, ушедшим ДО записи
+  // PUT в полёте: перечитывание, ушедшее в окно полёта, базу не принимает —
+  // её серверный ответ мог сняться до применения записи
   inflight: number;
+  // Поколение ушедших записей (M2-B3д-6, блокер): растёт при КАЖДОЙ отправке PUT —
+  // в момент отправки, а не постановки в очередь: GET, ушедший до отправки, старее
+  // базы, даже пока запись ещё ждёт в очереди. Ответ перечитывания несёт поколение
+  // своей отправки и по приходу сверяется с текущим: ушедший ДО записи может
+  // обновить экран, но не может стать базой следующей записи
+  putGen: number;
 }
 
 const registrySlots = new Map<string, RegistrySlot>();
@@ -108,7 +114,7 @@ const registrySlots = new Map<string, RegistrySlot>();
 function slotOf(projectId: string): RegistrySlot {
   let slot = registrySlots.get(projectId);
   if (!slot) {
-    slot = { fresh: null, chain: Promise.resolve(), inflight: 0 };
+    slot = { fresh: null, chain: Promise.resolve(), inflight: 0, putGen: 0 };
     registrySlots.set(projectId, slot);
   }
   return slot;
@@ -129,6 +135,8 @@ export function replaceSubjectsSerial(
     .catch(() => {})
     .then(() => {
       const base = slot.fresh ?? localBase;
+      // Запись ушла: перечитывания, отправленные раньше, теперь старее базы
+      slot.putGen++;
       slot.inflight++;
       return api.projects.subjects.replace(projectId, buildEdits(base))
         .then(fresh => { slot.fresh = fresh; return fresh; })
@@ -138,11 +146,19 @@ export function replaceSubjectsSerial(
   return run;
 }
 
+// Поколение ушедших записей реестра проекта: снять при отправке перечитывающего
+// GET — ответ по приходу сверится с ним (rememberSubjectRegistry)
+export function subjectRegistryWriteGen(projectId: string): number {
+  return registrySlots.get(projectId)?.putGen ?? 0;
+}
+
 // Подтверждённый реестр вне очереди (перечитывание входа): общий источник не
-// затирается ответом, ушедшим ДО полёта записи — при записи в полёте оно старее
-export function rememberSubjectRegistry(projectId: string, fresh: ProjectSubject[]): void {
+// затирается ответом, ушедшим ДО отправки записи (M2-B3д-6, блокер) — либо
+// записью в полёте (inflight): такой ответ экран обновить может, а базой
+// следующей записи — нет
+export function rememberSubjectRegistry(projectId: string, fresh: ProjectSubject[], sentGen: number): void {
   const slot = registrySlots.get(projectId);
-  if (slot && slot.inflight > 0) return;
+  if (slot && (slot.inflight > 0 || slot.putGen > sentGen)) return;
   slotOf(projectId).fresh = fresh;
 }
 

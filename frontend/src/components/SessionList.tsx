@@ -27,7 +27,7 @@ import {
 } from './ChatSubjects';
 import {
   addEdits, createdSubjectOrThrow, moveEdits, needsRegistryReload, onSubjectRunFinished, overlayPendingMoves, prunePendingMoves, removeEdits, renameEdits,
-  replaceSubjectsSerial, rememberSubjectRegistry, startSubjectRun, subjectsWriteInFlight, takeFreshPoll, useSubjectRun, type PendingSubjectMove,
+  replaceSubjectsSerial, rememberSubjectRegistry, startSubjectRun, subjectRegistryWriteGen, subjectsWriteInFlight, takeFreshPoll, useSubjectRun, type PendingSubjectMove,
 } from '../lib/chatSubjects';
 import { usePersonas, usePersonasVersion } from '../lib/personas';
 import { createChatWithContextPersona, useMe } from '../lib/defaultPersona';
@@ -352,15 +352,19 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // PUT реестра в полёте: его ответ и есть свежий реестр, перечитывание ему не нужно
   const subjectsPutsRef = useRef(0);
   // Перечитывание не спорит с записью через очередь (M2-B3д-5): ответ GET, ушедший
-  // до полёта PUT, старее общего источника очереди и не затирает его (remember)
+  // до полёта PUT, старее общего источника очереди и не затирает его (remember).
+  // Поколение записей снимается при отправке GET (M2-B3д-6, блокер): медленный
+  // ответ, пришедший после PUT другого входа, экран обновить может, а базой
+  // следующей записи — нет
   const reloadSubjects = () => {
     if (subjectsPutsRef.current > 0 || subjectsWriteInFlight(project.id)) return;
     const gen = ++subjectsGenRef.current;
+    const sentGen = subjectRegistryWriteGen(project.id);
     api.projects.subjects.list(project.id)
       .then(r => {
         if (gen !== subjectsGenRef.current) return;
         setSubjects(r);
-        rememberSubjectRegistry(project.id, r);
+        rememberSubjectRegistry(project.id, r, sentGen);
       })
       .catch(() => {});
   };

@@ -104,9 +104,10 @@ public static class VideoCatalogView
         catch { return []; }
     }
 
+    // TextOnly (ADR-022): признак получают только модели без первого кадра (Caps.FirstFrame=false), у остальных null
     private static VideoModelDto ToDto(VideoModelInfo m) =>
         new(m.Id, m.Label, m.Caps.Durations, m.Caps.Aspects, m.Caps.Sound, m.Caps.LastFrame, m.Caps.License.Label, m.Caps.Format,
-            m.ManualOnly ? true : null, m.Caps.FirstFrameOptional ? true : null, m.Hint);
+            m.ManualOnly ? true : null, m.Caps.FirstFrameOptional ? true : null, m.Hint, m.Caps.FirstFrame ? null : true);
 }
 
 public static class VideoThreadLimits

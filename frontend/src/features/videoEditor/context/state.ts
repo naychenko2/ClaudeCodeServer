@@ -7,7 +7,7 @@ import {
 } from 'aihome_shell/kit';
 import type { FilmState, VideoScene } from '../api';
 import { lastBuild } from '../film/model';
-import { drawInImages, editFrame, frameBOf, wireFrameBinding } from '../scene/actions';
+import { currentResolved, drawInImages, editFrame, frameBOf, wireFrameBinding } from '../scene/actions';
 import { hasClip } from '../scene/model';
 import { isPersonalScope, videoScope } from '../scope';
 import { frameInputOf, frameOfRef, frameRefOf, setFrameRef, type FrameSlot } from '../store/frameRefs';
@@ -87,11 +87,15 @@ export function videoActions(
   if (s.primary.kind === SCENE_KIND) {
     const scene = sceneOfPrimary(ctx.sessionId, s.primary);
     if (!scene) return [];
+    // Модель из той же цепочки, что у «Чем» и цены: «только по тексту» (TextOnly) кадры не принимает,
+    // поэтому серость «Снять» — про текст, а не про недостающие кадры
+    const r = currentResolved(ctx.sessionId, videoScope(ctx.projectId), scene);
     return buildSceneActions({
       shot: hasClip(scene),
       hasFrameA: !!frameRefOf(s.refs, 'A'),
       hasFrameB: !!frameRefOf(s.refs, 'B'),
       sceneTextEmpty: !scene.settings.text.trim(),
+      model: r.model,
       frameMenu: sceneMenu(ctx, scene, s.refs),
       frameThumb: slot => frameRefOf(s.refs, slot)?.thumb ?? null,
     });

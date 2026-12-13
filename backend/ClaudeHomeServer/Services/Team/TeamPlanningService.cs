@@ -15,7 +15,10 @@ public class TeamPlanningService(
     ILogger<TeamPlanningService>? log = null,
     // B1a: реестр специальностей-данных — подпись роли в карточке берётся из записи
     // реестра по ключу, иначе из встроенного каталога. null — только каталог.
-    ISpecialtyRegistry? registry = null)
+    ISpecialtyRegistry? registry = null,
+    // B5 (фича «Запрещённые провайдеры в локальных проектах»): локальность проекта чата
+    // для вызова планировщика — шаг запрещённого провайдера в цепочке пропускается.
+    IProjectManager? projects = null)
 {
     // Потолок под-задач в плане — пропускная способность промпта и разбора JSON моделью
     // (бюджетный потолок 12 задач снят, фича «Снять бюджетные лимиты», 12.12.2026).
@@ -289,11 +292,20 @@ public class TeamPlanningService(
         var actionKey = LocalActionCatalog.TeamImplementPlan;
         var fallback = planner?.Model;
 
+        // B5: чат локального проекта (ProjectCapabilities.IsDeviceBound — единственная
+        // точка определения локальности) — шаг запрещённого провайдера в цепочке
+        // пропускается, текст запроса и подсказка проекта не уходят туда.
+        var localProject = projects is not null
+            && session.ProjectId is { } pid
+            && projects.GetById(pid) is { } project
+            && ProjectCapabilities.IsDeviceBound(project);
+
         string raw;
         try
         {
             raw = await cheap.RunAsync(actionKey, prompt,
-                fallbackModel: fallback, ownerId: ownerId, ct: ct);
+                fallbackModel: fallback, ownerId: ownerId, jsonFormat: null,
+                localProject: localProject, ct: ct);
         }
         catch (LlmTimeoutException ex)
         {

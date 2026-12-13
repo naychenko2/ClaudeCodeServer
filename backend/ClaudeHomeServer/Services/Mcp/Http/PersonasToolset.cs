@@ -570,8 +570,15 @@ public sealed partial class PersonasToolset(
                     // Приватность выводится на сервере из сессий-вызывателей, не из аргументов
                     var callerIsPrivate = ConsultationCallerIsPrivateOrUnknown(session,
                         context.CallerSessionId is { } cid ? sessions.GetById(cid) : null);
+                    // B5 (фича «Запрещённые провайдеры в локальных проектах»): контекст
+                    // вопроса из локального проекта — модель персоны с запрещённым
+                    // провайдером деградирует в дефолт CLI (PersonaAskService.localProject)
+                    var askProjectId = projectId ?? target.ProjectId;
+                    var localProject = askProjectId is { } pid && projects.GetById(pid) is { } askProject
+                        && ProjectCapabilities.IsDeviceBound(askProject);
                     return Text(await ask.AskAsync(ownerId, target, question,
-                        OptionalArg(arguments, "context"), ct, callerIsPrivate));
+                        OptionalArg(arguments, "context"), ct, callerIsPrivate,
+                        localProject: localProject));
                 }
                 catch (Exception ex)
                 {

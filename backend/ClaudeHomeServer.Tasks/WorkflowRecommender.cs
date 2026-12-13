@@ -32,9 +32,13 @@ namespace ClaudeHomeServer.Services.Tasks;
 // предложение не пишется: решение человека старше. Предложение — целый объект под замком
 // маршрута, поэтому два параллельных подбора одного эпика оставляют в эпике предложение
 // одного из вызовов целиком, а не смесь полей.
+// projects (B5, фича «Запрещённые провайдеры в локальных проектах») — опциональный стор
+// проектов: по нему выставляется признак локального проекта (тексты эпика локального
+// проекта не должны уходить к запрещённому провайдеру). Без него поведение как до фичи.
 public sealed class WorkflowRecommender(
     TaskManager tasks, WorkflowTemplateStore templates, IConfiguration config,
-    Llm.ICheapTextRunner cheap, ILogger<WorkflowRecommender>? log = null)
+    Llm.ICheapTextRunner cheap, ILogger<WorkflowRecommender>? log = null,
+    IProjectManager? projects = null)
 {
     // Длина Description в промпте (контракт места): описание длиннее этого вытесняет из окна
     // каталог шаблонов — его хвост Ollama режет молча, и модель начинает выдумывать id
@@ -69,12 +73,18 @@ public sealed class WorkflowRecommender(
         var catalog = templates.List(epic.ProjectId);
         if (catalog.Count == 0) return new(null, ReasonNoAnswer);
 
+        // B5: проект эпика — локальный ли (ProjectCapabilities, сторож G10): шаг
+        // запрещённого провайдера в цепочке раннера пропускается
+        var localProject = projects is not null
+            && epic.ProjectId is { } pid
+            && projects.GetById(pid) is { } project
+            && ProjectCapabilities.IsDeviceBound(project);
         string raw;
         try
         {
             raw = await cheap.RunAsync(Llm.LocalActionCatalog.FeatureWorkflowRecommend,
                 BuildPrompt(epic, catalog), config["Tasks:AiModel"] ?? "haiku", ownerId,
-                jsonFormat: "json", ct);
+                jsonFormat: "json", localProject: localProject, ct: ct);
         }
         // Отмена — не сбой модели, осознанный обрыв вызывающим: наверх, как в PlanMapService
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }

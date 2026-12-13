@@ -246,7 +246,11 @@ public class ChatSubjectSweeper(
             var prompt = SubjectPrompt.Build(regEntries, inputs, plan.SnippetChars, allowedNew);
 
             string? answer = null;
-            try { answer = await cheap.RunLocalOrChosenAsync(ActionKey, prompt, jsonFormat: "json", ct: ct); }
+            // B5 (фича «Запрещённые провайдеры в локальных проектах»): проект здесь уже
+            // открыт — шаг запрещённого провайдера (в т.ч. явный выбор админа) пропускается
+            try { answer = await cheap.RunLocalOrChosenAsync(ActionKey, prompt,
+                ownerId: null, jsonFormat: "json",
+                localProject: ProjectCapabilities.IsDeviceBound(project), ct: ct); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {

@@ -15,14 +15,17 @@ export const modelsApi = {
   },
 
   models: {
-    list: () =>
+    // projectId — проекция каталога для ЛОКАЛЬНОГО проекта (шаг B4): сервер убирает
+    // из ответа запрещённых провайдеров (HiddenInLocalProjects) во всех трёх выходах
+    // (providers, models, assignments). Без параметра — прежний глобальный контракт.
+    list: (projectId?: string) =>
       request<{
         models: { value: string; displayName: string; description?: string | null; provider?: string | null; contextWindow?: number | null; isCurated?: boolean; resolvedVersion?: string | null; supportsImages?: boolean | null; name?: string | null }[];
         providers?: Record<string, ProviderCapabilities>;
         // Резолвнутые модели агентных мест (ключ каталога → модель или null): по ним
         // пикеры подписывают пункт «По умолчанию (<модель>)»
         assignments?: Record<string, string | null>;
-      }>('/models'),
+      }>(`/models${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
     // Версия claude CLI хоста и последняя вышедшая (только админ). refresh — перечитать
     // локальную версию (после claude update), npm сервер при этом не опрашивает.
     // updateAvailable = null — сравнить нельзя.

@@ -43,13 +43,21 @@ public class ProjectCapabilitiesGuardTests
         // b4f7c4e1c (ротация аккаунтов сторонних провайдеров) добавил пятое: проверка «есть
         // аккаунты» в том же условии готовности провайдера — тот же смысл «локальный
         // провайдер», что у четырёх прежних.
-        ["backend/ClaudeHomeServer.Core/Models/LlmProviderConfig.cs"] = (5, "LLM-провайдер"),
+        // B1 фичи «Запрещённые провайдеры в локальных проектах» (beb171318) добавил шестое
+        // и седьмое — ДОКУМЕНТАЦИЯ флага HiddenInLocalProjects: «НЕ смешивать с IsLocal»
+        // и упоминание «Project.DeviceId != null» в описании локального проекта, не проверки.
+        ["backend/ClaudeHomeServer.Core/Models/LlmProviderConfig.cs"] = (7, "LLM-провайдер"),
         ["backend/ClaudeHomeServer.Core/Services/Mcp/Http/LoopbackProxyBypass.cs"] = (1, "LLM-провайдер"),
         ["backend/ClaudeHomeServer.Llm/LocalEndpointProbe.cs"] = (2, "LLM-провайдер"),
         ["backend/ClaudeHomeServer.Llm/LlmSessionContext.cs"] = (1, "LLM-провайдер"),
         // b11741fb: развилка человеческого текста is_error по провайдеру попытки — IsLocal
         // реестра провайдеров, локальность LLM-провайдера, не проекта.
         ["backend/ClaudeHomeServer.Llm/TurnFailureText.cs"] = (1, "LLM-провайдер"),
+        // B1 фичи «Запрещённые провайдеры в локальных проектах» (beb171318) — два вхождения
+        // в ДОКУМЕНТАЦИИ предиката IsAllowedInProject: «Не смешивать с IsLocal» (признак
+        // LLM-провайдера) и упоминание «Project.DeviceId != null» в описании, что такое
+        // локальный проект, — это комментарии, а не проверки локальности.
+        ["backend/ClaudeHomeServer.Llm/LlmProviderAvailability.cs"] = (2, "комментарии документации предиката B1"),
         // Девять прежних плюс три про выбор основного локального провайдера панели «Локальные
         // модели» (два комментария и p.IsLocal в OrderBy) — локальность провайдера, не проекта.
         ["backend/ClaudeHomeServer.Llm/LlmProviderRegistry.cs"] = (12, "LLM-провайдер"),
@@ -132,9 +140,16 @@ public class ProjectCapabilitiesGuardTests
         ["backend/ClaudeHomeServer.Core/Services/Execution/IsolationOptions.cs"] = (1, "LLM-провайдер"),
         // Ценовой класс провайдера (/api/models): локальный LLM-провайдер → бесплатно.
         ["backend/ClaudeHomeServer/Services/ModelCatalogService.cs"] = (1, "LLM-провайдер"),
+        // F1 (вынос providerKeyOf в modelCatalog, 748eba9d3): чтение isLocal провайдера
+        // из каталога (capability движка) — тот же класс «чужой смысл», что isLocal
+        // в models.ts ниже; к локальности проекта не относится.
+        ["frontend/src/lib/modelCatalog.ts"] = (1, "LLM-провайдер"),
         // Фронт: признак локальности LLM-провайдера (isLocal в capabilities провайдера)
-        // — про провайдера, не про локальность проекта.
-        ["frontend/src/lib/models.ts"] = (1, "LLM-провайдер"),
+        // — про провайдера, не про локальность проекта. B4 фичи «Запрещённые провайдеры
+        // в локальных проектах» добавил второе: комментарий localProjectCatalogId —
+        // «не deviceId и не isLocal движка» (локальность проекта решает матрица
+        // capabilities, host='device'), упоминание чужих смыслов, не проверка.
+        ["frontend/src/lib/models.ts"] = (2, "LLM-провайдер"),
         ["frontend/src/lib/spendSources.ts"] = (6, "LLM-провайдер"),
         // Фича «одна карточка провайдера» (spend-provider-card) добавила четыре вхождения:
         // ценовые подписи и карточки строятся по caps.isLocal провайдера, не по проекту.

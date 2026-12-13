@@ -136,14 +136,19 @@ public static class SessionCoreRegistration
         // ITeamNotifier реализует фасад (S3-0 §3); прямая зависимость дала бы цикл
         // «ядро → штаб → ядро» (RestoreUserMode → SetMode → ...).
         services.AddSingleton(sp => new Lazy<ITeamNotifier>(() => sp.GetRequiredService<SessionManager>()));
+        // ProjectManager — локальность проекта (ProjectCapabilities.IsDeviceBound, B3);
+        // LlmProviderAvailability — GetService: в тестовых контейнерах без слоя Llm предиката
+        // нет, и проверок допуска тоже (опциональность — как у остальных швов здесь).
         services.AddSingleton(sp => new ProviderMigration(
             sp.GetRequiredService<SessionStore>(),
             sp.GetRequiredService<CliRoute>(),
             sp.GetRequiredService<LlmProviderRegistry>(),
             sp.GetRequiredService<ClaudeSubscriptionPool>(),
+            sp.GetRequiredService<ProjectManager>(),
             sp.GetRequiredService<Lazy<ITeamNotifier>>(),
             sp.GetRequiredService<ClaudeHomeServer.Services.ChildMode.IChildModeGate>(),
-            sp.GetRequiredService<ILogger<ProviderMigration>>()));
+            sp.GetRequiredService<ILogger<ProviderMigration>>(),
+            sp.GetService<LlmProviderAvailability>()));
         services.AddSingleton(sp => new ChatNaming(
             sp.GetRequiredService<SessionStore>(),
             sp.GetRequiredService<SessionHistory>(),

@@ -122,8 +122,31 @@ public class FallbackSteerJournalTests
             ["LlmProviders:deepseek:ApiKey"] = "sk-test",
             ["LlmProviders:deepseek:AnthropicBaseUrl"] = "https://api.example.com",
             ["LlmProviders:deepseek:Models:0:Id"] = "deepseek-chat",
+            // local-qwen — ЛОКАЛЬНЫЙ провайдер шага цепочки (IsLocal) для pre-flight пробы
+            // StepLocalDownAsync (окно стир-ротации, круг 3 Blocker 1)
+            ["LlmProviders:local-qwen:AnthropicBaseUrl"] = "http://127.0.0.1:8080",
+            ["LlmProviders:local-qwen:IsLocal"] = "true",
+            ["LlmProviders:local-qwen:Models:0:Id"] = "qwen38-27b",
         };
         return new LlmProviderRegistry(new ConfigurationBuilder().AddInMemoryCollection(dict).Build());
+    }
+
+    // Проба с управляемым окном: CheckAsync по gated-ключу ставит флаг входа и висит до
+    // результата из TCS — реальное await-окно для «Стопа». Не-gated ключи отдают
+    // NotApplicable, чтобы StepLocalDownAsync не завис на gate (не-локальные шаги живы).
+    // Образец — GatedLocalProbe в FallbackProjectPolicyTests.
+    private sealed class GatedLocalProbe(string gatedKey,
+        TaskCompletionSource<LocalProbeOutcome> gate) : ILocalEndpointProbe
+    {
+        public volatile bool Entered;
+        public Task<LocalProbeOutcome> CheckAsync(LlmProviderConfig provider, CancellationToken ct = default)
+        {
+            if (provider.Key != gatedKey) return Task.FromResult(LocalProbeOutcome.NotApplicable);
+            Entered = true;
+            return gate.Task;
+        }
+        public bool TryGetKnownContextWindow(string providerKey, out int window) { window = 0; return false; }
+        public void Invalidate(string providerKey) { }
     }
 
     private static string NewTempDir()
@@ -136,7 +159,9 @@ public class FallbackSteerJournalTests
     private static string Flatten(string cwd) =>
         string.Concat(cwd.Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-'));
 
-    private Harness BuildSut(ClaudeSubscriptionPool pool, bool transcriptOnServer = true)
+    private Harness BuildSut(ClaudeSubscriptionPool pool, bool transcriptOnServer = true,
+        IReadOnlyList<string>? chain = null, ILocalEndpointProbe? localProbe = null,
+        TaskCompletionSource<bool>? restoreGate = null)
     {
         var h = new Harness();
         // Профиль прогона и cwd — временные: точный путь транскрипта резолвится по ним
@@ -158,6 +183,8 @@ public class FallbackSteerJournalTests
             msg => { lock (downstream) downstream.Add(msg); return Task.CompletedTask; },
             pool, BuildProviders(), h.Cwd, launcher: null, initialProfileRoot: h.ProfileRoot,
             isChildTurn: () => false,
+            effectiveChain: chain is null ? null : () => chain,
+            localProbe: localProbe,
             transcriptOnServer: transcriptOnServer,
             events: bus,
             egressRetryDelay: TimeSpan.FromMilliseconds(10),
@@ -165,6 +192,10 @@ public class FallbackSteerJournalTests
                 ? (text, id) =>
                 {
                     lock (restoreCalls) restoreCalls.Add((text, id));
+                    // Гейт restore-шва (await-окно restore стир-финализации, B3 круг 4):
+                    // вызов записан и висит до результата из TCS — реальный момент для «Стопа».
+                    // Образец — GatedLocalProbe (окно стир-ротации, круг 3 Blocker 1).
+                    if (restoreGate is not null) return restoreGate.Task;
                     var failed = false;
                     lock (restoreFails) failed = restoreFails.Contains(id);
                     return Task.FromResult(!failed);
@@ -1338,5 +1369,186 @@ public class FallbackSteerJournalTests
         h.Inner.Steers.Should().BeEmpty("старый двухаргументный путь не зовётся");
         h.Inner.Attempts.Should().ContainSingle("нового хода не начато");
         Downstream().OfType<ResultMessage>().Should().BeEmpty("ход не завершён и не перезапущен");
+    }
+
+    // ── R3-B1. «Стоп» в await-окне пробы StepLocalDownAsync стир-ротации ───────────────────
+
+    // Ревью B3 круг 3, Blocker 1: внутренняя проверка resolve при «Стоп» возвращает
+    // (null, chainIndex) — а вызывающий FinalizeWithSteersAsync трактует этот null как
+    // «кандидатов нет»: недоказанные стир ресторятся в очередь (RestoreUnprovenAsync) и ход
+    // закрывается SteerFinalization.Completed → success. Честный interrupted: внешний тест
+    // на РЕАЛЬНОМ await-моменте пробы внутри ротации (probe-гейт на локальном шаге цепочки,
+    // пул из одного аккаунта — пул-уровень ротации исключён). Ассерты: Outcome=interrupted
+    // (не success), учёт отмены (SteersCancelled=1), рестор ноль, маркера и второй попытки нет.
+    // Мутация «убрать внешнюю проверку после resolve на пути ротации» краснит этот тест:
+    // Outcome=success, SteersRestored=1, вызовы RestoreSteer есть.
+    [Fact]
+    public async Task Journal_SteerRotationStopInProbeWindow_InterruptedWithoutRestore()
+    {
+        var gate = new TaskCompletionSource<LocalProbeOutcome>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var probe = new GatedLocalProbe("local-qwen", gate);
+        var h = BuildSut(BuildPool("acc-a"), chain: ["sonnet", "qwen38-27b"], localProbe: probe);
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка без доказательства", id)).Should().Be(SteerOutcome.Accepted);
+
+        // Попытка 1 успешна; под живым журналом терминал держится и ждёт вердикт.
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        Events().Should().BeEmpty("терминал держится под живым журналом");
+        Restores().Should().BeEmpty();
+
+        // Вердикт недоказан → FinalizeWithSteersAsync → стир-ротация: проба висит на gate.
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+        await WaitForAsync(() => probe.Entered,
+            "проба StepLocalDownAsync висит в окне стир-ротации");
+
+        // «Стоп» приходит ВНУТРИ await-окна — resolve вернёт (null, chainIndex).
+        h.Sut.Interrupt();
+        gate.TrySetResult(LocalProbeOutcome.Alive);
+
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+
+        Events().Should().ContainSingle();
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("interrupted",
+            "честное прерывание вместо success-финала после «Стоп» в окне ротации");
+        p.SteersCancelled.Should().Be(1, "терминальный исход недоказанного — отдельно от Lost");
+        p.SteersRestored.Should().Be(0, "после «Стоп» рестор не начинается сам");
+        p.SteersLost.Should().Be(0, "отказа восстановления не было");
+        Restores().Should().BeEmpty("недоказанные стир не ресторятся в очередь");
+        h.Inner.Attempts.Should().ContainSingle("ротация не выполнена: второй попытки нет");
+        Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty(
+            "прерванный ход не оставляет маркер provider_switched");
+        Downstream().OfType<ResultMessage>().Should().ContainSingle(
+            "единственный внешний result — задержанный терминал выпущен SettleAsync");
+        SingleResult().Subtype.Should().Be("success", "исход задержанного result не маскируется");
+    }
+
+    // ── R4-B1. «Стоп» в await-окне restore стир-финализации (ветка (в)) ────────────────────
+
+    // Дельта-проверка B3 круг 4, blocker: «Стоп», пришедший пока FinalizeWithSteersAsync
+    // висел в await RestoreUnprovenAsync, не перепроверялся — ход закрывался
+    // SteerFinalization.Completed → success, а недоказанная добавка закрывалась Restored
+    // (FACT копии мутаций: Outcome=success RESTORED=1 CANCELLED=0). Честный interrupted:
+    // внешний тест на РЕАЛЬНОМ await-моменте restore-шва (гейт на RestoreSteer; пул из
+    // одного аккаунта — ротация исключена, ход доходит до ветки (в)). Ассерты:
+    // Outcome=interrupted (не success), учёт отмены (SteersCancelled=1), Restored=0,
+    // Lost=0, маркера и второй попытки нет. Мутация «убрать проверку после restore»
+    // краснит по Outcome=success; мутация «убрать guard перехода в RestoreUnprovenAsync»
+    // — по Restored=1/CANCELLED=0.
+    [Fact]
+    public async Task Journal_SteerFinalizeStopInRestoreWindow_InterruptedNotRestored()
+    {
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var h = BuildSut(BuildPool("acc-a"), restoreGate: gate);
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка без доказательства", id)).Should().Be(SteerOutcome.Accepted);
+
+        // Попытка 1 успешна; под живым журналом терминал держится и ждёт вердикт.
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        Events().Should().BeEmpty("терминал держится под живым журналом");
+        Restores().Should().BeEmpty();
+
+        // Вердикт недоказан → FinalizeWithSteersAsync → ветка (в): restore-шов висит на gate.
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+        await WaitForAsync(() => Restores().Count == 1,
+            "restore-шов висит в await-окне стир-финализации");
+
+        // «Стоп» приходит ВНУТРИ await-окна restore — до сборки held и возврата Completed.
+        h.Sut.Interrupt();
+        gate.TrySetResult(true);
+
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+
+        Events().Should().ContainSingle();
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("interrupted",
+            "честное прерывание вместо success-финала после «Стоп» в окне restore");
+        p.SteersCancelled.Should().Be(1, "терминальный исход недоказанного — отдельно от Lost");
+        p.SteersRestored.Should().Be(0, "«Стоп» не закрывает запись Restored — рестор после остановки не будет");
+        p.SteersLost.Should().Be(0, "отказа восстановления не было");
+        Restores().Should().ContainSingle("шов зван ровно один раз: окно было внутри него, повторов нет");
+        h.Inner.Attempts.Should().ContainSingle("ротация не выполнялась: ход закрыт прерыванием");
+        Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty(
+            "прерванный ход не оставляет маркер provider_switched");
+        Downstream().OfType<ResultMessage>().Should().ContainSingle(
+            "единственный внешний result — задержанный терминал выпущен SettleAsync");
+        SingleResult().Subtype.Should().Be("success", "исход задержанного result не маскируется");
+    }
+
+    // ── R4 хвосты (Minor 1–4). «Стоп» в окне restore у Fail*-финализатора ──────────────────
+
+    // Дельта-проверка B3 круг 4, Minor 3: тест выше (Journal_SteerFinalizeStopInRestoreWindow...)
+    // идёт через FinalizeWithSteersAsync (ветка (в)) и с одной записью не различает
+    // break/continue в RestoreUnprovenAsync: шов зван один раз и запись закрыта Cancelled —
+    // break и continue дают одно и то же наблюдение. Многострочный сценарий под
+    // Fail*-финализатором (FailClosedAsync: ошибка доставки на пуле из одного аккаунта —
+    // ротации нет, attempted.Count==1), «Стоп» в окне ПЕРВОГО restore-колбэка. Проверка
+    // ПЕРЕД колбэком не заведена (Minor 2, альтернатива «фиксировать решение»): она
+    // недостижима — «Стоп», известный до входа в restore-цикл, перехватывают проверки
+    // главного цикла, до restore доходит только «Стоп» из await-окна самого колбэка, и его
+    // ловит break ПОСЛЕ await. Ожидание: шов зван ровно один раз (break после await:
+    // вторая итерация не заводит НОВОЙ доставки; continue не прерывал бы цикл — шов звался
+    // бы и для id2), обе записи закрыты терминальным Cancelled учётчиком обёртки
+    // RestoreUnprovenBeforeTerminalAsync (Minor 1), Restored/Lost не заводятся (Blocker
+    // круга 4). Ход — честный failed-финал Fail*-пути: у Fail* после restore нет проверок
+    // прерывания, error-терминал выпускается как есть.
+    // Мутации, которые краснит тест:
+    //   • break→continue в after-await-проверке RestoreUnprovenAsync (Blocker круга 4):
+    //     continue не прерывает цикл — вторая итерация зовёт шов для id2,
+    //     Restores().Count == 2 (ContainSingle красный); переходы Restored/Lost и паспорт
+    //     при этом НЕ меняются — transition пропускается и при continue (Cancelled=2,
+    //     Restored=0 в обоих вариантах);
+    //   • убрать after-await-проверку целиком: id1 закрывается Restored (переход заведётся
+    //     после gate), id2 ресторится следом — SteersRestored=1 (красный) и второй вызов шва;
+    //   • убрать учёт обёртки (Minor 1): обе записи замирают в Accepted, SteersCancelled=0.
+    [Fact]
+    public async Task Journal_FailClosedStopInRestoreWindow_MultiSteer_CancelsAllByWrapper()
+    {
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var h = BuildSut(BuildPool("acc-a"), restoreGate: gate);
+        var id1 = NewId();
+        var id2 = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("первая недоказанная добавка", id1)).Should().Be(SteerOutcome.Accepted);
+        (await h.Sut.TrySteerAsync("вторая недоказанная добавка", id2)).Should().Be(SteerOutcome.Accepted);
+
+        // Ошибка доставки на одноаккаунтном пуле: классификация ProviderError, кандидатов
+        // ротации нет (attempted.Count==1) → FailClosedAsync. Primary отказа при живом
+        // журнале держится до вердикта: отдаём «недоказан» — обе записи остаются в
+        // Accepted, попытка разрешается, Fail* идёт в restore. Шов restore на gate:
+        // первую недоказанную добавку колбэк держит в await-окне.
+        h.Inner.Emit(ApiErr("500"));
+        await QuietAsync();
+        Downstream().OfType<ResultMessage>().Should().BeEmpty("primary отказа держится под живым журналом");
+        await h.Sut.OnSteerVerdictAsync(VerdictUnprovenNoTail(id1, id2));
+        await WaitForAsync(() => Restores().Count == 1,
+            "restore-шов висит в await-окне Fail*-финализатора");
+
+        // «Стоп» приходит ВНУТРИ await-окна первого restore-колбэка — break ПОСЛЕ await:
+        // Restored/Lost не заводятся, остальные записи цикла не ресторятся.
+        h.Sut.Interrupt();
+        gate.TrySetResult(true);
+
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+
+        Events().Should().ContainSingle();
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("failed",
+            "Fail*-финализатор сам терминал хода: честный error-финал, не interrupted");
+        p.SteersCancelled.Should().Be(2,
+            "обе записи закрыты учётчиком обёртки (Minor 1), а не замирают в Accepted");
+        p.SteersRestored.Should().Be(0, "«Стоп» не закрывает запись Restored");
+        p.SteersLost.Should().Be(0, "отказа восстановления не было");
+        Restores().Should().ContainSingle("break после await: вторая итерация не заводит доставку для id2");
+        Restores()[0].Id.Should().Be(id1, "ресторился только id1: id2 после break не ресторится");
+        h.Inner.Attempts.Should().ContainSingle("ротации на одноаккаунтном пуле нет");
+        Downstream().OfType<ResultMessage>().Should().ContainSingle(
+            "Fail*-финал выпускает error-терминал");
+        SingleResult().Subtype.Should().Be("error", "P29: финал ошибки — error, не finished");
     }
 }

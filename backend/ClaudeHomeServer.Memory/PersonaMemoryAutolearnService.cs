@@ -24,6 +24,10 @@ public sealed class PersonaMemoryAutolearnService : IHostedService
     private readonly IConfiguration _config;
     private readonly ILogger<PersonaMemoryAutolearnService> _log;
     private readonly IProjectEventLogService? _events;
+    // B5 (фича «Запрещённые провайдеры в локальных проектах»): стор проектов — опциональный
+    // (ручная сборка в тестах его не даёт): без него признак локальности не выставляется,
+    // поведение как до фичи
+    private readonly IProjectManager? _projects;
     // Гейт содержательности хода (Memory-диета): порог длины реплик последнего хода — короче
     // не стоит прогона LLM. Дефолт 400 — середина заданного диапазона 300-500 символов.
     private readonly int _minTurnChars;
@@ -35,7 +39,7 @@ public sealed class PersonaMemoryAutolearnService : IHostedService
         PersonaMemoryService memory, PersonaMemoryConsolidationService consolidation,
         Llm.ICheapTextRunner cheap,
         IConfiguration config, ILogger<PersonaMemoryAutolearnService> log,
-        IProjectEventLogService? events = null)
+        IProjectEventLogService? events = null, IProjectManager? projects = null)
     {
         _sessions = sessions;
         _sessionObserver = sessionObserver;
@@ -46,6 +50,7 @@ public sealed class PersonaMemoryAutolearnService : IHostedService
         _config = config;
         _log = log;
         _events = events;
+        _projects = projects;
         _minTurnChars = int.TryParse(config["Memory:AutolearnMinTurnChars"], out var mtc) && mtc > 0 ? mtc : 400;
     }
 
@@ -114,6 +119,15 @@ public sealed class PersonaMemoryAutolearnService : IHostedService
         return Task.CompletedTask;
     }
 
+    // B5: проектный ли проект персоны локальный — единый резолв (OwnProjectId персоны →
+    // реестр проектов → ProjectCapabilities, сторож G10). Без стора или у глобальной
+    // персоны — false, поведение как до фичи.
+    private bool IsPersonaProjectLocal(Persona persona) =>
+        _projects is not null
+        && PersonaZone.OwnProjectId(persona) is { } pid
+        && _projects.GetById(pid) is { } project
+        && ProjectCapabilities.IsDeviceBound(project);
+
     private void LogSkip(string personaId, string sessionId, Memory.AutolearnSkipReason reason)
     {
         var total = Interlocked.Increment(ref _skipped);
@@ -135,9 +149,12 @@ public sealed class PersonaMemoryAutolearnService : IHostedService
                 return;
             }
 
+            // B5: реплики чатов локального проекта — шаг запрещённого провайдера в
+            // цепочке раннера пропускается
             var raw = await _cheap.RunAsync(Llm.LocalActionCatalog.PersonaMemoryAutolearn,
                 BuildPrompt(persona, transcript),
-                _config["Notes:AiModel"] ?? _config["Tasks:AiModel"] ?? "haiku", persona.OwnerId);
+                _config["Notes:AiModel"] ?? _config["Tasks:AiModel"] ?? "haiku", persona.OwnerId,
+                jsonFormat: null, localProject: IsPersonaProjectLocal(persona), ct: default);
 
             var result = Parse(raw);
             var saved = 0;
@@ -147,7 +164,8 @@ public sealed class PersonaMemoryAutolearnService : IHostedService
                 // конфликт с существующим фактом → LLM-резолвер (UPDATE/DELETE), иначе ADD/NOOP.
                 // Новые факты — pending (предложены), попадают в recall только после подтверждения (③-3.2)
                 if (await _memory.RememberWithResolutionAsync(persona.OwnerId, persona.Id, item.Type, item.Text,
-                        null, sessionId, item.Salience, pending: true) is not null)
+                        null, sessionId, item.Salience, pending: true,
+                        localProject: IsPersonaProjectLocal(persona)) is not null)
                     saved++;
             }
             // Рабочий фокус: null от модели = разговор не про дело, фокус НЕ трогаем.
@@ -222,14 +240,17 @@ public sealed class PersonaMemoryAutolearnService : IHostedService
             var transcript = $"Ассистент (по поручению пользователя): {question}\n\n{persona.Name}: {answer}";
             if (transcript.Length > TranscriptBudget) transcript = transcript[..TranscriptBudget];
 
+            // B5: консультация из контекста локального проекта — тот же пропуск шага
             var raw = await _cheap.RunAsync(Llm.LocalActionCatalog.PersonaMemoryAutolearn,
                 BuildPrompt(persona, transcript),
-                _config["Notes:AiModel"] ?? _config["Tasks:AiModel"] ?? "haiku", persona.OwnerId);
+                _config["Notes:AiModel"] ?? _config["Tasks:AiModel"] ?? "haiku", persona.OwnerId,
+                jsonFormat: null, localProject: IsPersonaProjectLocal(persona), ct: default);
 
             var saved = 0;
             foreach (var item in Parse(raw).Items)
                 if (await _memory.RememberWithResolutionAsync(persona.OwnerId, persona.Id, item.Type, item.Text,
-                        null, null, item.Salience, pending: true) is not null)
+                        null, null, item.Salience, pending: true,
+                        localProject: IsPersonaProjectLocal(persona)) is not null)
                     saved++;
 
             if (saved > 0)

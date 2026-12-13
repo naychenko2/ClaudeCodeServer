@@ -184,8 +184,11 @@ public static class WorkflowRules
             // Флаг требований фичи (шаг 2A): только interview|cut; у прочих ролей любое
             // значение (и true, и false) — ошибка: поле состава результата им не принадлежит.
             // Отказ валидации происходит ДО записи: стор зовёт Validate до лока и Commit.
+            // Текст ошибки несёт и имя из UI, и назначение: только RequireRequirements
+            // редактору пользователя ничего не говорит (поле называется «Требования»,
+            // значение — «запросить список» R1…Rn в результате этапа).
             if (stage.RequireRequirements is not null && !RequirementsRoles.Contains(role))
-                errors.Add($"{label}: флаг RequireRequirements задаётся только у этапов interview|cut.");
+                errors.Add($"{label}: флаг «Требования» (RequireRequirements — запросить список R1…Rn в результате этапа) задаётся только у этапов interview|cut.");
 
             // Кого звать — одно: специальность ИЛИ конкретная персона (разрез §1).
             // Specialty=None — «не задана», не выбор, с PersonaId не конфликтует.

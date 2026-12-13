@@ -865,11 +865,14 @@ public class TeamPlanOnceTests : IDisposable
         // (Interlocked.Exchange), повторные вызовы идут без него — повторный вызов
         // планировщика (фолбэк-ветка, второй прогон в том же тесте) опубликовал бы
         // лишнюю версию (минор R-3A дельта 3, 6d1390a6).
+        // Запись — через Interlocked.Exchange (полный барьер): видимость записи для
+        // потока, исполняющего RunAsync, формально гарантирована — RunAsync забирает хук
+        // тем же Interlocked.Exchange (хвост R-2A дельта, e130ea0f).
         private Func<Task>? _duringPlan;
         public Func<Task>? DuringPlan
         {
             get => _duringPlan;
-            set => _duringPlan = value;
+            set => Interlocked.Exchange(ref _duringPlan, value);
         }
 
         public bool UsesLocal(string actionKey) => false;

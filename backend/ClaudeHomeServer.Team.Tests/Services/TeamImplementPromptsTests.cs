@@ -92,7 +92,7 @@ public class TeamImplementPromptsTests
     }
 
     [Fact]
-    public void CoordinatorTurnVInterviewFPередаетFlegTrebovanij()
+    public void CoordinatorTurnVInterviewF_СФлагомТребованийПроситСписокR1Rn()
     {
         // Стадия интервью — единственный путь, где флаг доходит до координатора
         // (TurnIntake зовёт CoordinatorTurn со значением шва ITeamNotifier).

@@ -354,15 +354,17 @@ internal sealed class TeamPlanService
     }
 
     // Покрытие требованиями для карточки плана (шаг 3A): FeatureCoverage.OfPlan по
-    // Acceptance эпика штаба (ключ ownerId+featureId — состояние штаба принадлежит чату
-    // владельца; нового запроса/стора нет — GetById снимка стора задач). null — нет стора
-    // задач, нет фичи, нет эпика или у эпика нет требований: поля нет (контракт «без R
-    // поля нет»), пустое покрытие не подставляется.
+    // Acceptance эпика штаба (нового запроса/стора нет — GetById снимка стора задач).
+    // Сверка владельца (образец — TaskManager.ValidateCovers «эпик принадлежит другому
+    // владельцу» — отказ): эпик чужого владельца считается отсутствующим — поля нет.
+    // null — нет стора задач, нет фичи, нет эпика, эпик чужого владельца или у эпика нет
+    // требований: поля нет (контракт «без R поля нет»), пустое покрытие не подставляется.
     private List<string>? ComputeUncoveredRequirements(Session session, TeamImplementPlan plan)
     {
         if (_tasks is null) return null;
         if (session.TeamImplement is not { FeatureId: { } featureId }) return null;
         if (_tasks.GetById(featureId) is not { } epic) return null;
+        if (epic.OwnerId != _sessions.ResolveOwnerId(session)) return null;
         return FeatureCoverage.OfPlan(epic, plan.Subtasks);
     }
 

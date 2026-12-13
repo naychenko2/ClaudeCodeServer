@@ -229,10 +229,11 @@ export function stageErrors(tpl: WorkflowTemplate | null | undefined): string[] 
     }
 
     // Флаг требований фичи (шаг 2A): только interview|cut; у прочих ролей любое значение
-    // (и true, и false) — ошибка. Текст тот же, что у серверного WorkflowRules.Validate.
+    // (и true, и false) — ошибка. Текст тот же, что у серверного WorkflowRules.Validate
+    // (имя из UI + назначение: «Требования» — запросить список R1…Rn в результате).
     if (stage.requireRequirements !== null && stage.requireRequirements !== undefined
       && !REQUIREMENTS_ROLES.includes(role)) {
-      errors.push(`${label}: флаг RequireRequirements задаётся только у этапов interview|cut.`);
+      errors.push(`${label}: флаг «Требования» (RequireRequirements — запросить список R1…Rn в результате этапа) задаётся только у этапов interview|cut.`);
     }
 
     // Кого звать — одно: специальность ИЛИ конкретная персона (разрез §1).

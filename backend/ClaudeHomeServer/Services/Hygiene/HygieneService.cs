@@ -352,14 +352,14 @@ public class HygieneService(
         var truncated = ordered.Count > options.MaxLightTreesPerPass;
         var batch = truncated ? ordered.Take(options.MaxLightTreesPerPass).ToList() : ordered;
 
-        var outcome = await executor.ExecuteAsync(batch, options.WithLightBudget(), cursor,
-            (c, token) => RecheckAsync(c, [], claims, probe, token), ct);
+        var outcome = await ExecuteAutomaticAsync(batch, options.WithLightBudget(), cursor,
+            [], claims, probe, day: true, ct);
 
         // Курсор: исполнитель возвращает свой при прерывании (бюджет/уступка сборкам);
         // при упоре в потолок и дошедшем до конца проходе — последний объект пачки.
         // Полный проход без потолка курсор очищает.
         var finalCursor = outcome.Cursor
-            ?? (truncated && batch.Count > 0
+            ?? (outcome.Aborted is null && truncated && batch.Count > 0
                 ? new HygieneCursor(batch[^1].ProjectId, batch[^1].TreePath, DateTime.UtcNow)
                 : null);
         SaveCursor(cursorPath, finalCursor);
@@ -488,8 +488,8 @@ public class HygieneService(
             // Уступка тяжёлым сборкам здесь всегда (дефолт исполнителя): RunPassCoreAsync
             // зовётся только авто-проходами (ночь, диск, событийные, скоуп). Ручная чистка
             // сюда не приходит — контроллер зовёт исполнитель сам с yieldToHeavyBuilds: false.
-            var outcome = await executor.ExecuteAsync(candidates, options, cursor,
-                (c, token) => RecheckAsync(c, branchTips, claims, probe, token), ct);
+            var outcome = await ExecuteAutomaticAsync(candidates, options, cursor,
+                branchTips, claims, probe, day: false, ct);
             removed = outcome.Removed;
             cleaned = outcome.Cleaned;
             skipped += outcome.Skipped;
@@ -502,7 +502,8 @@ public class HygieneService(
         // TmpRemoved означает «к удалению», Failed=0, Bytes=0 (дефект efc0cf1d — сухой проход
         // не должен реально чистить /tmp). Событийный проход (cleanTmp=false) /tmp не трогает.
         var tmpDir = TmpDirProvider?.Invoke() ?? Path.GetTempPath();
-        var tmp = !cleanTmp
+        // После уступки не начинаем ещё и чистку /tmp по устаревшим настройкам.
+        var tmp = !cleanTmp || aborted == HygieneExecutor.BuildYield
             ? new TmpDirCleaner.Result(0, 0, 0)
             : options.Mode == HygieneMode.On
                 ? TmpDirCleaner.Clean(tmpDir, DateTime.UtcNow, TimeSpan.FromHours(options.TmpMaxAgeHours))
@@ -777,6 +778,47 @@ public class HygieneService(
             history.Append(record, PassesPath());
         }
         catch (Exception ex) { log.LogDebug(ex, "История ручной чистки не записана"); }
+    }
+
+    // Короткая уступка внутри прохода: не повторяем сбор кандидатов по всему парку.
+    // После ожидания нельзя доверять старым снимкам /proc, Docker и кончикам веток.
+    private Task<HygieneExecutor.Outcome> ExecuteAutomaticAsync(IReadOnlyList<HygieneCandidate> candidates,
+        HygieneOptions options, HygieneCursor? cursor, Dictionary<string, string?> tips, HygieneClaims claims,
+        IWorktreeProcessProbe probe, bool day, CancellationToken ct)
+    {
+        bool resumed = false;
+        async Task<bool> Resume(CancellationToken token)
+        {
+            if (executor.Gate is not { } gate) return false;
+            for (var i = 0; i < 15 && gate.Available < gate.Limit; i++)
+                await Task.Delay(TimeSpan.FromSeconds(2), token);
+            if (gate.Available < gate.Limit) return false;
+            var current = CurrentOptions();
+            if (current.Mode != HygieneMode.On || current.IsPaused(DateTime.UtcNow)
+                || BlockedByEmptyWhitelist(current) || current.AllowAllProjects != options.AllowAllProjects
+                || !(current.OnlyProjects ?? []).SequenceEqual(options.OnlyProjects ?? [])
+                || current.CleanNodeModules != options.CleanNodeModules
+                || current.RemoveMergedWorktrees != options.RemoveMergedWorktrees
+                || current.MaxRemovalsPerPass != options.MaxRemovalsPerPass
+                || current.IdleHours != options.IdleHours || current.IdleDayHours != options.IdleDayHours
+                || (day && (!current.DayPassEnabled || !current.IsDay(DateTime.Now)))) return false;
+            probe = (ProcessProbeFactory ?? DefaultProcessProbe)();
+            var docker = (DockerProbeFactory ?? DefaultDockerProbe)();
+            if (!probe.Available || !docker.Complete) return false;
+            claims = new HygieneClaims(tasks, sessions, pool, probe, docker);
+            tips.Clear();
+            resumed = true;
+            return true;
+        }
+
+        Task<string?> Check(HygieneCandidate candidate, CancellationToken token)
+        {
+            if (resumed && DateTime.UtcNow - LastActivityUtc(candidate.TreePath)
+                < TimeSpan.FromHours(day ? options.IdleDayHours : options.IdleHours))
+                return Task.FromResult<string?>("правки моложе порога");
+            return RecheckAsync(candidate, tips, claims, probe, token);
+        }
+        return executor.ExecuteAsync(candidates, options, cursor, Check, ct, resumeAfterBuild: Resume);
     }
 
     // Перепроверка гейтов перед удалением: с момента планирования дерево могло занять,

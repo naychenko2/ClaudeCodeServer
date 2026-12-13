@@ -1914,3 +1914,180 @@ describe('SessionList: D1 окно монтажа', () => {
     root.unmount();
   });
 });
+
+// === 0fa63f43: окно монтажа не режет ключевой чат группы ===
+// Воспроизведение прода (QA-диаг, прод bcb2e12f): у ключевого чата фичи taskDone=true →
+// чип 'done' (chatStatusOf), которого нет в DEFAULT_STATUSES — чат выбывает из
+// filteredSessions, а окно монтажа строится только из filteredSessions, так что в окно
+// такой ключ не попадает. Дерево группы ключ показывает принудительно (F2), но mountNodes
+// резал строку: под заголовком — пусто и «ещё N» (N считает ключ показанным —
+// противоречие «пусто + ещё 3»). Фикс: mountNodes(nodes, keyChatIds) — принудительные
+// строки ключей живут вне окна.
+describe('SessionList: 0fa63f43 — окно не режет ключевой чат группы', () => {
+  const baseMs = Date.parse('2026-12-13T12:00:00Z');
+  const minsAgo = (m: number) => new Date(baseMs - m * 60000).toISOString();
+  // Филлеры — чаты «Без фичи»: свежие (занимают окно), статус waiting → чип 'active' (виден)
+  const kwFill = (n: number): Session => ({
+    id: `kwf${n}`, projectId: 'p1', name: `KW fill ${n}`, mode: 'auto', status: 'waiting', messageCount: 0,
+    createdAt: minsAgo(n + 100), updatedAt: minsAgo(n), origin: 'manual',
+  } as Session);
+  // Ключевой чат прода: taskDone → чип 'done' — вне дефолтных фильтров и вне окна
+  const kwDoneKey = (id: string, name: string): Session => ({
+    id, projectId: 'p1', name, mode: 'auto', status: 'finished', taskDone: true, messageCount: 0,
+    createdAt: minsAgo(2000), updatedAt: minsAgo(1000), origin: 'manual',
+  } as Session);
+  // Остальные члены группы: finished без taskDone → чип 'active' (виден фильтром),
+  // но вне окна; не live/stuck → в свёрнутой группе не экспонируются
+  const kwMember = (id: string, name: string): Session => ({
+    id, projectId: 'p1', name, mode: 'auto', status: 'finished', messageCount: 0,
+    createdAt: minsAgo(2000), updatedAt: minsAgo(1001), origin: 'manual',
+  } as Session);
+  const kwFeat = (featureId: string, title: string, kind: 'running' | 'closed', keySessionId: string) => ({
+    featureId, title, projectId: 'p1',
+    bucket: kind === 'closed' ? 'closed' as const : 'running' as const,
+    attention: null, rail: [], chips: kind === 'closed' ? ['closed' as const] : [], kind,
+    stepsAccepted: 0, stepsTotal: 0, loops: 0, now0: null, lastActivityAt: null, summary: null,
+    keySessionId, keyArchived: false, keyProjectId: 'p1', chatCount: 4,
+  });
+  const edges = (fid: string) => [{ featureId: fid, kind: 'executor' as const, taskRole: null, stepRef: null, lane: null }];
+
+  async function mountKW(sessions: Session[], index: import('../types/featureIndex').FeaturesIndex) {
+    featuresIndexTest.reset();
+    featuresIndexTest.setIndex('p1', index);
+    mockIndex = index; // эффект useFeaturesIndex не сбрасывает индекс в EMPTY
+    mockSessions = sessions;
+    store.clear();
+    store.set('cc_chat_filters:p1', JSON.stringify({ groupBy: 'features', sortOrder: 'newest' }));
+    const container = new _FakeNode();
+    const root = createRoot(container);
+    leakedRoots.push(root); // кейс снимает сам; при падении — снимет afterEach
+    await act(async () => {
+      root.render(createElement(SessionList, { project, activeSession: null, onSelect: () => {} }));
+    });
+    return { container, root };
+  }
+
+  // Карточка — span с title={name} (тот же признак, что countCards в D1-блоке)
+  const walkTitles = (n: _FakeNode, pred: (t: string) => boolean, hit: (n: _FakeNode) => void) => {
+    const t = n._attrs['title'];
+    if (typeof t === 'string' && pred(t)) hit(n);
+    for (const c of n.childNodes) walkTitles(c, pred, hit);
+  };
+  const hasTitle = (c: _FakeNode, title: string): boolean => {
+    let found = false;
+    walkTitles(c, t => t === title, () => { found = true; });
+    return found;
+  };
+  const countTitle = (c: _FakeNode, prefix: string): number => {
+    let n = 0;
+    walkTitles(c, t => t.startsWith(prefix), () => { n++; });
+    return n;
+  };
+  // Кнопка по префиксу её текста («ещё N» — текст разбит на узлы, собираем целиком,
+  // как textOfNode в D1-блоке); null — кнопки нет
+  const textBtn = (c: _FakeNode, prefix: string): string | null => {
+    const find = (n: _FakeNode): _FakeNode | null => {
+      if (n.nodeType === 3) {
+        const tv = (n as { nodeValue?: string }).nodeValue ?? n.textContent ?? '';
+        if (tv.startsWith(prefix)) return n.parentElement;
+      }
+      for (const ch of n.childNodes) { const r = find(ch); if (r) return r; }
+      return null;
+    };
+    const btn = find(c);
+    if (!btn) return null;
+    let out = '';
+    const collect = (n: _FakeNode) => {
+      if (n.nodeType === 3) out += (n as { nodeValue?: string }).nodeValue ?? n.textContent ?? '';
+      for (const ch of n.childNodes) collect(ch);
+    };
+    collect(btn);
+    return out;
+  };
+  // Шеврон группы фичи (data-testid из M4) и строка «Закрытые · N ›»
+  const findByTestId = (c: _FakeNode, testid: string): _FakeNode | null => {
+    const walk = (n: _FakeNode): _FakeNode | null => {
+      if (n._attrs['data-testid'] === testid) return n;
+      for (const ch of n.childNodes) { const r = walk(ch); if (r) return r; }
+      return null;
+    };
+    return walk(c);
+  };
+
+  // Основной кейс (прод: секция «В работе», группа с ключом taskDone=true): окно
+  // включено (48 видимых чатов > 40), ключ вне окна и выбит фильтром статусов.
+  // Мутация: убрать keyChatIds в вызове mountNodes открытой группы (SessionList.tsx)
+  // → кейс красный на первом assert'е карточки (под заголовком пусто при «ещё 3»).
+  it('открытая фича, ключ «Готово» вне окна: карточка в DOM, «ещё N» под свёрнутой группой', async () => {
+    const idx: import('../types/featureIndex').FeaturesIndex = {
+      features: [kwFeat('KW', 'KW GROUP', 'running', 'kwk')],
+      chats: { kwk: edges('KW'), kwm1: edges('KW'), kwm2: edges('KW'), kwm3: edges('KW') },
+    };
+    const sessions = Array.from({ length: 45 }, (_, i) => kwFill(i + 1))
+      .concat([kwDoneKey('kwk', 'KW KEYCHAT'), kwMember('kwm1', 'KW MEMBER 1'), kwMember('kwm2', 'KW MEMBER 2'), kwMember('kwm3', 'KW MEMBER 3')]);
+    const { container, root } = await mountKW(sessions, idx);
+    // Окно включено: ровно 40 свежих филлеров; члены группы и ключ — вне окна
+    expect(countTitle(container, 'KW fill '), 'окно: 40 филлеров').toBe(40);
+    expect(hasTitle(container, 'KW KEYCHAT'), 'ключевой чат группы не в DOM').toBe(true);
+    expect(textBtn(container, 'ещё '), 'кнопка «ещё N» под свёрнутой группой').toBe('ещё 3');
+    // Раскрытая группа: ключ по-прежнему виден — карточку даёт дерево (окно его режет)
+    const chevron = findByTestId(container, 'feature-group-chevron');
+    expect(chevron, 'шеврон группы не найден').toBeTruthy();
+    await act(async () => { container.fireClick(chevron!); });
+    expect(hasTitle(container, 'KW KEYCHAT'), 'ключевой чат после раскрытия группы').toBe(true);
+    expect(countTitle(container, 'KW MEMBER '), 'члены вне окна в DOM').toBe(0);
+    root.unmount();
+  });
+
+  // Малый проект: видимых ≤ 40 — окно выключено (windowShownIds = null), mountNodes
+  // нет-op: раскрытая группа монтирует ВСЕХ членов без кнопок догрузки. Свёрнутая —
+  // экспозиция как всегда (ключ наружу, finished-член под «ещё 1»). Страж от регрессии
+  // фикса на пути без окна (зелен и до фикса).
+  it('малый проект (окно выключено): ключ виден свёрнутым, раскрытие монтирует всех без догрузки', async () => {
+    const idx: import('../types/featureIndex').FeaturesIndex = {
+      features: [kwFeat('KW2', 'KW2 GROUP', 'running', 'kwk2')],
+      chats: { kwk2: edges('KW2'), kwn1: edges('KW2') },
+    };
+    const sessions = Array.from({ length: 3 }, (_, i) => kwFill(i + 1))
+      .concat([kwDoneKey('kwk2', 'KW2 KEYCHAT'), kwMember('kwn1', 'KW2 MEMBER 1')]);
+    const { container, root } = await mountKW(sessions, idx);
+    expect(hasTitle(container, 'KW2 KEYCHAT'), 'ключ без окна не в DOM').toBe(true);
+    expect(countTitle(container, 'KW2 MEMBER '), 'свёрнутая группа: член под «ещё»').toBe(0);
+    expect(textBtn(container, 'ещё '), 'счётчик свёрнутой группы').toBe('ещё 1');
+    // Раскрытие: окно выключено — член монтируется сразу, кнопки «Показать ещё» нет
+    const chevron = findByTestId(container, 'feature-group-chevron');
+    expect(chevron, 'шеврон группы не найден').toBeTruthy();
+    await act(async () => { container.fireClick(chevron!); });
+    expect(countTitle(container, 'KW2 MEMBER '), 'раскрытая группа без окна: член не смонтирован').toBe(1);
+    expect(textBtn(container, 'Показать ещё'), 'кнопка догрузки при выключенном окне').toBeNull();
+    root.unmount();
+  });
+
+  // Краевой случай постановки: закрытая фича, раскрытая пользователем, ключ «Готово»
+  // вне окна. Свёрнутая — ключ рисует отдельная строка (мимо дерева); после раскрытия
+  // группы строка снимается (expanded && !missing → null), карточку обязано дать
+  // дерево группы — его монтаж режет ключ без forceIds.
+  // Мутация: убрать keyChatIds в вызове mountNodes раскрытой закрытой группы → кейс
+  // красный на assert'е после клика по шеврону.
+  it('закрытая фича, раскрытая пользователем, ключ «Готово» вне окна: карточка в DOM', async () => {
+    const idx: import('../types/featureIndex').FeaturesIndex = {
+      features: [kwFeat('KWC', 'KWC GROUP', 'closed', 'kwc-key')],
+      chats: { 'kwc-key': edges('KWC'), 'kwc-m1': edges('KWC') },
+    };
+    const sessions = Array.from({ length: 45 }, (_, i) => kwFill(i + 1))
+      .concat([kwDoneKey('kwc-key', 'KWC KEY'), kwMember('kwc-m1', 'KWC MEMBER 1')]);
+    const { container, root } = await mountKW(sessions, idx);
+    // Секция «Закрытые»: раскрыта — свёрнутая группа показывает отдельную строку ключа
+    const toggle = findByTestId(container, 'closed-section-toggle');
+    expect(toggle, 'строка «Закрытые» не найдена').toBeTruthy();
+    await act(async () => { container.fireClick(toggle!); });
+    expect(hasTitle(container, 'KWC KEY'), 'ключ свёрнутой закрытой группы не в DOM').toBe(true);
+    // Раскрытие группы: отдельная строка снимается, карточка обязана прийти из дерева
+    const chevron = findByTestId(container, 'feature-group-chevron');
+    expect(chevron, 'шеврон группы не найден').toBeTruthy();
+    await act(async () => { container.fireClick(chevron!); });
+    expect(findByTestId(container, 'feature-group-chevron')!._attrs['aria-expanded'], 'группа не раскрылась').toBe('true');
+    expect(hasTitle(container, 'KWC KEY'), 'ключ раскрытой закрытой группы не в DOM').toBe(true);
+    root.unmount();
+  });
+});

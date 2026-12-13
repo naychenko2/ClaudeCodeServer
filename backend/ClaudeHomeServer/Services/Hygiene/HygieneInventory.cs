@@ -88,7 +88,12 @@ public sealed record InventoryProjectEntry(string ProjectId, string ProjectName,
 // дерева (reflog, HEAD/index, корень, артефакты), по которой гейт меряет простой
 // (HygienePlanner.SkipReason); у несуществующего дерева (висячая запис) — null.
 public sealed record InventoryTreeEntry(string Path, string? Head, string Decision, string Reason,
-    long SizeBytes, string SizePrecision, bool IsPrimary, bool Nested, DateTime? LastActivityUtc = null);
+    long SizeBytes, string SizePrecision, bool IsPrimary, bool Nested, DateTime? LastActivityUtc = null)
+{
+    // Диагностика вне категорий и плана: байты не входят в оценку «Освободить».
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public BuildAuditReport? BuildAudit { get; init; }
+}
 
 // Снимок инвентаря: когда собран (scannedAt), состояние скана, разбивка по 14 категориям
 // и по проектам. Читателями: панель (S5) через HygieneInventoryStore и запись прохода.
@@ -172,7 +177,21 @@ public sealed class HygieneInventory(
             await sem.WaitAsync(ct);
             try
             {
-                projectEntries.Add(await ScanProjectAsync(project, options, nowUtc, idle, probe, docker, claims, acc, ct));
+                var entry = await ScanProjectAsync(project, options, nowUtc, idle, probe, docker, claims, acc, ct);
+                if (trigger == "manual" && entry.Error is null && !string.IsNullOrWhiteSpace(project.Id)
+                    && config["WorktreeCleanup:AuditProjectId"] == project.Id)
+                {
+                    // Один явный проект, последовательно, только крупнейшие деревья. Порядок
+                    // строк исходного снимка и решения планировщика при этом не меняются.
+                    var audit = new NestedBuildAudit();
+                    var rows = entry.Trees.ToArray();
+                    foreach (var i in Enumerable.Range(0, rows.Length).Where(i => !rows[i].IsPrimary)
+                                 .OrderByDescending(i => rows[i].SizeBytes).ThenBy(i => rows[i].Path, StringComparer.Ordinal)
+                                 .Take(NestedBuildAudit.SampleSize))
+                        rows[i] = rows[i] with { BuildAudit = audit.Measure(rows[i].Path, ct) };
+                    entry = entry with { Trees = rows };
+                }
+                projectEntries.Add(entry);
             }
             finally
             {

@@ -973,14 +973,20 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   );
   // Окно на этапе монтажа (вердикт ревью D1): строка вне окна пропускается, её видимые
   // дети поднимаются на её место в контейнере родителя — тот же «прокол», что делает
-  // filterForest внутри дерева, но только для DOM. Множество отрисованных карточек равно
-  // windowShownIds; метрики и структура дерева окно не трогают.
-  const mountNodes = (nodes: ChatTreeNode[]): ChatTreeNode[] => {
+  // filterForest внутри дерева, но только для DOM. Метрики и структура дерева окно не
+  // трогают; отрисованных карточек — окно плюс принудительные строки forceIds ниже.
+  // forceIds (0fa63f43): строки ключевых чатов индекса сохраняются НЕЗАВИСИМО от окна.
+  // Ключевой чат виден в своей группе при любых фильтрах (F2), но фильтр статусов
+  // («Готово» скрыт по умолчанию) и архивный срез выбивают его из filteredSessions,
+  // а окно строится ТОЛЬКО из filteredSessions — такой ключ в окно не попадает. Без
+  // исключения монтаж резал единственную карточку группы, тогда как «ещё N»
+  // (layout.hiddenCount) считает ключ показанным: на проде — «пусто + ещё 3».
+  const mountNodes = (nodes: ChatTreeNode[], forceIds?: ReadonlySet<string>): ChatTreeNode[] => {
     if (!windowShownIds) return nodes;
     const out: ChatTreeNode[] = [];
     for (const n of nodes) {
-      const kids = mountNodes(n.children);
-      if (windowShownIds.has(n.row.chat.id)) out.push({ ...n, children: kids });
+      const kids = mountNodes(n.children, forceIds);
+      if (windowShownIds.has(n.row.chat.id) || forceIds?.has(n.row.chat.id)) out.push({ ...n, children: kids });
       else out.push(...kids);
     }
     return out;
@@ -1220,7 +1226,7 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
       return (
         <div key={NO_FEATURE_GROUP_KEY} style={{ marginBottom: GROUP_GAP, display: 'flow-root' }}>
           <ListDateDivider title="Без фичи" plain />
-          {mountNodes(nestTreeRows(rows)).map(node => (
+          {mountNodes(nestTreeRows(rows), keyChatIds).map(node => (
             <ChatTreeBranch key={node.row.chat.id} node={node} isMobile={isMobile} onToggleCollapse={toggleCollapse} renderCard={renderCard} />
           ))}
         </div>
@@ -1281,7 +1287,7 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
           })()}
           {expanded && (
             <div style={{ marginLeft: 13, paddingLeft: 9, borderLeft: `1px solid ${C.divider}` }}>
-              {mountNodes(nestTreeRows(rows)).map(node => (
+              {mountNodes(nestTreeRows(rows), keyChatIds).map(node => (
                 <ChatTreeBranch
                   key={node.row.chat.id}
                   node={node}
@@ -1342,7 +1348,7 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
           </div>
         )}
         <div style={{ marginLeft: 13, paddingLeft: 9, borderLeft: `1px solid ${C.divider}` }}>
-          {mountNodes(nestTreeRows(rows)).map(node => (
+          {mountNodes(nestTreeRows(rows), keyChatIds).map(node => (
             <ChatTreeBranch
               key={node.row.chat.id}
               node={node}

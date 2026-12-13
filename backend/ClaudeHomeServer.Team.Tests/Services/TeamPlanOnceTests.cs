@@ -14,6 +14,8 @@ using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 
 namespace ClaudeHomeServer.Tests.Services;
@@ -449,6 +451,108 @@ public class TeamPlanOnceTests : IDisposable
         var visible = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
         visible.PlanId.Should().Be(v2.PlanId, "в ленте видна новая версия");
         visible.Plan.UncoveredRequirementIds.Should().BeEmpty("с её списком []");
+    }
+
+    // === Свежесть (ревью f447e073, major 1 / доработка 3A): гард версии не отбрасывает
+    // свежую публикацию. После публикации v2 приходит СВЕЖАЯ публикация новой вводной
+    // (добавочный план Э5, staff с авто-волнами): она продолжает нумерацию итерации (v3)
+    // и создаёт карточку. До правки версия считалась v1, гард молча её отбрасывал —
+    // вводная терялась без карточки и без волны.
+    // Мутация «вернуть v1 непубликующей публикации» (снять continuation нумерации) →
+    // красный: карточки нет, PlanCardId остаётся на v2.
+    [Fact]
+    public async Task СвежийПланПриОпубликованнойV2_СоздаётКарточку()
+    {
+        var (session, backend) = await MakeStabAsync("fresh-after-v2");
+        _planner.Answer = PlanAnswer;
+        var (plan, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "вводная", UserId);
+        reason.Should().BeNull();
+        plan.Should().NotBeNull();
+
+        // v2 через «Изменить план»: перепланирование — версия vN+1.
+        var edited = await _sessions.RespondTeamPlanAsync(session.Id, plan!.Id,
+            TeamPlanDecision.Edit, feedback: "покрой R2", userId: UserId);
+        edited.Should().NotBeNull();
+        var v2 = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        v2.Plan.Version.Should().Be(2, "arrange: перепланирование — версия vN+1");
+        Team(session.Id).PlanVersion.Should().Be(2, "arrange: v2 — актуальная версия");
+
+        // Свежая публикация: добавочный план новой вводной (fromHuman). Приходит с
+        // Version=1 итерации — гард не должен считать её «поздней старой».
+        var fresh = new TeamImplementPlan
+        {
+            Id = "fresh-card",
+            Request = "новая вводная",
+            Summary = "свежий план",
+            Subtasks =
+            [
+                new TeamImplementSubtask
+                {
+                    Id = "F1", Title = "шаг", Goal = "цель шага", ExecutorPersonaId = backend.Id,
+                },
+            ],
+        };
+        fresh.Version.Should().Be(1, "arrange: публикация приходит с v1");
+        await _sessions.PublishTeamPlanAsync(session.Id, _sessions.GetById(session.Id)!, fresh,
+            fromHuman: true);
+
+        // Карточка создана: нумерация продолжается, состояние перешло на неё.
+        var card = Sent<TeamPlanMessage>().LastOrDefault(m => m.PlanId == "fresh-card");
+        card.Should().NotBeNull("свежая публикация не отбрасывается гардом версии");
+        card!.Plan.Version.Should().Be(3, "свежая публикация продолжает нумерацию итерации");
+        var team = Team(session.Id);
+        team.PlanCardId.Should().Be("fresh-card");
+        team.PlanVersion.Should().Be(3, "версия на состоянии не откатывается");
+    }
+
+    // === Снимок до публикации v2 (ревью f447e073, major 2 / доработка 3A): гард читает
+    // ТЕКУЩЕЕ состояние в точке публикации. На продуктовом пути сессия снимается до вызова
+    // планировщика (CreateTeamPlanAsync), поздний публикатор несёт снимок ДО публикации
+    // новой версии: гард по снимку видит v1 (1 < 1 — не срабатывает) и поздняя старая
+    // карточка перетирает PlanCardId/PlanVersion. Снимок в тесте ДЕТАЧИТ (JSON
+    // round-trip, как sessions.json): живая ссылка GetById — тот же объект и дефект бы
+    // маскировала.
+    // Мутация «убрать перечитывание текущего состояния в PublishTeamPlanAsync» → красный
+    // на этом тесте: гард по снимку публикует "stale-card".
+    [Fact]
+    public async Task LatePlanCoverage_ПоздняяСтараяКарточкаСоСнимкомДоV2_НеПодменяетНовую()
+    {
+        var (session, _) = await MakeStabAsync("late-plan-presnapshot");
+        _planner.Answer = PlanAnswer;
+        var (plan, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "вводная", UserId);
+        reason.Should().BeNull();
+
+        // Снимок сессии ДО публикации v2 (detached — «свежего» снимка на продуктовом
+        // пути у позднего публикатора нет).
+        var opts = new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() } };
+        var preV2 = JsonSerializer.Deserialize<Session>(
+            JsonSerializer.Serialize(_sessions.GetById(session.Id)!, opts), opts)!;
+        preV2.TeamImplement!.PlanVersion.Should().Be(1, "arrange: снимок до публикации v2");
+
+        // v2 через «Изменить план».
+        var edited = await _sessions.RespondTeamPlanAsync(session.Id, plan!.Id,
+            TeamPlanDecision.Edit, feedback: "покрой R2", userId: UserId);
+        edited.Should().NotBeNull();
+        var v2 = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        v2.Plan.Version.Should().Be(2, "arrange: перепланирование — версия vN+1");
+
+        // Поздняя публикация СТАРОЙ карточки со старым снимком.
+        var stale = new TeamImplementPlan
+        {
+            Id = "stale-card",
+            Request = "старая вводная",
+            Summary = "старый план",
+            Subtasks = [new TeamImplementSubtask { Id = "S1", Title = "старый шаг" }],
+        };
+        await _sessions.PublishTeamPlanAsync(session.Id, preV2, stale, fromHuman: false);
+
+        // Состояние и лента — по-прежнему на новой версии: поздняя старая карточка не
+        // подменяет PlanCardId/PlanVersion.
+        var team = Team(session.Id);
+        team.PlanCardId.Should().Be(v2.PlanId, "поздняя старая карточка не подменяет новую");
+        team.PlanVersion.Should().Be(2, "версия на состоянии не откатывается");
+        Sent<TeamPlanMessage>().Last(m => !m.Resolved).PlanId.Should().Be(v2.PlanId,
+            "поздняя публикация не добавляет карточку в ленту");
     }
 
     // === T1d: промпт координатора запрещает plan-задачу ===

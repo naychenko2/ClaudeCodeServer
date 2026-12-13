@@ -100,6 +100,58 @@ public class RemoteProbeFailureTests : IDisposable
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
+    // Фейковый шлюз (дефект 9298cb6e): на /v1/health — 200 (заголовки отданы), а тело — поток,
+    // который никогда не отдаёт данные и не закрывается; прочие ручки отвечают {}
+    private sealed class HangingGateway : HttpMessageHandler, IRecordingGateway
+    {
+        public List<string> Requests { get; } = [];
+        public TaskCompletionSource BodyCancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            Requests.Add(path);
+            HttpContent content = path == "/v1/health"
+                ? new StreamContent(new HangingBodyStream(BodyCancelled))
+                : new StringContent("{}", Encoding.UTF8, "application/json");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }
+    }
+
+    // Зависшее тело: ReadAsync не возвращает данные (бесконечная задержка, завершающаяся
+    // только отменой) и при отмене сигнализирует тесту и пробрасывает её — как у реального
+    // шлюза, приславшего заголовки и замолчавшего
+    private sealed class HangingBodyStream(TaskCompletionSource cancelled) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count)
+            => throw new NotSupportedException("зависшее тело читается только асинхронно");
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => HangAsync(cancellationToken);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        private async Task<int> HangAsync(CancellationToken ct)
+        {
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                throw new IOException("недостижимо: задержка завершается только отменой");
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled.TrySetResult();
+                throw;
+            }
+        }
+    }
+
     // Настройки поставщика в режиме gateway на отдельной папке (адаптеры не пересекаются)
     private LocalMediaProviderSettingsStore Store(string name)
     {
@@ -168,6 +220,44 @@ public class RemoteProbeFailureTests : IDisposable
         CheckFailedProbe("картинки", () => image.Available, imageGateway);
         CheckFailedProbe("видео", () => video.Available, videoGateway);
         CheckFailedProbe("звук", () => audio.Available, audioGateway);
+    }
+
+    // Дефект 9298cb6e: SendJsonAsync не передавал в запрос токен с лимитом — лямбды захватывали
+    // внешний ct (в пробое CancellationToken.None). Тело буферизуется внутри send(), поэтому
+    // зависший шлюз (заголовки отданы, тело не идёт) держал health-пробу до HttpClient.Timeout,
+    // а пока проба в полёте, _probedAt оставался MinValue и КАЖДЫЙ Available ждал FirstProbeWait.
+    // После правки проба отваливается по SnapshotTimeout (10 с), кеш проставляется — второй
+    // Available отвечает мгновенно и без повторного health-запроса
+    [Fact]
+    [Trait("Category", "Slow")]
+    public async Task ЗависшееТелоПробы_ОтваливаетсяПоТаймаутуСнимка_ВторойAvailableИзКеша()
+    {
+        var gateway = new HangingGateway();
+        var store = Store("image-hang");
+        var image = new RemoteImageMediaAdapter(
+            new MediaGatewayClient(new FakeComfyFactory(gateway), store),
+            store, log: NullLogger<RemoteImageMediaAdapter>.Instance);
+
+        var stopwatch = Stopwatch.StartNew();
+        image.Available.Should().BeFalse("проба ещё не завершилась — шлюз завис");
+        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(6),
+            "первый вызов не ждёт дольше FirstProbeWait (5 с)");
+
+        // Ждём вердикта пробы: после правки зависшее тело отменяется по SnapshotTimeout (10 с);
+        // до правки запрос шёл без лимитного токена — отмена наступила бы лишь по
+        // HttpClient.Timeout, поэтому потолок ожидания (20 с) заведомо меньше него
+        var probeVerdict = gateway.BodyCancelled.Task;
+        var winner = await Task.WhenAny(probeVerdict, Task.Delay(TimeSpan.FromSeconds(20)));
+        winner.Should().BeSameAs(probeVerdict, "health-проба обязана отвалиться по SnapshotTimeout (10 с): "
+            + "в запрос должен уходить токен с лимитом, а не внешний ct");
+
+        stopwatch.Restart();
+        image.Available.Should().BeFalse("вердикт закеширован: проба упала по таймауту");
+        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1),
+            "второй вызов отвечает из кеша, новую пробу не заводит");
+
+        gateway.Requests.Count(p => p == "/v1/health").Should().Be(1,
+            "проба одна: повторного health-запроса нет");
     }
 
     // Инвариант доработки 2a1178ab на каждом адаптере: первый Available — false, не задержавшись

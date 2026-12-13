@@ -31,6 +31,9 @@
 //  9. Снять сверку после отказа в деталях (TaskDetailsPane.setStatus: убрать
 //     `void reloadTasks()` из catch) → краснеет «отказ более новой акции согласует
 //     стор с сервером» (M2-W2Tд-2, блокер 2).
+//  10. Снять регистрацию удаления в гейте (lib/tasks.ts deleteTask: убрать
+//     beginMutation и seq-сверку) → краснеет «поздний успех перетаскивания не
+//     воскрешает удалённую задачу» (M2-W2Tд-3, блокер).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
@@ -234,7 +237,7 @@ const { MoveToColumnSheet } = await import('../MoveToColumnSheet');
 const { TasksPanel } = await import('../TasksPanel');
 const { TaskBoard, applyBoardDrop } = await import('../board/TaskBoard');
 const { BoardColumnsDialog } = await import('../board/BoardColumnsDialog');
-const { reloadTasks, getTaskById, todayIso, addDaysIso, updateTask } = await import('../../../lib/tasks');
+const { reloadTasks, getTaskById, todayIso, addDaysIso, updateTask, deleteTask } = await import('../../../lib/tasks');
 const { setOnline, OfflineError } = await import('../../../lib/offline');
 type ReactEl = import('react').ReactElement;
 
@@ -761,6 +764,43 @@ describe('M2-W2T c4: taskRace', () => {
     expect(getTaskById('r5')!.status).toBe('done');
     // Устаревший успех молчит: тост «Перенесено» ровно один (от ответа B)
     expect(m.toasts.filter(t => t.title === 'Перенесено')).toHaveLength(1);
+  });
+
+  // M2-W2Tд-3, блокер: трасса «перетаскивание (ответ в полёте) → удаление →
+  // запоздавший успех переноса». Без регистрации удаления в гейте успех seq=1
+  // оставался «последним», и upsertOpened возвращал удалённую задачу в стор
+  // фантомной карточкой (сервер её удалил, рассылка deleted уже потреблена).
+  it('поздний успех перетаскивания не воскрешает удалённую задачу (удаление в гейте)', async () => {
+    await seed([task({ id: 'r8', projectId: 'p-r' }) as never]);
+    const { row } = await mountSheet('r8');
+    // Перетаскивание шторкой: ответ в полёте (updateMode deferred)
+    await click(row('В работе'), 'перенос в «В работе»');
+    expect(m.updateCalls).toHaveLength(1);
+    // Пользователь удаляет задачу, пока перенос летит; удаление завершается раньше
+    await act(async () => { await deleteTask('r8'); });
+    expect(m.deleteCalls).toEqual(['r8']);
+    expect(getTaskById('r8')).toBeUndefined();
+    // Поздний успех перетаскивания: задача не возвращается фантомной карточкой
+    await act(async () => {
+      m.deferreds[0].resolve({ ...task({ id: 'r8', projectId: 'p-r' }), columnId: 'c-prog', status: 'inProgress' });
+    });
+    expect(getTaskById('r8')).toBeUndefined();
+  });
+
+  // Обратный порядок (c3): удаление после успешной правки — стор и очередь не
+  // воскрешают удалённое; перечитывание с «сервера» не возвращает задачу.
+  it('удаление после успешной правки: стор без задачи, очередь пуста, reload не воскрешает', async () => {
+    m.updateMode = 'auto';
+    await seed([task({ id: 'r9', projectId: 'p-r' }) as never]);
+    await act(async () => { await updateTask('r9', { status: 'done' }); });
+    expect(getTaskById('r9')!.status).toBe('done');
+    await act(async () => { await deleteTask('r9'); });
+    expect(getTaskById('r9')).toBeUndefined();
+    // Online-мутации не копят outbox — воскрешать нечему
+    expect([...m.outbox.keys()]).toEqual([]);
+    // Перечитывание с «сервера» (удалил mock api.tasks.delete) не возвращает задачу
+    await act(async () => { await reloadTasks(); });
+    expect(getTaskById('r9')).toBeUndefined();
   });
 
   it('детали: смена статуса A→B, ответ B, затем поздний успех A — стор остаётся в B (без seq в компоненте)', async () => {

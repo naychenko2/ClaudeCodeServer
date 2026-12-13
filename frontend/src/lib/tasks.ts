@@ -405,6 +405,9 @@ export async function createTask(projectId: string | null, dto: CreateTaskDto): 
 // перезапись компонента; запись внутри updateTask защищена этим номером.
 // Механизм один на всех вызывающих: шторка, setStatus деталей (своего seq там
 // нет), перетаскивание, форма правки — отдельной сверки в компонентах не нужно.
+// Удаление (deleteTask) тоже регистрируется в гейте: запоздавший успех более
+// старой акции не возвращает удалённую задачу в стор фантомной карточкой
+// (M2-W2Tд-3, блокер).
 const _mutationSeq = new Map<string, number>();
 
 // Зафиксировать начатую мутацию задачи; вернуть её номер
@@ -461,12 +464,23 @@ function deleteTaskOffline(taskId: string): void {
 }
 
 export async function deleteTask(taskId: string): Promise<void> {
+  // Удаление — полноценная мутация в гейте (M2-W2Tд-3, блокер): запоздавший
+  // успех более старой акции (например, перетаскивания) не воскрешает задачу
+  const seq = beginMutation(taskId);
   if (offlineEnabled() && !isOnline()) { deleteTaskOffline(taskId); return; }
   try {
     await api.tasks.delete(taskId);
-    remove(taskId);
+    // Удаление применяется, пока акция ещё последняя: более новая акция, начатая
+    // пока летел запрос, оставит свою запись в сторе
+    if (isLatestMutation(taskId, seq)) remove(taskId);
   } catch (e) {
-    if (offlineEnabled() && e instanceof OfflineError) { deleteTaskOffline(taskId); return; }
+    // Офлайн-фолбэк — только для ещё последней акции (как в updateTask):
+    // запоздавший отказ не уносит задачу и не копит stale 'delete' поверх
+    // более свежей правки
+    if (offlineEnabled() && e instanceof OfflineError && isLatestMutation(taskId, seq)) {
+      deleteTaskOffline(taskId);
+      return;
+    }
     throw e;
   }
 }

@@ -20,7 +20,7 @@ import { beginAiBusy, endAiBusy } from '../../lib/ai/busy';
 import {
   NO_PROJECT_COLOR, NO_PROJECT_LABEL, PRIORITY_LABEL, STATUS_DOT, STATUS_LABEL,
   deleteTask, deviceWaitDuration, dueLabel, epicNeedsCloseWithoutCheck, executorStopVisual, isDeviceWaiting, isTerminalStop, projectColor, projectInitial,
-  recurrenceLabel, reminderLabel, resolveColumns, taskColumnKey, updateTask, useEnsureFullTask, useTasks,
+  recurrenceLabel, reloadTasks, reminderLabel, resolveColumns, taskColumnKey, updateTask, useEnsureFullTask, useTasks,
 } from '../../lib/tasks';
 import {
   ClaudeBadge, DueChip, ExtBadge, LabelChip, MeBadge,
@@ -329,6 +329,11 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
       .catch(e => {
         showToast('Не удалось изменить статус',
           e instanceof Error ? e.message : 'Сервер отклонил изменение', 'error');
+        // Сверка с источником истины после отказа (как в шторке MoveToColumnSheet,
+        // M2-W2Tд-2, блокер 2): если более новая акция отказала, а запоздавший
+        // успех предыдущей был отбракован гейтом, стор отстаёт от сервера — при
+        // потере WS-рассылки при живом REST исправить это нечем
+        void reloadTasks();
       })
       .finally(() => {
         if (statusInflightRef.current === status) statusInflightRef.current = null;

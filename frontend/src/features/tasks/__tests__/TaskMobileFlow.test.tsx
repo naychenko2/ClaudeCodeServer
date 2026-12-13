@@ -21,6 +21,16 @@
 //  6. Снять seq-сверку записи стора (lib/tasks.ts updateTask: сделать upsertOpened
 //     безусловным) → краснеют обе пробы позднего успеха (R-M2-W2Tд):
 //     «стор остаётся в B» (шторка) и «стор остаётся в B (без seq в компоненте)» (детали).
+//  7. Снять seq-сверку в OfflineError-ветке updateTask (lib/tasks.ts: убрать
+//     `if (isLatestMutation(taskId, seq))` перед updateTaskOffline) → краснеет
+//     «поздний OfflineError устаревшей акции не уносит старые данные» (M2-W2Tд-2,
+//     блокер 1): стор и очередь уходят в устаревший dto A.
+//  8. Вернуть обходную запись ответа в стор шторкой (MoveToColumnSheet:
+//     `if (updated) upsertTaskLocal(updated)` в .then) → краснеет «поздний успех
+//     переноса не пишется в стор обходным путём» (M2-W2Tд-2, блокер 3).
+//  9. Снять сверку после отказа в деталях (TaskDetailsPane.setStatus: убрать
+//     `void reloadTasks()` из catch) → краснеет «отказ более новой акции согласует
+//     стор с сервером» (M2-W2Tд-2, блокер 2).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
@@ -43,6 +53,9 @@ const m = vi.hoisted(() => ({
   membersListCalls: [] as string[],
   boardColumnsCalls: [] as { projectId: string; columns: Record<string, unknown>[] }[],
   toasts: [] as { title: string; body: string; kind: string }[],
+  // Очередь outbox на Map: по умолчанию пуста (как раньше), наполняет её только
+  // проба «поздний OfflineError» (M2-W2Tд-2, блокер 1)
+  outbox: new Map<string, { taskId: string; kind: string; dto: Record<string, unknown> }>(),
   nextId: 100,
 }));
 
@@ -151,8 +164,12 @@ vi.mock('../../../lib/signalr', () => ({
 vi.mock('../../../lib/idb', () => ({
   idbGet: async () => undefined, idbSet: async () => {}, idbClear: async () => {},
   idbKeys: async () => [], idbDelete: async () => {},
-  outboxAll: async () => [], outboxGet: async () => undefined,
-  outboxPut: async () => {}, outboxDelete: async () => {},
+  // outbox — Map из m: по умолчанию пуст, запись идёт через enqueue реального
+  // taskOutbox (проба «поздний OfflineError», M2-W2Tд-2)
+  outboxAll: async () => [...m.outbox.values()],
+  outboxGet: async (id: string) => m.outbox.get(id),
+  outboxPut: async (op: { taskId: string }) => { m.outbox.set(op.taskId, op); },
+  outboxDelete: async (id: string) => { m.outbox.delete(id); },
 }));
 vi.mock('../../../lib/toast', () => ({
   showToast: (title: string, body = '', kind = 'info') => {
@@ -217,7 +234,8 @@ const { MoveToColumnSheet } = await import('../MoveToColumnSheet');
 const { TasksPanel } = await import('../TasksPanel');
 const { TaskBoard, applyBoardDrop } = await import('../board/TaskBoard');
 const { BoardColumnsDialog } = await import('../board/BoardColumnsDialog');
-const { reloadTasks, getTaskById, todayIso, addDaysIso } = await import('../../../lib/tasks');
+const { reloadTasks, getTaskById, todayIso, addDaysIso, updateTask } = await import('../../../lib/tasks');
+const { setOnline, OfflineError } = await import('../../../lib/offline');
 type ReactEl = import('react').ReactElement;
 
 // === Фикстуры и хелперы ===
@@ -303,6 +321,10 @@ beforeEach(async () => {
   m.projectGetCalls.length = 0; m.membersListCalls.length = 0;
   m.boardColumnsCalls.length = 0; m.toasts.length = 0;
   m.nextId = 100;
+  // Очередь и связь восстанавливаются на каждый тест (проба «поздний OfflineError»
+  // выключает setOnline и наполняет Map)
+  m.outbox.clear();
+  setOnline(true);
   // Стор синхронизируется с «сервером» каждого теста (reloadTasks — публичный API)
   await act(async () => { await reloadTasks(); });
 });
@@ -798,5 +820,114 @@ describe('M2-W2T c4: taskRace', () => {
     m.updateMode = 'auto';
     await click(byText('Готово', true), '«Готово» (повтор)');
     expect(doc.body.textContent).not.toContain('Редактирование');
+  });
+});
+
+// ============================================================================
+// M2-W2Tд-2: поздний отказ и обход шторки (блокеры 1–3)
+// ============================================================================
+describe('M2-W2Tд-2: поздний отказ, обход шторки, сверка после отказа', () => {
+  const COLS = [
+    { id: 'c-todo', name: 'К выполнению', category: 'todo' as const },
+    { id: 'c-prog', name: 'В работе', category: 'inProgress' as const },
+    { id: 'c-done', name: 'Готово', category: 'done' as const },
+  ];
+
+  // Блокер 1, трасса: тап A online → обрыв → тап B офлайн → OfflineError от A.
+  // A запоздал (начата более новая B): его dto не должен накладываться поверх
+  // свежей локальной записи и не должен вставать в очередь — иначе mergeOps
+  // перекроет поля B в очереди полями A
+  it('поздний OfflineError устаревшей акции не уносит старые данные: стор и очередь остаются в B', async () => {
+    await seed([task({ id: 'ro1', projectId: 'p-r' }) as never]);
+    m.updateMode = 'deferred';
+    // A: online-акция, запрос в полёте
+    const pA = updateTask('ro1', { columnId: 'c-A', priority: 'low' });
+    expect(m.deferreds).toHaveLength(1);
+    // Связь рвётся
+    setOnline(false);
+    // B: офлайн-акция — применена оптимистично и встала в очередь
+    await updateTask('ro1', { columnId: 'c-B', priority: 'urgent' });
+    // Ждём завершения enqueue (цепочка микрозадач initPending → outboxGet → outboxPut)
+    await new Promise(r => setTimeout(r, 0));
+    expect(m.outbox.has('ro1')).toBe(true);
+    // Запоздавший отказ A: устаревшая акция не конвертируется в офлайн-акцию
+    m.deferreds[0].reject(new OfflineError('связь пропала'));
+    await expect(pA).rejects.toBeInstanceOf(OfflineError);
+    // Стор остаётся в B: dto A поверх него не наложено
+    expect(getTaskById('ro1')!.columnId).toBe('c-B');
+    expect(getTaskById('ro1')!.priority).toBe('urgent');
+    // Очередь остаётся в B: A не слился с записью очереди (mergeOps его не видел)
+    const op = m.outbox.get('ro1')!;
+    expect(op.kind).toBe('update');
+    expect(op.dto).toMatchObject({ columnId: 'c-B', priority: 'urgent' });
+    // Уборка: очередь чистая, связь восстановлена (дрен пуст — отправлять нечего)
+    m.outbox.clear();
+    setOnline(true);
+  });
+
+  // Блокер 3, трасса: тап колонки → тап по затемнению закрывает шторку (крестик —
+  // тот же onClose) → тап статуса в панели → поздний успех переноса: гейт его
+  // отбраковывает (верно), но компонентный seq про акцию панели не знает —
+  // обходная запись шторки накладывала устаревший снапшот (старая колонка +
+  // СТАРЫЙ статус) поверх новой акции
+  it('поздний успех переноса не пишется в стор обходным путём (шторка закрыта в полёте, новая акция в панели)', async () => {
+    await seed([task({ id: 'r7', projectId: 'p-r', columnId: 'c-todo' }) as never]);
+    m.updateMode = 'deferred';
+    await renderNode(createElement(TaskDetailsPane, {
+      task: getTaskById('r7')!, project: { id: 'p-r', name: 'Р', boardColumns: COLS },
+      isMobile: true, onDeleted: () => {},
+    }));
+    // Строка «Колонка» — шторка; тап «В работе» (A: колонка + status едут в dto)
+    await click(buttons().find(b => (b.textContent ?? '').includes('Колонка')), 'строка «Колонка»');
+    const sheet = doc.querySelector('[data-testid="move-column-list"]')!;
+    await click([...sheet.querySelectorAll('[role="radio"]')]
+      .find(r => (r.textContent ?? '').includes('В работе')) as HTMLElement, 'A');
+    // Оптимистично карточка уже в новой колонке (шторка пишет это до запроса)
+    expect(getTaskById('r7')!.columnId).toBe('c-prog');
+    // Шторка закрывается, пока запрос в полёте (крестик — тот же onClose, что тап по затемнению)
+    await click(doc.querySelector('[aria-label="Закрыть"]') as HTMLElement, 'закрытие шторки');
+    expect(doc.querySelector('[data-testid="move-column-list"]')).toBeNull();
+    // Акция панели: статус «Готово» (B)
+    await click(byText('Готово', true), 'статус B');
+    expect(m.updateCalls.map(c => c.dto)).toEqual([
+      { columnId: 'c-prog', status: 'inProgress' }, { status: 'done' },
+    ]);
+    // B приходит раньше и побеждает — гейт его применяет
+    await act(async () => {
+      m.deferreds[1].resolve({ ...getTaskById('r7')!, status: 'done', columnId: null });
+    });
+    expect(getTaskById('r7')!.status).toBe('done');
+    // Поздний успех A приходит последним: гейт его отбраковывает (A уже не последний).
+    // Стор обязан остаться в B: обходной записи ответа у шторки больше нет
+    await act(async () => {
+      m.deferreds[0].resolve({ ...getTaskById('r7')!, columnId: 'c-prog', status: 'inProgress' });
+    });
+    expect(getTaskById('r7')!.status).toBe('done');
+    expect(getTaskById('r7')!.columnId).toBeFalsy();
+  });
+
+  // Блокер 2: запоздавший успех A отбракован гейтом, более новая акция B отказала (400).
+  // Сервер A применил; при потере WS-рассылки при живом REST стор, державший
+  // пред-A состояние, исправить нечем — нужна сверка после отказа (как в шторке)
+  it('отказ более новой акции после отброшенного успеха согласует стор с сервером', async () => {
+    await seed([task({ id: 'r8', projectId: 'p-r' }) as never]);
+    m.updateMode = 'deferred';
+    await renderNode(createElement(TaskDetailsPane, {
+      task: getTaskById('r8')!, project: { id: 'p-r', name: 'Р' }, isMobile: true,
+      onDeleted: () => {},
+    }));
+    // Два тапа по сегментам: «В работе» (A), затем «Готово» (B) — оба в полёте
+    await click(byText('В работе', true), 'статус A');
+    await click(byText('Готово', true), 'статус B');
+    // Сервер применил A (его ответ придёт позже и устарел), B отклонён
+    (m.serverTasks[0] as Record<string, unknown>).status = 'inProgress';
+    await act(async () => { m.deferreds[0].resolve({ ...getTaskById('r8')!, status: 'inProgress' }); });
+    // A отбракован гейтом: стор не двинулся
+    expect(getTaskById('r8')!.status).toBe('todo');
+    // Отказ B: тост-причина + сверка с источником истины
+    await act(async () => { m.deferreds[1].reject(new Error('400 не принято')); });
+    expect(errorsOf().some(t => t.body.includes('400'))).toBe(true);
+    // Стор на фактическом состоянии сервера (применённый A), а не на пред-A
+    expect(getTaskById('r8')!.status).toBe('inProgress');
   });
 });

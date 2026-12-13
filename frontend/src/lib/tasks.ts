@@ -429,8 +429,9 @@ function updateTaskOffline(taskId: string, dto: UpdateTaskDto): Task {
 
 export async function updateTask(taskId: string, dto: UpdateTaskDto): Promise<Task> {
   if (offlineEnabled() && !isOnline()) {
-    // Офлайн-акция тоже «последняя» для задачи: запоздавший успех online-запроса,
-    // отправленного до обрыва, не применится поверх свежей локальной записи
+    // Офлайн-акция тоже «последняя» для задачи: запоздавший успех (как и отказ —
+    // он не конвертируется в офлайн-акцию) online-запроса, отправленного до
+    // обрыва, не применится поверх свежей локальной записи
     beginMutation(taskId);
     return updateTaskOffline(taskId, dto);
   }
@@ -442,7 +443,14 @@ export async function updateTask(taskId: string, dto: UpdateTaskDto): Promise<Ta
     if (isLatestMutation(taskId, seq)) upsertOpened(task);
     return task;
   } catch (e) {
-    if (offlineEnabled() && e instanceof OfflineError) return updateTaskOffline(taskId, dto);
+    if (offlineEnabled() && e instanceof OfflineError) {
+      // Офлайн-фолбэк — только для ещё последней акции (M2-W2Tд-2, блокер 1):
+      // запоздавший отказ устаревшей акции не применяет свой dto поверх свежей
+      // локальной записи и не ставит её в очередь, иначе mergeOps перекроил бы
+      // поля более новой записи очереди устаревшими
+      if (isLatestMutation(taskId, seq)) return updateTaskOffline(taskId, dto);
+      throw e;
+    }
     throw e;
   }
 }

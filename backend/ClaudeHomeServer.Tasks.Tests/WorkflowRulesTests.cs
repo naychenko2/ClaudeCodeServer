@@ -680,6 +680,23 @@ public class WorkflowRulesTests
             .Which.Should().Contain("длиннее 600");
     }
 
+    // Длина меряется после Trim (вердикт Ники 7e46dc67): Normalize обрезает края перед записью,
+    // фронт и превью считают так же. По сырой длине 600 знаков + краевой пробел отклонялись
+    // при сохранении, хотя UI разрешал.
+    [Fact]
+    public void OnReportPrompt_ДлинаПослеТримма_КраевойПробелНеЛомитСохранение()
+    {
+        var stage = Stage();
+        // 600 знаков + краевые пробелы и перенос: после trim — ровно лимит, сохранение разрешено.
+        stage.OnReportPrompt = " \n " + new string('т', WorkflowRules.OnReportPromptLimit) + " \n ";
+        ValidateOne(stage).Should().BeEmpty("длина меряется после Trim, как в Normalize");
+
+        // После trim больше лимита — ошибка, даже если краевой мусор маскирует её в сырой строке.
+        stage.OnReportPrompt = " " + new string('т', WorkflowRules.OnReportPromptLimit + 1);
+        ValidateOne(stage).Should().ContainSingle()
+            .Which.Should().Contain("длиннее 600");
+    }
+
     // Поле допустимо у всех ролей КРОМЕ merge: мерж закрывает фичу действием человека,
     // адресата реакции у него нет.
     [Theory]

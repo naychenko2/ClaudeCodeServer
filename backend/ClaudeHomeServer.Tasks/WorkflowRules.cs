@@ -205,7 +205,10 @@ public static class WorkflowRules
             {
                 if (role == TaskRoles.Merge)
                     errors.Add($"{label}: текст «Оркестратору после доклада» не допустим у роли merge.");
-                if (stage.OnReportPrompt.Length > OnReportPromptLimit)
+                // Длина — после Trim: Normalize обрезает края перед записью (WorkflowTemplateStore),
+                // фронт считает так же. По сырой строке 600 знаков + краевой пробел давали бы 400
+                // при том, что UI говорит «можно сохранить» (вердикт Ники 7e46dc67).
+                if (stage.OnReportPrompt.Trim().Length > OnReportPromptLimit)
                     errors.Add($"{label}: текст «Оркестратору после доклада» длиннее {OnReportPromptLimit} символов");
             }
 

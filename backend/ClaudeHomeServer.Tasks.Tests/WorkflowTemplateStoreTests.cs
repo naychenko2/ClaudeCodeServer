@@ -689,6 +689,22 @@ public class WorkflowTemplateStoreTests : IDisposable
             .Stages[0].OnReportPrompt.Should().Be("текст");
     }
 
+    // Сквозной путь сохранения (вердикт Ники 7e46dc67): длина меряется после Trim, поэтому
+    // 600 знаков с краевым пробелом/переносом сохраняются (без 400, который давал UI-фронт
+    // как «можно сохранить») и читаются обратно уже триммятыми — ровно то, что показал фронт.
+    [Fact]
+    public void OnReportPrompt_600ЗнаковСКраевымМусором_СохраняетсяИЧитаетсяТриммятым()
+    {
+        var tpl = Custom();
+        tpl.Stages[0].OnReportPrompt = " \n " + new string('т', WorkflowRules.OnReportPromptLimit) + " \n ";
+
+        var id = NewStore().Save(tpl, WorkflowTemplateScope.Global).Id;
+
+        NewStore().Get(id, WorkflowTemplateScope.Global)!.Stages[0].OnReportPrompt
+            .Should().Be(new string('т', WorkflowRules.OnReportPromptLimit),
+                "прочиталось ровно 600 знаков после trim — как насчитал фронт");
+    }
+
     // Встроенные пресеты v1 — без текста (null): тексты по умолчанию только после пилота,
     // отдельным решением (разрез f7f0b82b §2.1).
     [Fact]

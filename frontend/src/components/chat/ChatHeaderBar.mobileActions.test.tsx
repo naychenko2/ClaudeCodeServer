@@ -452,4 +452,49 @@ describe('M2-B3: тема из шапки', () => {
     win.removeEventListener('cc-local-toast', onToast);
     act(() => { root.unmount(); });
   });
+
+  // M2-B3д-3 (блокер К4): серверный санитайзер перерисовывает имя («Работа!» →
+  // «Работа»), дословный find в результате replace даёт undefined: чат не переносится,
+  // а меню закрывается «успехом». Соответствие берётся из результата replace по id
+  it('создание с очищенным сервером именем: чат перенесён в созданную тему, меню закрыто', async () => {
+    const project = {
+      id: 'p-sub', name: 'Проект тем',
+      subjectRegistry: [{ id: 'subj-work', name: 'Первая' }],
+    } as unknown as Project;
+    // ответ PUT: реестр с очищенным именем и новым id (SanitizeName сервера)
+    apiImpl.set('projects.subjects.replace', () => [
+      { id: 'subj-work', name: 'Первая', order: 0 },
+      { id: 'subj-new', name: 'Работа', order: 1 },
+    ]);
+    apiImpl.set('projects.subjects.moveSession', (_pid: string, _sid: string, bodyArg: unknown) => {
+      const b = bodyArg as { subjectId?: string | null };
+      return { ...session, projectId: 'p-sub', subjectId: b.subjectId ?? null, subjectSource: 'human' };
+    });
+    const { root, container } = mount(createElement(ChatHeaderBar, {
+      ...base, project, session: { ...session, projectId: 'p-sub' } as Session,
+    } as never));
+    openOverflow(container);
+    clickNode(buttonWithText(body(), 'Тема')!, { stopPropagation: () => {} });
+    const input = walk(body(), n => n.nodeName === 'INPUT')[0];
+    expect(input, 'поле новой темы в выборе').toBeTruthy();
+    act(() => {
+      (reactProps(input) as Record<string, (e: { target: { value: string } }) => void>)
+        .onChange({ target: { value: 'Работа!' } });
+    });
+    const createBtn = buttonsUnder(body()).find(b => textNodes(b).join('') === 'Создать');
+    expect(createBtn, 'кнопка «Создать» в выборе').toBeTruthy();
+    clickNode(createBtn!, { stopPropagation: () => {} });
+    // цепочка промисов: replace → moveSession → закрытие меню, такты микроочереди
+    for (let i = 0; i < 3; i++) await act(async () => {});
+    const replaceCalls = callsOf('projects.subjects.replace');
+    expect(replaceCalls.length, 'PUT реестра не отправлен').toBe(1);
+    const edits = replaceCalls[0].args[1] as { name?: string }[];
+    expect(edits.at(-1)?.name, 'PUT должен был отправить ввод как есть').toBe('Работа!');
+    const moveCalls = callsOf('projects.subjects.moveSession');
+    expect(moveCalls.length, 'чат не перенесён в созданную тему').toBe(1);
+    expect(moveCalls[0].args).toEqual(['p-sub', 's-h', { subjectId: 'subj-new' }]);
+    // успех: меню закрыто — кнопки выбора в DOM больше нет
+    expect(buttonWithText(body(), 'Создать'), 'меню не закрылось после успеха').toBeUndefined();
+    act(() => { root.unmount(); });
+  });
 });

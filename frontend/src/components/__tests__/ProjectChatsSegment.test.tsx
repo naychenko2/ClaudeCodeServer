@@ -74,6 +74,8 @@ const { listProjectSessions } = await import('../../lib/sessionsList') as unknow
 const { showToast } = await import('../../lib/toast') as unknown as {
   showToast: ReturnType<typeof vi.fn>;
 };
+// Текст отказа «нет соответствия» — из либы, а не копипастой (M2-B3д-3, К4)
+const { SUBJECT_UNMATCHED_ERROR } = await import('../../lib/chatSubjects');
 const { relTime } = await import('../../lib/gitFormat');
 const { api } = await import('../../lib/api') as unknown as {
   api: {
@@ -613,6 +615,46 @@ describe('M2-B3д · создание темы из выбора (блокер 2
     expect(api.projects.subjects.moveSession).toHaveBeenCalledTimes(1);
     expect(api.projects.subjects.moveSession.mock.calls[0], 'чат не принят созданной темой').toEqual(['p-segment-test', 'a', { subjectId: 's3' }]);
     expect(doc.querySelector('[role="dialog"]'), 'выбор не закрылся после успеха').toBeNull();
+  });
+});
+
+// M2-B3д-3 · блокер К4: серверный санитайзер перерисовывает имя («Работа!» →
+// «Работа»), дословный find в результате replace даёт undefined: чат не переносится,
+// но промис резолвится — и выбор закрывается «успехом». Соответствие берётся из
+// результата replace по id (createdSubjectOrThrow), а не по имени
+describe('M2-B3д-3 · К4: соответствие созданной темы — не дословным именем', () => {
+  it('имя очищено сервером: чат перенесён в созданную тему, выбор закрыт', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    // ответ PUT: реестр с ОЧИЩЕННЫМ именем и новым id (SanitizeName сервера)
+    api.projects.subjects.replace.mockResolvedValue([
+      ...subjects,
+      { id: 's3', name: 'Работа', order: 2, createdBy: 'human' },
+    ] as unknown as ProjectSubject[]);
+    api.projects.subjects.moveSession.mockImplementation(moveImpl(sessions));
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner });
+    await openSubjectPicker('a');
+    await typeDialog('Работа!');
+    await clickText('Создать');
+    expect(api.projects.subjects.replace).toHaveBeenCalledTimes(1);
+    const edits = api.projects.subjects.replace.mock.calls[0][1] as { name?: string }[];
+    expect(edits.at(-1)?.name, 'PUT должен был отправить ввод как есть').toBe('Работа!');
+    expect(api.projects.subjects.moveSession, 'чат не перенесён в созданную тему').toHaveBeenCalledTimes(1);
+    expect(api.projects.subjects.moveSession.mock.calls[0]).toEqual(['p-segment-test', 'a', { subjectId: 's3' }]);
+    expect(doc.querySelector('[role="dialog"]'), 'выбор не закрылся после успеха').toBeNull();
+  });
+
+  it('в ответе нет соответствия: выбор не закрыт, ввод не потерян, чат не тронут', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    // аномальный ответ: записи с новым id нет — совпадать не с чем
+    api.projects.subjects.replace.mockResolvedValue([...subjects] as unknown as ProjectSubject[]);
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner });
+    await openSubjectPicker('a');
+    await typeDialog('Работа!');
+    await clickText('Создать');
+    expect(api.projects.subjects.moveSession, 'чат перенесён без соответствия').not.toHaveBeenCalled();
+    expect(showToast, 'ложный успех выдан за успех').toHaveBeenCalledWith('Тема чата', SUBJECT_UNMATCHED_ERROR, 'info');
+    expect(doc.querySelector('[role="dialog"]'), 'выбор закрылся без успеха').toBeTruthy();
+    expect((dialogInput() as HTMLInputElement).value, 'введённое имя потеряно').toBe('Работа!');
   });
 });
 

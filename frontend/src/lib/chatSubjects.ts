@@ -60,6 +60,22 @@ export function addEdits(registry: ProjectSubject[], name: string): ProjectSubje
   return [...registry.map(toEdit), { name: name.trim(), order: next }];
 }
 
+// Соответствие созданной темы в результате replace (M2-B3д-3, блокер К4). PUT шлёт весь
+// реестр (addEdits добавляет ровно одну запись БЕЗ id), сервер возвращает реестр,
+// собранный из запроса: в fresh ровно одна запись с id, которого не было в before.
+// Дословное сравнение имён ненадёжно: серверный санитайзер перерисовывает имя
+// («Работа!» → «Работа»), и find по имени даёт undefined — чат не переносится, а
+// промис резолвится, и выбор закрывается «успехом». Нет соответствия — бросаем:
+// выбор не закрывается, ввод не теряется (тело выбора покажет тост и строку под полем)
+export const SUBJECT_UNMATCHED_ERROR = 'Тема создана, но не нашлась в реестре — чат не перенесён';
+
+export function createdSubjectOrThrow(fresh: ProjectSubject[], before: ProjectSubject[]): ProjectSubject {
+  const known = new Set(before.map(s => s.id));
+  const created = fresh.find(t => !known.has(t.id));
+  if (!created) throw new Error(SUBJECT_UNMATCHED_ERROR);
+  return created;
+}
+
 // === Свежесть реестра в списке чатов ===
 // Опрос сессий принёс subjectId, которого нет в локальном реестре: тему завела модель
 // (фон или проход), а реестр у списка старый. Перечитываем, только если среди

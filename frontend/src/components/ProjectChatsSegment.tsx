@@ -51,7 +51,7 @@ import {
   CHAT_ACTION_ORDER, allowedChatActionKeys, createSubjectMoveGuard,
   type ChatActionKey, type SubjectMoveBody,
 } from '../lib/chatActions';
-import { addEdits } from '../lib/chatSubjects';
+import { addEdits, createdSubjectOrThrow } from '../lib/chatSubjects';
 import { SubjectPickMenu, subjectHint } from './ChatSubjects';
 import { TagAssignMenu } from './TagChip';
 import { ChatDeleteDialog } from './chat/ChatDeleteDialog';
@@ -342,15 +342,19 @@ export function ProjectChatsSegment({
   };
   // Новая тема из выбора: заводится (PUT реестра) и сразу принимает чат. Отказ НЕ
   // гасим (M2-B3д, блокер 2): промис уходит телу выбора — оно покажет тост с
-  // серверным текстом и оставит ввод; меню закрывается только успехом
+  // серверным текстом и оставит ввод; меню закрывается только успехом.
+  // Соответствие созданной темы — по id из результата replace, не по дословному
+  // имени (M2-B3д-3, блокер К4): серверный санитайзер перерисовывает имя
+  // («Работа!» → «Работа»), find по имени не находил тему — чат оставался на
+  // месте, а меню закрывалось «успехом»; при отсутствии соответствия
+  // createdSubjectOrThrow бросает — меню не закрывается и ввод не теряется
   const createSubjectFor = (chat: Session, name: string): Promise<unknown> => {
     if (!project) return Promise.resolve();
-    return api.projects.subjects.replace(project.id, addEdits(project.subjectRegistry ?? [], name))
+    const before = project.subjectRegistry ?? [];
+    return api.projects.subjects.replace(project.id, addEdits(before, name))
       .then(fresh => {
         setSubjectReg(fresh);
-        const created = (fresh as ProjectSubject[])
-          .find(t => t.name.trim().toLowerCase() === name.trim().toLowerCase());
-        if (created) moveSubject(chat, { subjectId: created.id });
+        moveSubject(chat, { subjectId: createdSubjectOrThrow(fresh, before).id });
       });
   };
 

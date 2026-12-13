@@ -26,7 +26,7 @@ import {
   subjectHint, subjectOf,
 } from './ChatSubjects';
 import {
-  addEdits, moveEdits, needsRegistryReload, onSubjectRunFinished, overlayPendingMoves, prunePendingMoves, removeEdits, renameEdits,
+  addEdits, createdSubjectOrThrow, moveEdits, needsRegistryReload, onSubjectRunFinished, overlayPendingMoves, prunePendingMoves, removeEdits, renameEdits,
   startSubjectRun, takeFreshPoll, useSubjectRun, type PendingSubjectMove,
 } from '../lib/chatSubjects';
 import { usePersonas, usePersonasVersion } from '../lib/personas';
@@ -479,13 +479,15 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // Новая тема из выбора: заводится и сразу принимает чат. Отказ НЕ гасим
   // (M2-B3д-2, блокер 2): промис уходит телу выбора — оно покажет тост с серверным
   // текстом и сохранит ввод; выбор закрывается только успехом (тот же контракт,
-  // что у сегмента и шапки). persistSubjects при отказе сам откатывает реестр
+  // что у сегмента и шапки). persistSubjects при отказе сам откатывает реестр.
+  // Соответствие созданной темы — по id из результата replace, не по дословному
+  // имени (M2-B3д-3, блокер К4): серверный санитайзер перерисовывает имя
+  // («Работа!» → «Работа»), find по имени не находил тему — чат оставался на
+  // месте, а выбор закрывался «успехом»; при отсутствии соответствия
+  // createdSubjectOrThrow бросает — выбор не закрывается и ввод не теряется
   const createSubjectFor = (s: Session, name: string): Promise<unknown> =>
     persistSubjects(subjects, addEdits(subjects, name))
-      .then(fresh => {
-        const created = fresh.find(t => t.name.trim().toLowerCase() === name.trim().toLowerCase());
-        if (created) moveChatSubject(s, { subjectId: created.id });
-      });
+      .then(fresh => { moveChatSubject(s, { subjectId: createdSubjectOrThrow(fresh, subjects).id }); });
 
   useEffect(() => { if (loaded) onSessionsChanged?.(sessions.length); }, [loaded, sessions.length, onSessionsChanged]);
   // Полный список сессий прокидывается владельцу для плашки «Ветка от …»: при любом

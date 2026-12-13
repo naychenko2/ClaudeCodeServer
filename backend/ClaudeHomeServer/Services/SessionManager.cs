@@ -963,18 +963,19 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         string? effort = null, string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? createdByUserId = null, string? privateToUserId = null,
         string? childSpace = null, string? childSubject = null, string? providerKey = null,
-        bool inheritPair = false, string? sessionId = null)
+        bool inheritPair = false, string? sessionId = null, string? personaRouteModel = null)
         => await _creation.CreateAsync(projectId, mode, resumeSessionId, name, model, agentName, effort,
             personaId, taskExecution, taskId, onboardingKind, createdByUserId, privateToUserId,
-            childSpace, childSubject, providerKey, inheritPair, sessionId);
+            childSpace, childSubject, providerKey, inheritPair, sessionId, personaRouteModel);
 
     public async Task<Session> CreateChatAsync(string ownerId, ClaudeMode mode,
         string? resumeSessionId = null, string? name = null, string? model = null, string? effort = null,
         string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? childSpace = null, string? providerKey = null,
-        bool inheritPair = false, string? childSubject = null)
+        bool inheritPair = false, string? childSubject = null, string? personaRouteModel = null)
         => await _creation.CreateChatAsync(ownerId, mode, resumeSessionId, name, model, effort,
-            personaId, taskExecution, taskId, onboardingKind, childSpace, providerKey, inheritPair, childSubject);
+            personaId, taskExecution, taskId, onboardingKind, childSpace, providerKey, inheritPair,
+            childSubject, personaRouteModel);
 
     public async Task<Session> CreatePersonaChatAsync(string ownerId, string personaId,
         ClaudeMode mode, string? resumeSessionId = null, string? name = null,

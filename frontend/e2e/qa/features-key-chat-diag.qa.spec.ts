@@ -122,16 +122,23 @@ test('диагностика: статус «Готово» и окно монт
     phaseB_withDone: { inWindow: bIn, outWindow: bOut },
     phaseC_windowWidened: { clicks, inWindow: cIn, outWindow: cOut },
     conclusion: {
+      // После фикса 0fa63f43 (f6b189dcd) ключевой чат виден в каждой фазе:
+      // дефолтный фильтр, раскрытая группа, окно монтажа.
       defaultHidesDoneKey: !!aIn && aIn.keyMarkers === 0 && !!aOut && aOut.keyMarkers === 0,
       expandedStillHidesKey: !!aExpanded && aExpanded.keyMarkers === 0,
       doneChipBringsInWindowKey: !!bIn && bIn.keyMarkers > 0,
       windowHidesOutKey: !!bOut && bOut.keyMarkers === 0,
       windowWidenedShowsKey: !!cOut && cOut.keyMarkers > 0,
+      defaultShowsKey: !!aIn && aIn.keyMarkers > 0 && !!aOut && aOut.keyMarkers > 0,
+      expandedShowsKey: !!aExpanded && aExpanded.keyMarkers > 0,
     },
   };
   writeFileSync(path.join(OUT, 'diag-report.json'), JSON.stringify(payload, null, 2));
 
   expect(payload.phaseA_default.inWindow, 'группа «Ускорение» отрисована').not.toBeNull();
   expect(payload.phaseA_default.outWindow, 'группа «Усилие» отрисована').not.toBeNull();
-  expect(payload.conclusion.defaultHidesDoneKey, 'дефолтный фильтр прячет done-ключи').toBeTruthy();
+  // Регресс-гард: ключ с чипом «Готово» виден под группой без доп. фильтров
+  // и без раскрытия — и в свёрнутом виде, и после раскрытия группы.
+  expect(payload.conclusion.defaultShowsKey, 'дефолтный фильтр прячет done-ключи').toBeTruthy();
+  expect(payload.conclusion.expandedShowsKey, 'раскрытая группа прячет ключ').toBeTruthy();
 });

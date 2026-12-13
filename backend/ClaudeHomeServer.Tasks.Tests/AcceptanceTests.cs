@@ -766,4 +766,81 @@ public class AcceptanceTests : IDisposable
         }
 #pragma warning restore xUnit1031
     }
+
+    [Fact]
+    public async Task Гонка_ПравкаAcceptanceШагаИУдалениеREпика_ОбаПорядкаПодЗамкомЭпика()
+    {
+        // Доработка R-1 (вердикт 8e2e33fd): правка acceptance задач фичи шла без замка эпика —
+        // гонка с правкой R: второй проход чистки SyncOpenFinalRequirements затирается
+        // входящим списком, проверенным по СТАРОМУ набору R (снова висит Covers=[удалённый R],
+        // следующий Update → 400), либо правка задачи теряется. С замком в UpdateInternal
+        // оба порядка сериализуются: шаг видит актуальный набор R, чистка не пересекается
+        // с правками задач.
+        static List<AcceptanceCriterion> Resend(TaskItem t) =>
+            t.Acceptance.Select(c => new AcceptanceCriterion(c.Id, c.Text,
+                c.Covers is null ? null : [.. c.Covers])).ToList();
+
+        // Порядок A (параллельный): правка эпика входит в замок и висит на шве ДО мутации;
+        // правка acceptance шага обязана ждать ТОТ ЖЕ замок — иначе она применила бы список,
+        // проверенный по старому набору R, и затёрла бы очистку. Мутация «убрать замок у
+        // не-финала» красит тест: правка шага завершается, пока шва ещё держат.
+        //
+        // Блокировка швы — на потоке пула (Task.Run), тест ждёт асинхронно (WaitAsync):
+        // xUnit1031 глушится осознанно — блокирующий GetResult внутри швы, не в теле теста.
+#pragma warning disable xUnit1031
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sut.FeatureEditInterleaveHook = () =>
+        {
+            entered.TrySetResult();
+            release.Task.GetAwaiter().GetResult();
+        };
+        try
+        {
+            var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+            var step = StepOf(epic, new AcceptanceCriterion("c1", "ручной критерий", ["R1"]));
+
+            var edit = Task.Run(() => _sut.Update(epic.Id, new UpdateTaskRequest(
+                Acceptance: [new("R2", "второе")])));
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            var editStep = Task.Run(() => _sut.Update(step.Id, new UpdateTaskRequest(
+                Acceptance: [new AcceptanceCriterion("c1", "новый текст критерия", ["R2"])])));
+            // Под замком эпика правка шага ждёт, пока правка эпика висит на шве.
+            var finished = await Task.WhenAny(editStep, Task.Delay(TimeSpan.FromMilliseconds(300)));
+            finished.Should().NotBeSameAs(editStep,
+                "правка acceptance задачи фичи сериализуется замком эпика");
+
+            release.TrySetResult();
+            await edit;
+            var edited = (await editStep)!;
+
+            // Конечное состояние: правка применена (очисткой не затёрта), ссылка ведёт на
+            // живое R — висящих Covers нет; пересылка сохранённого списка проходит без 400.
+            edited.Acceptance.Single().Text.Should().Be("новый текст критерия");
+            edited.Acceptance.Single().Covers.Should().Equal("R2");
+            var resend = _sut.Update(step.Id, new UpdateTaskRequest(Acceptance: Resend(edited)))!;
+            resend.Acceptance.Single().Covers.Should().Equal("R2");
+
+            // Порядок B (правка шага раньше правки R): правка сохранена со ссылкой на живой R,
+            // затем R1 удалён — очистка снимает ссылку с НОВОГО списка, текст правки цел.
+            var epic2 = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+            var step2 = StepOf(epic2, new AcceptanceCriterion("c1", "ручной критерий", ["R1"]));
+            var edited2 = _sut.Update(step2.Id, new UpdateTaskRequest(
+                Acceptance: [new AcceptanceCriterion("c1", "новый текст критерия", ["R1"])]))!;
+            edited2.Acceptance.Single().Covers.Should().Equal("R1");
+
+            _sut.Update(epic2.Id, new UpdateTaskRequest(Acceptance: [new("R2", "второе")]));
+
+            var afterB = _sut.GetById(step2.Id)!;
+            afterB.Acceptance.Single().Text.Should().Be("новый текст критерия", "чистка не съедает правку задачи");
+            afterB.Acceptance.Single().Covers.Should().BeNull("ссылка на удалённый R1 снята");
+            var resendB = _sut.Update(step2.Id, new UpdateTaskRequest(Acceptance: Resend(afterB)))!;
+            resendB.Acceptance.Single().Covers.Should().BeNull();
+        }
+        finally
+        {
+            _sut.FeatureEditInterleaveHook = null;
+        }
+#pragma warning restore xUnit1031
+    }
 }

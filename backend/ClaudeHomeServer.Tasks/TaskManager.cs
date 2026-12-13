@@ -27,9 +27,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     private readonly Lock _awaitLock = new();
 
     // ─── Сериализация требований фичи (разрез «требования фичи и сходимость», §Конкурентность) ───
-    // Замок на ЭПИК: изменение R (acceptance эпика), создание финала и закрытие финала
-    // сериализуются по ключу «эпик». Под замком состояние перечитывается (тело Update
-    // перечитывает задачу из стора, Create собирает финал из последнего эпика):
+    // Замок на ЭПИК: изменение R (acceptance эпика), создание финала, закрытие финала и
+    // правка acceptance любой задачи фичи сериализуются по ключу «эпик». Под замком
+    // состояние перечитывается (тело Update перечитывает задачу из стора, Create собирает
+    // финал из последнего эпика):
     // параллельная правка R эпика либо происходит до (финал получает новые R), либо после
     // (синхронизация настигает уже созданный/открытый финал) — закрыть по устаревшим R
     // невозможно. Образец — _stageDecisionLocks.
@@ -2699,10 +2700,11 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // пути. Метод private — снаружи путь не выставить.
     //
     // Сериализация по эпику (разрез «требования фичи и сходимость» §Конкурентность): изменение R
-    // эпика, закрытие финала и смена acceptance финала — под одним замком эпика. Решение о замке
-    // принято по probe-чтению; тело (UpdateCore) ПОД замком перечитывает задачу из стора —
-    // «под защитой заново прочитать состояние»: параллельная синхронизация уже применена,
-    // гейты видят последний список, закрытие по устаревшим R невозможно.
+    // эпика, закрытие финала, смена acceptance финала и правка acceptance ЛЮБОЙ задачи фичи —
+    // под одним замком эпика. Решение о замке принято по probe-чтению; тело (UpdateCore) ПОД
+    // замком перечитывает задачу из стора — «под защитой заново прочитать состояние»:
+    // параллельная синхронизация уже применена, гейты видят последний список, закрытие по
+    // устаревшим R невозможно, чистка висящих Covers не пересекается с правками задач.
     private TaskItem? UpdateInternal(string id, UpdateTaskRequest req, BoardColumn? effectiveColumn = null,
         bool isAgentCall = false, bool callerIsExecutor = false, bool denyFeatureClose = false,
         bool denyFeatureReopen = false, string? tenantOwnerId = null, string? callerSessionId = null,
@@ -2719,6 +2721,16 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         else if (probe.Role == TaskRoles.Final && probe.FeatureId is { } finalOpFid
             && (req.Status == TaskItemStatus.Done || req.Acceptance is not null))
             featureLock = FeatureRequirementLock(finalOpFid);
+        // Правка acceptance ЛЮБОЙ не-финальной задачи фичи (шаг, ревью и др.; доработка R-1,
+        // вердикт 8e2e33fd): синхронизация R эпика чистит висящие Covers таких задач
+        // (второй проход SyncOpenFinalRequirements) — без замка гонка затирает очистку
+        // (входящий список проверен по СТАРОМУ набору R и снова вешает Covers=[удалённый R],
+        // следующий Update → 400), либо теряет правку задачи. Тот же замок эпика, порядок
+        // «эпик → задача»: захват до мутаций, тело (UpdateCore) под замком перечитывает
+        // состояние из стора; обратного захвата нет (тела UpdateCore замок эпика не берут),
+        // новых замков нет.
+        else if (req.Acceptance is not null && probe.FeatureId is { } accEditFid)
+            featureLock = FeatureRequirementLock(accEditFid);
 
         TaskItem? Apply() => UpdateCore(id, req, effectiveColumn, isAgentCall, callerIsExecutor,
             denyFeatureClose, denyFeatureReopen, tenantOwnerId, callerSessionId, staffPlanWriter);

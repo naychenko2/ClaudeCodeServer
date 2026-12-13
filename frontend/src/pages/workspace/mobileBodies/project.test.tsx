@@ -22,6 +22,9 @@
 //    краснеет «запоздалый отказ A ... не зовёт onReject» (хвост п.1);
 //  • project.tsx: в успешной ветке select вернуть безусловное selected = null →
 //    краснеет «resolve A не стирает маркер B ...» (хвост п.2);
+//  • project.tsx: в catch select вернуть безусловное selected = null (без
+//    сверки selected === path) → краснеет «отказ A в том же поколении не
+//    стирает чужой маркер B ...» (хвост R-M2-W1P-хвосты, зеркало п.2);
 //  • project.tsx: убрать setReason(null) из эффекта смены области →
 //    краснеет «старый баннер причины не переживает смену проекта» (хвост п.5).
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
@@ -473,6 +476,32 @@ describe('libraryRace: конкурентность выбора', () => {
     expect(await pB).toBe(true);
     expect(sel.selected).toBe(null);
     expect(open, 'хозяин зван по разу на каждый объект').toHaveBeenCalledTimes(2);
+  });
+
+  it('отказ A в том же поколении не стирает чужой маркер B и не зовёт onReject — повтор по B сливается (хвост R-M2-W1P-хвосты)', async () => {
+    const onReject = vi.fn();
+    const dA = deferred();
+    const dB = deferred();
+    const open = vi.fn()
+      .mockImplementationOnce(() => dA.promise)
+      .mockImplementationOnce(() => dB.promise);
+    const sel = createLibrarySelection({ open, onReject });
+    sel.retarget({ projectId: 'p1', sessionId: 's1' });
+    const pA = sel.select('notes/a.md');
+    // В том же поколении начался выбор B — маркер переключён на B.
+    const pB = sel.select('notes/b.md');
+    // Запоздалый отказ A приходит в ТОМ ЖЕ поколении (сверка поколения проходит).
+    dA.reject(Object.assign(new Error('Заметку изменили, пока вы правили'), { status: 409 }));
+    expect(await pA, 'отказ A обработан в текущей области').toBe(false);
+    expect(sel.selected, 'маркер B цел — откат не тронул чужой выбор').toBe('notes/b.md');
+    // Замещённый отказ отбрасывается молча: баннер поверх чужого выбора не появляется.
+    expect(onReject, 'onReject не зван — баннера поверх успеха B нет').not.toHaveBeenCalled();
+    // Повторный тап по B сливается в первую запись: host.open(B) повторно не зовётся.
+    expect(await sel.select('notes/b.md'), 'повтор по B — слияние').toBe(false);
+    expect(open, 'host.open(B) вызван один раз').toHaveBeenCalledTimes(2);
+    dB.resolve();
+    expect(await pB).toBe(true);
+    expect(sel.selected, 'после успеха B маркер снят').toBe(null);
   });
 
   it('отказ (409): причина передана, выбор откатан, автоматических повторов 0; повтор — человек (c3)', async () => {

@@ -380,8 +380,9 @@ export interface QuotaGridLayout {
   tiles: 1 | 2;
 }
 
-// Карточки квот: при границе и шире (≥601) — две плитки (дата и сумма могут перенестись);
-// ниже — штатная одна колонка. Порог совпадает с useIsMobile и шторкой модалки
+// Карточки квот: при границе и шире (> MOBILE_MAX) — две плитки (дата и сумма могут
+// перенестись); на границе и ниже — штатная одна колонка. Порог совпадает с useIsMobile
+// и шторкой модалки
 export function quotaCardGrid(width: number): QuotaGridLayout {
   return width > MOBILE_MAX
     ? { columns: 'minmax(0, 1fr) minmax(0, 1fr)', tiles: 2 }

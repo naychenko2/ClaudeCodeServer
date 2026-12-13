@@ -12,6 +12,7 @@ import { createRoot } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { readFileSync } from 'node:fs';
 import { MessageSquare, Search } from 'lucide-react';
+import { MOBILE_QUERY } from '../../../lib/breakpoints';
 
 const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
 Object.assign(win, {
@@ -99,7 +100,7 @@ describe('Мобильные цели: IconButton', () => {
     // Восстановление — в finally: без него падение assert'а посреди теста оставляет
     // «мобильную» заглушку следующим тестам файла и краснит их каскадом
     (win as { matchMedia?: unknown }).matchMedia = (q: string) => ({
-      matches: q === '(max-width: 600px)',
+      matches: q === MOBILE_QUERY,
       addEventListener: () => {}, removeEventListener: () => {},
       addListener: () => {}, removeListener: () => {},
     });

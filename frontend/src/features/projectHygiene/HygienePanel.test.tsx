@@ -26,6 +26,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseHTML } from 'linkedom';
 import { HardDrive } from 'lucide-react';
 import { C } from '../../lib/design';
+import { MOBILE_QUERY } from '../../lib/breakpoints';
 import type { WorkspacePanelDefCtx, WorkspacePanelDefApi } from '../../lib/subsystems/registryCore';
 import type { RailItem } from '../../components/ui/PanelRail';
 import type { HygieneSnapshot } from './types';
@@ -69,7 +70,7 @@ const { window: win, document: doc } = parseHTML('<!doctype html><html><body><di
 let mobileMatches = false;
 Object.assign(win, {
   matchMedia: (q: string) => ({
-    matches: mobileMatches && q.includes('600'),
+    matches: mobileMatches && q.includes(MOBILE_QUERY),
     addEventListener: () => {}, removeEventListener: () => {},
   }),
   requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),

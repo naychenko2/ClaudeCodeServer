@@ -337,27 +337,31 @@ describe('planTone — тон по таблице «Тон вердикта», �
 });
 
 describe('shouldStackProviderRow — строка полосы по фактической ширине содержимого', () => {
-  it('ниже границы (360: содержимое 324) — одна колонка', () => {
+  it('ниже границы — одна колонка (в т.ч. содержимое широкой модалки 664)', () => {
     expect(shouldStackProviderRow(324)).toBe(true);
-    expect(shouldStackProviderRow(599)).toBe(true);
+    expect(shouldStackProviderRow(MOBILE_MAX - 1)).toBe(true);
+    expect(shouldStackProviderRow(664)).toBe(true);
   });
 
-  it('при границе и шире — вердикт под верхним рядом: 600, 664, 1280', () => {
+  it('при границе и шире — вердикт под верхним рядом', () => {
     expect(shouldStackProviderRow(MOBILE_MAX)).toBe(false);
-    expect(shouldStackProviderRow(664)).toBe(false);
+    expect(shouldStackProviderRow(MOBILE_MAX + 1)).toBe(false);
     expect(shouldStackProviderRow(1280)).toBe(false);
   });
 });
 
 describe('quotaCardGrid — сетка карточек квот', () => {
-  it('≥601 — две плитки (дата и сумма могут перенестись)', () => {
-    expect(quotaCardGrid(601).tiles).toBe(2);
-    expect(quotaCardGrid(664)).toEqual({ columns: 'minmax(0, 1fr) minmax(0, 1fr)', tiles: 2 });
+  it('выше границы — две плитки (дата и сумма могут перенестись)', () => {
+    expect(quotaCardGrid(MOBILE_MAX + 1).tiles).toBe(2);
+    expect(quotaCardGrid(800)).toEqual({ columns: 'minmax(0, 1fr) minmax(0, 1fr)', tiles: 2 });
     expect(quotaCardGrid(1120).tiles).toBe(2);
   });
 
-  it('при границе и ниже — одна колонка (тот же порог, что у шторки и useIsMobile)', () => {
+  it('на границе и ниже — одна колонка (тот же порог, что у шторки и useIsMobile)', () => {
     expect(quotaCardGrid(MOBILE_MAX)).toEqual({ columns: 'minmax(0, 1fr)', tiles: 1 });
+    // содержимое широкой модалки (720 − паддинги = 664) ниже границы MOBILE_MAX:
+    // сетка в одну колонку
+    expect(quotaCardGrid(664)).toEqual({ columns: 'minmax(0, 1fr)', tiles: 1 });
     expect(quotaCardGrid(324)).toEqual({ columns: 'minmax(0, 1fr)', tiles: 1 });
   });
 });

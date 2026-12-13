@@ -1265,6 +1265,11 @@ interface ChatHeaderBarProps {
   // Чат удалён из шапки: уйти из него и обновить список должен владелец экрана.
   // Не задан — действия «Удалить» в шапке нет вовсе
   onChatDeleted?: (sessionId: string) => void;
+  // Ответ replace реестра тем (M2-B3д-4, блокер К3): владелец (ChatPanel) вносит его
+  // в prop проекта, чтобы реестр у других входов (список, сегмент) не отстаёт и
+  // следующий PUT не перестраивал серверный реестр без ранее созданных тем.
+  // Не задан — prop остаётся как есть; базой PUT всё равно служит локальный реестр
+  onSubjectsChanged?: (fresh: ProjectSubject[]) => void;
   // Шапка живёт в собственном острове (Islands): фон и нижнюю границу даёт
   // карточка-остров, тулбар рисуется прозрачным и без borderBottom
   island?: boolean;
@@ -1650,7 +1655,7 @@ export function ChatHeaderBar(props: ChatHeaderBarProps) {
   );
 }
 
-function ChatHeaderBarInner({ session, project, hasMessages, online, cost, falCost, glifCost, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, island, compact, contextBar, feature, hideFeatureMeta, featureBarFeatureIds, scrolled, pocket, onOpenPanels, panelsBadge, onBranchChat }: ChatHeaderBarProps) {
+function ChatHeaderBarInner({ session, project, hasMessages, online, cost, falCost, glifCost, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, onSubjectsChanged, island, compact, contextBar, feature, hideFeatureMeta, featureBarFeatureIds, scrolled, pocket, onOpenPanels, panelsBadge, onBranchChat }: ChatHeaderBarProps) {
   // Вклады слота chat-header-action: невидимый слушатель «Итог сессии в заметку»
   // и его пункт в правом клик-меню. Нет подсистемы — нет и вкладов, остальные
   // AI-действия чата к заметкам не относятся и остаются.
@@ -2616,13 +2621,19 @@ function ChatHeaderBarInner({ session, project, hasMessages, online, cost, falCo
   // имени (M2-B3д-3, блокер К4): серверный санитайзер перерисовывает имя
   // («Работа!» → «Работа»), find по имени не находил тему — чат оставался на
   // месте, а меню закрывалось «успехом»; при отсутствии соответствия
-  // createdSubjectOrThrow бросает — меню не закрывается и ввод не теряется
+  // createdSubjectOrThrow бросает — меню не закрывается и ввод не теряется.
+  // База PUT — локальный subjectReg, тот же реестр, что показывает меню выбора
+  // (M2-B3д-4, блокер К3): prop проекта после replace владельцем не обновляется,
+  // и отправка из устаревшего prop заставляла сервер перестраивать реестр без
+  // ранее созданных тем — тема пользователя молча исчезала. Ответ уходит владельцу
+  // (onSubjectsChanged), чтобы prop не отставал от реестра, видимого человеку
   const createSubjectFor = (name: string): Promise<unknown> => {
     if (!project) return Promise.resolve();
-    const before = project.subjectRegistry ?? [];
+    const before = subjectReg;
     return api.projects.subjects.replace(project.id, addEdits(before, name))
       .then(fresh => {
         setSubjectReg(fresh);
+        onSubjectsChanged?.(fresh);
         moveSubject({ subjectId: createdSubjectOrThrow(fresh, before).id });
       });
   };

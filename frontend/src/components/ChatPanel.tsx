@@ -1,7 +1,7 @@
 import { setAudioFocus } from '../lib/audioFocus';
 import { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, Fragment, type HTMLAttributes, type MutableRefObject } from 'react';
 import { ArrowDown, ArrowUp, RotateCw, CircleHelp, Archive, ArchiveRestore, Lightbulb } from 'lucide-react';
-import type { Project, Session, ChatItem, SkillInfo, AgentInfo, Persona, Task, WorkLoopState, SessionTeamImplement, TeamPlanDecision } from '../types';
+import type { Project, ProjectSubject, Session, ChatItem, SkillInfo, AgentInfo, Persona, Task, WorkLoopState, SessionTeamImplement, TeamPlanDecision } from '../types';
 import { ProjectFeature } from '../types';
 import { featureReason, isLocalProject, useProjectFeature } from '../lib/projectCapabilities';
 import { remapPaths, useSession } from '../hooks/useSession';
@@ -3247,6 +3247,13 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       agent={persona ? null : chatAgent}
       participants={isGroupChat ? participantPersonas : null}
       onSessionUpdated={onSessionUpdated}
+      // Ответ replace реестра тем — владельцу проекта (M2-B3д-4, блокер К3): prop
+      // проекта не должен отставать от реестра меню шапки, иначе следующий PUT
+      // перестроит серверный реестр без ранее созданных тем. Владелец без
+      // onProjectUpdated (чаты вне воркспейса) — prop остаётся как есть
+      onSubjectsChanged={project && onProjectUpdated
+        ? (fresh: ProjectSubject[]) => onProjectUpdated({ ...project, subjectRegistry: fresh })
+        : undefined}
       onAttachmentMoves={handleAttachmentMoves}
       onAddToWall={onAddToWall}
       onChatDeleted={onChatDeleted}

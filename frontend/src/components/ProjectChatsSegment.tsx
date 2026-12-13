@@ -95,6 +95,11 @@ interface Props {
   // Проект (M2-B3): права роли и авторства — в общем гейте действий; реестры тем
   // и тегов — из него же. Не передан — действия скрыты (гейту нечем считать права)
   project?: Project | null;
+  // Ответ replace реестра тем (M2-B3д-4, блокер К3): владелец вносит его в prop
+  // проекта, чтобы реестр у других входов (шапка, список) не отстаёт и следующий PUT
+  // не перестраивал серверный реестр без ранее созданных тем. Не передан — prop
+  // остаётся как есть; базой PUT всё равно служит локальный реестр компонента
+  onSubjectsChanged?: (fresh: ProjectSubject[]) => void;
   // Онлайн (M2-B3): мутации online-only. Не передан — живое состояние соединения
   online?: boolean;
 }
@@ -115,7 +120,7 @@ function SegmentAvatar({ name }: { name: string }) {
 
 export function ProjectChatsSegment({
   projectId, features = [], currentSessionId = null,
-  createChat, onSelectChat, onSessionsListChanged, project = null, online: onlineProp,
+  createChat, onSelectChat, onSessionsListChanged, project = null, onSubjectsChanged, online: onlineProp,
 }: Props) {
   const [q, setQ] = useState('');
   // Список чатов проекта: null — ещё не приехал (загрузка), error — отказ
@@ -347,13 +352,19 @@ export function ProjectChatsSegment({
   // имени (M2-B3д-3, блокер К4): серверный санитайзер перерисовывает имя
   // («Работа!» → «Работа»), find по имени не находил тему — чат оставался на
   // месте, а меню закрывалось «успехом»; при отсутствии соответствия
-  // createdSubjectOrThrow бросает — меню не закрывается и ввод не теряется
+  // createdSubjectOrThrow бросает — меню не закрывается и ввод не теряется.
+  // База PUT — локальный subjectReg, тот же реестр, что показывает меню выбора
+  // (M2-B3д-4, блокер К3): prop проекта после replace владельцем не обновляется,
+  // и отправка из устаревшего prop заставляла сервер перестраивать реестр без
+  // ранее созданных тем — тема пользователя молча исчезала. Ответ уходит владельцу
+  // (onSubjectsChanged), чтобы prop не отставал от реестра, видимого человеку
   const createSubjectFor = (chat: Session, name: string): Promise<unknown> => {
     if (!project) return Promise.resolve();
-    const before = project.subjectRegistry ?? [];
+    const before = subjectReg;
     return api.projects.subjects.replace(project.id, addEdits(before, name))
       .then(fresh => {
         setSubjectReg(fresh);
+        onSubjectsChanged?.(fresh);
         moveSubject(chat, { subjectId: createdSubjectOrThrow(fresh, before).id });
       });
   };

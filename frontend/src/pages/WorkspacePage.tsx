@@ -1584,7 +1584,10 @@ const windowWidth = useWindowWidth();
           ) : null}
         />
       );
-      case 'chats': return <ProjectChatsSegment projectId={project.id} project={project} features={featureIndex.features} currentSessionId={activeSession?.id ?? null} createChat={() => createChatWithContextPersona(projectChatContextFor(project, projectDefaultIdRef.current))} onSelectChat={handleSelectSession} onSessionsListChanged={handleSessionsListChanged} />;
+      // onSubjectsChanged (M2-B3д-4, блокер К3): ответ replace реестра тем вносит
+      // handleProjectUpdated в prop проекта — реестр у других входов (шапка, список)
+      // не отстаёт, и следующий PUT не стирает ранее созданные темы
+      case 'chats': return <ProjectChatsSegment projectId={project.id} project={project} features={featureIndex.features} currentSessionId={activeSession?.id ?? null} createChat={() => createChatWithContextPersona(projectChatContextFor(project, projectDefaultIdRef.current))} onSelectChat={handleSelectSession} onSessionsListChanged={handleSessionsListChanged} onSubjectsChanged={fresh => handleProjectUpdated({ ...project, subjectRegistry: fresh })} />;
       case 'features': return <ProjectFeaturesSegment projectId={project.id} features={featureIndex.features} onOpenFeature={fid => { setOpenFeatureId(fid); navReplace({ screen: 'project', project, view: 'sidebar', file: null, task: null, feature: fid }); }} />;
       case 'tasks': return <TasksPanel project={project} selectedTaskId={selectedTaskId} onSelect={handleSelectTask} isMobile={isMobile} boardMode={projectBoard} onBoardMode={handleProjectBoard} onEditColumns={openColumnsEditor} groupTab={projectGroupTab} onGroupTab={setProjectGroupTab} filters={taskListFilters} onFilters={setTaskListFilters} />;
       default: return null;

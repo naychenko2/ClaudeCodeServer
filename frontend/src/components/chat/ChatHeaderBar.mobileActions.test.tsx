@@ -498,3 +498,91 @@ describe('M2-B3: тема из шапки', () => {
     act(() => { root.unmount(); });
   });
 });
+
+// M2-B3д-4 · блокер К3: базой PUT был prop project.subjectRegistry — после replace
+// он владельцем НЕ обновляется (шапка зовёт только локальный setSubjectReg).
+// Два создания подряд: отправка из устаревшего prop заставляла сервер перестраивать
+// реестр из запроса и молча выбрасывать ранее созданную тему
+describe('M2-B3д-4 · К3: два создания подряд не теряют первое', () => {
+  it('создать A, затем B — обе в реестре, чат перенесён в B', async () => {
+    const project = { id: 'p-sub', name: 'Проект тем', subjectRegistry: [] } as unknown as Project;
+    // Семантика сервера ReplaceSubjects: реестр перестраивается из запроса, записи
+    // с неизвестным/отсутствующим id получают новый Guid, ответ — по возрастанию Order
+    let serverReg: { id: string; name: string; order: number }[] = [];
+    let guid = 0;
+    apiImpl.set('projects.subjects.replace', ((_pid: string,
+      edits: { id?: string; name?: string; order?: number }[]) => {
+      serverReg = edits.map(e => {
+        const old = e.id ? serverReg.find(s => s.id === e.id) : undefined;
+        return old
+          ? { ...old, name: e.name ?? old.name, order: e.order ?? old.order }
+          : { id: `srv-${++guid}`, name: e.name ?? '', order: e.order ?? 0 };
+      });
+      return [...serverReg].sort((a, b) => a.order - b.order);
+    }));
+    apiImpl.set('projects.subjects.moveSession', (_pid: string, _sid: string, bodyArg: unknown) => {
+      const b = bodyArg as { subjectId?: string | null };
+      return { ...session, projectId: 'p-sub', subjectId: b.subjectId ?? null, subjectSource: 'human' };
+    });
+    const { root, container } = mount(createElement(ChatHeaderBar, {
+      ...base, project, session: { ...session, projectId: 'p-sub' } as Session,
+    } as never));
+    // два создания подряд: «Работа», затем «Семья»
+    for (const name of ['Работа', 'Семья']) {
+      openOverflow(container);
+      clickNode(buttonWithText(body(), 'Тема')!, { stopPropagation: () => {} });
+      const input = walk(body(), n => n.nodeName === 'INPUT')[0];
+      expect(input, 'поле новой темы в выборе').toBeTruthy();
+      act(() => {
+        (reactProps(input) as Record<string, (e: { target: { value: string } }) => void>)
+          .onChange({ target: { value: name } });
+      });
+      const createBtn = buttonsUnder(body()).find(b => textNodes(b).join('') === 'Создать');
+      expect(createBtn, 'кнопка «Создать» в выборе').toBeTruthy();
+      clickNode(createBtn!, { stopPropagation: () => {} });
+      // цепочка промисов: replace → moveSession → закрытие меню
+      for (let i = 0; i < 4; i++) await act(async () => {});
+    }
+    const replaceCalls = callsOf('projects.subjects.replace');
+    expect(replaceCalls.length, 'PUT реестра не отправлен дважды').toBe(2);
+    const secondEdits = replaceCalls[1].args[1] as { id?: string; name?: string }[];
+    expect(secondEdits.map(e => e.name), 'второй PUT ушёл от устаревшей базы и выбросил первую тему').toContain('Работа');
+    expect(secondEdits.at(-1)?.name, 'второй PUT без новой темы').toBe('Семья');
+    expect(serverReg.map(s => s.name), 'серверный реестр потерял первую тему').toContain('Работа');
+    const moveCalls = callsOf('projects.subjects.moveSession');
+    expect(moveCalls.length, 'чат перенесён дважды').toBe(2);
+    // id на сервере: первое создание — srv-1 («Работа»), второе — srv-2 («Семья»)
+    expect(moveCalls[0].args, 'первое создание не перенесло чат в свою тему').toEqual(['p-sub', 's-h', { subjectId: 'srv-1' }]);
+    expect(moveCalls[1].args, 'чат не перенесён во вторую тему').toEqual(['p-sub', 's-h', { subjectId: 'srv-2' }]);
+    act(() => { root.unmount(); });
+  });
+
+  it('M2-B3д-4 · К3: ответ replace уходит владельцу (onSubjectsChanged)', async () => {
+    const project = { id: 'p-sub', name: 'Проект тем', subjectRegistry: [] } as unknown as Project;
+    apiImpl.set('projects.subjects.replace', () => [{ id: 'srv-1', name: 'Работа', order: 0 }]);
+    apiImpl.set('projects.subjects.moveSession', (_pid: string, _sid: string, bodyArg: unknown) => {
+      const b = bodyArg as { subjectId?: string | null };
+      return { ...session, projectId: 'p-sub', subjectId: b.subjectId ?? null, subjectSource: 'human' };
+    });
+    const changed: { id: string }[][] = [];
+    const { root, container } = mount(createElement(ChatHeaderBar, {
+      ...base, project, session: { ...session, projectId: 'p-sub' } as Session,
+      onSubjectsChanged: (fresh: { id: string }[]) => changed.push(fresh),
+    } as never));
+    openOverflow(container);
+    clickNode(buttonWithText(body(), 'Тема')!, { stopPropagation: () => {} });
+    const input = walk(body(), n => n.nodeName === 'INPUT')[0];
+    expect(input, 'поле новой темы в выборе').toBeTruthy();
+    act(() => {
+      (reactProps(input) as Record<string, (e: { target: { value: string } }) => void>)
+        .onChange({ target: { value: 'Работа' } });
+    });
+    const createBtn = buttonsUnder(body()).find(b => textNodes(b).join('') === 'Создать');
+    expect(createBtn, 'кнопка «Создать» в выборе').toBeTruthy();
+    clickNode(createBtn!, { stopPropagation: () => {} });
+    for (let i = 0; i < 4; i++) await act(async () => {});
+    expect(changed.length, 'ответ replace не передан владельцу').toBe(1);
+    expect(changed[0].map(s => s.id), 'владельцу ушёл не серверный реестр').toEqual(['srv-1']);
+    act(() => { root.unmount(); });
+  });
+});

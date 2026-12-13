@@ -658,6 +658,72 @@ describe('M2-B3д-3 · К4: соответствие созданной темы
   });
 });
 
+// M2-B3д-4 · блокер К3: базой PUT был prop project.subjectRegistry — после replace
+// он владельцем НЕ обновляется (сегмент зовёт только локальный setSubjectReg).
+// Два создания подряд: отправка из устаревшего prop заставляла сервер перестраивать
+// реестр из запроса и молча выбрасывать ранее созданную тему (её чат оставался
+// «без темы»), а сопоставление выглядело «успешным»
+describe('M2-B3д-4 · К3: два создания подряд не теряют первое', () => {
+  it('создать A, затем B — обе в реестре, чат перенесён в B', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    // Семантика сервера ReplaceSubjects: реестр перестраивается из запроса, записи
+    // с неизвестным/отсутствующим id получают новый Guid, ответ — по возрастанию Order.
+    // Возрождение и порядок Guid — как на сервере: первая новая запись получает srv-1
+    let serverReg: ProjectSubject[] = [...subjects];
+    let guid = 0;
+    api.projects.subjects.replace.mockImplementation(((_pid: string,
+      edits: { id?: string; name?: string; order?: number }[]) => {
+      serverReg = edits.map(e => {
+        const old = e.id ? serverReg.find(s => s.id === e.id) : undefined;
+        return old
+          ? { ...old, name: e.name ?? old.name, order: e.order ?? old.order }
+          : { id: `srv-${++guid}`, name: e.name ?? '', order: e.order ?? 0, createdBy: 'human' } as ProjectSubject;
+      });
+      return Promise.resolve([...serverReg].sort((a, b) => a.order - b.order));
+    }) as never);
+    api.projects.subjects.moveSession.mockImplementation(moveImpl(sessions));
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner });
+    // первое создание: «Работа» для чата 'a'
+    await openSubjectPicker('a');
+    await typeDialog('Работа');
+    await clickText('Создать');
+    // второе создание: «Семья» — меню должно показывать обновлённый реестр,
+    // и PUT нести обе записи (с базой из локального реестра, не из пропа)
+    await openSubjectPicker('a');
+    await typeDialog('Семья');
+    await clickText('Создать');
+    const replaceCalls = api.projects.subjects.replace.mock.calls;
+    expect(replaceCalls.length, 'PUT реестра не отправлен дважды').toBe(2);
+    const secondEdits = replaceCalls[1][1] as { id?: string; name?: string }[];
+    expect(secondEdits.map(e => e.name), 'второй PUT ушёл от устаревшей базы и выбросил первую тему').toContain('Работа');
+    expect(secondEdits.at(-1)?.name, 'второй PUT без новой темы').toBe('Семья');
+    expect(secondEdits.filter(e => !e.id).length, 'PUTнёс больше одной записи без id').toBe(1);
+    expect(serverReg.map(s => s.name), 'серверный реестр потерял первую тему').toContain('Работа');
+    const moveCalls = api.projects.subjects.moveSession.mock.calls;
+    expect(moveCalls.length, 'чат перенесён дважды').toBe(2);
+    // id на сервере: первое создание — srv-1 («Работа»), второе — srv-2 («Семья»)
+    expect(moveCalls[0], 'первое создание не перенесло чат в свою тему').toEqual(['p-segment-test', 'a', { subjectId: 'srv-1' }]);
+    expect(moveCalls[1], 'чат не перенесён во вторую тему').toEqual(['p-segment-test', 'a', { subjectId: 'srv-2' }]);
+  });
+
+  it('M2-B3д-4 · К3: ответ replace уходит владельцу (onSubjectsChanged)', async () => {
+    listProjectSessions.mockResolvedValue(sessions);
+    api.projects.subjects.replace.mockResolvedValue([
+      ...subjects,
+      { id: 's3', name: 'Работа', order: 2, createdBy: 'human' },
+    ] as unknown as ProjectSubject[]);
+    api.projects.subjects.moveSession.mockImplementation(moveImpl(sessions));
+    const onSubjectsChanged = vi.fn();
+    await render(async () => sess('n', 'Новый чат'), false, { project: projectOwner, onSubjectsChanged });
+    await openSubjectPicker('a');
+    await typeDialog('Работа');
+    await clickText('Создать');
+    expect(onSubjectsChanged, 'ответ replace не передан владельцу').toHaveBeenCalledTimes(1);
+    expect((onSubjectsChanged.mock.calls[0][0] as ProjectSubject[]).map(s => s.id), 'владельцу ушёл не серверный реестр')
+      .toEqual(['s1', 's2', 's3']);
+  });
+});
+
 describe('M2-B3 · ветка и «⋮»: раздельные цели (c3)', () => {
   it('раскрытие ветки шевроном — 0 вызовов выбора; «⋮» — тоже 0', async () => {
     listProjectSessions.mockResolvedValue(sessions);

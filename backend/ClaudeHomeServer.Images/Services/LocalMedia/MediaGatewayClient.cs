@@ -96,7 +96,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
     // GET /v1/health — живость стенда и версия протокола
     public async Task<MediaGatewayHealthResponse> GetHealthAsync(CancellationToken ct)
     {
-        var root = await SendJsonAsync(c => c.GetAsync("v1/health", ct), "проверка связи", SnapshotTimeout, ct);
+        var root = await SendJsonAsync((c, t) => c.GetAsync("v1/health", t), "проверка связи", SnapshotTimeout, ct);
         var version = RequireVersion(root);
         return new MediaGatewayHealthResponse(Str(root?["status"]) ?? "ok", version);
     }
@@ -104,7 +104,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
     // GET /v1/capabilities — что шлюз умеет: модели, операции, таблица ETA
     public async Task<MediaGatewayCapabilitiesResponse> GetCapabilitiesAsync(CancellationToken ct)
     {
-        var root = await SendJsonAsync(c => c.GetAsync("v1/capabilities", ct), "чтение возможностей", SnapshotTimeout, ct);
+        var root = await SendJsonAsync((c, t) => c.GetAsync("v1/capabilities", t), "чтение возможностей", SnapshotTimeout, ct);
         var version = RequireVersion(root);
 
         var models = new List<string>();
@@ -205,7 +205,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
     // GET /v1/queue — обезличенный снимок очереди
     public async Task<MediaGatewayQueueSnapshot> GetQueueAsync(CancellationToken ct)
     {
-        var root = await SendJsonAsync(c => c.GetAsync("v1/queue", ct), "чтение очереди", SnapshotTimeout, ct);
+        var root = await SendJsonAsync((c, t) => c.GetAsync("v1/queue", t), "чтение очереди", SnapshotTimeout, ct);
         var positions = new List<int>();
         if (root?["ownPositions"] is JsonArray posList)
             foreach (var item in posList)
@@ -224,7 +224,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
         var json = JsonSerializer.Serialize(request, RequestJsonOptions);
         using var content = new StringContent(json, Encoding.UTF8, "application/json");
         var root = await SendJsonAsync(
-            c => c.PostAsync("v1/jobs", content, ct), "постановка задачи", SubmitTimeout, ct);
+            (c, t) => c.PostAsync("v1/jobs", content, t), "постановка задачи", SubmitTimeout, ct);
         var id = Str(root?["id"]);
         if (string.IsNullOrEmpty(id))
             throw new MediaGatewayException("Шлюз не вернул id задачи", MediaGatewayFailure.InvalidResponse);
@@ -235,7 +235,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
     public async Task<MediaGatewayJobStatusResponse> PollAsync(string jobId, CancellationToken ct)
     {
         var root = await SendJsonAsync(
-            c => c.GetAsync("v1/jobs/" + Uri.EscapeDataString(jobId), ct), "опрос задачи", SnapshotTimeout, ct);
+            (c, t) => c.GetAsync("v1/jobs/" + Uri.EscapeDataString(jobId), t), "опрос задачи", SnapshotTimeout, ct);
         var id = Str(root?["id"]) ?? jobId;
         var state = Str(root?["state"]);
         if (state is null)
@@ -248,7 +248,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
     public async Task<MediaGatewayJobResultResponse> GetResultAsync(string jobId, CancellationToken ct)
     {
         var root = await SendJsonAsync(
-            c => c.GetAsync("v1/jobs/" + Uri.EscapeDataString(jobId) + "/result", ct),
+            (c, t) => c.GetAsync("v1/jobs/" + Uri.EscapeDataString(jobId) + "/result", t),
             "чтение результата", ResultTimeout, ct, MaxResultJsonBytes);
         var id = Str(root?["id"]) ?? jobId;
         return new MediaGatewayJobResultResponse(id, ParseFiles(root?["files"]));
@@ -257,7 +257,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
     // DELETE /v1/jobs/{id} — снять только СВОЮ задачу из ожидающих
     public async Task CancelAsync(string jobId, CancellationToken ct) =>
         await SendJsonAsync(
-            c => c.DeleteAsync("v1/jobs/" + Uri.EscapeDataString(jobId), ct), "снятие задачи", SnapshotTimeout, ct);
+            (c, t) => c.DeleteAsync("v1/jobs/" + Uri.EscapeDataString(jobId), t), "снятие задачи", SnapshotTimeout, ct);
 
     // ── v2: видео (М4, ADR-044 §9) ─────────────────────────────────────────────
     // Ручки те же, что у картинок, но на /v1/video/jobs: результат едет в ответе опроса
@@ -270,7 +270,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
         var json = JsonSerializer.Serialize(request, RequestJsonOptions);
         using var content = new StringContent(json, Encoding.UTF8, "application/json");
         var root = await SendJsonAsync(
-            c => c.PostAsync("v1/video/jobs", content, ct), "постановка видео-задачи", SubmitTimeout, ct);
+            (c, t) => c.PostAsync("v1/video/jobs", content, t), "постановка видео-задачи", SubmitTimeout, ct);
         var id = Str(root?["id"]);
         if (string.IsNullOrEmpty(id))
             throw new MediaGatewayException("Шлюз не вернул id задачи", MediaGatewayFailure.InvalidResponse);
@@ -282,7 +282,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
     public async Task<MediaGatewayVideoJobStatusResponse> PollVideoAsync(string jobId, CancellationToken ct)
     {
         var root = await SendJsonAsync(
-            c => c.GetAsync("v1/video/jobs/" + Uri.EscapeDataString(jobId), ct),
+            (c, t) => c.GetAsync("v1/video/jobs/" + Uri.EscapeDataString(jobId), t),
             "опрос видео-задачи", ResultTimeout, ct, MaxResultJsonBytes);
         var id = Str(root?["id"]) ?? jobId;
         var state = Str(root?["state"]);
@@ -295,7 +295,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
     // DELETE /v1/video/jobs/{id} — отмена идемпотентна (повтор по снятой задаче снова 204)
     public async Task CancelVideoAsync(string jobId, CancellationToken ct) =>
         await SendJsonAsync(
-            c => c.DeleteAsync("v1/video/jobs/" + Uri.EscapeDataString(jobId), ct),
+            (c, t) => c.DeleteAsync("v1/video/jobs/" + Uri.EscapeDataString(jobId), t),
             "снятие видео-задачи", SnapshotTimeout, ct);
 
     // ── v2: звук (М6, ADR-044 §9) ─────────────────────────────────────────────
@@ -310,7 +310,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
         var json = JsonSerializer.Serialize(request, RequestJsonOptions);
         using var content = new StringContent(json, Encoding.UTF8, "application/json");
         var root = await SendJsonAsync(
-            c => c.PostAsync("v1/audio/jobs", content, ct), "постановка аудио-задачи", SubmitTimeout, ct);
+            (c, t) => c.PostAsync("v1/audio/jobs", content, t), "постановка аудио-задачи", SubmitTimeout, ct);
         var id = Str(root?["id"]);
         if (string.IsNullOrEmpty(id))
             throw new MediaGatewayException("Шлюз не вернул id задачи", MediaGatewayFailure.InvalidResponse);
@@ -321,7 +321,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
     public async Task<MediaGatewayAudioJobStatusResponse> PollAudioAsync(string jobId, CancellationToken ct)
     {
         var root = await SendJsonAsync(
-            c => c.GetAsync("v1/audio/jobs/" + Uri.EscapeDataString(jobId), ct),
+            (c, t) => c.GetAsync("v1/audio/jobs/" + Uri.EscapeDataString(jobId), t),
             "опрос аудио-задачи", SnapshotTimeout, ct);
         var id = Str(root?["id"]) ?? jobId;
         var state = Str(root?["state"]);
@@ -336,7 +336,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
     public async Task<MediaGatewayJobResultResponse> GetAudioResultAsync(string jobId, CancellationToken ct)
     {
         var root = await SendJsonAsync(
-            c => c.GetAsync("v1/audio/jobs/" + Uri.EscapeDataString(jobId) + "/result", ct),
+            (c, t) => c.GetAsync("v1/audio/jobs/" + Uri.EscapeDataString(jobId) + "/result", t),
             "чтение результата аудио-задачи", ResultTimeout, ct, MaxResultJsonBytes);
         var id = Str(root?["id"]) ?? jobId;
         return new MediaGatewayJobResultResponse(id, ParseFiles(root?["files"]));
@@ -345,7 +345,7 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
     // DELETE /v1/audio/jobs/{id} — отмена идемпотентна, как у видео
     public async Task CancelAudioAsync(string jobId, CancellationToken ct) =>
         await SendJsonAsync(
-            c => c.DeleteAsync("v1/audio/jobs/" + Uri.EscapeDataString(jobId), ct),
+            (c, t) => c.DeleteAsync("v1/audio/jobs/" + Uri.EscapeDataString(jobId), t),
             "снятие аудио-задачи", SnapshotTimeout, ct);
 
     // Разбор файлов результата (общий для картинок v1, видео v2 и звука v2): мусор пропускается,
@@ -400,19 +400,23 @@ public sealed class MediaGatewayClient(IHttpClientFactory http, LocalMediaProvid
         return client;
     }
 
-    private async Task<JsonNode?> SendJsonAsync(Func<HttpClient, Task<HttpResponseMessage>> send, string what,
+    private async Task<JsonNode?> SendJsonAsync(
+        Func<HttpClient, CancellationToken, Task<HttpResponseMessage>> send, string what,
         TimeSpan timeout, CancellationToken ct, int? maxBodyBytes = null)
     {
         var client = Client();
         // Таймаут на каждый вызов — отдельным источником, не трогая внешний ct
-        // (он может быть бесконечным); отмена вызывающего пробрасывается наверх
+        // (он может быть бесконечным); отмена вызывающего пробрасывается наверх.
+        // Ограниченный токен уходит В ЗАПРОС (дефект 9298cb6e): тело буферизуется
+        // внутри send(), и без него запрос ограничен лишь HttpClient.Timeout (120 с) —
+        // зависший шлюз (заголовки отданы, тело не идёт) держал вызов до него
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
 
         HttpResponseMessage response;
         try
         {
-            response = await send(client);
+            response = await send(client, cts.Token);
         }
         catch (HttpRequestException ex) when (!ct.IsCancellationRequested)
         {

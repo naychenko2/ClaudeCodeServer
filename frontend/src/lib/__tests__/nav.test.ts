@@ -239,3 +239,97 @@ describe('nav: раздел «Модули» (#/modules)', () => {
     expect(snapshotFromHash('#/modules')).toEqual({ screen: 'modules' });
   });
 });
+
+// Z-1д-2 (блокер 62414a8f, доработка 85cd6e349): после перезагрузки страницы
+// реальный «назад» снова читается как «назад». Трасса блокера: history.state
+// переживает reload, а состояние модуля nav.ts — нет (navSeq=0, navPos=null);
+// маунт-эффект WorkspacePage сеет navPos СТАРОЙ записью (navIdx=k), сид-эффект
+// App (navPush уровня проекта, App.tsx:735) штампует ++navSeq=1 поверх записей
+// A(j), B(k) с прежними индексами — реальный «назад» на B(k) давал
+// navDirection 'forward' (k>1), и подъём шторки в WorkspacePage блокировался.
+// Проба имитирует перезагрузку СВЕЖИМ импортом модуля (vi.resetModules):
+// состояние модуля сброшено, история при этом восстановлена.
+// Мутация «не согласовывать счётчик при старте» (navSeq=0 вместо
+// Math.max(saved, curIdx) в syncNavFromHistory) краснит оба кейса: сид-штамп
+// уходит на 1 и оказывается не больше старых индексов.
+describe('nav: Z-1д-2 — обход истории после перезагрузки страницы', () => {
+  let sstore: Map<string, string>;
+  let originalWindow: unknown;
+
+  beforeEach(() => {
+    sstore = new Map();
+    const storageMock = {
+      getItem: (k: string) => sstore.get(k) ?? null,
+      setItem: (k: string, v: string) => { sstore.set(k, String(v)); },
+      removeItem: (k: string) => { sstore.delete(k); },
+    } as Storage;
+    originalWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      history: {
+        state: null,
+        // Записанная история как у живой: push/replace меняют history.state
+        pushState: vi.fn((st: unknown) => { (globalThis as any).window.history.state = st; }),
+        replaceState: vi.fn((st: unknown) => { (globalThis as any).window.history.state = st; }),
+      },
+      sessionStorage: storageMock,
+      dispatchEvent: vi.fn(),
+    };
+  });
+
+  afterEach(() => {
+    (globalThis as { window?: unknown }).window = originalWindow;
+    vi.restoreAllMocks();
+  });
+
+  const win = () => (globalThis as any).window;
+
+  // Имитация перезагрузки: состояние модуля сброшено — свежий импорт с нуля
+  async function freshNavModule() {
+    vi.resetModules();
+    return await import('../nav');
+  }
+
+  // Проба блокера: текущая запись после F5 — B с индексом 8 (история пережила
+  // перезагрузку). Реальный «назад» на B(8) обязан дать 'back', а не ложное
+  // 'forward'/'same' — на 'back' WorkspacePage поднимает шторку панелей
+  it('после «перезагрузки» реальный «назад» на запись со старым индексом даёт «назад»', async () => {
+    const b: NavSnapshot = { screen: 'project', project: minimalProject, navIdx: 8 };
+    win().history.state = b;
+    const nav = await freshNavModule();
+    // Маунт-эффект WorkspacePage: позиция привязывается к текущей записи
+    nav.noteNavPop(nav.getNav());
+    // Сид-эффект App: запись уровня проекта поверх
+    nav.navPush({ screen: 'project', project: minimalProject });
+    // Новая запись обязана получить индекс больше ВСЕХ прежних в стеке
+    const stamped = win().history.state as NavSnapshot;
+    expect(stamped.navIdx, 'сид-запись получила индекс не больше старого').toBeGreaterThan(8);
+    // Реальный «назад» на B(8): направление — 'back'
+    expect(nav.navDirection(b)).toBe('back');
+  });
+
+  // Счётчик персистится в sessionStorage (reload её переживает): при восстановленной
+  // позиции ниже сохранённого (пользователь «назад», потом F5) новая запись всё равно
+  // больше всех индексов стека, а направления относительно восстановленной позиции
+  // честные — «вперёд» на запись из стека вперёд и «назад» на запись под ней
+  it('сохранённый счётчик переживает перезагрузку: новая запись больше всех индексов в стеке', async () => {
+    // Загрузка 1: три записи (индексы 1, 2, 3), счётчик дошёл до 3 и персистится
+    win().history.state = null;
+    let nav = await freshNavModule();
+    nav.navPush({ screen: 'home' });
+    nav.navPush({ screen: 'projects' });
+    nav.navPush({ screen: 'chats' });
+    expect((win().history.state as NavSnapshot).navIdx).toBe(3);
+    // Пользователь «назад» на запись 2 и перезагрузился на ней: история вернула
+    // позицию 2, в стеке ВПЕРЁД осталась запись 3. sessionStorage — та же сессия
+    win().history.state = { screen: 'chats', navIdx: 2 };
+    nav = await freshNavModule();
+    nav.noteNavPop(nav.getNav());
+    // Направления относительно восстановленной позиции 2 — до новой записи
+    expect(nav.navDirection({ screen: 'chats', navIdx: 3 })).toBe('forward');
+    expect(nav.navDirection({ screen: 'home', navIdx: 1 })).toBe('back');
+    // Новая запись: индекс больше сохранённого 3 (и тем более текущей позиции 2)
+    nav.navPush({ screen: 'notes' });
+    const stamped = win().history.state as NavSnapshot;
+    expect(stamped.navIdx, 'индекс не больше сохранённого счётчика (3)').toBeGreaterThan(3);
+  });
+});

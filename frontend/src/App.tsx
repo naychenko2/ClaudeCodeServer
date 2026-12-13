@@ -43,7 +43,7 @@ import { resetTerminalConnection } from './lib/terminalSignalr'
 import { resetAgentHubs } from './lib/agentHub'
 import { dropProjectFromCache, onProjectIconBackfilled } from './features/projects/useAllProjects'
 import { loadWorkspaceState } from './lib/workspaceState'
-import { navPush, navReplace, parseHash, getNav, NAV_CHANGE_EVENT, type NavSnapshot } from './lib/nav'
+import { navPush, navReplace, parseHash, getNav, nextNavIdx, NAV_CHANGE_EVENT, type NavSnapshot } from './lib/nav'
 import { pendingChatOnPop, encodePendingChat } from './lib/pendingProjectChat'
 import { requestOpenModelsSpend } from './lib/modelProvidersNav'
 import { api } from './lib/api'
@@ -325,13 +325,22 @@ export default function App() {
   // «Что нового» — продуктовая история по всем проектам. Overlay на верхнем уровне,
   // открывается из HubHeader (событие) из любого раздела.
   const [historyOpen, setHistoryOpen] = useState(false)
+  // Защита от повторного клика «✕»: history.back() асинхронен — до прихода popstate второй
+  // клик видит тот же снимок с historyOverlay и уводит историю ещё на шаг назад (двойной
+  // клик обязан давать ровно ОДИН шаг). Тот же страж, что у знакомства (introClosingRef).
+  // Флаг ставится на первый back(), сбрасывается по popstate (обход завершён — своего
+  // back() «в пути» больше нет) и при новом открытии overlay.
+  const historyClosingRef = useRef(false)
   useEffect(() => {
     const open = () => {
       setHistoryOpen(true)
+      historyClosingRef.current = false
       // Вписываем открытие в browser history (#/history поверх текущего снимка с флагом):
-      // Back закрывает overlay и возвращает на исходную страницу, «вперёд» — открывает снова
+      // Back закрывает overlay и возвращает на исходную страницу, «вперёд» — открывает снова.
+      // Индекс записи (Z-1д) штампует nextNavIdx: запись — новая позиция, а не унаследованный
+      // индекс позиции под ней, иначе «назад» с overlay читался бы как «тот же индекс»
       if (!(window.history.state as { historyOverlay?: boolean } | null)?.historyOverlay) {
-        window.history.pushState({ ...(window.history.state ?? {}), historyOverlay: true }, '', '#/history')
+        window.history.pushState({ ...(window.history.state ?? {}), navIdx: nextNavIdx(), historyOverlay: true }, '', '#/history')
       }
       // Фиксируем момент просмотра — от него отсчитывается бейдж новых изменений.
       // Ключ per-user (актуальный id на момент открытия), чтобы на одном устройстве
@@ -350,8 +359,12 @@ export default function App() {
   // Синхронизация overlay «Что нового» с кнопками «назад/вперёд»: состояние открытости
   // повторяет флаг historyOverlay в снимке истории (Back — закрыть, Forward — открыть)
   useEffect(() => {
-    const onPop = (e: PopStateEvent) =>
+    const onPop = (e: PopStateEvent) => {
       setHistoryOpen(!!(e.state as { historyOverlay?: boolean } | null)?.historyOverlay)
+      // Обход завершён — своего back() «в пути» больше нет: флаг сбрасываем, чтобы
+      // overlay закрывался снова (в т.ч. если «вперёд» открыл его заново)
+      historyClosingRef.current = false
+    }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])
@@ -360,13 +373,20 @@ export default function App() {
   // личное, с { projectId } в detail — проектное (в паре с 4.3 это единственный способ
   // показать интервью: гейта, который его открывал бы автоматически, больше нет —
   // только приглашение, волна 5).
+  // Защита от повторного клика «Позже»: history.back() асинхронен — до прихода popstate
+  // второй клик видит тот же снимок с introOverlay и уводит историю ещё на шаг назад
+  // (двойной клик обязан давать ровно ОДИН шаг). Флаг «уходим» ставится на первый back(),
+  // сбрасывается, когда popstate действительно закрыл overlay, и при новом открытии.
+  const introClosingRef = useRef(false)
   const [introCtx, setIntroCtx] = useState<{ projectId?: string } | null>(null)
   useEffect(() => {
     const open = (e: Event) => {
       const detail = (e as CustomEvent<{ projectId?: string }>).detail ?? {}
       setIntroCtx(detail)
+      introClosingRef.current = false
       if (!(window.history.state as { introOverlay?: boolean } | null)?.introOverlay) {
-        window.history.pushState({ ...(window.history.state ?? {}), introOverlay: true }, '', '#/intro')
+        // Индекс записи штампует nextNavIdx — тот же принцип, что у «Что нового» (Z-1д)
+        window.history.pushState({ ...(window.history.state ?? {}), navIdx: nextNavIdx(), introOverlay: true }, '', '#/intro')
       }
     }
     window.addEventListener(OPEN_INTRO_EVENT, open)
@@ -377,14 +397,23 @@ export default function App() {
   // Синхронизация overlay знакомства с кнопками «назад/вперёд» — тот же приём, что у «Что нового»
   useEffect(() => {
     const onPop = (e: PopStateEvent) => {
-      if (!(e.state as { introOverlay?: boolean } | null)?.introOverlay) setIntroCtx(null)
+      if (!(e.state as { introOverlay?: boolean } | null)?.introOverlay) {
+        setIntroCtx(null)
+        introClosingRef.current = false
+      }
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])
   const closeIntro = () => {
-    if ((window.history.state as { introOverlay?: boolean } | null)?.introOverlay) window.history.back()
-    else setIntroCtx(null)
+    if ((window.history.state as { introOverlay?: boolean } | null)?.introOverlay) {
+      // back() уже в пути (повторный клик до popstate) — второго шага не даём
+      if (introClosingRef.current) return
+      introClosingRef.current = true
+      window.history.back()
+    } else {
+      setIntroCtx(null)
+    }
   }
 
   // Уход в раздел из «глубокого» места (открытый проект, заметка, файл, задача, персона,
@@ -1768,8 +1797,12 @@ export default function App() {
           // Overlay вписан в history — закрытие крестиком идёт через Back, чтобы не копить
           // запись #/history (иначе следующий Back открыл бы overlay заново)
           onClose={() => {
-            if ((window.history.state as { historyOverlay?: boolean } | null)?.historyOverlay) window.history.back()
-            else setHistoryOpen(false)
+            if ((window.history.state as { historyOverlay?: boolean } | null)?.historyOverlay) {
+              // back() уже в пути (повторный клик до popstate) — второго шага не даём
+              if (historyClosingRef.current) return
+              historyClosingRef.current = true
+              window.history.back()
+            } else setHistoryOpen(false)
           }}
         />
       )}

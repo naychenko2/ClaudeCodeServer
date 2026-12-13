@@ -319,11 +319,17 @@ export default function App() {
   // личное, с { projectId } в detail — проектное (в паре с 4.3 это единственный способ
   // показать интервью: гейта, который его открывал бы автоматически, больше нет —
   // только приглашение, волна 5).
+  // Защита от повторного клика «Позже»: history.back() асинхронен — до прихода popstate
+  // второй клик видит тот же снимок с introOverlay и уводит историю ещё на шаг назад
+  // (двойной клик обязан давать ровно ОДИН шаг). Флаг «уходим» ставится на первый back(),
+  // сбрасывается, когда popstate действительно закрыл overlay, и при новом открытии.
+  const introClosingRef = useRef(false)
   const [introCtx, setIntroCtx] = useState<{ projectId?: string } | null>(null)
   useEffect(() => {
     const open = (e: Event) => {
       const detail = (e as CustomEvent<{ projectId?: string }>).detail ?? {}
       setIntroCtx(detail)
+      introClosingRef.current = false
       if (!(window.history.state as { introOverlay?: boolean } | null)?.introOverlay) {
         window.history.pushState({ ...(window.history.state ?? {}), introOverlay: true }, '', '#/intro')
       }
@@ -336,14 +342,23 @@ export default function App() {
   // Синхронизация overlay знакомства с кнопками «назад/вперёд» — тот же приём, что у «Что нового»
   useEffect(() => {
     const onPop = (e: PopStateEvent) => {
-      if (!(e.state as { introOverlay?: boolean } | null)?.introOverlay) setIntroCtx(null)
+      if (!(e.state as { introOverlay?: boolean } | null)?.introOverlay) {
+        setIntroCtx(null)
+        introClosingRef.current = false
+      }
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])
   const closeIntro = () => {
-    if ((window.history.state as { introOverlay?: boolean } | null)?.introOverlay) window.history.back()
-    else setIntroCtx(null)
+    if ((window.history.state as { introOverlay?: boolean } | null)?.introOverlay) {
+      // back() уже в пути (повторный клик до popstate) — второго шага не даём
+      if (introClosingRef.current) return
+      introClosingRef.current = true
+      window.history.back()
+    } else {
+      setIntroCtx(null)
+    }
   }
 
   // Уход в раздел из «глубокого» места (открытый проект, заметка, файл, задача, персона,

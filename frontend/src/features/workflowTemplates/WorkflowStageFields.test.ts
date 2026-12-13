@@ -135,13 +135,14 @@ describe('поля этапа', () => {
 
   // ─── Шаг 2F: флаг требований фичи (requireRequirements) ───
 
-  // Сегмент InlineSegmented: нажатие видно по aria-pressed на самой кнопке.
-  const pressedOf = (h: string, label: string): string | null => {
+  // Сегмент InlineSegmented: нажатие видно по aria-pressed на самой кнопке;
+  // стили кнопки (min-height и пр.) — в её открывающем теге.
+  const buttonTag = (h: string, label: string): string => {
     const i = h.indexOf(`>${label}</button>`);
-    if (i < 0) return null;
-    const open = h.lastIndexOf('<button', i);
-    return /aria-pressed="(true|false)"/.exec(h.slice(open, i))?.[1] ?? null;
+    return i < 0 ? '' : h.slice(h.lastIndexOf('<button', i), i);
   };
+  const pressedOf = (h: string, label: string): string | null =>
+    /aria-pressed="(true|false)"/.exec(buttonTag(h, label))?.[1] ?? null;
 
   it('требования: у interview и cut выбор есть; пустое значение и false — «по ситуации», true — «запросить список»', () => {
     const iv: WorkflowStage = { role: 'interview', presence: 'on' };
@@ -157,6 +158,18 @@ describe('поля этапа', () => {
     const hc = html({ role: 'cut', presence: 'on', requireRequirements: true });
     expect(hc).toContain('Требования');
     expect(pressedOf(hc, 'Запросить список')).toBe('true');
+  });
+
+  it('требования: тач-цель — высота сегментов ≥40 и на десктопе (отклонение c3: было 32)', () => {
+    const h = html({ role: 'interview', presence: 'on' });
+    // Сегменты поля «Требования» с пропом touch: min-height 40 даже на десктопе
+    // (замер Веры, c3-requirements.qa.spec.ts: boundingBox ≥40×40 при вьюпорте 1280).
+    expect(buttonTag(h, 'По ситуации')).toContain('min-height:40px');
+    expect(buttonTag(h, 'Запросить список')).toContain('min-height:40px');
+    // Прочие компактные InlineSegmented формы (исполнитель, уровень) остаются
+    // на дефолте кита 32 — touch это проп конкретного поля, не сдвиг кита.
+    expect(buttonTag(h, 'Специальность')).toContain('min-height:32px');
+    expect(buttonTag(h, 'Strong')).toContain('min-height:32px');
   });
 
   it('требования: не привязаны к включению этапа — контрол есть и у выключенного (presence=off)', () => {

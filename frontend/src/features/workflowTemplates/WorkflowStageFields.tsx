@@ -456,6 +456,10 @@ function RequirementsField({ stage, readOnly, patch }: {
         }}
         disabled={readOnly}
         isMobile={isMobile}
+        // Тач-цель по высоте (отклонение c3: на десктопе сегменты были 32 < 40):
+        // min-height 40 на любой ширине, ширина сегментов от неё не меняется —
+        // горизонтального переполнения поля и дорожки не возникает.
+        touch
       />
     </Field>
   );

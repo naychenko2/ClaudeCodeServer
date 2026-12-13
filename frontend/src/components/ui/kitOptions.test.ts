@@ -247,3 +247,15 @@ describe('InlineSegmented: компактный размер sm (шапка па
     for (const b of bs) expect(b).toContain('min-height:32px');
   });
 });
+
+describe('InlineSegmented: touch — тач-цель ≥40 на любой ширине', () => {
+  it('десктоп: touch поднимает высоту с дефолтных 32 до 40', () => {
+    const bs = buttons(html(createElement(InlineSegmented<string>, { value: 'a', options: ab, onChange: noop, touch: true })));
+    expect(bs.length).toBe(2);
+    for (const b of bs) expect(b).toContain('min-height:40px');
+  });
+  it('телефон: те же 40, что и без touch (проп высоту не занижает)', () => {
+    const bs = buttons(html(createElement(InlineSegmented<string>, { value: 'a', options: ab, onChange: noop, touch: true, isMobile: true })));
+    for (const b of bs) expect(b).toContain('min-height:40px');
+  });
+});

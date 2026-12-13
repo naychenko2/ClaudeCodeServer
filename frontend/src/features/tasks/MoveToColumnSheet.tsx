@@ -2,17 +2,23 @@
 // текущая отмечена. Замена перетаскиванию на телефоне: перенос в один тап из
 // карточки задачи (screens-project.md `move`).
 //
-// Смена колонки — существующий tasks_update с columnId (контракт соседей Х4).
+// Смена колонки — существующий tasks_update с columnId (контракт соседей Х4) плюс
+// status категории цели, когда она отличается от статуса (M2-W2T): dto тот же, что
+// и у перетаскивания (TaskBoard.applyBoardDrop). Без status перенос между категориями
+// был бы визуальным no-op (taskColumnKey игнорирует columnId с чужой категорией),
+// а переход в «Готово» через шторку не дошёл бы до серверной проверки свидетельств.
 // Гонка двух быстрых выборов гасится сверкой номера запроса: побеждает последний,
-// устаревший ответ не перетирает колонку второго. Отказ — тост-ошибка и
-// перезагрузка стора из источника истины (reloadTasks, как TaskBoard): локальный
-// откат снимком пропса откатил бы карточку в устаревшую колонку, если успех
-// первого выбора пришёл уже после ответа второго, и затёр бы правки, пришедшие
-// за время жизни шторки.
+// устаревший ответ не перетирает колонку второго. Двойной тап по одной колонке
+// гасится синхронным guard'ом in-flight (M2-W2T taskRace): одна запись на задачу
+// и действие. Отказ — тост-ошибка и перезагрузка стора из источника истины
+// (reloadTasks, как TaskBoard): локальный откат снимком пропса откатил бы карточку
+// в устаревшую колонку, если успех первого выбора пришёл уже после ответа второго,
+// и затёр бы правки, пришедшие за время жизни шторки. Шторка при отказе НЕ
+// закрывается — выбор можно повторить, причина видна в тосте.
 
 import { useRef, useState } from 'react';
 import { Check } from 'lucide-react';
-import type { BoardColumn, Task } from '../../types';
+import type { BoardColumn, Task, UpdateTaskDto } from '../../types';
 import { C, FONT, FS, SP } from '../../lib/design';
 import { MobileSheet } from '../../components/ui/MobileSheet';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
@@ -30,16 +36,29 @@ export function MoveToColumnSheet({ task, columns, onClose }: Props) {
   // Номер последнего запроса переноса: ответ применяется, только если он ещё
   // последний. Без сверки поздний ответ первого запроса перетёр бы колонку второго.
   const seqRef = useRef(0);
+  // Синхронный guard двойного тапа (M2-W2T taskRace): тап по колонке, чей запрос
+  // ещё в полёте, игнорируется — одна запись на задачу и действие. Реф, а не
+  // состояние: два тапа в одном тике не ждут перерендера. Другая колонка —
+  // новый запрос, старый ответ отбросит seq.
+  const inflightRef = useRef<string | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
 
   const select = (col: BoardColumn) => {
     // Тап по текущей колонке — просто закрыть шторку
     if (col.id === taskColumnKey(task, columns)) { onClose(); return; }
+    if (inflightRef.current === col.id) return;
     const seq = ++seqRef.current;
+    inflightRef.current = col.id;
     setPendingId(col.id);
-    // Оптимистично: карточка и доска видят новый колонку сразу, ответ сервера — следом
-    upsertTaskLocal({ ...task, columnId: col.id });
-    updateTask(task.id, { columnId: col.id })
+    // Категория цели, если она отличается от статуса, едет в dto как status — тот
+    // же состав, что у перетаскивания (TaskBoard.applyBoardDrop): без него перенос
+    // между категориями не виден на доске, а переход в «Готово» обошёл бы
+    // серверную проверку свидетельств (гейт срабатывает на смене status)
+    const dto: UpdateTaskDto = { columnId: col.id };
+    if (col.category !== task.status) dto.status = col.category;
+    // Оптимистично: карточка и доска видят новую колонку сразу, ответ сервера — следом
+    upsertTaskLocal({ ...task, columnId: col.id, ...(dto.status ? { status: dto.status } : {}) });
+    updateTask(task.id, dto)
       .then(updated => {
         // Устаревший ответ (пришёл позже более позднего запроса) — не перетираем
         if (seq !== seqRef.current) return;
@@ -57,6 +76,9 @@ export function MoveToColumnSheet({ task, columns, onClose }: Props) {
         void reloadTasks();
       })
       .finally(() => {
+        // Guard снимается только со своей колонки: отказ устаревшего A не гасит
+        // in-flight B, иначе повторный тап по B ушёл бы вторым запросом
+        if (inflightRef.current === col.id) inflightRef.current = null;
         if (seq === seqRef.current) setPendingId(null);
       });
   };

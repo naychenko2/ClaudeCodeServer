@@ -70,7 +70,7 @@ const PRIVATE_CHAT_LABEL = 'Приватный чат участника';
 // Сегментированный переключатель статуса: мобила (закреплён снизу) и узкий
 // десктопный контейнер (полоса под шапкой) — одна и та же разметка; у читателя сегменты
 // выключены и не кликаются, с подсказкой, кто меняет задачи (F2-Q3)
-function StatusSegment({ status, onSelect, deniedTitle }: { status: TaskStatus; onSelect: (s: TaskStatus) => void; deniedTitle?: string | null }) {
+function StatusSegment({ status, onSelect, deniedTitle, mobile }: { status: TaskStatus; onSelect: (s: TaskStatus) => void; deniedTitle?: string | null; mobile?: boolean }) {
   const ro = !!deniedTitle;
   return (
     <div style={{ display: 'flex', gap: 3, background: C.bgSelected, borderRadius: R.lg, padding: 3 }}>
@@ -84,7 +84,8 @@ function StatusSegment({ status, onSelect, deniedTitle }: { status: TaskStatus; 
             title={deniedTitle ?? undefined}
             style={{
               flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5,
-              padding: '9px 4px', border: 'none', borderRadius: R.lg - 2, cursor: ro ? 'default' : 'pointer',
+              // M2-W2T: на мобиле сегмент — цель ≥40×40 (9px→12px по вертикали)
+              padding: mobile ? '12px 4px' : '9px 4px', border: 'none', borderRadius: R.lg - 2, cursor: ro ? 'default' : 'pointer',
               background: active ? C.accent : 'transparent',
               color: active ? C.onAccent : C.textSecondary,
               fontFamily: FONT.sans, fontSize: 12.5, fontWeight: 600, whiteSpace: 'nowrap',
@@ -307,17 +308,31 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
   // «Закрыть без проверки» (outcome=closedWithoutCheck); автопометки нет
   const [confirmCloseUnchecked, setConfirmCloseUnchecked] = useState(false);
 
+  // Guard фиксации статуса (M2-W2T detailDone/taskRace): одна запись на задачу
+  // и действие. ro — читатель (сегмент у него disabled, но гейт — вторая линия:
+  // синтетический клик в тестах и старых сборках доходит до обработчика);
+  // тот же статус — no-op (повторный тап по «Готово» не шлёт вторую запись);
+  // in-flight — двойной тап до перерендера гасится. Отказ сервера (дефект в Done
+  // без Verification, критерии приёмки без свидетельств) не глотается: тост с
+  // серверным текстом, статус не меняется — задача не остаётся в done.
+  const statusInflightRef = useRef<TaskStatus | null>(null);
   const setStatus = (status: TaskStatus) => {
-    if (status === 'done' && task.status !== 'done' && epicNeedsCloseWithoutCheck(task)) {
+    if (ro) return;
+    if (status === task.status) return;
+    if (statusInflightRef.current === status) return;
+    if (status === 'done' && epicNeedsCloseWithoutCheck(task)) {
       setConfirmCloseUnchecked(true);
       return;
     }
-    // Отказ бэка (дефект в Done без Verification, попадание в review без Repro и т.п.)
-    // теперь не глотается молча — тост с серверным текстом, статус не меняется
-    void updateTask(task.id, { status }).catch(e => {
-      showToast('Не удалось изменить статус',
-        e instanceof Error ? e.message : 'Сервер отклонил изменение', 'error');
-    });
+    statusInflightRef.current = status;
+    void updateTask(task.id, { status })
+      .catch(e => {
+        showToast('Не удалось изменить статус',
+          e instanceof Error ? e.message : 'Сервер отклонил изменение', 'error');
+      })
+      .finally(() => {
+        if (statusInflightRef.current === status) statusInflightRef.current = null;
+      });
   };
 
   const toggleSubtask = (subtaskId: string) => {
@@ -1000,6 +1015,13 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
               {chatContextButton}
               {executeButton}
               {editButton}
+              {/* M2-W2T: удаление — тап в шапке (как на десктопе), не за удержанием
+                  и не только через форму правки; гейт тот же canDeleteTask */}
+              {canDelete && (
+                <IconButton size="md" tone="danger" onClick={() => setConfirmDelete(true)} title="Удалить задачу">
+                  <Trash2 size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+                </IconButton>
+              )}
             </>
           )}
         />
@@ -1013,7 +1035,7 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
           borderTop: `1px solid ${C.divider}`, background: C.bgMain,
         }}>
           <SectionLabel style={{ marginBottom: 8 }}>Статус задачи</SectionLabel>
-          <StatusSegment status={task.status} onSelect={setStatus} deniedTitle={deniedTitle} />
+          <StatusSegment status={task.status} onSelect={setStatus} deniedTitle={deniedTitle} mobile />
         </div>
 
         {deleteConfirmModal}{closeUncheckedDialog}

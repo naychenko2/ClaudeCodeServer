@@ -15,7 +15,7 @@
 // отсутствие любого (старые задачи без разметки не несут feature-полей).
 import type { StepProgress } from '../lib/featureProgress';
 import type { AcceptanceCriterion, AcceptanceEvidence } from './index';
-import type { WorkflowProposal } from '../features/workflowTemplates/types';
+import type { WorkflowChange, WorkflowChangeRequest, WorkflowMandate, WorkflowProposal } from '../features/workflowTemplates/types';
 import type { ConfirmedRoute } from '../components/feature/FeatureWorkflowConfirmModel';
 
 export interface FeatureTask {
@@ -78,6 +78,12 @@ export interface FeatureTask {
   // другого — блока подтверждения у него нет.
   workflowProposal?: WorkflowProposal | null;
   workflow?: ConfirmedRoute | null;
+  // Мандат агентской смены маршрута, pending-заявка и журнал смен (бэк: TaskItem.
+  // WorkflowMandate/WorkflowChangeRequest/WorkflowHistory, M2/M3). Журнал — в порядке стора
+  // (старшие в начале), не как history в GET workflow. Аддитивные: старые записи не несут.
+  workflowMandate?: WorkflowMandate | null;
+  workflowChangeRequest?: WorkflowChangeRequest | null;
+  workflowHistory?: WorkflowChange[] | null;
   // Режим маршрута (бэк: `TaskItem.RouteRequired`): true — блок маршрута показывается,
   // даже когда предложения нет (модель не ответила / ответ не разобран). У легаси-эпика
   // поля нет (undefined/null) — блока нет.

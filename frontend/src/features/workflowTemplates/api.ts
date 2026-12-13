@@ -12,7 +12,10 @@ import { request } from '../../lib/offline';
 // (types/featureRun.ts импортирует его оттуда же): ответ confirm даёт тот же набор полей,
 // поэтому переводить их некуда.
 import type { ConfirmedRoute, RecommendAnswer } from '../../components/feature/FeatureWorkflowConfirmModel';
-import type { ConfirmWorkflowBody, WorkflowProposal, WorkflowTemplate, WorkflowTemplateEntry } from './types';
+import type {
+  ConfirmWorkflowBody, MandateIssueBody, WorkflowChangeRequest, WorkflowMandate,
+  WorkflowProposal, WorkflowRouteState, WorkflowTemplate, WorkflowTemplateEntry,
+} from './types';
 
 // Строка запроса области: без параметра — глобальная, с параметром — проектная (ScopeOf на бэке).
 function scopeQs(projectId?: string): string {
@@ -81,4 +84,49 @@ export const workflowTemplatesApi = {
   // предупреждение не возвращается до следующей версии. Состояние придёт штатным task_changed.
   keepVersion: (epicId: string, templateVersion: number) =>
     request<void>(`/tasks/${encodeURIComponent(epicId)}/workflow/keep-version`, { method: 'POST', body: JSON.stringify({ templateVersion }) }),
+
+  // ─── Мандат агентской смены маршрута (M3, разрез 6fa30f10 §2): ручки только для человека ───
+  // Отказы приходят как есть (промис с ошибкой request(): 409 route_changed/not_pending/
+  // not_last_change, 400, 403, 404) — разбор на экране, не здесь.
+
+  // Текущее состояние маршрута без запуска подбора: предложение, подтверждённый маршрут и
+  // поля механизма смены (mandate, pendingRequest, history НОВЫЕ ПЕРВЫМИ, lastChange).
+  // Контракт после любой записи: перечитать это, не полагаться на старый снимок.
+  getWorkflowState: (epicId: string) =>
+    request<WorkflowRouteState>(`/tasks/${encodeURIComponent(epicId)}/workflow`),
+
+  // Выдача мандата агентской смены маршрута. Ответ — выданный мандат (null не бывает).
+  issueMandate: (epicId: string, body: MandateIssueBody) =>
+    request<{ mandate: WorkflowMandate | null }>(
+      `/tasks/${encodeURIComponent(epicId)}/workflow/mandate`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  // Отзыв активного мандата. Идемпотентен: отзыва не было — тот же 200 с mandate=null.
+  revokeMandate: (epicId: string) =>
+    request<{ mandate: WorkflowMandate | null }>(
+      `/tasks/${encodeURIComponent(epicId)}/workflow/mandate`, { method: 'DELETE' },
+    ),
+
+  // Одобрение заявки агентом: сервис применяет ЕЁ от имени человека (CAS по её отпечатку;
+  // проигравший гонку — 409 route_changed).
+  approveRequest: (epicId: string, requestId: string) =>
+    request<{ workflow?: unknown; changeId?: string }>(
+      `/tasks/${encodeURIComponent(epicId)}/workflow/requests/${encodeURIComponent(requestId)}/approve`,
+      { method: 'POST' },
+    ),
+
+  // Отклонение заявки: reason человека по бюджету ≤200 принимается, но в модели не хранится.
+  rejectRequest: (epicId: string, requestId: string, reason?: string | null) =>
+    request<{ request?: WorkflowChangeRequest }>(
+      `/tasks/${encodeURIComponent(epicId)}/workflow/requests/${encodeURIComponent(requestId)}/reject`,
+      { method: 'POST', body: JSON.stringify({ reason: reason ?? null }) },
+    ),
+
+  // Откат к последнему маршруту из журнала: только ПОСЛЕДНЯЯ запись (иначе 409 not_last_change).
+  rollbackRoute: (epicId: string, changeId: string) =>
+    request<{ workflow?: unknown; changeId?: string }>(
+      `/tasks/${encodeURIComponent(epicId)}/workflow/rollback`,
+      { method: 'POST', body: JSON.stringify({ changeId }) },
+    ),
 };

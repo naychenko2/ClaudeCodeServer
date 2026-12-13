@@ -13,6 +13,7 @@ import type { WorkflowStage, WorkflowTemplate, WorkflowTemplateEntry } from '../
 const catalog = vi.hoisted(() => ({ entries: [] as WorkflowTemplateEntry[] }));
 vi.mock('../../features/workflowTemplates/api', () => ({
   workflowTemplatesApi: {
+    getWorkflowState: () => Promise.resolve({ mandate: null, pendingRequest: null, history: [], lastChange: null }),
     listTemplates: () => Promise.resolve(catalog.entries),
     confirmWorkflow: () => Promise.resolve(),
     recommendWorkflow: () => new Promise<never>(() => {}),

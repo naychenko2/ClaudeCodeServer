@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using ClaudeHomeServer.Models;
@@ -1038,6 +1039,47 @@ public class TaskWorkflowControllerTests : IClassFixture<TaskWorkflowControllerT
             .Should().Be(HttpStatusCode.BadRequest, "новее текущей версии шаблона");
         (await _stranger.PostAsJsonAsync(url, new { templateVersion = 2 })).StatusCode
             .Should().Be(HttpStatusCode.NotFound);
+    }
+
+    // M1: сервисный токен (typ=svc — MCP-обвязка, JwtService.IssueServiceToken) не пишет маршрут
+    // через REST: confirm и keep-version отвечают 403. 404 остаётся раньше 403 — чужая/нет-фича
+    // и под сервисным токеном «нет»; svc-проверка стоит первой после 404.
+    private HttpClient ServiceClient()
+    {
+        var client = _host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", _host.Services.GetRequiredService<JwtService>().IssueServiceToken(OwnerId));
+        return client;
+    }
+
+    [Fact]
+    public async Task Confirm_ServiceToken_403()
+    {
+        var epic = Epic();
+        // валидный templateId: 403 не спутать с 400 валидации тела
+        var resp = await ServiceClient().PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm",
+            new { templateId = FullCycle });
+        resp.StatusCode.Should().Be(HttpStatusCode.Forbidden, "маршрут подтверждает только человек");
+        Tasks.GetById(epic.Id)!.Workflow.Should().BeNull("под сервисным токеном ничего не записывается");
+
+        // 404 по-прежнему раньше 403: нет-фича отвечает 404 и под svc
+        var missing = await ServiceClient().PostAsJsonAsync($"/api/tasks/{Guid.NewGuid():N}/workflow/confirm",
+            new { templateId = FullCycle });
+        missing.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task KeepVersion_ServiceToken_403()
+    {
+        var epic = Epic();
+        await PostJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new { templateId = FullCycle });
+        // версия 999 новее текущей: без svc-проверки вызов ответил бы 400, 403 доказывает,
+        // что svc стоит первой после 404 — раньше версионных проверок
+        var resp = await ServiceClient().PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/keep-version",
+            new { templateVersion = 999 });
+        resp.StatusCode.Should().Be(HttpStatusCode.Forbidden, "версию шаблона оставляет только человек");
+        Tasks.GetById(epic.Id)!.Workflow!.DismissedUpdateVersion.Should()
+            .BeNull("keep-version под сервисным токеном ничего не записал");
     }
 
     [Fact]

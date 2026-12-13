@@ -27,6 +27,7 @@ const catalog = vi.hoisted(() => ({
 const refetch = vi.hoisted(() => vi.fn());
 vi.mock('../../features/workflowTemplates/api', () => ({
   workflowTemplatesApi: {
+    getWorkflowState: () => Promise.resolve({ mandate: null, pendingRequest: null, history: [], lastChange: null }),
     listTemplates: () => Promise.resolve(catalog.entries),
     confirmWorkflow: (featureId: string, body: Record<string, unknown>) => {
       catalog.bodies.push({ featureId, body });

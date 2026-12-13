@@ -22,7 +22,7 @@ import { api } from '../../lib/api';
 import type { FeatureIndexFeature } from '../../types/featureIndex';
 import { NavTargetButton } from './NavTargetButton';
 import { FeatureWorkflowConfirm } from './FeatureWorkflowConfirm';
-import { routeBlockState, routeNameText, runRouteKind } from './FeatureWorkflowConfirmModel';
+import { lastChangeFromStore, routeAgentBadgeText, routeBlockState, routeNameText, runRouteKind } from './FeatureWorkflowConfirmModel';
 import { useTemplateName } from './FeatureProcessGraphSection';
 import { epicMetaLine } from './FeaturePageHeroModel';
 import { analysisLineState } from './FeatureAnalysisModel';
@@ -1364,6 +1364,8 @@ export function FeaturePageWorkflowConfirm({ run, featureId, projectId, isMobile
       isMobile={isMobile}
       sheetOpenRequest={open}
       onSheetClosed={onSheetClosed}
+      // М6: заявка агентской смены держит блок раскрытым в тихом режиме.
+      pendingRequest={epic?.workflowChangeRequest ?? null}
     />
   );
 
@@ -1407,13 +1409,22 @@ export function FeaturePageWorkflowConfirm({ run, featureId, projectId, isMobile
       ? (nameText ? `${nameText} · ждёт подтверждения` : 'не предложен')
       : (nameText ?? 'не предложен');
 
+  // Метка агентской смены в строке «Маршрут» (M6, макет route-change-mandate): ожидающая
+  // заявка важнее — «· заявка агента»; иначе последняя смена от агента — «· изменил агент».
+  // Данные — из агрегата эпика (workflowChangeRequest/workflowHistory), без отдельного запроса.
+  const badge = routeAgentBadgeText(
+    epic?.workflowChangeRequest ?? null,
+    lastChangeFromStore(epic?.workflowHistory ?? null),
+  );
+  const rowLabel = badge ? `${label} · ${badge}` : label;
+
   // Мобила предложения (F05): открытый блок — шторка, её не оборачивать в строку.
   if (proposalAwaitsConfirm(run) && open && isMobile) {
     return <div data-testid="feature-page-workflow-confirm">{block(true)}</div>;
   }
   return (
     <div data-testid="feature-page-workflow-confirm" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, marginBottom: SP.md }}>
-      <RouteLinkRow label={label} awaiting={awaiting} collapsed={paused} open={open} onOpen={() => onOpen?.()} isMobile={isMobile} />
+      <RouteLinkRow label={rowLabel} awaiting={awaiting} collapsed={paused} open={open} onOpen={() => onOpen?.()} isMobile={isMobile} />
       {open && block(awaiting)}
     </div>
   );

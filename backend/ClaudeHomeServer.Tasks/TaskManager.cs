@@ -1394,8 +1394,11 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // Ручное подтверждение отчёта не создаёт никогда: о своём выборе человеку сообщает его собственный
     // вызов, а не карточка.
     public TaskItem? ConfirmWorkflow(string epicId, FeatureWorkflow workflow, bool onlyIfUnconfirmed = false,
-        string? source = null) =>
-        ConfirmWorkflow(epicId, workflow, onlyIfUnconfirmed, source, false, out _);
+        string? source = null)
+    {
+        var result = ConfirmCore(epicId, workflow, onlyIfUnconfirmed, source, false, null);
+        return result.Applied ? result.Epic : null;
+    }
 
     // F-A2-back (ADR-045 §2): requireUnconfirmed — гейты человека (Show/Approval) меняются только
     // ДО подтверждения маршрута. Проверка «маршрут уже есть» делается ВНУТРИ замка, а не чтением
@@ -1406,24 +1409,147 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     public TaskItem? ConfirmWorkflow(string epicId, FeatureWorkflow workflow, bool onlyIfUnconfirmed,
         string? source, bool requireUnconfirmed, out bool alreadyConfirmed)
     {
-        alreadyConfirmed = false;
+        var result = ConfirmCore(epicId, workflow, onlyIfUnconfirmed, source, requireUnconfirmed, null);
+        alreadyConfirmed = result.AlreadyConfirmed;
+        return result.Applied ? result.Epic : null;
+    }
+
+    // ─── M2 (разрез 6fa30f10 §3 «Атомарность»): ядро подтверждения с контекстом смены ────────
+    // И7 сохраняется: писатель epic.Workflow по-прежнему ровно ОДНА точка — ConfirmCore; все
+    // агентские/человеческие смены (ApplyWorkflowChange, ApproveRequest, Rollback) идут через неё.
+    // Контекст (WorkflowChangeContext) добавляет к записи:
+    //  1. CAS: ExpectedFingerprint сверяется ВНУТРИ замка с отпечатком текущего маршрута —
+    //     устаревшая preparation отклоняется кодом route_changed, без исключения наружу;
+    //  2. повторная проверка мандата (Covers): active, срок, база, цель, пропуски, не-делегированный ход;
+    //  3. правила §4 (WorkflowChangeRules.Check) — только для агентского пути (source=agent):
+    //     человеческий confirm и откат их НЕ получают (разрез §6);
+    //  4. мандат → used, запись журнала с Previous, погашение pending-заявки.
+    // Сигналы — как раньше: вне замка и только после удачного Flush.
+    private WorkflowChangeResult ConfirmCore(string epicId, FeatureWorkflow workflow, bool onlyIfUnconfirmed,
+        string? source, bool requireUnconfirmed, WorkflowChangeContext? change)
+    {
         var epic = GetById(epicId);
-        if (epic is null || epic.Role != TaskRoles.Feature) return null;
-        if (source is not null && !WorkflowConfirmationSources.All.Contains(source)) return null;
+        if (epic is null || epic.Role != TaskRoles.Feature)
+            return new WorkflowChangeResult { Code = WorkflowChangeCodes.NotFound, Error = "Фича не найдена" };
+        if (source is not null && !WorkflowConfirmationSources.All.Contains(source))
+            return new WorkflowChangeResult { Code = WorkflowChangeCodes.BadSource, Error = "Неизвестный источник подтверждения" };
+        // R-M2 §1: источник agent — только через ApplyWorkflowChange с контекстом смены. Публичные
+        // overload'ы зовут ConfirmCore с change: null — там пропускаются CAS, проверка мандата и
+        // §4, а журнал и погашение не пишутся; дверь «agent без контекста» заменала бы маршрут
+        // произвольно и без следа. Инвариант: любая запись с source=agent требует контекста
+        // смены — отказ до замка и до любой записи.
+        if (source == WorkflowConfirmationSources.Agent && change is null)
+            return new WorkflowChangeResult
+            {
+                Code = WorkflowChangeCodes.BadSource,
+                Error = "Агентское подтверждение возможно только со сменой маршрута (ApplyWorkflowChange).",
+            };
         // Ось владельца читается ДО лока: это настройка человека, а не состояние задачи, и держать
         // чужой лок (UserStore) под нашим — второй порядок обхода без нужды.
         var autoConfirmOn = onlyIfUnconfirmed && WorkflowAutoConfirmEnabled(epic.OwnerId ?? "");
         FeatureWorkflowReport? report = null;
+        var changeId = (string?)null;
         lock (_workflowLock)
         {
-            if (onlyIfUnconfirmed && epic.Workflow is not null) { alreadyConfirmed = true; return null; }
-            if (requireUnconfirmed && epic.Workflow is not null) { alreadyConfirmed = true; return null; }
+            if ((onlyIfUnconfirmed || requireUnconfirmed) && epic.Workflow is not null)
+                return new WorkflowChangeResult { AlreadyConfirmed = true, Epic = epic };
             ConfirmWorkflowInterleaveHook?.Invoke();
+            var previous = epic.Workflow;
+            // Мандатная смена: CAS и повторная проверка мандата — ВНУТРИ замка (устаревшая
+            // preparation и переподтверждённый человеком маршрут отклоняются здесь же).
+            if (change is not null)
+            {
+                if (previous is null)
+                    return new WorkflowChangeResult
+                    {
+                        Code = WorkflowChangeCodes.RouteChanged, Epic = epic,
+                        Error = "Маршрут не подтверждён: агентская смена невозможна.",
+                    };
+                if (!string.Equals(WorkflowChangeRules.Fingerprint(previous), change.ExpectedFingerprint,
+                        StringComparison.Ordinal))
+                    return new WorkflowChangeResult
+                    {
+                        Code = WorkflowChangeCodes.RouteChanged, Epic = epic,
+                        Error = "Маршрут изменился с момента подготовки смены.",
+                    };
+                if (change.MandateId is not null)
+                {
+                    var mandate = epic.WorkflowMandate;
+                    if (mandate is null || mandate.Id != change.MandateId
+                        || mandate.State != FeatureWorkflowMandateStates.Active)
+                        return new WorkflowChangeResult
+                        {
+                            Code = WorkflowChangeCodes.MandateInvalid, Epic = epic,
+                            Error = "Мандат не найден, не активен или уже израсходован.",
+                        };
+                    // Covers повторяет active/срок/базу и добавляет цель, пропуски и
+                    // не-делегированный ход: повторная проверка под замком — после CAS.
+                    if (!WorkflowChangeRules.Covers(mandate, previous, workflow, change.Delegated, DateTime.UtcNow))
+                        return new WorkflowChangeResult
+                        {
+                            Code = WorkflowChangeCodes.MandateInvalid, Epic = epic,
+                            Error = "Мандат не покрывает запрошенную смену маршрута.",
+                        };
+                }
+                // Запреты §4 — только агентский путь: человеческий confirm и откат их не получают.
+                if (source == WorkflowConfirmationSources.Agent)
+                {
+                    var ruleErrors = WorkflowChangeRules.Check(previous, workflow, FeatureTasksOf(epicId));
+                    if (ruleErrors.Count > 0)
+                        return new WorkflowChangeResult
+                        {
+                            Code = WorkflowChangeCodes.RulesDenied, Epic = epic,
+                            Error = string.Join(" ", ruleErrors),
+                        };
+                }
+            }
             if (source is not null)
             {
                 workflow.ConfirmationSource = source;
                 workflow.ConfirmedByUser = source == WorkflowConfirmationSources.Human;
-                workflow.AutoConfirmed = source != WorkflowConfirmationSources.Human;
+                // M2: agent — НЕ автоподбор, поэтому AutoConfirmed только у model/default
+                // (ранее — «всё, что не human»).
+                workflow.AutoConfirmed = source is WorkflowConfirmationSources.Model or WorkflowConfirmationSources.Default;
+            }
+            // M2 (разрез §2): журнал и гашение — при ЛЮБОЙ подтверждённой смене маршрута, что
+            // застала прежний маршрут. Авто-путь сюда не доходит: onlyIfUnconfirmed требует
+            // отсутствия маршрута. Ручной confirm без контекста тоже пишет журнал (Source=human) —
+            // откат доступен и для ручных смен.
+            if (previous is not null && (change is not null || source == WorkflowConfirmationSources.Human))
+            {
+                changeId = Guid.NewGuid().ToString();
+                var entry = new FeatureWorkflowChange
+                {
+                    Id = changeId,
+                    At = DateTime.UtcNow,
+                    Source = source ?? WorkflowConfirmationSources.Human,
+                    ActorUserId = change?.ActorUserId,
+                    SessionId = change?.SessionId,
+                    PersonaId = change?.PersonaId,
+                    MandateId = change?.MandateId,
+                    RequestId = change?.RequestId,
+                    Reason = change?.Reason,
+                    Previous = CloneRoute(previous),
+                    Kind = change?.Kind ?? FeatureWorkflowChangeKinds.Change,
+                };
+                var history = epic.WorkflowHistory ??= [];
+                history.Add(entry);
+                // FIFO: хвост журнала — последние MaxHistoryEntries записей.
+                while (history.Count > WorkflowChangeRules.MaxHistoryEntries) history.RemoveAt(0);
+                // Мандат одноразовый: применённый → used.
+                if (change?.MandateId is { } mandateId
+                    && epic.WorkflowMandate is { } used && used.Id == mandateId)
+                {
+                    used.State = FeatureWorkflowMandateStates.Used;
+                    used.UsedAt = entry.At;
+                    used.UsedChangeId = entry.Id;
+                }
+                // Заявка: одобрение применяет ровно её (approved); любая другая pending —
+                // superseded (новая заявка или подтверждение человека).
+                if (epic.WorkflowChangeRequest is { State: FeatureWorkflowChangeRequestStates.Pending } request)
+                    request.State = change?.RequestId is { } requestId && requestId == request.Id
+                        ? FeatureWorkflowChangeRequestStates.Approved
+                        : FeatureWorkflowChangeRequestStates.Superseded;
             }
             if (autoConfirmOn && epic.SourceSessionId is { Length: > 0 } sourceSession)
                 report = BuildWorkflowReportLocked(epic, workflow, sourceSession);
@@ -1431,6 +1557,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             if (report is not null) epic.WorkflowReport = report;
             epic.UpdatedAt = DateTime.UtcNow;
         }
+        var outcome = new WorkflowChangeResult { Applied = true, ChangeId = changeId, Epic = epic };
         ScheduleSave();
         // Оба сигнала — вне _workflowLock и только после удачного Flush: одного на оба (разрез
         // 6c51a42a §3 и B3 «Персоны заводят фичи сами», продолжение). Сигнал, построенный по
@@ -1447,7 +1574,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         catch (Exception ex)
         {
             _log?.LogWarning(ex, "маршрут {Epic}: состояние не доехало до диска — ни сигнала продолжения, ни сигнала доставки; отчёт остаётся pending", epicId);
-            return epic;
+            return outcome;
         }
         try { WorkflowRouteRecorded?.Invoke(epic); }
         catch (Exception ex)
@@ -1463,7 +1590,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 _log?.LogWarning(ex, "отчёт маршрута {Epic}: сигнал подписчику доставки не дошёл — пойдёт по pending", epicId);
             }
         }
-        return epic;
+        return outcome;
     }
 
     // Снимок авто-выбора для отчёта (разрез 6c51a42a §4): источник, шаблон и его теперешнее имя,
@@ -1547,6 +1674,282 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         ScheduleSave();
         return epic;
     }
+
+    // ─── M2 (разрез 6fa30f10 §1–§3): мандат, заявка, журнал, откат ────────────────────────────
+    // Все методы пишут только поля мандата/заявки/журнала на эпике под _workflowLock; epic.Workflow
+    // пишет по-прежнему ровно одна точка — ConfirmCore (И7). Отказы — результат-отказ с кодом
+    // (WorkflowChangeCodes), без исключений наружу: коды маппят вызывающие слои (M3 REST → 400/409).
+
+    // Закрытие эпика (Done) гасит механизм смены маршрута: активный мандат → revoked,
+    // pending-заявка → rejected. Вызывается из Update на переходе эпика в Done (единый путь
+    // закрытия — через Update); под _workflowLock, как и остальные писатели этих полей.
+    private void ExtinguishRouteChangeMechanismLocked(TaskItem epic)
+    {
+        if (epic.WorkflowMandate is { State: FeatureWorkflowMandateStates.Active })
+            epic.WorkflowMandate.State = FeatureWorkflowMandateStates.Revoked;
+        if (epic.WorkflowChangeRequest is { State: FeatureWorkflowChangeRequestStates.Pending })
+            epic.WorkflowChangeRequest.State = FeatureWorkflowChangeRequestStates.Rejected;
+    }
+
+    // Выдача мандата (разрез §2): только человеком, только на подтверждённый открытый эпик.
+    // Цель (target — построенный WorkflowRouteBuilder целевой маршрут) проходит проверки §4
+    // (WorkflowChangeRules.Check) при выдаче; повторная проверка — при применении (ConfirmCore).
+    // BaseFingerprint мандата обязан совпадать с отпечатком текущего маршрута (fail-closed):
+    // мандат, выданный под устаревший маршрут, не принимается. Прежний активный → revoked.
+    public WorkflowChangeResult IssueMandate(string epicId, FeatureWorkflow target, FeatureWorkflowMandate mandate)
+    {
+        var epic = GetById(epicId);
+        if (epic is null || epic.Role != TaskRoles.Feature)
+            return new WorkflowChangeResult { Code = WorkflowChangeCodes.NotFound, Error = "Фича не найдена" };
+        lock (_workflowLock)
+        {
+            if (epic.Status == TaskItemStatus.Done)
+                return new WorkflowChangeResult { Code = WorkflowChangeCodes.FeatureClosed, Epic = epic, Error = "Фича закрыта" };
+            var current = epic.Workflow;
+            if (current is null)
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.RouteNotConfirmed, Epic = epic,
+                    Error = "Маршрут не подтверждён: мандат выдаётся на подтверждённый маршрут.",
+                };
+            if (!string.Equals(mandate.BaseFingerprint, WorkflowChangeRules.Fingerprint(current), StringComparison.Ordinal))
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.RouteChanged, Epic = epic,
+                    Error = "Отпечаток мандата не совпадает с текущим маршрутом.",
+                };
+            var ruleErrors = WorkflowChangeRules.Check(current, target, FeatureTasksOf(epicId));
+            if (ruleErrors.Count > 0)
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.RulesDenied, Epic = epic, Error = string.Join(" ", ruleErrors),
+                };
+            if (epic.WorkflowMandate is { State: FeatureWorkflowMandateStates.Active } previousMandate)
+                previousMandate.State = FeatureWorkflowMandateStates.Revoked;
+            mandate.State = FeatureWorkflowMandateStates.Active;
+            epic.WorkflowMandate = mandate;
+            epic.UpdatedAt = DateTime.UtcNow;
+        }
+        ScheduleSave();
+        return new WorkflowChangeResult { Applied = true, Epic = epic };
+    }
+
+    // Отзыв мандата: активный → revoked (использованный/отозванный не трогается).
+    public TaskItem? RevokeMandate(string epicId)
+    {
+        var epic = GetById(epicId);
+        if (epic is null || epic.Role != TaskRoles.Feature) return null;
+        var changed = false;
+        lock (_workflowLock)
+        {
+            if (epic.WorkflowMandate is { State: FeatureWorkflowMandateStates.Active })
+            {
+                epic.WorkflowMandate.State = FeatureWorkflowMandateStates.Revoked;
+                epic.UpdatedAt = DateTime.UtcNow;
+                changed = true;
+            }
+        }
+        if (changed) ScheduleSave();
+        return epic;
+    }
+
+    // Подача заявки агентом без покрытия мандатом: одна pending на эпик, новая вытесняет прежнюю
+    // (superseded). Маршрут не пишет — только заявка (решение человека — ApproveRequest/Reject).
+    public WorkflowChangeResult SubmitWorkflowChangeRequest(string epicId, FeatureWorkflowChangeRequest request)
+    {
+        var epic = GetById(epicId);
+        if (epic is null || epic.Role != TaskRoles.Feature)
+            return new WorkflowChangeResult { Code = WorkflowChangeCodes.NotFound, Error = "Фича не найдена" };
+        lock (_workflowLock)
+        {
+            if (epic.Status == TaskItemStatus.Done)
+                return new WorkflowChangeResult { Code = WorkflowChangeCodes.FeatureClosed, Epic = epic, Error = "Фича закрыта" };
+            if (epic.WorkflowChangeRequest is { State: FeatureWorkflowChangeRequestStates.Pending } previousRequest)
+                previousRequest.State = FeatureWorkflowChangeRequestStates.Superseded;
+            request.State = FeatureWorkflowChangeRequestStates.Pending;
+            epic.WorkflowChangeRequest = request;
+            epic.UpdatedAt = DateTime.UtcNow;
+        }
+        ScheduleSave();
+        return new WorkflowChangeResult { Applied = true, Epic = epic };
+    }
+
+    // Одобрение заявки человеком: применяет ЕЁ сразу (разрез §2): источник human, в журнале
+    // RequestId; цель строится из полей заявки тем же WorkflowRouteBuilder, что и confirm (Г1).
+    // CAS по отпечатку базы заявки: маршрут сменился с подачи — отказ route_changed (409 на REST).
+    // Финал M3: дополнительно сверяется отпечаток ЦЕЛИ (request.Fingerprint) с целью,
+    // перестроенной по текущей версии шаблона, — правка шаблона после подачи не проходит.
+    public WorkflowChangeResult ApproveRequest(string epicId, string requestId)
+    {
+        var epic = GetById(epicId);
+        if (epic is null || epic.Role != TaskRoles.Feature)
+            return new WorkflowChangeResult { Code = WorkflowChangeCodes.NotFound, Error = "Фича не найдена" };
+        lock (_workflowLock)
+        {
+            if (epic.WorkflowChangeRequest is not { } request || request.Id != requestId
+                || request.State != FeatureWorkflowChangeRequestStates.Pending)
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.NotPending, Epic = epic,
+                    Error = "Заявка не найдена или уже не ожидает решения.",
+                };
+            var current = epic.Workflow;
+            if (current is null
+                || !string.Equals(WorkflowChangeRules.Fingerprint(current), request.BaseFingerprint, StringComparison.Ordinal))
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.RouteChanged, Epic = epic,
+                    Error = "Маршрут изменился с момента подачи заявки.",
+                };
+            if (_workflows is null)
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.InvalidTarget, Epic = epic,
+                    Error = "Каталог шаблонов не подключён: заявку применить нельзя.",
+                };
+            var built = WorkflowRouteBuilder.Build(_workflows, epic, request.TemplateId, request.Skipped, null);
+            if (built is WorkflowRouteBuilder.Result.Fail fail)
+                return new WorkflowChangeResult { Code = WorkflowChangeCodes.InvalidTarget, Epic = epic, Error = fail.Error };
+            var done = (WorkflowRouteBuilder.Result.Done)built;
+            var target = new FeatureWorkflow
+            {
+                TemplateId = done.Entry.Template.Id,
+                Scope = done.Entry.Scope == WorkflowTemplateScope.Project ? "project" : "global",
+                Stages = done.Stages,
+                Skipped = done.Skipped,
+                Gates = done.AppliedGates,
+                ConfirmedVersion = done.Entry.Template.Version,
+                ConfirmedAt = DateTime.UtcNow,
+            };
+            // Финал M3 (вердикт 2408ee6c §1): одобрение применяет ровно ту цель, отпечаток
+            // которой зафиксирован при подаче заявки. Цель перестроена по ТЕКУЩЕЙ версии
+            // шаблона; ConfirmedVersion входит в отпечаток, поэтому любая правка шаблона
+            // (включая переписывание без final/merge) даёт расхождение → отказ route_changed
+            // (409 на REST), ничего не применяем. Пустой отпечаток (заявка без цели) тоже
+            // не подтверждён: доказать «ровно её» нечем — тот же отказ.
+            if (!string.Equals(WorkflowChangeRules.Fingerprint(target), request.Fingerprint,
+                    StringComparison.Ordinal))
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.RouteChanged, Epic = epic,
+                    Error = "Шаблон переписан с момента подачи заявки: цель одобрения не совпадает.",
+                };
+            // Запись — тем же ConfirmCore (И7): CAS по базе заявки повторётся под замком;
+            // в журнале Change.RequestId → запись approved, Previous — текущий маршрут.
+            return ConfirmCore(epicId, target, false, WorkflowConfirmationSources.Human, false,
+                new WorkflowChangeContext
+                {
+                    ExpectedFingerprint = request.BaseFingerprint,
+                    RequestId = request.Id,
+                    ActorUserId = request.ActorUserId,
+                    SessionId = request.BySessionId,
+                    PersonaId = request.PersonaId,
+                    Reason = request.Reason,
+                });
+        }
+    }
+
+    // Отклонение заявки: pending → rejected (причина — на совести вызывающего слоя, в модели
+    // поля для неё нет: Reason заявки — текст агента, не человека). Решение «применено ли»
+    // принимается ПОД замком и возвращается результатом (как у остальных методов M2): повторный
+    // отказ или не та заявка — NotPending без записи; вызывающему слою не нужно дочитывать
+    // состояние после вызова, где конкурентная подача новой заявки дала бы ложный вердикт.
+    public WorkflowChangeResult RejectRequest(string epicId, string requestId)
+    {
+        var epic = GetById(epicId);
+        if (epic is null || epic.Role != TaskRoles.Feature)
+            return new WorkflowChangeResult { Code = WorkflowChangeCodes.NotFound, Error = "Фича не найдена" };
+        var changed = false;
+        lock (_workflowLock)
+        {
+            if (epic.WorkflowChangeRequest is { } request && request.Id == requestId
+                && request.State == FeatureWorkflowChangeRequestStates.Pending)
+            {
+                request.State = FeatureWorkflowChangeRequestStates.Rejected;
+                epic.UpdatedAt = DateTime.UtcNow;
+                changed = true;
+            }
+        }
+        if (changed) ScheduleSave();
+        return changed
+            ? new WorkflowChangeResult { Applied = true, Epic = epic }
+            : new WorkflowChangeResult
+            {
+                Code = WorkflowChangeCodes.NotPending, Epic = epic,
+                Error = "Заявка не найдена или уже не ожидает решения.",
+            };
+    }
+
+    // Откат к прежнему маршруту (разрез §2, §5 «любая смена откатывается одним кликом»):
+    // только ПОСЛЕДНЯЯ запись журнала; восстанавливает её Previous ЦЕЛИКОМ, Gates включительно
+    // (возврат к собственному прежнему состоянию человека — это не изменение гейтов). Если
+    // маршрут после этой записи уже менялся, на журнале стоит новая запись — «последняя»
+    // проверка её и отклоняет (409 на REST); KeepWorkflowVersion отпечаток не двигает.
+    public WorkflowChangeResult Rollback(string epicId, string changeId)
+    {
+        var epic = GetById(epicId);
+        if (epic is null || epic.Role != TaskRoles.Feature)
+            return new WorkflowChangeResult { Code = WorkflowChangeCodes.NotFound, Error = "Фича не найдена" };
+        lock (_workflowLock)
+        {
+            var history = epic.WorkflowHistory;
+            var current = epic.Workflow;
+            if (current is null || history is null || history.Count == 0 || history[^1].Id != changeId)
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.NotLastChange, Epic = epic,
+                    Error = "Откат доступен только для последней записи журнала.",
+                };
+            var restored = CloneRoute(history[^1].Previous);
+            return ConfirmCore(epicId, restored, false, WorkflowConfirmationSources.Human, false,
+                new WorkflowChangeContext
+                {
+                    ExpectedFingerprint = WorkflowChangeRules.Fingerprint(current),
+                    Kind = FeatureWorkflowChangeKinds.Rollback,
+                });
+        }
+    }
+
+    // Агентская смена маршрута по мандату (разрез §3): покрывающий вызывающий слой (MCP) уже
+    // проверил Covers и правила; ConfirmCore повторяет их под замком (CAS, мандат, Check).
+    // Делегированный ход не применяет ничего — только заявка (решение вызывающего слоя).
+    public WorkflowChangeResult ApplyWorkflowChange(string epicId, FeatureWorkflow target, WorkflowChangeContext change)
+    {
+        if (change.MandateId is null)
+            return new WorkflowChangeResult
+            {
+                Code = WorkflowChangeCodes.MandateInvalid,
+                Error = "Агентская смена маршрута применяется только по мандату.",
+            };
+        return ConfirmCore(epicId, target, false, WorkflowConfirmationSources.Agent, false, change);
+    }
+
+    // Задачи фичи для проверки миграции (Check §4): живые и закрытые; сироты слепков
+    // (StageId пуст) исключаются внутри Check.
+    private List<TaskItem> FeatureTasksOf(string epicId) =>
+        _tasks.Values.Where(t => t.FeatureId == epicId).ToList();
+
+    // Полная копия маршрута для журнала (Previous): без клонирования журнал хранил бы ссылку на
+    // объект, который следующий ConfirmCore заменит в epic.Workflow, — откат восстановил бы не то.
+    private static FeatureWorkflow CloneRoute(FeatureWorkflow r) => new()
+    {
+        TemplateId = r.TemplateId,
+        Scope = r.Scope,
+        Stages = r.Stages.Select(s => new RouteStage
+        {
+            Id = s.Id, Role = s.Role, Lane = s.Lane, Title = s.Title,
+            After = [.. s.After],
+            Presence = s.Presence, Show = s.Show, Approval = s.Approval, Executor = s.Executor,
+        }).ToList(),
+        Skipped = [.. r.Skipped],
+        ConfirmedVersion = r.ConfirmedVersion,
+        ConfirmedAt = r.ConfirmedAt,
+        ConfirmedByUser = r.ConfirmedByUser,
+        AutoConfirmed = r.AutoConfirmed,
+        ConfirmationSource = r.ConfirmationSource,
+        DismissedUpdateVersion = r.DismissedUpdateVersion,
+        Gates = r.Gates is null ? null : new Dictionary<string, StageGateOverride>(r.Gates, StringComparer.Ordinal),
+    };
 
     // ─── P2-2: этап «Интервью» — артефакт и бриф (разрез d605d245 §1.1) ────────────────
     // Инвариант: interview-задачу пишут ТОЛЬКО RecordInterviewStart/RecordInterviewBrief.
@@ -2586,7 +2989,13 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             // W4-HOLD-B2: закрытие эпика снимает удержание — закрытую фичу нельзя держать
             // на паузе (tasks_complete/PUT без отдельной ручки; hold-ручки сюда не доходят:
             // merged/closed → 409). Поле гасится здесь же — в той же функции перехода в Done.
-            if (task.Role == TaskRoles.Feature) task.Hold = null;
+            // M2 (разрез 6fa30f10 §7): закрытая фича не применяет смену по мандату и не ждёт
+            // решения по заявке — активный мандат → revoked, pending-заявка → rejected.
+            if (task.Role == TaskRoles.Feature)
+            {
+                task.Hold = null;
+                lock (_workflowLock) ExtinguishRouteChangeMechanismLocked(task);
+            }
             // S-AP (пункт 2): общий переход в Done для plan/design-артефактов —
             // ResultVersion++ и решение по этапу маршрута (pending/approved-auto). Бриф
             // интервью инкрементирует версию сам (RecordInterviewBrief, переадресация
@@ -4710,3 +5119,50 @@ public record UpdateSubtaskRequest(string Id, string Title, bool IsDone);
 /// появился живой виток или вердикт). «Не применено» — ответ вызывающему (он решает заново по
 /// свежему состоянию), а не сбой: состояние фичи изменилось между его снимком и замком стора.</summary>
 public sealed record MergeTailResult(IReadOnlyList<TaskItem> Withdrawn, IReadOnlyList<string> NotAppliedKeys);
+
+// Коды отказа операций смены маршрута (M2, разрез 6fa30f10 §3): вызывающий слой маппит их в
+// HTTP/MCP-ответ (route_changed/mandate_invalid → 409, rules_denied/not_found → 400/404).
+// Исключений наружу нет — только результат-отказ.
+public static class WorkflowChangeCodes
+{
+    public const string RouteChanged = "route_changed";
+    public const string MandateInvalid = "mandate_invalid";
+    public const string RulesDenied = "rules_denied";
+    public const string RouteNotConfirmed = "route_not_confirmed";
+    public const string FeatureClosed = "feature_closed";
+    public const string NotPending = "not_pending";
+    public const string NotLastChange = "not_last_change";
+    public const string InvalidTarget = "invalid_target";
+    public const string NotFound = "not_found";
+    public const string BadSource = "bad_source";
+}
+
+// Контекст смены маршрута для ConfirmCore (разрез §3 «Атомарность»): ExpectedFingerprint —
+// отпечаток маршрута, под который готовилась смена (CAS внутри замка); MandateId — мандат,
+// по которому применяется цель; RequestId — заявка, которую одобряют; Actor/Session/Persona/
+// Reason — атрибуция журнальной записи; Kind — change | rollback.
+public sealed record WorkflowChangeContext
+{
+    public required string ExpectedFingerprint { get; init; }
+    public string? MandateId { get; init; }
+    public string? RequestId { get; init; }
+    public string? ActorUserId { get; init; }
+    public string? SessionId { get; init; }
+    public string? PersonaId { get; init; }
+    public string? Reason { get; init; }
+    public string Kind { get; init; } = FeatureWorkflowChangeKinds.Change;
+    // Делегированный ход (признак DelegatedTurnGate): исполнитель шага ничего не применяет.
+    public bool Delegated { get; init; }
+}
+
+// Результат операций смены маршрута: Applied + код отказа (WorkflowChangeCodes) с текстом.
+// Epic заполнен даже при отказе (состояние не изменилось) — вызывающему удобно читать журнал.
+public sealed record WorkflowChangeResult
+{
+    public bool Applied { get; init; }
+    public string? Code { get; init; }
+    public string? Error { get; init; }
+    public string? ChangeId { get; init; }
+    public bool AlreadyConfirmed { get; init; }
+    public TaskItem? Epic { get; init; }
+}

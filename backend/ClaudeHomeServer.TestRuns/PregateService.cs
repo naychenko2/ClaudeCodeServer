@@ -134,6 +134,13 @@ public sealed record PregateCheckOptions
     // одним из них. Пусто — всегда
     public List<string> WhenChanged { get; init; } = [];
 
+    // Реюз сборки ЭТОГО проекта: относительный путь от корня дерева (каталог или .csproj) —
+    // фактический проект dotnet test из Args этой проверки. --no-build добавляется, только
+    // если свежесть доказана: проверка-сборка ЭТОГО прогона (та же полоса) записала сборку,
+    // покрывающую проект текущим отпечатком, и DLL проекта лежит в bin. Сбой доказательства —
+    // обычный запуск со сборкой
+    public string ReuseBuildOf { get; init; } = "";
+
     public string Command { get; init; } = "";
     public List<string> Args { get; init; } = [];
     public string WorkingDirectory { get; init; } = ".";
@@ -229,10 +236,16 @@ public sealed class PregateService : ITaskPregate
         // закончиться до идущих --no-build тестов: те же bin/obj), разные полосы — одновременно.
         // Потолок тяжёлых — единственный BuildConcurrencyGate через тот же _pipeline.AcquireAsync на
         // каждую проверку; второго семафора нет сознательно (CLAUDE.md: «счётчик единственный на процесс»)
+        // Локальные доказательства сборок этого прогона: по одному хранилищу на полосу.
+        // Глобальный PhasePipeline.Fingerprints доказательством НЕ служит — запись в нём могла
+        // быть из другого прогона и даже другого дерева (инструмент build); полосы параллельны,
+        // запись другой полосы не годится даже после её завершения. Пишет только успешная
+        // проверка-сборка этого же прогона
+        var localBuilds = new ConcurrentDictionary<string, BuildFingerprintStore>(StringComparer.Ordinal);
         var lanes = _options.Checks
             .Select((check, index) => (Index: index, Check: check))
             .GroupBy(pair => LaneKey(pair.Check.Lane), StringComparer.OrdinalIgnoreCase);
-        await Task.WhenAll(lanes.Select(lane => Task.Run(() => RunLaneAsync(lane, request, slots, aborted, limit.Token))));
+        await Task.WhenAll(lanes.Select(lane => Task.Run(() => RunLaneAsync(lane, request, slots, aborted, localBuilds, limit.Token))));
 
         var results = slots.Where(r => r is not null).Select(r => r!).ToList();
         if (aborted.IsEmpty) return new PregateVerdict(results);
@@ -248,7 +261,8 @@ public sealed class PregateService : ITaskPregate
 
     // Проверки одной полосы — последовательно; полосы между собой ничего не делят, потолок и токен — общие
     private async Task RunLaneAsync(IGrouping<string, (int Index, PregateCheckOptions Check)> lane,
-        PregateRequest request, PregateCheckResult?[] slots, ConcurrentBag<int> aborted, CancellationToken limit)
+        PregateRequest request, PregateCheckResult?[] slots, ConcurrentBag<int> aborted,
+        ConcurrentDictionary<string, BuildFingerprintStore> localBuilds, CancellationToken limit)
     {
         foreach (var (index, check) in lane)
         {
@@ -265,7 +279,7 @@ public sealed class PregateService : ITaskPregate
             {
                 result = check.Kind == PregateCheckOptions.KindUiProbe
                     ? await RunUiProbeAsync(check, request, limit)
-                    : await RunProcessAsync(check, request, limit);
+                    : await RunProcessAsync(check, request, localBuilds, limit);
             }
             catch (OperationCanceledException)
             {
@@ -325,7 +339,7 @@ public sealed class PregateService : ITaskPregate
 
     // null — оборвано (отмена или потолок)
     private async Task<PregateCheckResult?> RunProcessAsync(PregateCheckOptions check, PregateRequest request,
-        CancellationToken limit)
+        ConcurrentDictionary<string, BuildFingerprintStore> localBuilds, CancellationToken limit)
     {
         if (string.IsNullOrWhiteSpace(check.Command))
             return new PregateCheckResult(check.Name, PregateStatus.Red, "в конфиге Pregate не задан Command");
@@ -361,48 +375,116 @@ public sealed class PregateService : ITaskPregate
         // Отпечаток — ДО старта процесса (сборка внутри него) и под слотом: правка во время
         // сборки не сойдёт за собранную — следующий run_tests увидит другой отпечаток и
         // соберёт (тот же порядок, что в DotnetBuildService). Обход дерева дешёвый, делается
-        // на каждую process-проверку: регистрация случится, только если вывод принёс маркер
+        // на каждую process-проверку: регистрация случится, только если вывод принёс маркер.
+        // У каждой проверки отпечаток свой и свежий — доказательство реюза сверяется с
+        // текущим состоянием дерева, а не с тем, что было на входе в полосу
         var tree = BuildFingerprintStore.TreeKey(request.WorkingDirectory);
         var fingerprint = BuildFingerprint.Compute(tree);
-        string? builtSlnx = null;
 
-        var problems = new List<string>();
-        var tail = new Queue<string>();
-        var flaky = new FlakyBlock();
-        var gate = new object();
-        void OnLine(string line)
+        // Реюз сборки (ReuseBuildOf): --no-build добавляется, только если свежесть доказана —
+        // запись проверки-сборки ЭТОГО прогона (та же полоса) покрывает проект текущим
+        // отпечатком и DLL проекта лежит в bin. Сбой доказательства — обычный запуск со сборкой
+        var launchArgs = ProvesFreshBuild(check, localBuilds, tree, fingerprint, workDir)
+            ? [.. check.Args, "--no-build"]
+            : check.Args;
+
+        var retried = false;
+        while (true)
         {
-            var cut = line.Length > LineLimit ? line[..LineLimit] : line;
+            var problems = new List<string>();
+            var tail = new Queue<string>();
+            var flaky = new FlakyBlock();
+            var gate = new object();
+            string? builtSlnx = null;
+            var sawStale = false;
+            void OnLine(string line)
+            {
+                var cut = line.Length > LineLimit ? line[..LineLimit] : line;
+                lock (gate)
+                {
+                    tail.Enqueue(cut);
+                    while (tail.Count > DetailLines) tail.Dequeue();
+                    if (problems.Count < DetailLines && IsProblem(line)) problems.Add(cut);
+                    flaky.Feed(cut);
+                    // Маркер собранного slnx печатается скриптом до сборки; первая строка — своя
+                    if (builtSlnx is null && line.StartsWith(BuiltSlnxMarker, StringComparison.Ordinal))
+                        builtSlnx = line[BuiltSlnxMarker.Length..].Trim();
+                    // Маркеры устаревания — общий набор с прогоном тестов (TestRunService):
+                    // те же строки vstest, по которым пропущенная по отпечатку сборка не найдена
+                    if (sawStale == false && TestRunService.StaleBuildMarkers
+                            .Any(m => line.Contains(m, StringComparison.OrdinalIgnoreCase)))
+                        sawStale = true;
+                }
+            }
+
+            var outcome = await _pipeline.RunProcessAsync(_launchers.ForProject(request.Project),
+                spec with { Args = launchArgs }, OnLine, limit);
+            if (outcome.Aborted) return null;
+            // Флаки зелёного прогона не прощаются молча: статус зелёный, но деталь с ними едет в сводку
+            if (outcome.ExitCode == 0)
+                lock (gate)
+                {
+                    // Успешная проверка-сборка регистрирует отпечаток: run_tests по проекту из
+                    // собранного slnx пропустит сборку («дерево не менялось»). Путь — от корня
+                    // дерева: rooted и увод «..» не регистрируем (Remember читает slnx по нему).
+                    // Пишется и в глобальный набор (как прежде), и в локальный этого прогона —
+                    // доказательство реюза --no-build последующим проверкам той же полосы
+                    if (builtSlnx is { } slnx && IsTreeRelative(slnx))
+                    {
+                        _pipeline.Fingerprints.Remember(tree, slnx, fingerprint);
+                        localBuilds.GetOrAdd(LaneKey(check.Lane), _ => new BuildFingerprintStore())
+                            .Remember(tree, slnx, fingerprint);
+                    }
+                    return new PregateCheckResult(check.Name, PregateStatus.Green, flaky.Detail ?? "");
+                }
+            // Доказательство соврало: dotnet test с --no-build не нашёл свежей сборки (маркеры
+            // устаревания vstest). Один повтор без флага — dotnet test соберёт сам, под тем же
+            // слотом: без второго слота, итог — у второго. Отмену и обычную ошибку не повторяем
+            if (retried == false && sawStale && launchArgs.Contains("--no-build"))
+            {
+                retried = true;
+                launchArgs = [.. launchArgs.Where(a => a != "--no-build")];
+                continue;
+            }
             lock (gate)
             {
-                tail.Enqueue(cut);
-                while (tail.Count > DetailLines) tail.Dequeue();
-                if (problems.Count < DetailLines && IsProblem(line)) problems.Add(cut);
-                flaky.Feed(cut);
-                // Маркер собранного slnx печатается скриптом до сборки; первая строка — своя
-                if (builtSlnx is null && line.StartsWith(BuiltSlnxMarker, StringComparison.Ordinal))
-                    builtSlnx = line[BuiltSlnxMarker.Length..].Trim();
+                var lines = problems.Count > 0 ? problems : [.. tail];
+                var head = outcome.ExitCode is { } code ? $"код выхода {code}" : "процесс не вернул код выхода";
+                return new PregateCheckResult(check.Name, PregateStatus.Red, head + "\n" + string.Join('\n', lines));
             }
         }
+    }
 
-        var outcome = await _pipeline.RunProcessAsync(_launchers.ForProject(request.Project), spec, OnLine, limit);
-        if (outcome.Aborted) return null;
-        // Флаки зелёного прогона не прощаются молча: статус зелёный, но деталь с ними едет в сводку
-        if (outcome.ExitCode == 0)
-            lock (gate)
-            {
-                // Успешная проверка-сборка регистрирует отпечаток: run_tests по проекту из
-                // собранного slnx пропустит сборку («дерево не менялось»). Путь — от корня
-                // дерева: rooted и увод «..» не регистрируем (Remember читает slnx по нему)
-                if (builtSlnx is { } slnx && IsTreeRelative(slnx))
-                    _pipeline.Fingerprints.Remember(tree, slnx, fingerprint);
-                return new PregateCheckResult(check.Name, PregateStatus.Green, flaky.Detail ?? "");
-            }
-        lock (gate)
+    // Доказательство свежей сборки для ReuseBuildOf: запись ЛОКАЛЬНОГО хранилища этого
+    // прогона (та же полоса), покрывающая проект текущим отпечатком, И DLL проекта в bin.
+    // Любая неудача — реюза нет: проверка запускается обычно, dotnet test соберёт сам
+    private static bool ProvesFreshBuild(PregateCheckOptions check,
+        ConcurrentDictionary<string, BuildFingerprintStore> localBuilds, string tree, string fingerprint, string workDir)
+    {
+        if (check.ReuseBuildOf.Length == 0 || !IsTreeRelative(check.ReuseBuildOf)) return false;
+        var local = localBuilds.GetOrAdd(LaneKey(check.Lane), _ => new BuildFingerprintStore());
+        return local.Covers(tree, check.ReuseBuildOf, fingerprint) is not null && ProjectBuilt(workDir, check.ReuseBuildOf);
+    }
+
+    // Сборка проекта в bin/**: имя сборки — последний сегмент пути (с .csproj снят). Каталог
+    // берём от workDir проверки — по той же базе, что и аргумент dotnet test. Нет DLL —
+    // запускать с --no-build нечего, будет сборка
+    private static bool ProjectBuilt(string workDir, string project)
+    {
+        var rel = project.Replace('\\', '/');
+        var dir = rel.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)
+            ? rel.Contains('/') ? rel[..rel.LastIndexOf('/')] : ""
+            : rel;
+        var name = dir.Contains('/') ? dir[(dir.LastIndexOf('/') + 1)..] : dir;
+        if (name.Length == 0) return false;
+        try
         {
-            var lines = problems.Count > 0 ? problems : [.. tail];
-            var head = outcome.ExitCode is { } code ? $"код выхода {code}" : "процесс не вернул код выхода";
-            return new PregateCheckResult(check.Name, PregateStatus.Red, head + "\n" + string.Join('\n', lines));
+            var bin = Path.Combine(workDir, dir.Replace('/', Path.DirectorySeparatorChar), "bin");
+            return Directory.EnumerateFiles(bin, name + ".dll", SearchOption.AllDirectories).Any();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
         }
     }
 

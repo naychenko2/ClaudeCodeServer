@@ -786,6 +786,11 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
             // корзины: второй предикат «что такое хвост» не заводится, список только переносится.
             ClosedTailKeys = accounting.ClosedTailKeys,
             Tracker = tracker,
+            // Покрытие требованиями (разрез «требования фичи и сходимость» §2.3, шаг 3A):
+            // требования эпика минус объединение Covers шагов (step/rework — та же выборка,
+            // что в знаменатель прогресса). Считается ДО Slim (FeatureCoverage.Of — чистая
+            // функция); без требований — null (поля нет). Условия Run не меняются.
+            UncoveredRequirementIds = FeatureCoverage.Of(epic, steps),
         }.WithMeta(meta);
     }
 
@@ -1277,6 +1282,9 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         // обязан пережить облегчение (тот же смысл, что с PostMergeTails).
         ClosedTailKeys = run.ClosedTailKeys,
         Tracker = run.Tracker,
+        // Покрытие требованиями переживает облегчение (шаг 3A): страницу фичи ответ читает
+        // из облегчённого run, расчёт уже сделан в BuildCore до Slim.
+        UncoveredRequirementIds = run.UncoveredRequirementIds,
     }.WithMeta(run.Meta);
 
     // ─── Б2: хелперы и вычислители цепочек/возвратов/линий ─────────────────────────────────

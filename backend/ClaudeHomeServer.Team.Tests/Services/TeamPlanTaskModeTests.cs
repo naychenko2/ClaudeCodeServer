@@ -323,6 +323,106 @@ public class TeamPlanTaskModeTests : IDisposable
         s2.Acceptance.Single().Covers.Should().Equal("R2");
     }
 
+    // === Покрытие требованиями (разрез «требования фичи и сходимость» §2.3, шаг 3A,
+    // критерий c2 — задачный вид плана) ===
+    // До создания задач (карточка Confirming, Run не нажат) карточка считается по
+    // критериям под-задач именно этой опубликованной версии (PlannedStep.Acceptance →
+    // TeamImplementSubtask.Acceptance, связи шага 2B): R1 покрыт, R2 нет → team_plan
+    // несёт [R2]; следующая версия с обоими → []. Run покрытием не отклоняется.
+    [Fact]
+    public async Task TaskРежим_ПокрытиеТребованийДоСозданияЗадач()
+    {
+        var (session, epic, _, _) = await MakeTaskModeStabAsync("coverage-task");
+        _tasks.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+        [
+            new AcceptanceCriterion("R1", "первое"),
+            new AcceptanceCriterion("R2", "второе"),
+        ]));
+
+        var planTask = MakePlanTask(session, epic,
+            Step("S1", "Бэкенд-шаг", "back", ["R1"]),
+            Step("S2", "Фронтенд-шаг", "front"));
+        CompletePlanTask(planTask);
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(planTask.Id)!);
+
+        // «До создания задач»: волна не роздана — step-задач в трекере нет.
+        _tasks.GetBySourceSession(session.Id).Should().NotContain(
+            t => t.Role == TaskRoles.Step, "arrange: Run не нажимался — задач нет");
+        var v1 = PublishedPlan(session.Id)!;
+        v1.Version.Should().Be(1);
+        v1.UncoveredRequirementIds.Should().Equal(new[] { "R2" },
+            "S1 покрывает R1, S2 без связи — R2 непокрыт");
+
+        // v2 через «Изменить план»: plan-задача доработана (шаги покрывают оба R) и
+        // завершена снова — карточка считается по новым критериям под-задач.
+        var card = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        await _sessions.RespondTeamPlanAsync(session.Id, card.PlanId,
+            TeamPlanDecision.Edit, feedback: "покрой R2", userId: UserId);
+        _tasks.Update(planTask.Id, new UpdateTaskRequest(PlanSteps:
+        [
+            Step("S1", "Бэкенд-шаг", "back", ["R1", "R2"]),
+            Step("S2", "Фронтенд-шаг", "front", ["R2"]),
+        ]));
+        _tasks.Update(planTask.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(planTask.Id)!);
+
+        var v2 = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        v2.Plan.Version.Should().Be(2, "перепланирование после возврата — версия vN+1");
+        v2.Plan.UncoveredRequirementIds.Should().BeEmpty("следующая версия с обоими → []");
+
+        // Run не отклоняется покрытием (условия запуска не меняются): волна раздаётся.
+        var ran = await _sessions.RespondTeamPlanAsync(session.Id, v2.PlanId,
+            TeamPlanDecision.Run, userId: UserId);
+        ran.Should().NotBeNull();
+    }
+
+    // === Конкурентность (шаг 3A, критерий c3): LatePlanCoverage ===
+    // Снимок на версию: два публикационных вызова, обратный порядок завершения. Новая
+    // plan-задача (покрывает R1+R2) завершается ПЕРВОЙ и публикует карточку ([]);
+    // старая (только R1) завершается ПОЗЖЕ — не подменяет новую ни в состоянии
+    // (PlanCardId), ни в ленте (гард CAS по PlanVersion в TryAdaptPlanTaskAsync +
+    // снимок покрытия своей версии в PublishTeamPlanAsync).
+    // Мутация «снятие проверки версии (current.PlanVersion >= 1)» → красный: старая
+    // публикует вторую карточку с [R2] и подменяет состояние.
+    [Fact]
+    public async Task LatePlanCoverage_СтараяPlanЗадачаПозднее_НеПодменяетНовую()
+    {
+        var (session, epic, _, _) = await MakeTaskModeStabAsync("late-plan-coverage");
+        _tasks.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+        [
+            new AcceptanceCriterion("R1", "первое"),
+            new AcceptanceCriterion("R2", "второе"),
+        ]));
+
+        // Старая plan-задача заведена ПЕРВОЙ (покрывает только R1), новая — ВТОРОЙ
+        // (покрывает оба требования). Ключи шагов РАЗНЕДЫ (S1/S2): общая замена планов
+        // (TaskManager.InsertWithPlanReplacement, PlanReplaces ≥ половины ключей) сняла бы
+        // старую как «заменённую планом» — сценарий свёлся бы к гарду withdrawn, а не к CAS.
+        var planTaskOld = MakePlanTask(session, epic, Step("S1", "Старый шаг", "back", ["R1"]));
+        var planTaskNew = MakePlanTask(session, epic,
+            Step("S2", "Новый шаг", "back", ["R1", "R2"]));
+
+        // Обратный порядок завершения публикаций: новая — первой.
+        CompletePlanTask(planTaskNew);
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(planTaskNew.Id)!);
+        var newCard = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        newCard.Plan.Version.Should().Be(1, "arrange: первая публикация итерации — v1");
+        newCard.Plan.UncoveredRequirementIds.Should().BeEmpty(
+            "arrange: новая версия покрывает оба требования");
+
+        // Поздняя старая plan-задача — не подменяет новую.
+        CompletePlanTask(planTaskOld);
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(planTaskOld.Id)!);
+
+        var team = _sessions.GetById(session.Id)!.TeamImplement!;
+        team.PlanCardId.Should().Be(newCard.PlanId,
+            "поздняя старая версия не подменяет новую в состоянии");
+        PublishedPlan(session.Id)!.UncoveredRequirementIds.Should().BeEmpty(
+            "видна новая версия с её списком");
+        Sent<TeamPlanMessage>().Should().HaveCount(1,
+            "старая не публикует вторую карточку (CAS по PlanVersion)");
+    }
+
     // === P2-6 пункт 3: повторная доставка завершения — без второй карточки ===
     //
     // Мутация «убрать маркер/CAS» → красный: вторая доставка публикует вторую карточку.

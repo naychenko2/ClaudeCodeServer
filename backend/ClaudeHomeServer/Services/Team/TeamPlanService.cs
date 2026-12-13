@@ -1,6 +1,7 @@
 ﻿using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Tasks;
+using ClaudeHomeServer.Services.Tasks.Projector;
 
 namespace ClaudeHomeServer.Services.Team;
 
@@ -173,6 +174,26 @@ internal sealed class TeamPlanService
         plan.Version = replanning ? (session.TeamImplement?.PlanVersion ?? 0) + 1 : 1;
         plan.PlannerPersonaId ??= session.TeamImplement?.CoordinatorPersonaId ?? session.PersonaId;
 
+        // Снимок на версию (разрез «требования фичи и сходимость» §2.3, шаг 3A): два
+        // публикационных вызова — поздняя старая версия НЕ подменяет новую. Тот же
+        // предикат, что у гарда Э8 в StartWaveCoreAsync («план версии N устарел: актуальна
+        // версия M»): версия ниже актуальной — устаревшая. Штатный выход: ни карточки, ни
+        // состояния, ни исключения — путь ошибки вызывающего (RaiseAdapterFailedAsync у
+        // адаптера) не срабатывает, пропуск версий — не ошибка публикации.
+        if (session.TeamImplement is { PlanVersion: > 0 } published && plan.Version < published.PlanVersion)
+        {
+            _log.LogInformation("Публикация плана {PlanId} (v{Version}) пропущена: актуальна " +
+                "версия v{Current} (чат {SessionId})", plan.Id, plan.Version, published.PlanVersion, sessionId);
+            return;
+        }
+
+        // Покрытие требованиями (шаг 3A): карточка публикуется ДО создания задач — считается
+        // по критериям под-задач именно этой опубликованной версии (TeamImplementSubtask.
+        // Acceptance, связи шага 2B). Снимок на версию: два публикационных вызова несут
+        // списки своих версий. Без эпика или без требований — поля нет (null): публикация
+        // идёт штатным путём, пустое покрытие не подставляется.
+        plan.UncoveredRequirementIds = ComputeUncoveredRequirements(session, plan);
+
         // Полный план файлом (решение владельца 2026-08-02): сервер рендерит markdown из
         // структуры плана и кладёт рядом с проектом — координатору писать файлы запрещено
         // (CoordinatorWriteGuard). Версия — отдельный файл: plan.Version уже проставлен выше,
@@ -299,6 +320,19 @@ internal sealed class TeamPlanService
                     plan.Id, sessionId);
             }
         }
+    }
+
+    // Покрытие требованиями для карточки плана (шаг 3A): FeatureCoverage.OfPlan по
+    // Acceptance эпика штаба (ключ ownerId+featureId — состояние штаба принадлежит чату
+    // владельца; нового запроса/стора нет — GetById снимка стора задач). null — нет стора
+    // задач, нет фичи, нет эпика или у эпика нет требований: поля нет (контракт «без R
+    // поля нет»), пустое покрытие не подставляется.
+    private List<string>? ComputeUncoveredRequirements(Session session, TeamImplementPlan plan)
+    {
+        if (_tasks is null) return null;
+        if (session.TeamImplement is not { FeatureId: { } featureId }) return null;
+        if (_tasks.GetById(featureId) is not { } epic) return null;
+        return FeatureCoverage.OfPlan(epic, plan.Subtasks);
     }
 
     // Погасить ТЕКУЩУЮ карточку плана как заменённую версией nextVersion. Зовётся при

@@ -291,6 +291,166 @@ public class TeamPlanOnceTests : IDisposable
             "принятая правка видна в ленте и остаётся в истории");
     }
 
+    // === Покрытие требованиями (разрез «требования фичи и сходимость» §2.3, шаг 3A,
+    // критерий c2 — встроенный вид плана) ===
+    // До создания задач (карточка Confirming, step-задач в трекере нет) карточка считается
+    // по критериям под-задач именно этой опубликованной версии (acceptance планировщика,
+    // связи шага 2B): R1 покрыт, R2 нет — team_plan несёт [R2]; следующая версия с обоими
+    // — []. Покрытие — предупреждение: условия Run не меняются.
+    [Fact]
+    public async Task ВстроенныйПлан_ПокрытиеТребованийДоСозданияЗадач()
+    {
+        var (session, _) = await MakeStabAsync("coverage-embedded");
+        var epicId = Team(session.Id).FeatureId!;
+        _tasks.Update(epicId, new UpdateTaskRequest(Acceptance:
+        [
+            new AcceptanceCriterion("R1", "первое"),
+            new AcceptanceCriterion("R2", "второе"),
+        ]));
+
+        // v1: планировщик отметил под-задачу связью на R1 — R2 не покрыт ни одной.
+        _planner.Answer = """
+            {"summary":"Тестовый план","subtasks":[
+              {"title":"Шаг","goal":"Цель шага","doneCriteria":"тесты зелёные","acceptance":["R1"]}]}
+            """;
+        var (plan, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "вводная", UserId);
+        reason.Should().BeNull();
+        plan.Should().NotBeNull();
+
+        // «До создания задач»: step-задач фичи в трекере нет — карточка посчитана по
+        // критериям под-задач плана, не по шагам трекера.
+        _tasks.GetByOwner(UserId).Should().NotContain(
+            t => t.FeatureId == epicId && t.Role == TaskRoles.Step,
+            "arrange: волна не роздана — задач ещё нет");
+
+        var card = Sent<TeamPlanMessage>().Last(m => m.PlanId == plan!.Id);
+        card.Plan.Version.Should().Be(1);
+        card.Plan.UncoveredRequirementIds.Should().Equal(new[] { "R2" },
+            "требование без связи в под-задачах — непокрытое");
+
+        // v2 через «Изменить план»: следующая версия покрывает оба требования → [].
+        _planner.Answer = """
+            {"summary":"Тестовый план v2","subtasks":[
+              {"title":"Шаг","goal":"Цель шага","doneCriteria":"тесты зелёные","acceptance":["R1"]},
+              {"title":"Шаг 2","goal":"Цель 2","doneCriteria":"тесты зелёные","acceptance":["R2"]}]}
+            """;
+        var edited = await _sessions.RespondTeamPlanAsync(session.Id, plan!.Id,
+            TeamPlanDecision.Edit, feedback: "покрой R2", userId: UserId);
+        edited.Should().NotBeNull("правка на подтверждении — легальный вход в перепланирование");
+        var v2 = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        v2.Plan.Version.Should().Be(2, "перепланирование — версия vN+1");
+        v2.Plan.UncoveredRequirementIds.Should().BeEmpty(
+            "следующая версия с обоими требованиями отдаёт []");
+
+        // Run не отклоняется покрытием (условия запуска не меняются).
+        var ran = await _sessions.RespondTeamPlanAsync(session.Id, v2.PlanId,
+            TeamPlanDecision.Run, userId: UserId);
+        ran.Should().NotBeNull();
+    }
+
+    // Контракт 3A на Run: отсутствие поля (у фичи нет R — расчёт пропущен) и непокрытый R
+    // Run НЕ отклоняют — покрытие только предупреждение (разрез §2.3: «блокировки нет
+    // в v1, только предупреждение»).
+    [Fact]
+    public async Task ВстроенныйПлан_ОтсутствиеПоляИНепокрытыйR_RunНеОтклоняют()
+    {
+        // Фича без требований: поля у карточки нет вовсе.
+        var (session, _) = await MakeStabAsync("coverage-embedded-noR");
+        _planner.Answer = """
+            {"summary":"Тестовый план","subtasks":[
+              {"title":"Шаг","goal":"Цель шага","doneCriteria":"тесты зелёные"}]}
+            """;
+        var (plan, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "вводная", UserId);
+        reason.Should().BeNull();
+        Sent<TeamPlanMessage>().Last(m => m.PlanId == plan!.Id).Plan.UncoveredRequirementIds
+            .Should().BeNull("без R поля нет (контракт 3A)");
+        var ran = await _sessions.RespondTeamPlanAsync(session.Id, plan!.Id,
+            TeamPlanDecision.Run, userId: UserId);
+        ran.Should().NotBeNull("отсутствие покрытия не отклоняет Run");
+
+        // Фича с требованиями и непокрытым R2: [R2] — предупреждение, Run проходит.
+        var (session2, _) = await MakeStabAsync("coverage-embedded-uncovered");
+        var epicId = Team(session2.Id).FeatureId!;
+        _tasks.Update(epicId, new UpdateTaskRequest(Acceptance:
+        [
+            new AcceptanceCriterion("R1", "первое"),
+            new AcceptanceCriterion("R2", "второе"),
+        ]));
+        _planner.Answer = """
+            {"summary":"Тестовый план","subtasks":[
+              {"title":"Шаг","goal":"Цель шага","doneCriteria":"тесты зелёные","acceptance":["R1"]}]}
+            """;
+        var (plan2, reason2) = await _sessions.CreateTeamPlanAsync(session2.Id, "вводная", UserId);
+        reason2.Should().BeNull();
+        Sent<TeamPlanMessage>().Last(m => m.PlanId == plan2!.Id).Plan.UncoveredRequirementIds
+            .Should().Equal("R2");
+        var ran2 = await _sessions.RespondTeamPlanAsync(session2.Id, plan2!.Id,
+            TeamPlanDecision.Run, userId: UserId);
+        ran2.Should().NotBeNull("непокрытый R не отклоняет Run");
+    }
+
+    // === Конкурентность (шаг 3A, критерий c3): LatePlanCoverage — гард публикатора ===
+    // Снимок на версию: два публикационных вызова, порядок управляемый. Новая версия
+    // (v2, покрытие []) опубликована; поздний вызов со СТАРОЙ версией (v1 при актуальной
+    // v2) публикацию пропускает — состояние и лента остаются на новой версии с её списком.
+    // Предикат тот же, что у гарда Э8 (TeamWaveService.StartWaveCoreAsync): версия ниже
+    // актуальной — устаревшая. Мутация «снятие гарда версии» → красный: старая карточка
+    // публикуется и откатывает состояние (PlanCardId/PlanVersion на v1).
+    [Fact]
+    public async Task LatePlanCoverage_ПоздняяСтараяВерсияНеПодменяетНовую()
+    {
+        var (session, _) = await MakeStabAsync("late-plan-coverage-publisher");
+        var epicId = Team(session.Id).FeatureId!;
+        _tasks.Update(epicId, new UpdateTaskRequest(Acceptance:
+        [
+            new AcceptanceCriterion("R1", "первое"),
+            new AcceptanceCriterion("R2", "второе"),
+        ]));
+
+        // v1: R1 покрыт, R2 нет → [R2].
+        _planner.Answer = """
+            {"summary":"Тестовый план","subtasks":[
+              {"title":"Шаг","goal":"Цель шага","doneCriteria":"тесты зелёные","acceptance":["R1"]}]}
+            """;
+        var (plan, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "вводная", UserId);
+        reason.Should().BeNull();
+        Sent<TeamPlanMessage>().Last(m => m.PlanId == plan!.Id).Plan.UncoveredRequirementIds
+            .Should().Equal(new[] { "R2" });
+
+        // v2 через «Изменить план»: покрывает оба → [].
+        _planner.Answer = """
+            {"summary":"Тестовый план v2","subtasks":[
+              {"title":"Шаг","goal":"Цель шага","doneCriteria":"тесты зелёные","acceptance":["R1"]},
+              {"title":"Шаг 2","goal":"Цель 2","doneCriteria":"тесты зелёные","acceptance":["R2"]}]}
+            """;
+        var edited = await _sessions.RespondTeamPlanAsync(session.Id, plan!.Id,
+            TeamPlanDecision.Edit, feedback: "покрой R2", userId: UserId);
+        edited.Should().NotBeNull();
+        var v2 = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        v2.Plan.Version.Should().Be(2, "arrange: перепланирование — версия vN+1");
+        v2.Plan.UncoveredRequirementIds.Should().BeEmpty("arrange: новая версия покрывает оба");
+
+        // Поздний ПУБЛИКАЦИОННЫЙ вызов со старой версией: план без связей, версия
+        // вычислится как v1 (вне перепланирования) при актуальной v2.
+        var stale = new TeamImplementPlan
+        {
+            Id = "stale-card",
+            Request = "старая вводная",
+            Summary = "старый план",
+            Subtasks = [new TeamImplementSubtask { Id = "S1", Title = "старый шаг" }],
+        };
+        await _sessions.PublishTeamPlanAsync(session.Id, _sessions.GetById(session.Id)!, stale,
+            fromHuman: false);
+
+        // Состояние и лента — по-прежнему новая версия с её списком.
+        var team = Team(session.Id);
+        team.PlanCardId.Should().Be(v2.PlanId, "поздняя старая версия не подменяет новую");
+        team.PlanVersion.Should().Be(2, "версия на состоянии не откатывается");
+        var visible = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+        visible.PlanId.Should().Be(v2.PlanId, "в ленте видна новая версия");
+        visible.Plan.UncoveredRequirementIds.Should().BeEmpty("с её списком []");
+    }
+
     // === T1d: промпт координатора запрещает plan-задачу ===
     //
     // Мутация «удалить строку из TeamImplementPrompts» → красный.

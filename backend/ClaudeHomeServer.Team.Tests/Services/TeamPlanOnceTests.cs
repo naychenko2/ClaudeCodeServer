@@ -567,6 +567,56 @@ public class TeamPlanOnceTests : IDisposable
             "поздняя публикация не добавляет карточку в ленту");
     }
 
+    // === Продуктовый путь (ревью f9648bd6, обязательный пункт): база версии ЗАХВАТЫВАЕТСЯ
+    // до вызова планировщика (TeamPlanService.cs:106) и передаётся публикации (:162). Проба:
+    // во время долгого вызова планировщика параллельный путь публикует v2 (поднимает
+    // PlanVersion в сторе), поздний план НЕ переподписывает опубликованную версию — гард
+    // сравнивает базу вызывающего (v1, снятую до планировщика) с актуальной из стора (v2).
+    // Мутация «снять передачу versionBase в TeamPlanService.cs:162» → красный: база станет
+    // живой (== v2), гард не сработает, поздняя карточка опубликуется (Version=3), а
+    // состояние откатится на неё (PlanCardId/PlanVersion).
+    [Fact]
+    public async Task ПродуктовыйПуть_V2ВоВремяПланировщика_ПозднийПланНеПереподписывает()
+    {
+        var (session, _) = await MakeStabAsync("product-path-version-base");
+        _planner.Answer = PlanAnswer;
+        var (v1, reason) = await _sessions.CreateTeamPlanAsync(session.Id, "вводная", UserId);
+        reason.Should().BeNull();
+        v1.Should().NotBeNull();
+        Team(session.Id).PlanVersion.Should().Be(1, "arrange: v1 опубликован");
+
+        // Параллельный путь во ВРЕМЯ вызова планировщика публикует v2 (проба ревью:
+        // поднять PlanVersion в сторе — здесь публикуется настоящая карточка, версия
+        // поднимается вместе с ней).
+        var parallel = new TeamImplementPlan
+        {
+            Id = "parallel-v2",
+            Request = "параллельная вводная",
+            Summary = "параллельный план",
+            Subtasks = [new TeamImplementSubtask { Id = "P1", Title = "шаг", Goal = "цель" }],
+        };
+        _planner.Answer = """
+            {"summary":"Поздний план","subtasks":[
+              {"title":"Шаг","goal":"Цель шага","doneCriteria":"тесты зелёные"}]}
+            """;
+        _planner.DuringPlan = () =>
+            _sessions.PublishTeamPlanAsync(session.Id, _sessions.GetById(session.Id)!, parallel,
+                fromHuman: false);
+
+        var (late, reason2) = await _sessions.CreateTeamPlanAsync(session.Id, "вторая вводная", UserId);
+        reason2.Should().BeNull("планировщик ответил — поздняя карточка про публикацию, не про отказ");
+        late.Should().NotBeNull("план построен: гард действует на публикации, не на постройке");
+
+        // Поздняя карточка молча пропущена: опубликованная v2 не переподписана.
+        var team = Team(session.Id);
+        team.PlanVersion.Should().Be(2, "версия не откатывается на позднюю карточку");
+        team.PlanCardId.Should().Be("parallel-v2", "опубликованная версия не переподписана");
+        Sent<TeamPlanMessage>().Should().NotContain(m => m.PlanId == late!.Id,
+            "поздняя (старая) карточка не попадает в ленту: база вызывающего v1 < актуальной v2");
+        Sent<TeamPlanMessage>().Last(m => !m.Resolved).PlanId.Should().Be("parallel-v2",
+            "в ленте по-прежнему опубликованная v2");
+    }
+
     // === T1d: промпт координатора запрещает plan-задачу ===
     //
     // Мутация «удалить строку из TeamImplementPrompts» → красный.
@@ -789,16 +839,22 @@ public class TeamPlanOnceTests : IDisposable
         public int Calls => Volatile.Read(ref _calls);
         public string Answer = "{}";
 
+        // Хук ВО ВРЕМЯ вызова планировщика: ждётся перед возвратом ответа. Сценарии
+        // гонок (параллельная публикация во время долгого планирования) — окно гонки
+        // строго внутри вызова, без задержек и Task.Delay.
+        public Func<Task>? DuringPlan;
+
         public bool UsesLocal(string actionKey) => false;
         public bool HasFreeRoute(string actionKey) => false;
         public bool HasRoute(string actionKey) => true;
         public string DescribeRoute(string actionKey, string? fallbackModel) => "claude";
 
-        public Task<string> RunAsync(string actionKey, string prompt, string? fallbackModel = null,
+        public async Task<string> RunAsync(string actionKey, string prompt, string? fallbackModel = null,
             string? ownerId = null, object? jsonFormat = null, CancellationToken ct = default)
         {
             Interlocked.Increment(ref _calls);
-            return Task.FromResult(Answer);
+            if (DuringPlan is { } hook) await hook();
+            return Answer;
         }
 
         public Task<string?> RunLocalOrChosenAsync(string actionKey, string prompt, string? ownerId = null,

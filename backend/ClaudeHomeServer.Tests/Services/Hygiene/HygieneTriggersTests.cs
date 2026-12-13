@@ -273,6 +273,61 @@ public class HygieneTriggersTests : IDisposable
     }
 
     [Fact]
+    public async Task УступкаСборкам_ПродолжаетСНеобработанного_ПовторноНеЖдёт()
+    {
+        var gate = new BuildConcurrencyGate(2);
+        var spec = new ProcessSpec { FileName = "dotnet", Args = [], Heavy = true };
+        using var slot = gate.TryAcquire(spec)!;
+        var exec = new HygieneExecutor(new GitService(new LocalOnlyFactory()),
+            NullLogger<HygieneExecutor>.Instance) { Gate = gate };
+        var cursor = new HygieneCursor("p", "a", DateTime.UtcNow);
+        var checkedPaths = new List<string>();
+        var resumes = 0;
+        BuildSlot? next = null;
+        var result = await exec.ExecuteAsync([.. new[] { "a", "b", "c" }.Select(path =>
+                new HygieneCandidate("p", null, "root", path, null, HygieneAction.CleanArtifacts, "тест"))],
+            Options(), cursor, (c, _) =>
+            {
+                checkedPaths.Add(c.TreePath);
+                next = gate.TryAcquire(spec);
+                return Task.FromResult<string?>("дерево заняли");
+            }, CancellationToken.None, resumeAfterBuild: _ =>
+            {
+                resumes++;
+                slot.Dispose();
+                return Task.FromResult(true);
+            });
+        next?.Dispose();
+        resumes.Should().Be(1);
+        checkedPaths.Should().Equal("b");
+        result.Skipped.Should().Be(1);
+        result.Cleaned.Should().Be(0);
+        result.Cursor.Should().Be(cursor);
+        result.Aborted.Should().Contain("BuildConcurrencyGate");
+    }
+
+    [Fact]
+    public async Task УступкаСборкам_ОжиданиеНеОбнуляетБюджет()
+    {
+        var gate = new BuildConcurrencyGate(1);
+        using var slot = gate.TryAcquire(new ProcessSpec { FileName = "dotnet", Args = [], Heavy = true })!;
+        var now = DateTime.UtcNow;
+        var exec = new HygieneExecutor(new GitService(new LocalOnlyFactory()),
+            NullLogger<HygieneExecutor>.Instance) { Gate = gate, UtcNow = () => now };
+        var result = await exec.ExecuteAsync(
+            [new HygieneCandidate("p", null, "root", "wt", null, HygieneAction.CleanArtifacts, "тест")],
+            Options(), null, (_, _) => throw new InvalidOperationException("бюджет исчерпан"),
+            CancellationToken.None, resumeAfterBuild: _ =>
+            {
+                slot.Dispose();
+                now = now.AddDays(1);
+                return Task.FromResult(true);
+            });
+        result.Aborted.Should().Contain("бюджет прохода");
+        result.Cursor.Should().BeNull();
+    }
+
+    [Fact]
     public async Task УступкаСборкам_СвободныеСлоты_ПроходИдёт()
     {
         // Контроль: при свободных слотах (Available == Limit) уступки нет — проход не прерывается ею

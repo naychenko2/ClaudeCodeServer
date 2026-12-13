@@ -65,6 +65,7 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
     // свой семафор не заводим (разрез §3.2). Дефолт null — уступка выключена: тесты не зависят
     // от глобального Instance (чужой занятый слот не должен ронять проходы, как в
     // WorktreeBuildWarmupTests), а бой передаёт глобальный гейт при подключении (после S2).
+    internal const string BuildYield = "уступка тяжёлым сборкам (BuildConcurrencyGate)";
     internal BuildConcurrencyGate? Gate { get; set; }
 
     // yieldToHeavyBuilds — уступать ли тяжёлым сборкам (BuildConcurrencyGate). Дефолт true:
@@ -78,7 +79,8 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
         HygieneCursor? cursor,
         Func<HygieneCandidate, CancellationToken, Task<string?>> recheck,
         CancellationToken ct,
-        bool yieldToHeavyBuilds = true)
+        bool yieldToHeavyBuilds = true,
+        Func<CancellationToken, Task<bool>>? resumeAfterBuild = null)
     {
         // Гейт режима В ТОЧКЕ УДАЛЕНИЯ: S3/S4 по контракту зовут исполнитель напрямую, а боевой
         // конфиг по умолчанию DryRun — снос возможен только при Mode On. Инвариант «удаляет
@@ -121,15 +123,22 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
                 aborted = $"бюджет прохода исчерпан ({options.PassBudgetMinutes} мин)";
                 break;
             }
-            // Уступка тяжёлым сборкам: между объектами, если идёт тяжёлая сборка (Available < Limit —
-            // занят хотя бы слот), новый объект не начинаем. Проход прерывается с причиной, курсор
-            // продолжит с этого объекта позже. Свой семафор не заводим — читаем единственный счётчик.
-            // Гейт не задан (дефолт null) — уступки нет: так тесты не зависят от глобального Instance.
-            // Признак выключен (ручная чистка) — уступки нет независимо от занятости слотов.
+            // Ровно одна попытка продолжения в рамках ТОГО ЖЕ бюджета и курсора.
+            // Ручной проход не ждёт и не вызывает callback. Слот сборки не занимаем.
             if (yieldToHeavyBuilds && Gate is { } gate && gate.Available < gate.Limit)
             {
-                aborted = "уступка тяжёлым сборкам (BuildConcurrencyGate)";
-                break;
+                if (resumeAfterBuild is null || !await resumeAfterBuild(ct) || gate.Available < gate.Limit)
+                {
+                    aborted = BuildYield;
+                    break;
+                }
+                resumeAfterBuild = null;
+                ct.ThrowIfCancellationRequested();
+                if (UtcNow() - start >= budget)
+                {
+                    aborted = $"бюджет прохода исчерпан ({options.PassBudgetMinutes} мин)";
+                    break;
+                }
             }
 
             if (await recheck(cand, ct) is { } reason)
@@ -138,6 +147,14 @@ public sealed class HygieneExecutor(GitService git, ILogger<HygieneExecutor> log
                 skips.Add(new HygieneSkip(cand.TreePath, reason));
                 skipped++;
                 continue;
+            }
+
+            // Пока перечитывали git и держателей, могла начаться следующая сборка.
+            ct.ThrowIfCancellationRequested();
+            if (yieldToHeavyBuilds && Gate is { } active && active.Available < active.Limit)
+            {
+                aborted = BuildYield;
+                break;
             }
 
             switch (cand.Action)

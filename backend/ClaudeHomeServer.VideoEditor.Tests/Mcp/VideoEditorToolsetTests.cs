@@ -1,12 +1,15 @@
 using System.Text.Json.Nodes;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services.ChatContext;
+using ClaudeHomeServer.Services.Media;
 using ClaudeHomeServer.Services.VideoEditor.ChatContext;
 using ClaudeHomeServer.Services.VideoEditor.Contracts;
+using ClaudeHomeServer.Services.VideoEditor.Engines;
 using ClaudeHomeServer.Services.VideoEditor.Mcp;
 using ClaudeHomeServer.Services.VideoEditor.Scenes;
 using ClaudeHomeServer.Services.VideoEditor;
 using FluentAssertions;
+using Moq;
 using Xunit;
 using static ClaudeHomeServer.Services.VideoEditor.Mcp.VideoEditorToolset;
 
@@ -243,6 +246,40 @@ public sealed class VideoEditorToolsetTests
         result.Text.Should().Contain("fancy");
         w.Engine.Runs.Should().Be(0);
         w.Spend.Records.Should().BeEmpty();
+    }
+
+    // SANA-3: явный выбор SANA-Video 2.5 со сценой, где есть кадр: тулсет получает адресный отказ
+    // котировки — модель снимает только по тексту; съёмки нет
+    [Fact]
+    public async Task Video_shoot_sana_с_кадром_ошибка_адресная_и_ничего_не_снимает()
+    {
+        var media = new Mock<ILocalVideoMedia>();
+        media.SetupGet(m => m.Available).Returns(true);
+        media.SetupGet(m => m.Configured).Returns(true);
+        media.Setup(m => m.Installed(It.IsAny<string>())).Returns<string>(id => LocalVideoModels.IsSana25(id));
+        var local = new LocalVideoEngine(media.Object);
+        using var w = new AgentWorld(extraEngine: local);
+        w.F.WriteFile("video/утро/a.png");
+        var scene = w.NewScene();
+        (await w.Call(ToolSceneSet, new JsonObject
+        {
+            ["sceneId"] = scene.SceneId,
+            ["frameA"] = new JsonObject { ["kind"] = "file", ["path"] = "video/утро/a.png" },
+        })).IsError.Should().BeFalse();
+
+        var result = await w.Call(ToolShoot, new JsonObject
+        {
+            ["sceneId"] = scene.SceneId,
+            ["provider"] = "local",
+            ["model"] = LocalVideoEngine.Sana25,
+        });
+
+        result.IsError.Should().BeTrue(result.Text);
+        result.Text.Should().Contain("SANA-Video 2.5 снимает только по тексту: уберите кадры A и B");
+        w.Engine.Runs.Should().Be(0);
+        media.Verify(m => m.SubmitAsync(It.IsAny<LocalVideoRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+        w.F.Threads.Get(w.Owner, w.Chat).Scenes.Single(s => s.SceneId == scene.SceneId).Launches
+            .Should().BeEmpty("котировки нет — заданий нет");
     }
 
     [Fact]

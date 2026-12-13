@@ -22,6 +22,7 @@ public sealed class LocalVideoEngine(ILocalVideoMedia? media) : IVideoEngine, IV
     public const string Kandinsky6Lite = LocalVideoModels.Kandinsky6Lite;
     public const string Ltx25 = LocalVideoModels.Ltx25;
     public const string PiH3 = LocalVideoModels.PiH3;
+    public const string Sana25 = LocalVideoModels.Sana25;
 
     // pi-H3 1.5: проверенный профиль A/B 10.12 — 1344×768, 5 с, кадры A и B, звук; другое не даём
     public const int PiH3Seconds = 5;
@@ -30,6 +31,13 @@ public sealed class LocalVideoEngine(ILocalVideoMedia? media) : IVideoEngine, IV
     public const string PiH3Hint =
         "Экспериментальная, ускоренная H3: 2 шага вместо 8, ≈ 1,5 мин вместо 3,5. Только ролик 5 с, 768p (1344×768), "
         + "16:9, нужны оба кадра — A и B; звук есть. Слепая оценка качества против H3 ещё не проведена";
+
+    // SANA-Video 2.5 (SANA-1): проверенный профиль — 1344×768, 5 с, съёмка только по тексту; другое не даём
+    public const int Sana25Seconds = 5;
+    public static readonly (int Width, int Height) Sana25Size = (1344, 768);
+
+    public const string Sana25Hint =
+        "Экспериментальная, только по тексту. Качество против H3/LTX не сравнивалось";
 
     // LTX-2.5: замер 14.11 — 1280×704, 5 с, пик VRAM 23,9 ГБ из 24: длиннее 5 с и крупнее 720p не даём
     public static readonly IReadOnlyList<int> Ltx25Durations = [3, 4, 5];
@@ -109,6 +117,15 @@ public sealed class LocalVideoEngine(ILocalVideoMedia? media) : IVideoEngine, IV
                 VideoLicense.NotStated, VideoPriceUnits.Free, FirstFrame: true, MaxFrameBytes: MaxFrameBytes,
                 LastFrameRequired: true, Format: VideoFormatCatalog.LocalPiH3(["16:9"])),
             ManualOnly: true, Hint: PiH3Hint),
+        // Пятая локальная (SANA-3): экспериментальная, съёмка только по тексту, только ручной выбор. В каталоге —
+        // только когда она поставлена на стенд (ILocalVideoMedia.Installed): узел и веса ставятся отдельно (SANA-1).
+        // Лицензия по SANA-1 c1: чекпойпт дистиллирован с MiniMax-H3, аудио- и видео-VAE — MiniMax H3 и LTX-2
+        new(Sana25, "SANA-Video 2.5",
+            new VideoCaps([Sana25Seconds], ["16:9"], Sound: true, LastFrame: false,
+                new VideoLicense("MiniMax H3 + LTX-2: коммерция до $10 млн выручки, вне ЕС/UK/KR/US",
+                    VideoLicenseKind.Permissive),
+                VideoPriceUnits.Free, FirstFrame: false, Format: VideoFormatCatalog.LocalSana25(["16:9"])),
+            ManualOnly: true, Hint: Sana25Hint),
     ];
 
     public string Key => ProviderKey;
@@ -134,6 +151,7 @@ public sealed class LocalVideoEngine(ILocalVideoMedia? media) : IVideoEngine, IV
         : string.Equals(model.Id, Kandinsky6Lite, StringComparison.OrdinalIgnoreCase) ? NoParams
         : string.Equals(model.Id, Ltx25, StringComparison.OrdinalIgnoreCase) ? NoParams
         : string.Equals(model.Id, PiH3, StringComparison.OrdinalIgnoreCase) ? NoParams
+        : string.Equals(model.Id, Sana25, StringComparison.OrdinalIgnoreCase) ? NoParams
         : null;
 
     // ── Котировка ────────────────────────────────────────────────────────────────
@@ -166,13 +184,14 @@ public sealed class LocalVideoEngine(ILocalVideoMedia? media) : IVideoEngine, IV
             Model: ModelOf(req));
     }
 
-    // Шов знает модель у Kandinsky, LTX и pi-H3: у H3 поле остаётся пустым, как до Ш5
+    // Шов знает модель у Kandinsky, LTX, pi-H3 и SANA: у H3 поле остаётся пустым, как до Ш5
     private static string? ModelOf(VideoRequest req) =>
-        IsKandinsky(req) ? Kandinsky6Lite : IsLtx(req) ? Ltx25 : IsPiH3(req) ? PiH3 : null;
+        IsKandinsky(req) ? Kandinsky6Lite : IsLtx(req) ? Ltx25 : IsPiH3(req) ? PiH3 : IsSana25(req) ? Sana25 : null;
 
     private static bool IsKandinsky(VideoRequest req) => LocalVideoModels.IsKandinsky(req.Model);
     private static bool IsLtx(VideoRequest req) => LocalVideoModels.IsLtx(req.Model);
     private static bool IsPiH3(VideoRequest req) => LocalVideoModels.IsPiH3(req.Model);
+    private static bool IsSana25(VideoRequest req) => LocalVideoModels.IsSana25(req.Model);
 
     // Пропорция LTX — из формата сцены (без кадра её больше неоткуда взять); не задана — пейзаж
     private static bool LtxPortrait(VideoRequest req) => req.Format?.Aspect == "9:16";
@@ -291,7 +310,7 @@ public sealed class LocalVideoEngine(ILocalVideoMedia? media) : IVideoEngine, IV
 
             var kandinsky = IsKandinsky(req);
             var ltx = IsLtx(req) ? (LtxPortrait(req) ? (Ltx25Landscape.Height, Ltx25Landscape.Width) : Ltx25Landscape)
-                : IsPiH3(req) ? PiH3Size : ((int, int)?)null;
+                : IsPiH3(req) ? PiH3Size : IsSana25(req) ? Sana25Size : ((int, int)?)null;
             var shotFile = new VideoFile(file.Bytes, file.ContentType, file.Extension, HasSound: file.HasSound,
                 Width: req.Format?.Width ?? (kandinsky ? Kandinsky6Size.Width : ltx?.Item1),
                 Height: req.Format?.Height ?? (kandinsky ? Kandinsky6Size.Height : ltx?.Item2));
@@ -430,6 +449,7 @@ public sealed class LocalVideoEngine(ILocalVideoMedia? media) : IVideoEngine, IV
         if (IsKandinsky(req)) return ComposeKandinsky(req);
         if (IsLtx(req)) return ComposeLtx(req);
         if (IsPiH3(req)) return ComposePiH3(req);
+        if (IsSana25(req)) return ComposeSana25(req);
         if (!string.Equals(req.Model, MiniMaxH3, StringComparison.OrdinalIgnoreCase))
             return (null, "Локальные модели так не умеют");
         if (req.FrameA is not { } first) return (null, "Локальной модели нужен первый кадр");
@@ -487,6 +507,20 @@ public sealed class LocalVideoEngine(ILocalVideoMedia? media) : IVideoEngine, IV
         if (req.Params is { } p && p.FirstOrDefault() is { Key: { } unknown })
             return (null, $"Неизвестный параметр {unknown}");
         var run = new LocalVideoRequest(req.Text, first.Bytes, last.Bytes, PiH3Seconds, "full", null, req.Seed, Model: PiH3);
+        return (WithOrigin(run, req), null);
+    }
+
+    // SANA-Video 2.5: проверенный профиль SANA-1 — только текст (узлов загрузки кадров в графе нет), 5 с,
+    // 1344×768 (full), без частных параметров и «Макс»: латентов у съёмки нет, увеличивать латентом нечем
+    private static (LocalVideoRequest? Run, string? Error) ComposeSana25(VideoRequest req)
+    {
+        if (req.FrameA is not null || req.FrameB is not null)
+            return (null, "SANA-Video 2.5 снимает только по тексту: уберите кадры A и B");
+        if (req.DurationSec != Sana25Seconds) return (null, $"SANA-Video 2.5 снимает ролик только в {Sana25Seconds} секунд");
+        if (WantsUpscale(req)) return (null, "У SANA-Video 2.5 нет ступени «Макс»: крупнее — «Увеличить» после съёмки");
+        if (req.Params is { } p && p.FirstOrDefault() is { Key: { } unknown })
+            return (null, $"Неизвестный параметр {unknown}");
+        var run = new LocalVideoRequest(req.Text, [], null, Sana25Seconds, "full", null, req.Seed, Model: Sana25);
         return (WithOrigin(run, req), null);
     }
 

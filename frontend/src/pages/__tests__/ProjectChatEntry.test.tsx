@@ -960,6 +960,55 @@ describe('M2-E2 · projectEntryRace: два тапа и запоздалый о�
     expect(getNav()?.chatId).toBe('chatP2');
     expect(pushCount - pushBeforeBack, 'на повторе ровно одна запись').toBe(1);
   });
+
+  // M2-E2д-2 (тот же класс дефекта в соседнем канале): ссылка #/chats/{id}
+  // асинхронна (chats.get), и popstate не сверялся с намерением — «назад» в
+  // окне полёта не отменял вход: запоздалый ответ проходил сверку актуальности
+  // в openNotificationUrl и применял routeProjectChat/navPush поверх обхода —
+  // человека уводило в отменённый чат, в истории оставалась лишняя запись.
+  // Мутация: убрать снятие chatLinkIntentRef при popstate (App.onPop) → кейс
+  // краснеет на «назад побеждает запоздалый .then». Каналы не мешают друг
+  // другу: кейс E2д «назад» выше и этот работают в одном наборе — каждый
+  // popstate снимает только свой указатель, чужому полёту не мешает.
+  it('M2-E2д-2: «назад» в полёте #/chats/{id} — запоздалый ответ отброшен, «назад» побеждает, повтор возможен', async () => {
+    m.getChat.mockImplementation(async (id: string) => (id === 'chatP1' ? projectChatP1 : null));
+    await mountApp();
+    // Обычный переход по ссылке работает как прежде: вход в p1/chatP1,
+    // в истории появилась запись-источник для «назад»
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/chats/chatP1' } }));
+    });
+    await flush();
+    expect(getNav()?.screen, 'обычный переход состоялся').toBe('project');
+    // С этого момента chats.get «полетел»: вход в чат p2 ждёт ответа
+    let resolveGetP2: ((v: unknown) => void) | null = null;
+    const getP2 = new Promise(res => { resolveGetP2 = res; });
+    m.getChat.mockImplementation((id: string) => (id === 'chatP2' ? getP2 : Promise.resolve(null)));
+    const pushBeforeBack = pushCount;
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/chats/chatP2' } }));
+    });
+    await flush();
+    expect(m.getChat.mock.calls.filter(c => c[0] === 'chatP2'), 'полёт начат').toHaveLength(1);
+    // «Назад» до ответа: popstate на снимке раздела-источника
+    win().history.back();
+    await flush();
+    expect(getNav()?.screen, '«назад» сработал').toBe('chats');
+    // Запоздалый ответ приходит — отменённый переход не воскрешает
+    resolveGetP2?.(projectP2Chat);
+    await flush();
+    expect(getNav()?.screen, '«назад» побеждает запоздалый .then').toBe('chats');
+    expect(pushCount, 'запоздалый ответ не кладёт запись истории').toBe(pushBeforeBack);
+    expect(store.get('cc_open_chat') ?? null, 'отброшенный ответ не пишет личную подмену').toBeNull();
+    // Отмена не сжигает ссылку: повтор того же id проходит (ответ уже получена)
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/chats/chatP2' } }));
+    });
+    await flush();
+    expect(getNav()?.project?.id, 'повтор после отмены открыл проект p2').toBe('p2');
+    expect(getNav()?.chatId).toBe('chatP2');
+    expect(pushCount - pushBeforeBack, 'на повторе ровно одна запись').toBe(1);
+  });
 });
 
 // ═══ 5. возврат (c2, №14): источник под проектной записью ═══

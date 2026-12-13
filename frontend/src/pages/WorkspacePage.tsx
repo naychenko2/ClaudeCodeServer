@@ -3778,6 +3778,9 @@ const windowWidth = useWindowWidth();
               onOpenDossiers={p => openDossierScreen(p)}
               onOpenFile={p => { setMobileDoc(null); handleOpenFileFromTree(p); }}
               onNavigate={p => setMobileDoc(p)}
+              // «В чат (вложением)»: тот же обработчик, что десктопной панели
+              // (вызов docs ниже) — без пропа пункт меню не рисуется вовсе
+              onAttachToChat={handleAttachToChat}
             />
           </div>
         )}

@@ -2854,10 +2854,14 @@ export function DocMobileScreen({ project, path, onBack, onOpenDossiers, onOpenF
 
   // Куда документ переехал после переименования/переноса: вызывающий меняет path
   // (экран перерендеривается на месте, hash перезаписывается — как при переходе
-  // по ссылке; map moved чинит пути, сдвинувшиеся вместе с разделом)
-  const followMove = (res: { path: string; moved?: Record<string, string> }) => {
+  // по ссылке; map moved чинит пути, сдвинувшиеся вместе с разделом). Свежий индекс
+  // применяется сразу — knownDocs и entry пересчитываются от него, — и поверх
+  // перепрашивается (блокер 3)
+  const followMove = (res: { path: string; moved?: Record<string, string>; index?: DocEntry[] }) => {
+    if (res.index) setIndex(res.index);
     const next = res.moved?.[path] ?? res.path;
     if (next && next !== path) onNavigate?.(next);
+    refreshIndex();
   };
 
   // Маршрут: пока экран открыт, hash — #/doc/{path} (таббар гасит shouldHideTabbar
@@ -2931,6 +2935,17 @@ export function DocMobileScreen({ project, path, onBack, onOpenDossiers, onOpenF
       .then(list => { if (!cancelled) setIndex(list); })
       .catch(() => { if (!cancelled) setIndex([]); });
     return () => { cancelled = true; };
+  }, [project.id]);
+  // Индекс после записей (M2-W2Dд, блокер 3): разовый индекс устаревает после
+  // create/rename/move — ссылка на свежий документ уходила в кодовый просмотрщик,
+  // а диалоги переноса/переименования теряли семантику раздела (entry ищется в
+  // индексе). Образец — десктоп (applyRename: setIndex(res.index) + loadIndex()):
+  // ответ rename/move несёт свежий индекс, create перепрашивает. Сбой перепрашива
+  // экран не ломает: остаётся прежний индекс
+  const refreshIndex = useCallback(() => {
+    api.docs.index(project.id)
+      .then(list => setIndex(list))
+      .catch(() => { /* прежний индекс лучше пустого */ });
   }, [project.id]);
   const knownDocs = useMemo(
     () => new Set((index ?? []).map(d => d.path.toLowerCase())),
@@ -3107,7 +3122,9 @@ export function DocMobileScreen({ project, path, onBack, onOpenDossiers, onOpenF
           folder={folderOf(path)}
           kind={createKind}
           onClose={() => setCreateKind(null)}
-          onCreated={p => { setCreateKind(null); onNavigate?.(p); }}
+          // Индекс перепрашиваем: в созданном документе ссылки и диалоги должны
+          // знать про новую пару «страница + раздел» (блокер 3; как у десктопа)
+          onCreated={p => { setCreateKind(null); refreshIndex(); onNavigate?.(p); }}
         />
       )}
 

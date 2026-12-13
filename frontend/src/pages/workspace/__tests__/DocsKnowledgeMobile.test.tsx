@@ -4,7 +4,8 @@
 //   видит доступные типы, области и вложение; переход по оглавлению путь не меняет,
 //   ссылка открывает по 1 верной цели (документ — onNavigate, код — onOpenFile);
 //   у читателя пунктов записи нет вовсе (contentRights прячет, не отключает) и
-//   0 вызовов записи;
+//   0 вызовов записи; индекс после переименования живёт — ссылка на новое имя
+//   остаётся переходом на месте (M2-W2Dд, блокер 3);
 // - dossierRights (c2): чат/задача/коммит открывают по 1 верной цели по исходному
 //   id; у устаревших ссылок кнопок открытия нет (0 вызовов); обмен досье —
 //   разрешённые импорт и экспорт по 1 вызову, у не-git проекта кнопок и вызовов 0;
@@ -12,7 +13,9 @@
 //   переход индексации из ожидания в готовность (knowledge_changed); у чужого id
 //   (выключенная возможность) — 0 запросов и 0 строк (дверь kbGate);
 // - docsRace (c4): двойной тап → 1 запрос (защита saving диалогов); A→B с поздним
-//   A — 0 изменений B (поколение KnowledgePanel); отказ сохраняет ввод.
+//   A — 0 изменений B (поколение KnowledgePanel); отказ сохраняет ввод; гонка
+//   «первичное открытие + silent в полёте» не запирает панель на «Загрузка…»
+//   (M2-W2Dд, блокер 2).
 // Окружение — node + linkedom (приём DossierMobile.test.tsx).
 //
 // Мутации (c4 — в копии scripts/mutation-copy.sh, прогон только именованного теста):
@@ -22,6 +25,15 @@
 // 2. KnowledgePanel: снять `if (!kbGate) return <CapabilityUnavailable …/>;` →
 //    baseRights «чужой id — 0 запросов» краснеет: getStatus вызывается для
 //    выключенной возможности.
+// 3. DocMobileScreen.followMove: не применять res.index и не перепрашивать индекс
+//    → docRights «индекс после переименования» краснеет: ссылка на свежий
+//    документ уходит в кодовый просмотрщик (openFileCalls).
+// 4. KnowledgePanel.loadStatus: вернуть старое условие finally
+//    (!silent && gen===current) → docsRace «первичное открытие + silent»
+//    краснеет: панель остаётся на «Загрузка…».
+// Проводку пропа onAttachToChat от хоста (WorkspacePage) проверяет кейс
+// WorkspacePage.sheetNav.test.tsx: прямой проп экрану отсутствие проводки
+// маскировал (ревью 7dec647d, блокер 1).
 // Откат — наборы зелёные (базовый прогон до мутаций и после отката).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -69,6 +81,11 @@ const h = vi.hoisted(() => ({
   createDefer: false,
   createPending: [] as { res: (v: unknown) => void }[],
   renameError: null as string | null,
+  // Серверная правда индекса (M2-W2Dд, блокер 3): create/rename/move меняют
+  // корпус и возвращают свежий индекс — экран обязан его применять, иначе
+  // ссылка на свежий документ уходит в кодовый просмотрщик
+  serverDocs: [] as any[],
+  linkHref: 'b.md',
   // dossierRights
   dossiers: { exportRun: [] as unknown[], importRun: [] as unknown[] },
   exportStatus: { isGitRepo: false, sharedFolder: false, hasDossierBranch: false, autoExport: null } as any,
@@ -91,10 +108,9 @@ const folderOf = (p: string) => { const i = p.lastIndexOf('/'); return i < 0 ? '
 vi.mock('../../../lib/api', () => ({
   api: {
     docs: {
-      index: () => Promise.resolve([
-        { path: 'docs/a.md', title: 'A', modified: '', size: 0, headings: [], sectionFolder: null },
-        { path: 'docs/b.md', title: 'B', modified: '', size: 0, headings: [] },
-      ]),
+      // Индекс — серверная правда из h.serverDocs: моки записи ниже его меняют,
+      // как настоящий бэкенд (ответы create/rename/move несут свежий индекс)
+      index: () => Promise.resolve(h.serverDocs),
       doc: (_pid: string, path: string) => Promise.resolve({
         path, title: path, content: '# Заголовок\n\ntекст', links: [], backlinks: [],
       }),
@@ -120,20 +136,28 @@ vi.mock('../../../lib/api', () => ({
       },
       create: (_pid: string, folder: string, name: string, kind: string) => {
         h.docCalls.create.push({ folder, name, kind });
+        const path = `${folder ? `${folder}/` : ''}${name.trim().replace(/ /g, '-')}.md`;
+        // Серверная правда: созданный документ входит в индекс
+        h.serverDocs = [...h.serverDocs, { path, title: name.trim(), modified: '', size: 0, headings: [] }];
         if (h.createDefer) return new Promise(res => { h.createPending.push({ res: res as (v: unknown) => void }); });
-        return Promise.resolve({ path: `${folder ? `${folder}/` : ''}${name.trim().replace(/ /g, '-')}.md`, index: [] });
+        return Promise.resolve({ path, index: h.serverDocs });
       },
       rename: (_pid: string, path: string, name: string, updateLinks: boolean) => {
         h.docCalls.rename.push({ path, name, updateLinks });
         if (h.renameError) return Promise.reject(new Error(h.renameError));
         const base = name.trim().replace(/ /g, '-');
         const dir = folderOf(path);
-        return Promise.resolve({ path: `${dir ? `${dir}/` : ''}${base}.md`, updatedDocs: 0, brokenLinks: 0, moved: {}, index: [] });
+        const next = `${dir ? `${dir}/` : ''}${base}.md`;
+        // Серверная правда: запись переезжает на новый путь — ответ несёт свежий индекс
+        h.serverDocs = h.serverDocs.map(d => (d.path === path ? { ...d, path: next } : d));
+        return Promise.resolve({ path: next, updatedDocs: 0, brokenLinks: 0, moved: {}, index: h.serverDocs });
       },
       move: (_pid: string, path: string, targetFolder: string, updateLinks: boolean) => {
         h.docCalls.move.push({ path, target: targetFolder, updateLinks });
         const base = path.slice(path.lastIndexOf('/') + 1);
-        return Promise.resolve({ path: `${targetFolder ? `${targetFolder}/` : ''}${base}`, updatedDocs: 0, brokenLinks: 0, moved: {}, index: [] });
+        const next = `${targetFolder ? `${targetFolder}/` : ''}${base}`;
+        h.serverDocs = h.serverDocs.map(d => (d.path === path ? { ...d, path: next } : d));
+        return Promise.resolve({ path: next, updatedDocs: 0, brokenLinks: 0, moved: {}, index: h.serverDocs });
       },
     },
     dossiers: {
@@ -178,14 +202,16 @@ vi.mock('../../../lib/signalr', async (importOriginal) => {
 });
 
 // MarkdownViewer — стаб проводки: две ссылки (документ корпуса и файл кода вне
-// корпуса). Разбор ссылок — resolveDocLink, на него тест не заходит
+// корпуса). Разбор ссылок — resolveDocLink, на него тест не заходит. href ссылки
+// на документ — из h.linkHref (дефолт 'b.md'; проиндекс-проба направляет её на
+// новое имя после переименования)
 vi.mock('../../../components/MarkdownViewer', async () => {
   const React = await import('react');
   return {
     __esModule: true,
     MarkdownViewer: (p: { onDocLink?: (href: string) => void }) =>
       React.createElement('div', {}, [
-        React.createElement('button', { key: 'd', 'data-testid': 'link-doc', onClick: () => p.onDocLink?.('b.md') }, 'на B'),
+        React.createElement('button', { key: 'd', 'data-testid': 'link-doc', onClick: () => p.onDocLink?.(h.linkHref) }, 'на B'),
         React.createElement('button', { key: 'f', 'data-testid': 'link-file', onClick: () => p.onDocLink?.('../src/app.ts') }, 'на код'),
       ]),
   };
@@ -335,6 +361,11 @@ const resetH = () => {
   h.createDefer = false;
   h.createPending = [];
   h.renameError = null;
+  h.serverDocs = [
+    { path: 'docs/a.md', title: 'A', modified: '', size: 0, headings: [], sectionFolder: null },
+    { path: 'docs/b.md', title: 'B', modified: '', size: 0, headings: [] },
+  ];
+  h.linkHref = 'b.md';
   h.dossiers = { exportRun: [], importRun: [] };
   h.exportStatus = { isGitRepo: false, sharedFolder: false, hasDossierBranch: false, autoExport: null };
   h.entryStale = false;
@@ -422,6 +453,26 @@ describe('docRights — управление документом на теле�
     await clickSettle(byText('Перенести')!);
     expect(h.docCalls.move).toEqual([{ path: 'docs/a.md', target: 'docs/guides', updateLinks: true }]);
     expect(navCalls).toEqual(['docs/guides/a.md']);
+  });
+
+  // M2-W2Dд (блокер 3): разовый индекс устаревал после переименования — ссылка
+  // на новое имя уходила в кодовый просмотрщик (resolveDocLink судит по knownDocs).
+  // Проба — сам сценарий вердикта: переименовать → ссылка на новое имя → переход
+  // на месте. Мутация: не применять res.index в followMove и не перепрашивать
+  // индекс — кейс краснеет на openFileCalls
+  it('индекс после переименования: ссылка на новое имя — переход на месте, не кодовый просмотрщик', async () => {
+    // ссылка в теле ведёт на НОВОЕ имя: резолвится из docs/a.md в docs/новая-ссылка.md
+    h.linkHref = 'новая-ссылка.md';
+    await renderDoc();
+    await openMenu();
+    await clickSettle(byText('Переименовать')!);
+    await typeIn(doc.querySelector('input') as HTMLInputElement, 'новая ссылка');
+    await clickSettle(byText('Переименовать')!);
+    expect(navCalls).toEqual(['docs/новая-ссылка.md']);
+    // тап по ссылке на новое имя: индекс свежий — это ДОКУМЕНТ, переход на месте
+    await clickSettle(doc.querySelector('[data-testid="link-doc"]') as HTMLElement);
+    expect(openFileCalls, 'ссылка на свежий документ ушла в кодовый просмотрщик').toEqual([]);
+    expect(navCalls).toEqual(['docs/новая-ссылка.md', 'docs/новая-ссылка.md']);
   });
 
   it('редактор видит доступные типы, области и вложение по пути', async () => {
@@ -652,6 +703,47 @@ describe('docsRace — гонки и отказы', () => {
     expect(bodyText()).toContain('b.md');
     expect(bodyText()).not.toContain('a.md');
     expect(h.kb.calls).toEqual(['pA', 'pB']);
+  });
+
+  // M2-W2Dд (блокер 2): гонка «первичное открытие + silent-вызов в полёте».
+  // Старое условие finally (!silent && gen===current) запирало панель на
+  // «Загрузка…» навсегда: silent-вызов поднимал поколение, finally отброшенного
+  // ручного не срабатывал, у silent loading не снимался вовсе. Фикс: loading
+  // снимает ПОСЛЕДНЕЕ поколение, данные — по поколению (guard не тронут).
+  // Мутация: вернуть старое условие finally — кейс краснеет на «Загрузка…»
+  it('гонка «первичное открытие + silent в полёте»: панель выходит из загрузки с данными последнего поколения', async () => {
+    h.kb.defer = true;
+    await renderKnowledge(projectB);
+    // первичное открытие: не-silent запрос в полёте — панель загружается
+    expect(h.kb.calls).toEqual(['pB']);
+    expect(bodyText()).toContain('Загрузка…');
+    // knowledge_changed в полёте gen1: silent-вызов — gen2
+    expect(h.kb.onMsg, 'KnowledgePanel не подписан на realtime').not.toBeNull();
+    await act(async () => { h.kb.onMsg!({ type: 'knowledge_changed' }); await flush(); });
+    expect(h.kb.calls).toEqual(['pB', 'pB']);
+    // поздний ответ СТАРОГО поколения: отброшен, панель ещё грузится
+    await act(async () => {
+      h.kb.pending[0].res({
+        datasetId: 'dsOld',
+        documents: [{ id: 'dOld', name: 'docs/stale.md', indexingStatus: 'completed', tags: [] }],
+        total: 1,
+      });
+      await flush();
+    });
+    expect(bodyText()).not.toContain('stale.md');
+    expect(bodyText()).toContain('Загрузка…');
+    // ответ ПОСЛЕДНЕГО поколения: данные применены, loading снят
+    await act(async () => {
+      h.kb.pending[1].res({
+        datasetId: 'dsNew',
+        documents: [{ id: 'dNew', name: 'docs/fresh.md', indexingStatus: 'completed', tags: [] }],
+        total: 1,
+      });
+      await flush();
+    });
+    expect(bodyText(), 'панель осталась на «Загрузка…» — гонка её заперла').not.toContain('Загрузка…');
+    expect(bodyText()).toContain('fresh.md');
+    expect(bodyText()).not.toContain('stale.md');
   });
 
   it('отказ сохраняет ввод: переименование не потеряло набранное имя', async () => {

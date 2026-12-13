@@ -463,7 +463,12 @@ function KnowledgePanelBody({ project, isMobile = false, alwaysShowIcons = false
       if (gen !== genRef.current) return;
       if (!silent) setError(e instanceof Error ? e.message : 'Ошибка загрузки');
     } finally {
-      if (!silent && gen === genRef.current) setLoading(false);
+      // loading снимает ПОСЛЕДНЕЕ поколение — чем silent, тем нет: иначе гонка
+      // «ручной вызов + silent в полёте» запирала панель на «Загрузка…» навсегда
+      // (silent-вызов поднимает счётчик, и finally отброшенного ручного его не
+      // снимал, а у silent не снимал вовсе). Данные по-прежнему применяются
+      // строго по поколению — guard в try/catch не тронут
+      if (gen === genRef.current) setLoading(false);
     }
   }, [project.id]);
 

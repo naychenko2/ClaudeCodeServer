@@ -389,7 +389,10 @@ public class TasksController(
             return BadRequest(new { error = "Нужен текст заголовка" });
         try
         {
-            var r = await ai.NormalizeTitleAsync(UserId, req.Title, ct);
+            // projectId (B5, фича «Запрещённые провайдеры в локальных проектах») — проект задачи
+            // у вызывающего есть: по нему раннер пропускает шаг запрещённого провайдера в
+            // локальном проекте; чужой/несуществующий → null, поведение как до фичи.
+            var r = await ai.NormalizeTitleAsync(UserId, req.Title, ct, OwnProjectId(req.ProjectId));
             return Ok(new { title = r.Title, dueHint = r.DueHint });
         }
         catch (InvalidOperationException ex) { return StatusCode(502, new { error = ex.Message }); }
@@ -2426,7 +2429,7 @@ public class TasksController(
 public record GenerateDescriptionRequest(string Title, string? ProjectId = null);
 public record GenerateSubtasksRequest(string Title, string? Description = null, string? ProjectId = null);
 public record ClassifyTaskRequest(string Title, string? Description = null, string? ProjectId = null);
-public record NormalizeTitleRequest(string Title);
+public record NormalizeTitleRequest(string Title, string? ProjectId = null);
 public record FindDuplicateRequest(string Title, string? Description = null, string? ProjectId = null);
 
 // Допуск персоны задачи (W3-B7, разрез shared-projects-personas-cut-2026-11.md §3.2):

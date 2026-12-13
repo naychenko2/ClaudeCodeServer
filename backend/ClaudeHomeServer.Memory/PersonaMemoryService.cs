@@ -300,6 +300,9 @@ public sealed class PersonaMemoryService : Knowledge.IKnowledgeSyncParticipant, 
             if (candidates.Count == 0)   // нет соседей в зоне конфликта — обычное добавление
                 return Remember(ownerId, personaId, type, text, tags, sourceSessionId, salience, pending);
 
+            // B5 (фича «Запрещённые провайдеры в локальных проектах»): признак localProject не
+            // передаётся — персональная память per-owner, проектного контекста у пути нет
+            // (сфера действия фичи — контекст локального проекта, а не владелец).
             var decision = await _resolver.ResolveAsync(ownerId, trimmed, TypeLabel(type), candidates);
             switch (decision.Op)
             {

@@ -113,7 +113,11 @@ public class TaskAiService(IProjectManager projects, IConfiguration config,
 
     // «сделаю отчёт завтра» → {title:"Сделать отчёт", dueHint:"завтра"}. Повелительное наклонение,
     // без мусора транскрибатора; упомянутый срок выносится в dueHint (парсинг даты — на вызывающем).
-    public async Task<TaskTitleNormalization> NormalizeTitleAsync(string? ownerId, string rawTitle, CancellationToken ct)
+    // projectId (B5, фича «Запрещённые провайдеры в локальных проектах») — проект задачи у
+    // вызывающего есть: по нему раннер пропускает шаг запрещённого провайдера в локальном
+    // проекте. null — проектного контекста нет, поведение как до фичи.
+    public async Task<TaskTitleNormalization> NormalizeTitleAsync(string? ownerId, string rawTitle, CancellationToken ct,
+        string? projectId = null)
     {
         var prompt =
             "Приведи заголовок задачи к аккуратному виду: повелительное наклонение («Сделать», «Позвонить»), " +
@@ -122,7 +126,8 @@ public class TaskAiService(IProjectManager projects, IConfiguration config,
             "Ответь ТОЛЬКО JSON: {\"title\":\"…\",\"dueHint\":\"…|null\"}. Смысл не меняй.\n\n" +
             $"Заголовок: {rawTitle.Trim()}";
         var raw = await cheap.RunAsync(Llm.LocalActionCatalog.TaskNormalizeTitle, prompt,
-            config["Tasks:AiModel"] ?? "haiku", ownerId, ct: ct);
+            config["Tasks:AiModel"] ?? "haiku", ownerId, jsonFormat: null,
+            localProject: IsLocalProject(projectId), ct: ct);
         var json = ExtractJsonObject(raw);
         if (json is null) return new TaskTitleNormalization(rawTitle.Trim(), null);
         try

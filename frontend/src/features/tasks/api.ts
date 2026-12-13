@@ -179,9 +179,10 @@ export const tasksApi = {
       request<{ priority: string | null; labels: string[] }>('/tasks/ai/classify', {
         method: 'POST', body: JSON.stringify({ title, description: description ?? null, projectId: projectId ?? null }),
       }),
-    aiNormalizeTitle: (title: string) =>
+    // Локальный проект задачи (B5): projectId — чтобы бэк пропустил шаг запрещённого провайдера
+    aiNormalizeTitle: (title: string, projectId?: string | null) =>
       request<{ title: string; dueHint: string | null }>('/tasks/ai/normalize-title', {
-        method: 'POST', body: JSON.stringify({ title }),
+        method: 'POST', body: JSON.stringify({ title, projectId: projectId ?? null }),
       }),
     aiFindDuplicate: (title: string, description?: string | null, projectId?: string | null) =>
       request<{ duplicateId: string | null; reason: string | null }>('/tasks/ai/find-duplicate', {

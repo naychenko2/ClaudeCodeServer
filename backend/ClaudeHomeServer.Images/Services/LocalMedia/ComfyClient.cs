@@ -517,6 +517,14 @@ public sealed class ComfyClient(IHttpClientFactory http, IConfiguration config)
         {
             throw new ComfyException($"ComfyUI недоступен ({what})", ex);
         }
+        // Таймаут HttpClient (60 с): TaskCanceledException с живым токеном вызова — тот же контракт,
+        // что у SendJsonAsync. Отмена вызывающим (тот же тип, но ct уже отменён) здесь НЕ ловится
+        // и уходит наверх как отмена: /free не должен ронять съёмку таймаутом, а отмена пользователя
+        // должна её прервать (SANA-6b)
+        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new ComfyException($"ComfyUI не ответил вовремя ({what})", ex);
+        }
     }
 
     private async Task<JsonNode?> SendJsonAsync(Func<HttpClient, Task<HttpResponseMessage>> send, string what,

@@ -30,6 +30,9 @@ public sealed class FakeComfy : HttpMessageHandler
     public List<JsonObject> FreeCalls { get; } = [];
     // /free отказывает (500) — проверка, что отказ не роняет съёмку
     public bool FailFree { get; set; }
+    // Срабатывает перед ответом /free: тест подставляет таймаут HttpClient или отмену вызова
+    // (бросает TaskCanceledException, как настоящий клиент; SANA-6b)
+    public Action? OnFree { get; set; }
 
     private int _promptSeq;
 
@@ -75,6 +78,7 @@ public sealed class FakeComfy : HttpMessageHandler
         // в ComfyUI /free чужие задания не снимает, флаги потребляются между ними
         if (request.Method == HttpMethod.Post && path == "/free")
         {
+            OnFree?.Invoke();
             FreeCalls.Add(JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!.AsObject());
             if (FailFree) return new HttpResponseMessage(HttpStatusCode.InternalServerError);
             return Json(new JsonObject { ["success"] = true });

@@ -293,6 +293,54 @@ public class LocalManualModelsTests
             "предупреждение в логе, а не молчаливое продолжение");
     }
 
+    // SANA-6b: ComfyUI завис — /free упёрся в таймаут HttpClient (60 с). Таймаут НЕ отмена
+    // (токен вызова жив): съёмка не падает с ложным «не уложилось в N минут», а ставится дальше
+    [Fact]
+    public async Task SanaFreeVram_TaymautFreePerezhivaetsyaISyomkaProdoljaetsya()
+    {
+        var comfy = new FakeComfy
+        {
+            // Подставной TaskCanceledException, какой бросает HttpClient по таймауту: токен вызова не отменён
+            OnFree = () => throw new TaskCanceledException("The request canceled because the timeout elapsed."),
+        };
+        var log = new CapturingLogger();
+        var config = Config(("LocalMedia:Sana25Enabled", "true"));
+        var client = new ComfyClient(new FakeComfyFactory(comfy), config);
+        var images = new LocalImageMediaAdapter(client, config, NullLogger<LocalImageMediaAdapter>.Instance);
+        var video = new LocalVideoMediaAdapter(client, config, images, log);
+
+        var submitted = await video.SubmitAsync(Sana(), default);
+
+        submitted.Ticket.Should().NotBeNull(submitted.Error);
+        submitted.Busy.Should().BeFalse("таймаут /free — не занятость очереди");
+        comfy.Requests.Should().Contain("POST /free");
+        comfy.Prompts.Should().HaveCount(1, "задача встаёт в очередь несмотря на таймаут /free");
+        log.Messages.Should().Contain(m => m.Contains("Не удалось выгрузить VRAM"),
+            "предупреждение в логе, а не молчаливое продолжение");
+    }
+
+    // SANA-6b: отмена пользователя во время /free не маскируется под «сбой выгрузки» — токен
+    // вызова отменён, исключение уходит наверх и прерывает съёмку
+    [Fact]
+    public async Task SanaFreeVram_OtmanaVoVremyaFreePreryvaetSyomku()
+    {
+        using var cts = new CancellationTokenSource();
+        var comfy = new FakeComfy
+        {
+            // Отмена посреди запроса: настоящий клиент бросает с отменённым токеном — подставляем то же
+            OnFree = () => { cts.Cancel(); throw new TaskCanceledException("The operation is canceled."); },
+        };
+        var config = Config(("LocalMedia:Sana25Enabled", "true"));
+        var client = new ComfyClient(new FakeComfyFactory(comfy), config);
+        var images = new LocalImageMediaAdapter(client, config, NullLogger<LocalImageMediaAdapter>.Instance);
+        var video = new LocalVideoMediaAdapter(client, config, images, NullLogger<LocalVideoMediaAdapter>.Instance);
+
+        var submit = () => video.SubmitAsync(Sana(), cts.Token);
+
+        await submit.Should().ThrowAsync<OperationCanceledException>("отмена пользователя прерывает съёмку, а не гасится как сбой /free");
+        comfy.Prompts.Should().BeEmpty("съёмка прервана до постановки графа");
+    }
+
     private sealed class CapturingLogger : ILogger<LocalVideoMediaAdapter>
     {
         public List<string> Messages { get; } = [];

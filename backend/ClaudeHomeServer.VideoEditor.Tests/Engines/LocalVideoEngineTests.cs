@@ -440,4 +440,98 @@ public class LocalVideoEngineTests
         result.Outcome.Should().Be(VideoOutcome.Ok);
         recorder.Events.Should().Contain(p => p.Gpu == gpu, "отчёт несёт живой снимок очереди GPU");
     }
+
+    // ── SANA-Video 2.5 (SANA-3): съёмка только по тексту, профиль 1344×768 / 5 с ─────
+
+    private static Mock<ILocalVideoMedia> SanaSeam()
+    {
+        var media = new Mock<ILocalVideoMedia>();
+        media.SetupGet(m => m.Available).Returns(true);
+        media.SetupGet(m => m.Configured).Returns(true);
+        media.Setup(m => m.Installed(It.IsAny<string>())).Returns<string>(id => LocalVideoModels.IsSana25(id));
+        return media;
+    }
+
+    private static VideoModelInfo Sana(LocalVideoEngine engine) => engine.Models.Single(m => m.Id == LocalVideoEngine.Sana25);
+
+    private static VideoRequest SanaReq(VideoFrameBytes? a = null, VideoFrameBytes? b = null, int sec = 5,
+        JsonObject? p = null, ResolvedFormat? format = null) =>
+        new(LocalVideoEngine.Sana25, VideoEditScope.Of(ServerProject), "лиса бежит по полю", a, b, sec,
+            "16:9", Sound: true, Params: p, Seed: 42, Format: format);
+
+    [Fact]
+    public async Task SanaRun_Success_РазмерПрофиля1344x768_ШовНесётМодельБезКадров()
+    {
+        var media = SanaSeam();
+        LocalVideoRequest? sent = null;
+        media.Setup(m => m.SubmitAsync(It.IsAny<LocalVideoRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<LocalVideoRequest, CancellationToken>((r, _) => sent = r)
+            .ReturnsAsync(new LocalVideoSubmitted("t-s", 0, 80, null));
+        media.Setup(m => m.PollAsync("t-s", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new LocalVideoPoll(LocalVideoState.Completed, null,
+                new LocalVideoFile([9, 9], "video/mp4", ".mp4", HasSound: true), null));
+        var engine = Fast(media.Object);
+
+        var result = await engine.RunAsync(SanaReq(), new Recorder(), CancellationToken.None);
+
+        result.Outcome.Should().Be(VideoOutcome.Ok);
+        result.File!.Width.Should().Be(1344, "профиль SANA-1: результат 1344×768");
+        result.File.Height.Should().Be(768);
+        sent!.Model.Should().Be(LocalVideoModels.Sana25);
+        sent.FirstFrame.Should().BeEmpty("съёмка только по тексту");
+        sent.LastFrame.Should().BeNull();
+        sent.Seconds.Should().Be(5);
+        sent.Size.Should().Be("full");
+        sent.Fast.Should().BeNull();
+        sent.Seed.Should().Be(42);
+    }
+
+    [Fact]
+    public async Task SanaRun_КадрыДлительностьМаксПараметры_ОтказДоШваНульОтправок()
+    {
+        var media = Untouchable();
+        var engine = new LocalVideoEngine(media.Object);
+        var max = new ResolvedFormat(FormatModes.Aspect, "16:9", FormatTier.Standard, 1344, 768, "768p",
+            FormatPostSteps.Upscale, false, false, null);
+        var cases = new (VideoRequest Req, string Reason)[]
+        {
+            (SanaReq(a: new VideoFrameBytes([1], "image/png")), "только по тексту"),
+            (SanaReq(b: new VideoFrameBytes([1], "image/png")), "только по тексту"),
+            (SanaReq(a: new VideoFrameBytes([1], "image/png"), b: new VideoFrameBytes([2], "image/png")), "только по тексту"),
+            (SanaReq(sec: 4), "5 секунд"),
+            (SanaReq(sec: 10), "5 секунд"),
+            (SanaReq(format: max), "Макс"),
+            (SanaReq(p: new JsonObject { ["fast"] = true }), "fast"),
+        };
+
+        foreach (var (req, reason) in cases)
+        {
+            var result = await engine.RunAsync(req, new Recorder(), CancellationToken.None);
+            result.Outcome.Should().Be(VideoOutcome.Rejected, $"{req.DurationSec} с / params={req.Params is not null}");
+            result.Error.Should().Contain(reason);
+            result.Charged.Should().BeFalse();
+        }
+        media.Invocations.Should().BeEmpty("отказ происходит в Compose — до чтения и до GPU");
+    }
+
+    [Fact]
+    public async Task SanaEstimate_EtaИзТаблицыЗамеров_ШовСпрашиваетПодМоделью()
+    {
+        var media = SanaSeam();
+        media.Setup(m => m.QueueLengthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        LocalVideoRequest? shaped = null;
+        media.Setup(m => m.EtaSeconds(It.IsAny<LocalVideoRequest>()))
+            .Callback<LocalVideoRequest>(r => shaped = r)
+            .Returns(80);
+        var engine = new LocalVideoEngine(media.Object);
+
+        var estimate = await engine.EstimateAsync(Sana(engine), SanaReq(), CancellationToken.None);
+
+        estimate.Amount.Should().Be(0);
+        estimate.EtaSeconds.Should().Be(80);
+        shaped!.Model.Should().Be(LocalVideoModels.Sana25, "время спрашивают по модели: 5 с, full");
+        shaped.Seconds.Should().Be(5);
+        shaped.Size.Should().Be("full");
+        shaped.FirstFrame.Should().BeEmpty();
+    }
 }

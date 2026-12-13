@@ -122,6 +122,19 @@ public static class VideoFormatCatalog
         WireParam: null,
         NativeNote: "только 768p (1344×768)");
 
+    // ── local SANA-Video 2.5 ──────────────────────────────────────────────────────────
+
+    // Одна ступень — 768p (1344×768, 16:9): проверенный профиль SANA-1. Портрета, половины (768×448) и
+    // «Макс» нет: латентов у съёмки SANA нет, увеличивать латентом нечем. Крупнее — отдельным
+    // «Увеличить» после съёмки (RelayVSR)
+    public static MediaFormatCaps LocalSana25(IReadOnlyList<string> aspects) => new(
+        "SANA-Video 2.5",
+        aspects,
+        [new FormatTierSpec(FormatTier.Standard, "768p", Sizes(aspects, 1344, 768), "768p")],
+        Exact: null,
+        WireParam: null,
+        NativeNote: "только 768p (1344×768)");
+
     private static IReadOnlyDictionary<string, FormatSize> Sizes(IReadOnlyList<string> aspects, int w, int h)
     {
         var sizes = new Dictionary<string, FormatSize>(StringComparer.Ordinal);

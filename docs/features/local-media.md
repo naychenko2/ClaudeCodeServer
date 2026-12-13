@@ -959,3 +959,55 @@ ComfyUI 0.48 (keep 20 %), «pi-Flow Scheduler» на 2 шага, «DWD Decode».
 Установка — `deploy/comfyui/audio/README.md`, «Ручные модели картинок», и для pi-H3 — узел ComfyUI-piFlow (f259c78d,
 `requires-comfyui >=0.45`) в `~/ComfyUI-h3/custom_nodes` плюс адаптер в `models/loras` и рестарт `comfyui-h3` при пустой
 очереди. Живой smoke — `LocalManualModelsLiveTests` (переменная `CCS_LIVE_COMFY`, аренду арбитра берёт запускающий).
+
+## SANA-Video 2.5 — ручная модель только по тексту (2026-12-13)
+
+Экспериментальная, **только ручной выбор** (`local/sana-video-2.5`, `ManualOnly`): «Авто» и умолчания её не берут,
+шлюз площадки её не знает. Стенд, лицензии и ведомость — задача SANA-1 (ca86ec9a), код — SANA-2…SANA-4.
+
+| Модель | Где | Проверенный профиль | Время (замер) |
+|---|---|---|---|
+| SANA-Video 2.5, Yebisu FineQuant w6a8 (`sana-video-2.5`) | «Видео», `local` | 1344×768, 16:9, 5 с (120 к, 24 к/с), 4 шага, **только по тексту** — кадров A и B нет; звук; без «Макс» и параметров | 66,75 с исполнения, 73,7 с от отправки (котировка 80 с) |
+
+**Тумблер** — `LocalMedia:Sana25Enabled`, по умолчанию `false` (`LocalMediaOptions`). Метод шва `Installed` даёт
+модель в каталог только при включённом тумблере. Пока он выключен, адаптер отказывает: «SANA-Video 2.5 не установлена
+на локальной видеокарте».
+
+**Отказы, а не молчаливое игнорирование.** Кадры отклоняются на трёх уровнях:
+
+- котировка `VideoEditJobService` — `invalid_request` «SANA-Video 2.5 снимает только по тексту: уберите кадры A и B»;
+- `LocalVideoEngine.ComposeSana25` — тот же текст плюс длительность не 5 с, «Макс» и любой параметр;
+- адаптер `LocalVideoMediaAdapter.Sana25.cs` — непустой `FirstFrame` или любой `LastFrame`, включая пустой массив.
+
+Фронт видит признак `textOnly` в `VideoModelDto` (контракт ADR-022). `runReason` не даёт запуск со сценой с кадром
+и пишет «SANA-Video 2.5 снимает только по тексту: уберите кадры A и B или выберите другую модель» (`textOnly` в
+`VideoSceneDto.cs`, `runReason` в `frontend/src/features/videoEditor/scene/model.ts`).
+
+**Граф** — `ComfyWorkflows.Sana25Video`: эталон стенда (`ComfyReference/sana25_1344x768.json`), узлы
+`SANAVideo25ModelLoader` (`gpu_resident`), `SANAVideo25TextEncode`, `SANAVideo25Sampler` (звук — его второй выход),
+`SANAVideo25VAEDecode`, затем `CreateVideo` и `SaveVideo` (MP4/H264, ffprobe эталона: AAC LC 32 кГц стерео). Имена
+весов — константы ведомости. Источники VAE закреплены путём `/home/an/sana25-254b252d/assets`: значение от клиента
+или репозиторий HF означал бы сетевую загрузку. Очередь, отмена и реестр прогонов — общие с H3.
+
+**Лицензия** (метка `VideoLicense`, `Permissive`): «MiniMax H3 + LTX-2: коммерция до $10 млн выручки, вне
+ЕС/UK/KR/US». SANA-Video (NVIDIA), узлы Yebisu и Qwen3-VL — Apache-2.0. Few-step чекпойнт дистиллирован с MiniMax-H3,
+аудио-VAE взят из H3 — отсюда MiniMax H3 Community License. Видео-VAE — LTX-2 Community License. Оговорка: в зеркале
+NVIDIA лицензия видео-VAE не указана, совпадение весов с Lightricks известно только из документации NVlabs.
+Некоммерческих компонентов нет. Условия целиком — в README установки.
+
+**Ограничения.**
+
+- Узел грузит модель мимо `comfy.model_management`, пик ≈ 23 ГиБ из 24, и модели предыдущего графа ComfyUI сам не
+  выгружает. Это делает адаптер: перед постановкой графа он зовёт `ComfyClient.FreeAsync` (`POST /free`, шаг SANA-6,
+  дефект 1b6acae3), сбой выгрузки съёмку не роняет. Пределы — флаг `/free` потребляется между заданиями и может
+  опоздать за чужим прогоном, а модели самой SANA он не снимает; их проверяют пункты 7, 9 и 10 приёмки
+  (README, раздел 5) до включения на бою.
+- Качество против H3 и LTX не сравнивалось.
+- В каталоге видна только после починки проброса `Installed` в `LocalVideoMediaRouter` (дефект 1a3d228a).
+
+Установка, ведомость SHA-256, приёмка и откат — [deploy/comfyui/sana25/README.md](../../deploy/comfyui/sana25/README.md)
+и [manifest.json](../../deploy/comfyui/sana25/manifest.json). Вариант подключения — «а»: узел в рабочий `comfyui-h3`
+и общая очередь, зависимости совместимы. На 13.12 узел туда **не установлен**, тумблер в бою выключен. Установка,
+рестарт `comfyui-h3` и включение тумблера — только с разрешения Андрея после приёмки. Живой smoke —
+`LocalManualModelsLiveTests.Живой_SANA_по_тексту_со_звуком` против изолированного стенда :8191 (`CCS_LIVE_COMFY`):
+это проверка формата файла, а не приёмка — звук слушает человек.

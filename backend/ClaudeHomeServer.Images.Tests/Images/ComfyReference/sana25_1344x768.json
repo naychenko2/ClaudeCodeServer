@@ -1,0 +1,75 @@
+{
+  "1": {
+    "class_type": "SANAVideo25ModelLoader",
+    "inputs": {
+      "model_name": "sana_video_2.5_fewstep_yebisu_w6a8.safetensors",
+      "offload_mode": "gpu_resident"
+    }
+  },
+  "2": {
+    "class_type": "SANAVideo25TextEncode",
+    "inputs": {
+      "text_encoder_name": "qwen3_vl_4b_sana25_yebisu_int8.safetensors",
+      "prompt": "integrated_multimodal_description: [Shot 1] A stationary camera frames a wooden pendulum clock. Its polished brass pendulum swings in a steady rhythm.\n\noverall_soundscape: A clearly audible mechanical tick at the end of each swing, alternating tick and tock.\n\nnon_diegetic_music: N/A",
+      "max_length": 1024
+    }
+  },
+  "3": {
+    "class_type": "SANAVideo25Sampler",
+    "inputs": {
+      "sana25_model": [
+        "1",
+        0
+      ],
+      "cond": [
+        "2",
+        0
+      ],
+      "width": 1344,
+      "height": 768,
+      "duration": 5,
+      "fps": 24,
+      "steps": 4,
+      "seed": 42,
+      "audio_vae_source": "/home/an/sana25-254b252d/assets"
+    }
+  },
+  "4": {
+    "class_type": "SANAVideo25VAEDecode",
+    "inputs": {
+      "video_latent": [
+        "3",
+        0
+      ],
+      "video_vae_source": "/home/an/sana25-254b252d/assets",
+      "tiled": true
+    }
+  },
+  "5": {
+    "class_type": "CreateVideo",
+    "inputs": {
+      "images": [
+        "4",
+        0
+      ],
+      "audio": [
+        "3",
+        1
+      ],
+      "fps": 24.0
+    }
+  },
+  "6": {
+    "class_type": "SaveVideo",
+    "inputs": {
+      "video": [
+        "5",
+        0
+      ],
+      "filename_prefix": "video/sana25-42",
+      "format": "mp4",
+      "format.codec": "h264",
+      "format.codec.encoding": "auto"
+    }
+  }
+}

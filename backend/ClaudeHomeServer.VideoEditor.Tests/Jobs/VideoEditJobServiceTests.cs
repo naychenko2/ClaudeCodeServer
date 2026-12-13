@@ -1,12 +1,17 @@
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
+using ClaudeHomeServer.Services.ChatContext;
 using ClaudeHomeServer.Services.Composition;
+using ClaudeHomeServer.Services.Media;
 using ClaudeHomeServer.Services.Spend;
+using ClaudeHomeServer.Services.VideoEditor.ChatContext;
 using ClaudeHomeServer.Services.VideoEditor.Contracts;
+using ClaudeHomeServer.Services.VideoEditor.Engines;
 using ClaudeHomeServer.Services.VideoEditor.Jobs;
 using ClaudeHomeServer.Services.VideoEditor.Scenes;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using Xunit;
 
 namespace ClaudeHomeServer.Services.VideoEditor.Tests.Jobs;
@@ -85,12 +90,12 @@ public sealed class VideoEditJobServiceTests : IDisposable
             null, true, "r1", null));
     }
 
-    private VideoEditJobService Service(IEnumerable<IVideoEngine> engines)
+    private VideoEditJobService Service(IEnumerable<IVideoEngine> engines, VideoContextLaunch? context = null)
     {
         var workspace = new VideoEditWorkspace(Path.Combine(_root, "ws"));
         var threads = new VideoJobThreads(_store, NullLogger<VideoJobThreads>.Instance, broadcaster: _events);
         return new VideoEditJobService(engines, workspace, threads, NullLogger<VideoEditJobService>.Instance,
-            spend: _spend, broadcaster: _events);
+            spend: _spend, broadcaster: _events, context: context);
     }
 
     private string AddScene(string text = "закат над морем")
@@ -432,5 +437,194 @@ public sealed class VideoEditJobServiceTests : IDisposable
         captured!.OwnerId.Should().Be(Owner);
         captured!.SessionId.Should().Be(Session);
         captured!.Heavy.Should().BeTrue("local H3 держит GPU — тяжёлый прогон");
+    }
+
+    // ── SANA-Video 2.5 (SANA-3): ручной local, съёмка только по тексту ────────────────
+
+    // Мир с настоящим движком local и установленной SANA. Проект — на диске с файлом кадра:
+    // позволяет проверить, что отказ происходит ДО чтения кадра и до GPU
+    private sealed class SanaWorld
+    {
+        public string ProjectDir { get; }
+        public VideoEditScope Scope { get; }
+        public Mock<ILocalVideoMedia> Media { get; } = new();
+        public LocalVideoEngine Engine { get; }
+
+        public SanaWorld(string root)
+        {
+            ProjectDir = Path.Combine(root, "proj-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(ProjectDir, "video"));
+            File.WriteAllBytes(Path.Combine(ProjectDir, "video", "a.png"), [10, 11]);
+            Scope = new VideoEditScope("proj1", new Project { Id = "proj1", RootPath = ProjectDir });
+            Media.SetupGet(m => m.Available).Returns(true);
+            Media.SetupGet(m => m.Configured).Returns(true);
+            Media.Setup(m => m.Installed(It.IsAny<string>())).Returns<string>(id => LocalVideoModels.IsSana25(id));
+            Media.Setup(m => m.QueueLengthAsync(It.IsAny<CancellationToken>())).ReturnsAsync(0);
+            Engine = new LocalVideoEngine(Media.Object);
+        }
+    }
+
+    private (VideoEditJobService Svc, SanaWorld World) SanaService()
+    {
+        var world = new SanaWorld(_root);
+        return (Service([world.Engine]), world);
+    }
+
+    private static VideoQuoteRequest SanaQuote(string scene, int? duration = null) =>
+        new(Session, scene, "local", LocalVideoEngine.Sana25, 1, duration, null, null);
+
+    private const string SanaFramesText = "SANA-Video 2.5 снимает только по тексту: уберите кадры A и B";
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task SanaQuoteFrames_КадрыВСцене_Котировка400АдресныйТекстНульЗаданий(bool frameA, bool frameB)
+    {
+        var (svc, w) = SanaService();
+        var settings = new VideoSceneSettingsDto(
+            frameA ? FrameRef.File("video/a.png") : null,
+            frameB ? FrameRef.File("video/b.png") : null,
+            "закат над морем", null, null, null, null, null, null);
+        var scene = _store.AddScene(Owner, Session, "", settings, null).Scene!.SceneId;
+
+        var result = await svc.QuoteAsync(Owner, w.Scope, SanaQuote(scene), default);
+
+        result.ErrorCode.Should().Be(VideoEditorErrors.InvalidRequest);
+        result.Error.Should().Be(SanaFramesText);
+        _store.Get(Owner, Session).Scenes.Single().Launches.Should().BeEmpty("котировки нет — заданий нет");
+        w.Media.Verify(m => m.SubmitAsync(It.IsAny<LocalVideoRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SanaQuoteFrames_КадрРеференсомВКонтексте_Котировка400ТотЖеТекст()
+    {
+        var (svc, w) = SanaService();
+        var kind = new VideoContextKind(_store);
+        var registry = new ContextKindRegistry([kind, new ProjectFileContextKind()]);
+        var ctx = new ChatContextStore(Path.Combine(_root, "ctx-" + Guid.NewGuid().ToString("N")), registry);
+        var scene = AddScene();
+        ctx.SetPrimary(Owner, Session,
+            new ContextItem("p", "video-scene", new() { ["sceneId"] = scene }, null, ContextActor.Human, DateTime.UtcNow), null);
+        ctx.AddRef(Owner, Session,
+            new ContextItem("r1", "project-file", new() { ["path"] = "video/a.png" }, "frame-a", ContextActor.Human,
+                DateTime.UtcNow), null);
+        var revision = ctx.Get(Owner, Session).Revision;
+        var contextSvc = Service([w.Engine], context: new VideoContextLaunch(ctx, registry));
+
+        var result = await contextSvc.QuoteAsync(Owner, w.Scope,
+            new VideoQuoteRequest(Session, "", "local", LocalVideoEngine.Sana25, 1, 5, null, null, revision), default);
+
+        result.ErrorCode.Should().Be(VideoEditorErrors.InvalidRequest);
+        result.Error.Should().Be(SanaFramesText, "кадры берутся из контекста при ревизии — отказ тот же");
+        w.Media.Verify(m => m.SubmitAsync(It.IsAny<LocalVideoRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // Хвосты b250a9b3 п.3: провайдер не задан («Авто»), модель выбрана явно и установлена —
+    // адресный 400 про кадры не должен растворяться в общем «нет доступного поставщика»
+    [Fact]
+    public async Task SanaQuoteFrames_ПровайдерАвтоМодельЯвно_Котировка400АдресныйТекстПроКадры()
+    {
+        var (svc, w) = SanaService();
+        var settings = new VideoSceneSettingsDto(
+            FrameRef.File("video/a.png"), null,
+            "закат над морем", null, null, null, null, null, null);
+        var scene = _store.AddScene(Owner, Session, "", settings, null).Scene!.SceneId;
+
+        var result = await svc.QuoteAsync(Owner, w.Scope,
+            new VideoQuoteRequest(Session, scene, null, LocalVideoEngine.Sana25, 1, 5, null, null), default);
+
+        result.ErrorCode.Should().Be(VideoEditorErrors.InvalidRequest,
+            "модель выбрана явно — отказ адресный, даже если провайдер «Авто»");
+        result.Error.Should().Be(SanaFramesText);
+        _store.Get(Owner, Session).Scenes.Single().Launches.Should().BeEmpty("котировки нет — заданий нет");
+        w.Media.Verify(m => m.SubmitAsync(It.IsAny<LocalVideoRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SanaQuote_НевернаяДлительность_ПричинаПроМодельНеПроКадры()
+    {
+        var (svc, w) = SanaService();
+        var scene = AddScene();
+
+        var result = await svc.QuoteAsync(Owner, w.Scope, SanaQuote(scene, duration: 8), default);
+
+        result.ErrorCode.Should().Be(VideoEditorErrors.InvalidRequest);
+        result.Error.Should().NotContain("только по тексту", "причина про длительность не подменяется ошибкой кадров");
+        result.Error.Should().Contain("8 с");
+        w.Media.Verify(m => m.SubmitAsync(It.IsAny<LocalVideoRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SanaStart_НепустыеParams_ОтказСИменемПоляДоЗапуска()
+    {
+        var (svc, w) = SanaService();
+        var scene = AddScene();
+        var quote = (await svc.QuoteAsync(Owner, w.Scope, SanaQuote(scene), default)).Value!;
+
+        var result = await svc.StartAsync(Owner, w.Scope,
+            new VideoLaunchRequest(quote.QuoteId, Session, scene, Params: new() { ["fast"] = true }), default);
+
+        result.ErrorCode.Should().Be(VideoEditorErrors.InvalidRequest);
+        result.Error.Should().Contain("fast").And.NotContain("только по тексту");
+        _store.Get(Owner, Session).Scenes.Single().Launches.Should().BeEmpty("съёмки нет");
+        w.Media.Verify(m => m.SubmitAsync(It.IsAny<LocalVideoRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task SanaQuote_ЖеланиеМакс_РешаетсяБезUpscale_PostStepНеОбещается()
+    {
+        var (svc, w) = SanaService();
+        var scene = AddScene();
+        var max = new MediaFormat(FormatModes.Aspect, "16:9", FormatTier.Max, null, null, ContextActor.Human, DateTime.UtcNow);
+
+        var quote = await svc.QuoteAsync(Owner, w.Scope, SanaQuote(scene) with { Format = max }, default);
+
+        quote.Value!.Price.PostStep.Should().BeNull("'Макс' у SANA — не увеличение: латентов у съёмки нет");
+        quote.Value.Format!.Substituted.Should().BeTrue("«Макс» заменён ближайшей ступенью 768p с пометкой");
+        quote.Value.Format.PostStep.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task SanaStaleQuote_ДваОдновременныхСтартаПоОднойКотировке_ОдноЗадание()
+    {
+        var (svc, w) = SanaService();
+        w.Media.Setup(m => m.SubmitAsync(It.IsAny<LocalVideoRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new LocalVideoSubmitted("t-1", 0, 80, null));
+        w.Media.Setup(m => m.PollAsync("t-1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new LocalVideoPoll(LocalVideoState.Completed, null,
+                new LocalVideoFile([1, 2, 3], "video/mp4", ".mp4", HasSound: true), null));
+        var scene = AddScene();
+        var quote = (await svc.QuoteAsync(Owner, w.Scope, SanaQuote(scene), default)).Value!;
+
+        var starts = await Task.WhenAll(
+            svc.StartAsync(Owner, w.Scope, new VideoLaunchRequest(quote.QuoteId, Session, scene), default),
+            svc.StartAsync(Owner, w.Scope, new VideoLaunchRequest(quote.QuoteId, Session, scene), default));
+        var winners = starts.Where(s => s.Value is not null).ToList();
+        winners.Should().ContainSingle("две попытки по одной котировке не создают две съёмки");
+        await svc.WhenDone(winners[0].Value!.JobId);
+
+        _store.Get(Owner, Session).Scenes.Single().Launches.Should().HaveCount(1);
+        w.Media.Verify(m => m.SubmitAsync(It.IsAny<LocalVideoRequest>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SanaStaleQuote_КадрПоявилсяПослеКотировки_ОтказДоЧтенияИGPU()
+    {
+        var (svc, w) = SanaService();
+        var scene = AddScene();
+        var quote = (await svc.QuoteAsync(Owner, w.Scope, SanaQuote(scene), default)).Value!;
+        // Между котировкой и запуском сцена поменялась: появился кадр A
+        var settings = _store.Get(Owner, Session).Scenes.Single(s => s.SceneId == scene).Settings;
+        _store.SetSettings(Owner, Session, scene, settings with { FrameA = FrameRef.File("video/a.png") }, null)
+            .Status.Should().Be(VideoThreadWriteStatus.Ok);
+
+        var started = await svc.StartAsync(Owner, w.Scope, new VideoLaunchRequest(quote.QuoteId, Session, scene), default);
+
+        started.ErrorCode.Should().Be(VideoEditorErrors.InvalidRequest);
+        started.Error.Should().Be(VideoEditJobService.QuoteMismatchText, "устаревшая попытка отклоняется, без исключения");
+        _store.Get(Owner, Session).Scenes.Single().Launches.Should().BeEmpty("ноль заданий");
+        w.Media.Verify(m => m.SubmitAsync(It.IsAny<LocalVideoRequest>(), It.IsAny<CancellationToken>()), Times.Never,
+            "повторная проверка отклоняет попытку до чтения кадра и до GPU");
     }
 }

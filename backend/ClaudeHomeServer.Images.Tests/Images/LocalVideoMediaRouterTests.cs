@@ -56,12 +56,13 @@ public class LocalVideoMediaRouterTests : IDisposable
             new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
     }
 
-    private IConfiguration Config() => new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+    private IConfiguration Config(bool sana25Enabled = false) => new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
     {
         ["DataPath"] = Path.Combine(_dir, "data", "projects.json"),
         ["LocalMedia:Enabled"] = "true",
         ["LocalMedia:ComfyUrl"] = "http://comfy.test:8188",
         ["LocalMedia:MaxVideoSeconds"] = "10",
+        ["LocalMedia:Sana25Enabled"] = sana25Enabled ? "true" : "false",
     }).Build();
 
     private LocalMediaProviderSettingsStore Store(string mode)
@@ -239,5 +240,26 @@ public class LocalVideoMediaRouterTests : IDisposable
         pollB.State.Should().Be(LocalVideoState.Completed);
         pollA.File!.Bytes.Should().Equal(a.Ticket == "gw-1" ? mp4A : mp4B);
         pollB.File!.Bytes.Should().Equal(b.Ticket == "gw-1" ? mp4A : mp4B);
+    }
+
+    // ─── дефект 1a3d228a: Installed пробрасывается — ручные модели видны в каталоге только у comfy ───
+
+    [Fact]
+    public void Роутер_InstalledПробрасываетТумблерSana_ТолькоВComfyРежиме()
+    {
+        // Тумблер включён, режим comfy: модель установлена на стенде. Шов — как его отдаёт DI
+        // (LocalMediaRegistration): вызов через интерфейс, это путь продакшена
+        var store = Store(LocalMediaProviderSettings.ModeComfy);
+        ILocalVideoMedia router = new LocalVideoMediaRouter(LocalVideo(Config(sana25Enabled: true), store), Remote(store), store);
+        router.Installed(LocalVideoModels.Sana25).Should().BeTrue("тумблер включён и режим comfy — модель видна в каталоге");
+
+        // Не comfy: площадной шлюз ручные модели не несёт — в адаптер не идём
+        store.Save(new LocalMediaProviderSettings(LocalMediaProviderSettings.ModeGateway, "https://gw.test"));
+        router.Installed(LocalVideoModels.Sana25).Should().BeFalse("режим gateway — Installed только у своего ComfyUI");
+
+        // Тумблер выключен: в comfy модель тоже не установлена
+        store.Save(new LocalMediaProviderSettings(LocalMediaProviderSettings.ModeComfy, ""));
+        ILocalVideoMedia offRouter = new LocalVideoMediaRouter(LocalVideo(Config(), store), Remote(store), store);
+        offRouter.Installed(LocalVideoModels.Sana25).Should().BeFalse("Sana25Enabled не выставлен — модели в каталоге нет");
     }
 }

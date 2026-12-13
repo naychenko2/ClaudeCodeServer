@@ -45,6 +45,9 @@ public class ComfyWorkflowsTests
         "TextEncodeQwenImageEditPlus", "FluxKontextMultiReferenceLatentMethod", "CFGGuider",
         // Fibo 2.0 с расширителем VGL (Ш8): JSON-описание сцены пишет Qwen3-VL 8B
         "TextGenerateV2",
+        // SANA-Video 2.5 (SANA-2): узлы ComfyUI-SANA-Video-2.5 (Yebisu) читают веса только из
+        // закреплённого каталога эталона, файлов хоста мимо assets не открывают
+        "SANAVideo25ModelLoader", "SANAVideo25TextEncode", "SANAVideo25Sampler", "SANAVideo25VAEDecode",
     ];
 
     private static JsonObject Inputs(JsonObject wf, string node) => wf[node]!["inputs"]!.AsObject();
@@ -524,6 +527,8 @@ public class ComfyWorkflowsTests
                 ["ccs-local-media/lm_1-src.wav"], "lm_1", 30)),
             // Ручные модели (задача ececa8be): pi-H3 1.5 на узлах piFlow, Ideogram NF4 и BEN3 — операциями воркера
             ("pi-h3", ComfyWorkflows.PiH3Video("a.png", "b.png", "a", 1, "p")),
+            // SANA-Video 2.5 (SANA-2): съёмка только по тексту, граф — эталон стенда Video
+            ("sana25", ComfyWorkflows.Sana25Video("a", 1, "p")),
             ("worker-ideogram", ComfyWorkflows.AudioWorker(ComfyWorkflows.WorkerIdeogram,
                 new JsonObject { ["prompt"] = "a", ["seed"] = 1 }, ["ccs-local-media/lm_1-in1.png"], "ie_1", 10)),
             ("worker-ben3", ComfyWorkflows.AudioWorker(ComfyWorkflows.WorkerBen3, new JsonObject(),
@@ -732,6 +737,91 @@ public class ComfyWorkflowsTests
         var act = () => ComfyWorkflows.ReferenceToVideo("x", Enumerable.Repeat("a.png", 10).ToList(), [], [],
             1344, 768, 124, false, 1, "p");
         act.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    // ─── SANA-Video 2.5 (SANA-2): шаблон против эталона исполненного графа ─────
+    // Копия /home/an/sana25-etalon/sana25_1344x768.json — граф, который SANA-1 реально исполнил
+    // на стенде Video (seed 42). Шаблон строится с теми же значениями и обязан совпасть
+    // с эталоном нода в ноду, вход во вход
+
+    private const string Sana25RefPrefix = "video/sana25-42";
+
+    [Fact]
+    public void SanaGraph_СовпадаетСЭталономИсполненногоГрафа_Seed42()
+    {
+        var reference = ComfyReferenceFiles.Graph("sana25_1344x768");
+        var prompt = Inputs(reference, "2")["prompt"]!.GetValue<string>();
+
+        var wf = ComfyWorkflows.Sana25Video(prompt, 42, Sana25RefPrefix);
+
+        ComfyGraphDiff.Compare(wf, reference).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void SanaGraph_ИменаИзВедомостиКонстантыИПрофильПроверенногоГрафа()
+    {
+        var wf = ComfyWorkflows.Sana25Video("кот потягивается", 42, "ccs-local-media/lv_x");
+
+        // Имена весов — константы ведомости SANA-1 (manifest.json), не репозитории HF
+        Inputs(wf, "1")["model_name"]!.GetValue<string>()
+            .Should().Be(ComfyWorkflows.Sana25Model).And.Be("sana_video_2.5_fewstep_yebisu_w6a8.safetensors");
+        Inputs(wf, "2")["text_encoder_name"]!.GetValue<string>()
+            .Should().Be(ComfyWorkflows.Sana25TextEncoder).And.Be("qwen3_vl_4b_sana25_yebisu_int8.safetensors");
+        // VAE-пути закреплены каталогом эталона: входы nodes.py from_pretrained иначе принимают репо
+        Inputs(wf, "3")["audio_vae_source"]!.GetValue<string>().Should().Be(ComfyWorkflows.Sana25AssetsDir);
+        Inputs(wf, "4")["video_vae_source"]!.GetValue<string>().Should().Be(ComfyWorkflows.Sana25AssetsDir);
+        ComfyWorkflows.Sana25AssetsDir.Should().Be("/home/an/sana25-254b252d/assets");
+
+        // Проверенный профиль: 1344×768, 5 с, 24 кадра/с, 4 шага, MP4/H264
+        var (width, height) = ComfyWorkflows.Sana25Size;
+        Inputs(wf, "3")["width"]!.GetValue<int>().Should().Be(width).And.Be(1344);
+        Inputs(wf, "3")["height"]!.GetValue<int>().Should().Be(height).And.Be(768);
+        Inputs(wf, "3")["duration"]!.GetValue<int>().Should().Be(ComfyWorkflows.Sana25Seconds).And.Be(5);
+        Inputs(wf, "3")["fps"]!.GetValue<int>().Should().Be(24);
+        Inputs(wf, "3")["steps"]!.GetValue<int>().Should().Be(ComfyWorkflows.Sana25Steps).And.Be(4);
+        Inputs(wf, "5")["fps"]!.GetValue<int>().Should().Be(24, "CreateVideo получает тот же VideoFps, что и сэмплер");
+        Inputs(wf, "5")["audio"]!.ToJsonString().Should().Be("[\"3\",1]", "звук — выход AUDIO сэмплера");
+        Inputs(wf, "6")["format"]!.GetValue<string>().Should().Be("mp4");
+        Inputs(wf, "6")["format.codec"]!.GetValue<string>().Should().Be("h264");
+        // Кадры в граф не передаются: узел считает их сам по duration × fps (120, не сетка 17k+5 у H3)
+        wf.Should().NotContainKey("img").And.NotContainKey("img_last");
+        Inputs(wf, "3").ContainsKey("length").Should().BeFalse();
+        ComfyWorkflows.Sana25Frames.Should().Be(ComfyWorkflows.Sana25Seconds * ComfyWorkflows.VideoFps);
+    }
+
+    [Fact]
+    public void SanaGraph_НетСсылокВидаOrgRepo_ТокенизаторНеОткатываетсяНаHF()
+    {
+        // R-SANA-1 (риск 2): если qwen25_tokenizer нет рядом, узел откатывается на Qwen/Qwen3-VL-4B-Instruct
+        // с HF; audio_vae_source/video_vae_source принимают любой путь или репо. В шаблоне таких
+        // значений быть не должно: любой слэш — только в абсолютном закреплённом пути
+        var wf = ComfyWorkflows.Sana25Video("любой текст", 42, "ccs-local-media/lv_x");
+
+        foreach (var (id, node) in wf)
+            foreach (var (key, value) in node!["inputs"]!.AsObject())
+                if (key != "filename_prefix" && value is JsonValue v && v.TryGetValue<string>(out var s) && s.Contains('/'))
+                    s.Should().StartWith("/", $"{id}.{key}: в шаблоне — только абсолютные закреплённые пути, репозиториев вида org/repo нет");
+
+        wf.ToJsonString().Should().NotContain("Qwen/Qwen3-VL").And.NotContain("MiniMaxAI/MiniMax-H3")
+            .And.NotContain("Efficient-Large-Model/LTX-2.3-Diffusers");
+    }
+
+    [Fact]
+    public void SanaGraph_ПроизвольныйТекстНеМеняетИменаИструктуру()
+    {
+        var reference = ComfyReferenceFiles.Graph("sana25_1344x768");
+        const string hostile = "«кот» {\"evil\": \"LoadImageFromPath\"}, ../../etc/passwd,MiniMaxAI/MiniMax-H3";
+        var wf = ComfyWorkflows.Sana25Video(hostile, 42, Sana25RefPrefix);
+
+        // Структура и имена — как в эталоне: после подстановки промпта расхождений нет
+        var normalized = JsonNode.Parse(wf.ToJsonString())!.AsObject();
+        normalized["2"]!["inputs"]!.AsObject()["prompt"] = reference["2"]!["inputs"]!["prompt"]!.DeepClone();
+        ComfyGraphDiff.Compare(normalized, reference).Should().BeEmpty();
+        // Текст остаётся значением промпта и не превращается в ноды графа
+        Inputs(wf, "2")["prompt"]!.GetValue<string>().Should().Be(hostile);
+        wf.Count.Should().Be(6);
+        foreach (var id in new[] { "1", "2", "3", "4", "5", "6" })
+            wf.ContainsKey(id).Should().BeTrue($"нода {id} на своём месте");
     }
 
     private static string RefPrompt(JsonObject reference, string node) => Inputs(reference, node)["prompt"]!.GetValue<string>();

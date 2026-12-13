@@ -11,8 +11,13 @@ public sealed partial class LocalVideoMediaAdapter
     // Замер A/B 10.12 на 3090 после /free: 77–84 с (медиана 79). В котировку — холодная цифра с запасом
     internal const int PiH3EtaSeconds = 90;
 
-    public bool Installed(string model) =>
-        LocalVideoModels.IsPiH3(model) && LocalMediaOptions.Read(config).PiH3Enabled;
+    // Установка — по тумблеру каждой модели отдельно: pi-H3 и SANA-Video 2.5 независимы
+    public bool Installed(string model)
+    {
+        var options = LocalMediaOptions.Read(config);
+        return (LocalVideoModels.IsPiH3(model) && options.PiH3Enabled)
+            || (LocalVideoModels.IsSana25(model) && options.Sana25Enabled);
+    }
 
     private static int? PiH3Eta(LocalVideoRequest request) =>
         request.Seconds == ComfyWorkflows.PiH3Seconds ? PiH3EtaSeconds : null;

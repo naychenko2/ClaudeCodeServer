@@ -1060,6 +1060,18 @@ describe('LiveIdentity_PreferLiveModelAndShowDrift', () => {
     expect(html).not.toContain('по конфигу, живой ответ не получен');
   });
 
+  it('подтверждённый алиас подписан по конфигу, расхождение окна не скрывается', () => {
+    const data = { ...mockLiveMatchStats(), modelLive: 'qwen3.8-27b', drift: { model: false, contextWindow: true } };
+    for (const model of ['Qwen 4 · Video', 'Дежурная модель']) {
+      const html = renderTab({ data: { ...data, model } });
+      expect(html).toContain(`>${model}</span>`);
+      expect(html).not.toContain(data.modelLive);
+      expect(html).toContain('окно: по конфигу → 262 144 токенов');
+    }
+    expect(renderTab({ data: { ...data, drift: undefined } })).toContain(`>${data.modelLive}</span>`);
+    expect(renderTab({ data: { ...data, model: '' } })).toContain(`>${data.modelLive}</span>`);
+  });
+
   it('живое отличается — заголовок берёт живое имя, блок drift с парой «заявлено → фактически»', () => {
     const html = renderTab({ data: mockLiveDriftStats() });
     expect(html).toContain('inkling-2-mini');

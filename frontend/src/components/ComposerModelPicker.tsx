@@ -97,12 +97,15 @@ const ROLE_CLASS: Array<[RegExp, ModelClassKey]> = [
   [/(?:^|[^а-яё])универсальная(?![а-яё])/i, 'universal'],
   [/(?:^|[^а-яё])лёгкая(?![а-яё])/i, 'light'],
 ];
-export function modelClass(value?: string | null, displayName?: string): ModelClassKey | null {
+export function modelClass(value?: string | null, displayName?: string, isLocal = false): ModelClassKey | null {
   // 1. Роль из подписи каталога — единственный источник правды о тире модели
   if (displayName) {
     for (const [re, cls] of ROLE_CLASS) if (re.test(displayName)) return cls;
   }
-  // 2. Догадка по id — для моделей без роли в подписи
+  // У локальных моделей id — стабильный алиас маршрута: «flash» мог остаться
+  // от прежней модели. Без явной роли не приписываем новой модели старый класс.
+  if (isLocal) return null;
+  // 2. Догадка по id — только для облачных моделей без роли в подписи
   const v = modelFamily((value ?? '').toLowerCase());
   if (!v) return null;                                                       // «По умолчанию»
   if (v === 'fable' || /ultra|\bmax\b/.test(v)) return 'ultra';              // самая мощная
@@ -116,11 +119,11 @@ export function modelClass(value?: string | null, displayName?: string): ModelCl
 // Универсальная — перо. Незнакомая модель получает нейтральный чип, «По умолчанию» — искры.
 // displayName — подпись каталога: роль из неё важнее догадки по id (см. modelClass),
 // иначе иконка и серое слово типа в строке говорили бы о модели разное.
-export function ModelIcon({ value, displayName, size = 14 }:
-  { value?: string | null; displayName?: string; size?: number }) {
+export function ModelIcon({ value, displayName, size = 14, isLocal }:
+  { value?: string | null; displayName?: string; size?: number; isLocal?: boolean }) {
   const props = { size, strokeWidth: 2, style: { flexShrink: 0 } as const };
   if (!(value ?? '')) return <Sparkles {...props} />;                        // «По умолчанию»
-  const cls = modelClass(value, displayName);
+  const cls = modelClass(value, displayName, isLocal ?? providerCapsByKey(modelProvider(value)).isLocal);
   if (cls === 'ultra') return <Gem {...props} />;
   if (cls === 'strong') return <Brain {...props} />;
   if (cls === 'light') return <Zap {...props} />;
@@ -273,7 +276,7 @@ export function useModelGroups(value: string | null | undefined, started: boolea
       // класс — из роли каталога (подпись m.label), слово из MODEL_CLASS_TITLE;
       // неизвестный класс — слова нет (тип не выдумываем). Слово едет в слоте цены
       // строки ComposerMenu — там оно рисуется серым перед бейджем.
-      const cls = modelClass(m.value, m.label);
+      const cls = modelClass(m.value, m.label, pk === LOCAL_GROUP);
       return {
         value: m.value,
         // Имя — из каталога бэка (Name записи, 08.12.2026); у записей без Name — прежняя
@@ -283,7 +286,7 @@ export function useModelGroups(value: string | null | undefined, started: boolea
         price: cls ? MODEL_CLASS_TITLE[cls] : undefined,
         // Описание — только у выбранной строки (см. шапку файла)
         description: m.value === current ? m.description : undefined,
-        icon: <ModelIcon value={m.value} displayName={m.label} />,
+        icon: <ModelIcon value={m.value} displayName={m.label} isLocal={pk === LOCAL_GROUP} />,
         badge: <WindowBadge tokens={m.contextWindow} />,
         // Участник не меняет модель проекта — строки только для чтения (п.16)
         disabled: !!participant,

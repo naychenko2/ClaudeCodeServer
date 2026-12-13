@@ -84,8 +84,10 @@ const TONE_COLORS: Record<StatusTone, { bg: string; fg: string; dot: string }> =
 function StatusRow({ data }: { data: LocalModelStats }) {
   const pill = statusPill(data);
   const tone = TONE_COLORS[pill.tone];
-  // При живом имени (S2) заголовок показывает живое — конфиг показывается в drift-блоке
-  const display = data.modelLive || data.model;
+  // Только подтверждённый бэком алиас подписываем по конфигу. При расхождении
+  // или без результата сравнения показываем фактический id, как и в блоке drift.
+  const display = data.drift?.model === false && data.model
+    ? data.model : data.modelLive || data.model;
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, minWidth: 0 }}>
       <span title={display ?? undefined} style={{

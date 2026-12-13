@@ -253,7 +253,12 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
   // сети завершается разрешением промиса, но стор из сети не загружен
   // (tasksLoaded()===false, tasks.ts reloadTasks) — серверные задачи могут существовать.
   // Для доски это отказ: ошибка с повтором, а не «Доска пуста».
-  const boardUnprovenEmpty = !listLoading && allTasks.length === 0 && !tasksLoaded();
+  // Пустота считается по ПОКАЗАННОМУ срезу (tasks — срез выбранной группы), а не по
+  // всему кэшу: офлайн в кэше задачи другого проекта/группы — срез доски всё равно
+  // не доказан, и «Доска пуста» без повтора было бы ложью (вердикт 1a5a0e5a, п.1).
+  // Задачи среза из кэша не прячем: срез непустой — доска показывает его, даже пока
+  // tasksLoaded()===false.
+  const boardUnprovenEmpty = !listLoading && tasks.length === 0 && !tasksLoaded();
 
   const handleOpenTask = (task: Task) => {
     // Клик по виртуальному повтору открывает единственный реальный экземпляр серии

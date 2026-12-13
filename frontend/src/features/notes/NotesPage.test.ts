@@ -850,9 +850,13 @@ describe('NotesPage: тач-цели «Новая» / «Дневниковая �
   // увеличивает страницу при фокусе; «Инлайн-поиск» — поле FIELD.heightMobile),
   // а переключатель modes звался без isMobile — сегменты получали десктопный
   // минимум 32 (TB.iconHitDesktop) вместо тач-порога 40.
+  // Вердикт 1a5a0e5a, п.2: рамка 44 досталась не самому полю — Chromium на 360/390
+  // замерил у фокусируемого поля 23 px (высота контента при шрифте 16). Меряется
+  // элемент, получающий фокус по тапу: alignSelf stretch — поле на всю рамку.
   // Мутации: убрать isMobile у PillSwitch → сегменты 32 → краснеет; вернуть
-  // поиск height:30 / fontSize 12.5 → краснеет этот же тест.
-  it('мобильный сайдбар: поиск 44 и текст 16; сегменты «Дерево/Граф» — цель 40', () => {
+  // поиск height:30 / fontSize 12.5 → краснеет этот же тест; убрать у поля поиска
+  // alignSelf: 'stretch' → краснеет утверждение «поле само заполняет рамку».
+  it('мобильный сайдбар: поиск рамка 44, поле само заполняет рамку, текст 16; сегменты «Дерево/Граф» — цель 40', () => {
     const { root, container } = mountNotes();
     const search = findNodeByAttr(container as never, 'placeholder', 'Поиск…');
     expect(search, 'поле поиска есть').not.toBeNull();
@@ -860,6 +864,8 @@ describe('NotesPage: тач-цели «Новая» / «Дневниковая �
     const field = (search!.parentNode ?? null) as { style: Record<string, string> } | null;
     expect(field, 'у поля поиска есть контейнер').not.toBeNull();
     expect(field!.style.height, 'цель поля — FIELD.heightMobile (44)').toBe(`${FIELD.heightMobile}px`);
+    // само поле (фокус по тапу): stretch внутри рамки 44 даёт ≥ 40 (44 минус рамки)
+    expect(search!.style.alignSelf, 'поле само заполняет рамку — тап-цель ≥ 40').toBe('stretch');
     const seg = findNodeByAttr(container as never, 'aria-label', 'Дерево');
     expect(seg, 'сегмент «Дерево» переключателя режимов есть').not.toBeNull();
     expect(seg!.style.minHeight, 'сегменты PillSwitch — тач-порог 40 (isMobile)').toBe(HIT_PX);

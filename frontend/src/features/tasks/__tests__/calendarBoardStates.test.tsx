@@ -12,17 +12,25 @@
 // Мутации (вывод прогона — в отчёте задачи):
 // (1) убрать у <TaskBoard> в CalendarPage проп error → кейсы отказа краснеют
 //     (вместо ошибки — «Доска пуста»);
-// (2) убрать boardUnprovenEmpty (офлайн-пустая копия) → краснеет кейс «офлайн».
+// (2) убрать boardUnprovenEmpty (офлайн-пустая копия) → краснеет кейс «офлайн»;
+// (3) вернуть в boardUnprovenEmpty пустоту ВСЕГО кэша (tasks.length → allTasks.length,
+//     вердикт 1a5a0e5a п.1) → краснеет кейс «чужой кэш»: срез группы пуст, а стор
+//     не доказан, но «Доска пуста» без повтора.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
-import type { Task } from '../../../types';
+import type { Project, ProjectGroup, Task } from '../../../types';
+// Токены дизайн-системы — цвет мок-группы по правилу design/no-raw-color
+import { C } from '../../../lib/design';
 
 const m = vi.hoisted(() => ({
   tasks: [] as Task[],
   loaded: false,                       // tasksLoaded(): стор из сети загружен?
   ensure: vi.fn<() => Promise<void>>(async () => {}),
+  // Вердикт 1a5a0e5a п.1: проекты и группы управляемые по кейсу (чипы фильтров)
+  projects: [] as Project[],
+  groups: [] as ProjectGroup[],
 }));
 
 const VIEW = {
@@ -33,8 +41,8 @@ const VIEW = {
 
 vi.mock('../../../lib/api', () => ({
   api: {
-    projects: { list: async () => [], members: { list: async () => VIEW } },
-    projectGroups: { list: async () => [] },
+    projects: { list: async () => m.projects, members: { list: async () => VIEW } },
+    projectGroups: { list: async () => m.groups },
     tasks: { listAll: async () => m.tasks, search: async () => [] },
   },
 }));
@@ -117,6 +125,8 @@ async function clickBtn(btn: Element) {
 beforeEach(() => {
   m.tasks = [];
   m.loaded = false;
+  m.projects = [];
+  m.groups = [];
   m.ensure.mockReset();
   m.ensure.mockResolvedValue(undefined);
   viewportWidth = 360;
@@ -161,5 +171,42 @@ describe('хаб-доска: состояния отказа и офлайн-п�
     await mountCalendar();
     expect(doc.body.textContent).toContain('Доска пуста');
     expect(doc.querySelector('[data-testid="board-error"]')).toBeNull();
+  });
+
+  // Вердикт 1a5a0e5a, п.1: пустота доски считалась по ВСЕМУ кэшу (allTasks.length===0).
+  // Офлайн в кэше есть задача другого проекта — срез выбранной группы пуст, но стор
+  // из сети не доказан: «Доска пуста» без повтора — ложь. И наоборот: задачи среза
+  // из кэша не прячем — непустой срез доска показывает даже при tasksLoaded()===false.
+  it('офлайн, в кэше чужая задача: срез её показывает; тап по чужой группе — ошибка с повтором', async () => {
+    m.projects = [
+      { id: 'pA', name: 'Отчёт', ownerId: 'u1', groupId: 'g1' } as Project,
+      { id: 'pB', name: 'Дом', ownerId: 'u1' } as Project,
+    ];
+    m.groups = [{ id: 'g1', name: 'Работа', color: C.accent, order: 0 } as ProjectGroup];
+    // Задача проекта pB (без группы): в срез «Работа» не входит
+    m.tasks = [{
+      id: 't-other', title: 'Задача чужого проекта', projectId: 'pB',
+      status: 'todo', priority: 'medium', assignee: 'claude',
+      linkedFiles: [], subtasks: [], labels: [], order: 0,
+      createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+    } as Task];
+    // офлайн-гидрация: промис разрешён, стор из сети не загружен
+    m.ensure.mockResolvedValue(undefined);
+    m.loaded = false;
+    await mountCalendar();
+    // Фильтр «Все» — срез непустой: доска показывает задачу из кэша, без ошибки
+    expect(doc.body.textContent).toContain('Задача чужого проекта');
+    expect(doc.querySelector('[data-testid="board-error"]')).toBeNull();
+    // Тап по чипу «Работа»: задача в эту группу не входит → срез пуст, но не доказан
+    const chip = findButtonByText('Работа');
+    expect(chip, 'чип группы есть').toBeTruthy();
+    await clickBtn(chip!);
+    expect(doc.body.textContent).toContain('Не удалось загрузить задачи');
+    expect(doc.body.textContent, 'чужой кэш — не «Доска пуста»').not.toContain('Доска пуста');
+    expect(doc.querySelector('[data-testid="board-error"]')).not.toBeNull();
+    const retry = findButtonByText('Повторить');
+    expect(retry, '«Повторить» есть').toBeTruthy();
+    await clickBtn(retry!);
+    expect(m.ensure, 'повтор перезапустил загрузку').toHaveBeenCalledTimes(2);
   });
 });

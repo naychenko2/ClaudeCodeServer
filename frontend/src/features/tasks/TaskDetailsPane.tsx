@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, ChevronRight, Check, MessageCircle, Repeat, SquarePen, SquareStack, Trash2, Unplug, X } from 'lucide-react';
 import type { Project, Session, Task, TaskStatus, TaskPriority, UpdateTaskDto } from '../../types';
 import { C, FONT, FS, R, SHADOW, SP } from '../../lib/design';
-import { Button, ConfirmDialog, IconButton, Modal, Notice } from '../../components/ui';
+import { Badge, Button, ConfirmDialog, IconButton, Modal, Notice } from '../../components/ui';
 import { MobileToolbarHeader } from '../../components/Toolbar';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { useNarrowContainer } from '../../hooks/useContainerWidth';
@@ -180,11 +180,30 @@ function AcceptanceRows({ task }: { task: Task }) {
             }}
           >
             <SubtaskCheck done={hasEvidence} size={20} />
-            <span style={{
-              flex: 1, minWidth: 0,
-              fontFamily: FONT.sans, fontSize: FS.base, color: C.textPrimary,
-              lineHeight: 1.4, overflowWrap: 'anywhere',
-            }}>{c.text}</span>
+            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{
+                fontFamily: FONT.sans, fontSize: FS.base, color: C.textPrimary,
+                lineHeight: 1.4, overflowWrap: 'anywhere',
+              }}>{c.text}</span>
+              {/* «Покрывает» на узком экране: те же R-бейджи, что в AcceptanceBlock,
+                  неинтерактивны; ряд переносится — горизонтального переполнения нет */}
+              {(c.covers?.length ?? 0) > 0 && (
+                <span
+                  data-testid="acceptance-rows-covers"
+                  style={{
+                    display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5,
+                    minWidth: 0, maxWidth: '100%',
+                  }}
+                >
+                  <span style={{ fontFamily: FONT.sans, fontSize: FS.xs, color: C.textMuted, flexShrink: 0 }}>
+                    Покрывает:
+                  </span>
+                  {c.covers!.map(id => (
+                    <Badge key={id} tone="neutral" size="xs">{id}</Badge>
+                  ))}
+                </span>
+              )}
+            </div>
           </div>
         );
       })}

@@ -156,7 +156,10 @@ public class ProjectCapabilitiesGuardTests
         ["frontend/src/features/modelsSpend/QuotasTab.tsx"] = (14, "LLM-провайдер"),
         // Пикер модели в композере: группа «Локальные» собирается по isLocal провайдера
         // (providerCapsByKey(...).isLocal) — локальность провайдера, не проекта.
-        ["frontend/src/components/ComposerModelPicker.tsx"] = (2, "LLM-провайдер"),
+        // cc0868c65 («имена локальных моделей из настроек») добавил ещё семь вхождений:
+        // modelClass/ModelIcon принимают isLocal, catalogIsLocalProvider, подпись группы
+        // «Локальные» и комментарии о проекции каталога — всё локальность LLM-провайдера.
+        ["frontend/src/components/ComposerModelPicker.tsx"] = (9, "LLM-провайдер"),
     };
 
     private static string RepoRoot()

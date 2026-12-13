@@ -497,6 +497,13 @@ public sealed class ComfyClient(IHttpClientFactory http, IConfiguration config)
     public Task InterruptAsync(string promptId, CancellationToken ct) =>
         PostAsync("interrupt", new JsonObject { ["prompt_id"] = promptId }, "прерывание задачи", ct);
 
+    // Освободить VRAM от загруженных моделей: POST /free {"unload_models":true,"free_memory":true}.
+    // ComfyUI обрабатывает флаги МЕЖДУ заданиями: обработчик лишь ставит флаг в очередь
+    // (server.py post_free), а поток исполнения потребляет его, когда не идёт ни одного прогона
+    // (main.py prompt_worker_loop) — чужое задание не прерывает
+    public Task FreeAsync(CancellationToken ct) =>
+        PostAsync("free", new JsonObject { ["unload_models"] = true, ["free_memory"] = true }, "выгрузка VRAM", ct);
+
     private async Task PostAsync(string path, JsonObject body, string what, CancellationToken ct)
     {
         using var content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");

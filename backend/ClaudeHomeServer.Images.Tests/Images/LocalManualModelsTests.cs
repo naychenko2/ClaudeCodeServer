@@ -5,6 +5,7 @@ using ClaudeHomeServer.Services.Media;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ClaudeHomeServer.Tests.Services;
@@ -249,6 +250,56 @@ public class LocalManualModelsTests
         submitted.Ticket.Should().NotBeNull(submitted.Error);
         comfy.Prompts.Should().HaveCount(1);
         comfy.Uploads.Should().BeEmpty();
+    }
+
+    // Освобождение VRAM перед заданием SANA (дефект 1b6acae3): узел грузит ~23 ГиБ мимо
+    // model_management, ComfyUI модели прошлых графов перед ним не выгружает
+    [Fact]
+    public async Task SanaFreeVram_FreeПередПостановкойСФлагами()
+    {
+        var comfy = new FakeComfy();
+        var (_, video) = Build(comfy, Config(("LocalMedia:Sana25Enabled", "true")));
+
+        var submitted = await video.SubmitAsync(Sana(), default);
+
+        submitted.Ticket.Should().NotBeNull(submitted.Error);
+        // Порядок запросов: сначала выгрузка VRAM, потом постановка графа
+        var free = comfy.Requests.IndexOf("POST /free");
+        var prompt = comfy.Requests.IndexOf("POST /prompt");
+        free.Should().BeGreaterThanOrEqualTo(0, "/free зовётся перед заданием SANA");
+        prompt.Should().BeGreaterThan(free, "выгрузка VRAM предшествует постановке графа");
+        var body = comfy.FreeCalls.Single();
+        body["unload_models"]!.GetValue<bool>().Should().BeTrue("модели прошлых графов должны выгрузиться");
+        body["free_memory"]!.GetValue<bool>().Should().BeTrue("кэш памяти тоже освобождается");
+    }
+
+    [Fact]
+    public async Task SanaFreeVram_СбойFreeНеРоняетСъёмкуИПишетПредупреждение()
+    {
+        var comfy = new FakeComfy { FailFree = true };
+        var log = new CapturingLogger();
+        var config = Config(("LocalMedia:Sana25Enabled", "true"));
+        var client = new ComfyClient(new FakeComfyFactory(comfy), config);
+        var images = new LocalImageMediaAdapter(client, config, NullLogger<LocalImageMediaAdapter>.Instance);
+        var video = new LocalVideoMediaAdapter(client, config, images, log);
+
+        // /free отказал (500): съёмка продолжается, задача встаёт в очередь — сбой выгрузки не повод отменить съёмку
+        var submitted = await video.SubmitAsync(Sana(), default);
+
+        submitted.Ticket.Should().NotBeNull(submitted.Error);
+        submitted.Busy.Should().BeFalse("сбой /free — не занятость");
+        comfy.Prompts.Should().HaveCount(1, "постановка графа состоялась несмотря на отказ /free");
+        log.Messages.Should().Contain(m => m.Contains("Не удалось выгрузить VRAM"),
+            "предупреждение в логе, а не молчаливое продолжение");
+    }
+
+    private sealed class CapturingLogger : ILogger<LocalVideoMediaAdapter>
+    {
+        public List<string> Messages { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
     }
 
     [Fact]

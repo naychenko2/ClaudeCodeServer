@@ -40,6 +40,20 @@ public sealed partial class LocalVideoMediaAdapter
             return LocalVideoSubmitted.Fail($"Очередь локальной видеокарты занята ({queue} задач). "
                 + "Попробуйте позже или выберите другого поставщика.", busy: true);
 
+        // Узел грузит DiT и энкодер сам, мимо comfy.model_management (nodes.py load_model), пик ~23 ГиБ
+        // из 24 (замер SANA-1: 22 979 МиБ), а модели прошлых графов ComfyUI перед ним не выгружает —
+        // освобождаем VRAM до постановки (дефект 1b6acae3). ComfyUI обрабатывает /free между
+        // заданиями: флаг потребляется, когда не идёт ни одного прогона, чужое задание не прерывает.
+        // Сбой /free съёмку не роняет: предупреждение в лог и продолжение; ошибка постановки — как раньше
+        try
+        {
+            await comfy.FreeAsync(ct);
+        }
+        catch (ComfyException ex)
+        {
+            log.LogWarning("Не удалось выгрузить VRAM ComfyUI перед заданием SANA-Video 2.5: {Error}. Съёмка продолжается.", ex.Message);
+        }
+
         var id = IdPrefix + Guid.NewGuid().ToString("N");
         var seed = request.Seed is >= 0 ? request.Seed.Value : Random.Shared.NextInt64(1, 1L << 50);
         try

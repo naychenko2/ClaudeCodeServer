@@ -26,6 +26,10 @@ public sealed class FakeComfy : HttpMessageHandler
     // Загрузка падает (500), когда уже принято столько файлов
     public int? FailUploadsAfter { get; set; }
     public string? RejectPrompt { get; set; }
+    // Вызовы /free: тела запросов (флаги unload_models/free_memory) — для порядка вызовов и флагов
+    public List<JsonObject> FreeCalls { get; } = [];
+    // /free отказывает (500) — проверка, что отказ не роняет съёмку
+    public bool FailFree { get; set; }
 
     private int _promptSeq;
 
@@ -65,6 +69,15 @@ public sealed class FakeComfy : HttpMessageHandler
                 Interrupted.Add(id);
             }
             return Json(new JsonObject());
+        }
+
+        // Выгрузка VRAM (SANA-6): тело {"unload_models":…,"free_memory":…}. Очередь не трогает —
+        // в ComfyUI /free чужие задания не снимает, флаги потребляются между ними
+        if (request.Method == HttpMethod.Post && path == "/free")
+        {
+            FreeCalls.Add(JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!.AsObject());
+            if (FailFree) return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+            return Json(new JsonObject { ["success"] = true });
         }
 
         if (request.Method == HttpMethod.Post && path == "/prompt")

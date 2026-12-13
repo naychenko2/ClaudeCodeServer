@@ -180,8 +180,10 @@ export interface ContextKindApi {
   note?: (ctx: ContextKindCtx, primary: ChatContextPrimary) => ContextNote | null;
   // «Из ленты чата» в «Добавить из…»: объекты этого вида, что есть в ленте и могут встать референсом
   feed?: (ctx: ContextKindCtx) => readonly { id: string; label: string; hint?: string; candidate: { kind: string; ref: Record<string, unknown> } }[];
-  // Вход «＋» композера и empty-state ленты
-  create?: { title: string; hint?: string; icon: ReactNode; run: (ctx: ContextKindCtx) => void };
+  // Вход «＋» композера и empty-state ленты. run докладывает результат по факту (дефект 7a0472f9):
+  // true — черновик создан (тост об успехе — дело вызывающего, ПОСЛЕ факта); false — отказ:
+  // причину человек уже видит на месте — её тостует стор мутации вида
+  create?: { title: string; hint?: string; icon: ReactNode; run: (ctx: ContextKindCtx) => Promise<boolean> | boolean };
   // Запуск действия: op + params + contextRevision; входы бэкенд читает из стора по ревизии
   launch?: (ctx: ContextKindCtx, req: LaunchRequest) => Promise<LaunchHandle>;
   // Состояние вида, которое меняет цену, не меняя op и параметры (отметки на холсте): входит в ключ цены

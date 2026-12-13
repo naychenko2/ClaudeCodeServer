@@ -45,6 +45,7 @@ import { PersonalFilesPanel } from '../features/files/PersonalFilesPanel';
 import { sessionPanelBody } from './workspace/mobileBodies/session';
 import { personalFilesBody, personalSoundBody } from './workspace/mobileBodies/personal';
 import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
+import { noteCompanionSwitchIn } from '../hooks/useSession';
 import { isGlobalPersona } from '../lib/personaZone';
 import { REVEAL_PANEL_EVENT, SLOT_WORKSPACE_PANEL_DEF, useSlot } from '../lib/subsystems/registry';
 import type { RevealPanelDetail, WorkspacePanelDefApi, WorkspacePanelDefCtx } from '../lib/subsystems/registryCore';
@@ -710,7 +711,14 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
         personas: personas.filter(isGlobalPersona),
         // Выбор собеседника применяет хозяин тем же обновлением, что и ChatPanel
         onSessionUpdated: handleChatEdited,
+        // Разделитель смены и заморозка автора прежних live-реплик (M2-W3д,
+        // пункт 3): тот же вызов, что у ChatPanel.handleCompanionChange
+        onCompanionSwitch: (label, prevPersonaId) => {
+          noteCompanionSwitchIn(chat.id, label, prevPersonaId);
+        },
         requestReturn: closePersonalPanelSheet,
+        // Тап без перехода (onGoToTurn хост не даёт) — шторка закрывается
+        closeSheet: closePersonalPanelSheet,
       });
     }
     if (key === 'personal-sound') {

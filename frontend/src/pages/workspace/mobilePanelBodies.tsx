@@ -64,6 +64,10 @@ export interface MobileBodyCtx {
   onGoToTurn?: (agentId: string) => void;
   // Выбор собеседника применён хозяином (штатное обновление сессии)
   onSessionUpdated?: (updated: Session) => void;
+  // Разделитель смены «Теперь отвечает: …» + заморозка автора прежних live-реплик
+  // (модульный noteCompanionSwitchIn из hooks/useSession) — тот же вызов, что у
+  // ChatPanel.handleCompanionChange; проводка сессионным телам (M2-W3д, пункт 3)
+  onCompanionSwitch?: (label: string, prevPersonaId?: string | null) => void;
   // Путь открытого файла и полноэкранный режим файла (досье/чат-исключения)
   openFile: string | null;
   openCommitFile: string | null;
@@ -140,6 +144,9 @@ const sessionBodyOf = (key: SessionPanelBodyKey): Body => (ctx) =>
     personas: ctx.sessionPersonas,
     onGoToTurn: ctx.onGoToTurn,
     onSessionUpdated: ctx.onSessionUpdated,
+    onCompanionSwitch: ctx.onCompanionSwitch,
+    // Тап без перехода (нет onGoToTurn) закрывает шторку без флага возврата
+    closeSheet: ctx.closeSheet,
     requestReturn: ctx.requestReturn,
   });
 

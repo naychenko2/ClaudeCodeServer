@@ -337,6 +337,23 @@ vi.mock('../../features/plugins', async () => {
     permissionLabel: () => '', NET_PERMISSION_WARNING: '',
   };
 });
+// M2-W3д (пункт 1): артефакты сессии — стаб с управляемым содержанием. Источник
+// данных не предмет теста, важна проводка «Агенты»: строка → тап → шторка/возврат.
+// Дефолт null («хозяин ещё не загрузил») — кейсы, не открывающие сессионные
+// панели, идут как прежде. importOriginal сохраняет чистые computeXxx
+// (ChatPanel импортирует computeTodoBatches из этого же модуля)
+const sheetArtifacts = vi.hoisted((): { value: import('../../hooks/useSessionArtifacts').SessionArtifacts | null } => ({ value: null }));
+vi.mock('../../hooks/useSessionArtifacts', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../hooks/useSessionArtifacts')>();
+  return { ...orig, useSessionArtifacts: () => sheetArtifacts.value };
+});
+// Один агент в панели «Агенты» (тап по строке — предмет кейсов M2-W3д)
+const agentArts = (): import('../../hooks/useSessionArtifacts').SessionArtifacts => ({
+  files: [], plans: [], todos: [], links: [], notes: [], comments: [], executingTask: null,
+  agents: [{ id: 'ag-1', kind: 'subagent', label: 'Разведка', status: 'running', background: false, toolCount: 0 }],
+  workflows: [],
+});
+
 // DesktopWorkspace — заглушка (тест живёт на 360, десктопная ветка не монтируется;
 // мок ускоряет граф импортов страницы)
 vi.mock('../workspace/DesktopWorkspace', () => ({
@@ -513,6 +530,7 @@ describe('WorkspacePage: шторка панелей закрывается пр
     setAllSubsystems(SUBSET);
     slotDefs.value = [];
     pluginsStub.plugins = [];
+    sheetArtifacts.value = null;
   });
   afterEach(() => { vi.useRealTimers(); uninstallFakeDom(); vi.restoreAllMocks(); });
 
@@ -1126,6 +1144,87 @@ describe('WorkspacePage: шторка панелей закрывается пр
         );
       });
       expect(sheetInBody(), 'шторка обязана остаться на месте').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // ═════ M2-W3д (блокер 1, вердикт 91157dee): тап по агенту без перехода ═════
+
+  // Хост не передаёт onGoToTurn (у ChatPanel нет публичного API прокрутки к ходу).
+  // До правки тап по агенту всё равно звал ctx.requestReturn(): шторка закрывалась,
+  // флаг panelSheetReturn ставился. Следующий «назад» из чата (backFromChat) не
+  // уходил назад, а переоткрывал «Агенты». Проба: тап → шторка закрыта → «назад»
+  // из чата шторку НЕ переоткрывает.
+  // Мутации: снять проверку перехода в open() mobileBodies/session.tsx
+  // (requestReturn без onGoToTurn) — кейс краснеет на «назад переоткрыл Агентов»;
+  // снять closeSheet из ветки без перехода — краснеет на «шторка не закрылась».
+  it('M2-W3д: тап по агенту без перехода — висящий возврат не остаётся', async () => {
+    sheetArtifacts.value = agentArts();
+    const { root, container } = await mountAdult();
+    try {
+      // Шторка стартует на «Агентах» активного чата (сохранённая раскладка с sessionId)
+      setPanelSheet('p1d', { panel: 'agents', sessionId: 'chatK', height: 'full', folder: null });
+      // «Панели» из шапки ЧАТА (последняя кнопка): сессионные панели — в чатном наборе
+      const btns = collectByAttr(container as any, 'aria-label', 'Панели');
+      expect(btns.length, 'кнопки «Панели» чата нет').toBeGreaterThanOrEqual(1);
+      act(() => { (reactProps(btns[btns.length - 1]) as { onClick?: () => void }).onClick!(); });
+      expect(sheetInBody(), 'шторка не открылась').not.toBeNull();
+      const agentRow = findNodeByAttr(sheetInBody(), 'data-agent-row', 'ag-1');
+      expect(agentRow, 'строки агента в панели «Агенты» нет').not.toBeNull();
+      // Тап: шторка закрыта, пользователь остаётся в чате
+      await clickProps(agentRow);
+      expect(sheetInBody(), 'шторка не закрылась после тапа по агенту').toBeNull();
+      // «Назад» из чата — в список чатов: протухший флаг не переоткрывает «Агенты»
+      const back = chatBackButton(container);
+      expect(back, 'кнопки «Назад к списку» чата нет').not.toBeNull();
+      act(() => { (reactProps(back!) as { onClick?: () => void }).onClick!(); });
+      expect(sheetInBody(), '«назад» переоткрыл «Агенты» — висящий panelSheetReturn (M2-W3д, пункт 1)').toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // Протухший флаг не должен перехватывать и возвраты ИЗ ФАЙЛА И ИЗ ЗАДАЧИ
+  // (backFromFile / backFromTask вердикта). Файл открывается снимком истории,
+  // задача — строкой TasksPanel: пути, где requestReturn не зовётся (перехода из
+  // шторки не было — возвращать шторку нек чему). Проба: тап по агенту → файл →
+  // «К списку файлов» — без переоткрытия; секция «Задачи» → строка задачи →
+  // «назад» — без переоткрытия.
+  // Мутация: та же, что в предыдущем кейсе (open() без проверки перехода) —
+  // кейс краснеет на «возврат из файла перехвачен».
+  it('M2-W3д: тап по агенту — возврат из файла и задачи не перехвачен', async () => {
+    sheetArtifacts.value = agentArts();
+    const { root, container } = await mountAdult();
+    try {
+      setPanelSheet('p1d', { panel: 'agents', sessionId: 'chatK', height: 'full', folder: null });
+      const btns = collectByAttr(container as any, 'aria-label', 'Панели');
+      act(() => { (reactProps(btns[btns.length - 1]) as { onClick?: () => void }).onClick!(); });
+      const agentRow = findNodeByAttr(sheetInBody(), 'data-agent-row', 'ag-1');
+      expect(agentRow, 'строки агента в панели «Агенты» нет').not.toBeNull();
+      await clickProps(agentRow);
+      expect(sheetInBody(), 'шторка не закрылась после тапа по агенту').toBeNull();
+      // Файл через системную историю: снимок с файлом — путь без requestReturn
+      const win = globalThis as any;
+      act(() => {
+        win.window.dispatchEvent({
+          type: 'popstate',
+          state: { screen: 'project', project, view: 'chat', file: 'big.txt', task: null },
+        });
+      });
+      const toList = findNodeByAttr(container as any, 'aria-label', 'К списку файлов');
+      expect(toList, 'экран файла не открылся (popstate с файлом)').not.toBeNull();
+      await clickProps(toList);
+      expect(sheetInBody(), 'возврат из файла перехвачен — протухший panelSheetReturn (backFromFile)').toBeNull();
+      // Задача: секция «Задачи» (leftTab='tasks') → строка TasksPanel → карточка → «назад»
+      const tasksSeg = clickByLabel(container, 'Задачи');
+      expect(tasksSeg, 'сегмента «Задачи» в шапке нет').not.toBeNull();
+      act(() => { tasksSeg!(); });
+      await act(async () => { vi.advanceTimersByTime(100); }); // TasksPanel: загрузка списка
+      const taskRow = clickByLabel(container, 'Задача из досье');
+      expect(taskRow, 'строки задачи в списке нет').not.toBeNull();
+      act(() => { taskRow!(); });
+      await act(async () => { vi.advanceTimersByTime(100); });
+      const taskBack = findNodeByAttr(container as any, 'aria-label', 'Назад к списку');
+      expect(taskBack, 'карточки задачи с кнопкой «назад» нет').not.toBeNull();
+      act(() => { (reactProps(taskBack!) as { onClick?: () => void }).onClick!(); });
+      expect(sheetInBody(), 'возврат из задачи перехвачен — протухший panelSheetReturn (backFromTask)').toBeNull();
     } finally { root.unmount(); }
   });
 });

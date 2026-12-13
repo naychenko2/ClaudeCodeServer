@@ -101,6 +101,7 @@ import { applyContextUpdated, loadChatContext, setActiveChatForContext } from '.
 import { ensurePersonasLoaded, setPersonasChildMode, usePersonas } from '../lib/personas';
 import { isGlobalPersona, isProjectTeam } from '../lib/personaZone';
 import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
+import { noteCompanionSwitchIn } from '../hooks/useSession';
 import { createChatWithContextPersona, type ProjectChatContext } from '../lib/defaultPersona';
 import { chatToRestore, createLatestGuard, encodePendingChat, parsePendingChat } from '../lib/pendingProjectChat';
 import { afterChatSwitcherClosed } from '../features/home/chatSwitcherHistory';
@@ -1626,9 +1627,15 @@ const windowWidth = useWindowWidth();
       // собеседника применяет хозяин тем же обновлением, что и ChatPanel.
       // onGoToTurn не передаётся: у ChatPanel нет публичного API прокрутки к
       // ходу агента, а менять его задачей запрещено — тап по агенту закрывает
-      // шторку и оставляет пользователя в чате (requestReturn внутри тела)
+      // шторку и оставляет пользователя в чате (closeSheet внутри тела, БЕЗ
+      // флага возврата: перехода не было — M2-W3д, пункт 1)
       sessionArtifacts, sessionPersonas,
       onSessionUpdated: handleSessionUpdated,
+      // Разделитель смены и заморозка автора при выборе собеседника из панели
+      // (M2-W3д, пункт 3): тот же стор, что читает лента ChatPanel
+      onCompanionSwitch: (label, prevPersonaId) => {
+        if (activeSession) noteCompanionSwitchIn(activeSession.id, label, prevPersonaId);
+      },
       openFile, openCommitFile, fileFullscreen, isTablet,
       indexedFileNames, indexingFiles, indexingFolders,
       selectedTaskId, projectBoard, projectGroupTab, setProjectGroupTab,

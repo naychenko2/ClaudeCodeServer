@@ -9,7 +9,9 @@ namespace ClaudeHomeServer.Services.Images.LocalMedia;
 // (не prompt_id ComfyUI: соответствие знает только шлюз).
 //
 // Available/Configured — по режиму поставщика (data/local-media-provider.json) и живости
-// шлюза: опрос кешируется на 30 с и обновляется в фоне, как у локального адаптера.
+// шлюза: опрос кешируется на 30 с и обновляется в фоне, как у локального адаптера. Исключение —
+// первый вызов при пустом кеше: он коротко ждёт пробу (см. FirstProbeWait), иначе первая же
+// котировка после рестарта отдавала ложный 409 «шлюз лежит» (ревью eb1ac391).
 // FacePose/DetectFaces — «не поддерживается» (вне v1): реализация по умолчанию из шва.
 public sealed class RemoteImageMediaAdapter(
     MediaGatewayClient gateway,
@@ -19,6 +21,11 @@ public sealed class RemoteImageMediaAdapter(
 {
     // Живость шлюза для каталога: свежий ответ держим 30 с, опрос — не дольше 10 с
     private static readonly TimeSpan ProbeTtl = TimeSpan.FromSeconds(30);
+
+    // Потолок ожидания ПЕРВОЙ пробы после старта: успешная проба занимает ~3 с (ревью eb1ac391:
+    // повтор проходил через ~3 с), потолок — вдвое больше. Инвариант: ложный 409 не превращается
+    // в зависание запроса — таймаут короткий и ограниченный
+    private static readonly TimeSpan FirstProbeWait = TimeSpan.FromSeconds(5);
 
     private readonly Lock _probeGate = new();
     private DateTime _probedAt = DateTime.MinValue;
@@ -33,11 +40,33 @@ public sealed class RemoteImageMediaAdapter(
         get
         {
             if (!IsGatewayMode()) return false;
+
+            // Первый запрос после старта: при пустом кеше _alive=false — не знание, а умолчание
+            // (проба лишь стартовала в фоне). Ответ по нему — ложное «шлюз лежит» на первой же
+            // котировке после рестарта (ложный 409, ревью eb1ac391), поэтому коротко ждём
+            // первую пробу. Ждём ВНЕ lock: Remember внутри пробы берёт тот же lock, и ожидание
+            // под ним затормозило бы саму пробу до конца ожидания
+            Task? firstProbe = null;
             lock (_probeGate)
             {
-                if (DateTime.UtcNow - _probedAt >= ProbeTtl) StartProbe();
-                return _alive;
+                if (_probedAt == DateTime.MinValue) firstProbe = StartProbe();
+                else if (DateTime.UtcNow - _probedAt >= ProbeTtl) StartProbe();
             }
+
+            if (firstProbe is not null)
+            {
+                try
+                {
+                    firstProbe.Wait(FirstProbeWait);
+                }
+                catch (AggregateException)
+                {
+                    // Неожиданное исключение пробы — не вердикт: читаем кеш как обычно,
+                    // его обновит следующая фоновая проба
+                }
+            }
+
+            lock (_probeGate) return _alive;
         }
     }
 
@@ -46,10 +75,11 @@ public sealed class RemoteImageMediaAdapter(
 
     private bool IsGatewayMode() => settings.Read().IsGateway;
 
-    // Не блокирует никогда: отдаёт последний известный ответ, устаревший освежает в фоне
-    private void StartProbe()
+    // Не блокирует никогда: отдаёт последний известный ответ, устаревший освежает в фоне.
+    // Возвращает задачу пробы, чтобы Available мог коротко подождать первую после старта
+    private Task StartProbe()
     {
-        lock (_probeGate) _probing ??= ProbeAsync();
+        lock (_probeGate) return _probing ??= ProbeAsync();
     }
 
     private async Task ProbeAsync()
@@ -76,7 +106,21 @@ public sealed class RemoteImageMediaAdapter(
         }
         catch (OperationCanceledException)
         {
-            // Остановили на выключении — живость не меняем
+            // Отмена — выключение или отмена цепочки пробы: живость не меняем, но кеш
+            // пробы освежаем: после пробы вердикт известен, следующий Available не ждёт
+            // новую пробу занов (ревью 2a1178ab: до правки _probedAt оставался
+            // DateTime.MinValue — каждый вызов Available заводил новую пробу и ждал
+            // FirstProbeWait)
+            lock (_probeGate) _probedAt = DateTime.UtcNow;
+        }
+        catch (Exception ex)
+        {
+            // Необработанное исключение пробы: клиент оборачивает в MediaGatewayException
+            // только HttpRequestException и OperationCanceledException вокруг send() —
+            // любой другой тип (например, IOException от шлюза) доходит сюда как есть.
+            // Вердикт — «шлюз лежит»: кеш обновляем на любом исходе (ревью 2a1178ab)
+            log?.LogWarning("Проба живости медиа-шлюза упала необработанным исключением: {Error}", ex.Message);
+            Remember(alive: false);
         }
         finally
         {

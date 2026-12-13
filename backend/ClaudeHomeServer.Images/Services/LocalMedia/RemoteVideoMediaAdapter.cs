@@ -26,6 +26,11 @@ public sealed class RemoteVideoMediaAdapter(
     // Живость шлюза для каталога: свежий ответ держим 30 с, опрос — не дольше 10 с
     private static readonly TimeSpan ProbeTtl = TimeSpan.FromSeconds(30);
 
+    // Потолок ожидания ПЕРВОЙ пробы после старта: успешная проба занимает ~3 с (ревью eb1ac391:
+    // повтор проходил через ~3 с), потолок — вдвое больше. Инвариант: ложный 409 не превращается
+    // в зависание запроса — таймаут короткий и ограниченный
+    private static readonly TimeSpan FirstProbeWait = TimeSpan.FromSeconds(5);
+
     private readonly Lock _probeGate = new();
     private DateTime _probedAt = DateTime.MinValue;
     private bool _alive;
@@ -51,12 +56,32 @@ public sealed class RemoteVideoMediaAdapter(
         get
         {
             if (!IsGatewayMode()) return false;
+
+            // Первый запрос после старта: при пустом кеше _alive=false — не знание, а умолчание
+            // (проба лишь стартовала в фоне). Ответ по нему — ложное «шлюз лежит» (ложный 409,
+            // ревью eb1ac391), поэтому коротко ждём первую пробу. Ждём ВНЕ lock: Remember внутри
+            // пробы берёт тот же lock, и ожидание под ним затормозило бы саму пробу
+            Task? firstProbe = null;
             lock (_probeGate)
             {
-                if (DateTime.UtcNow - _probedAt >= ProbeTtl) StartProbe();
-                // Живости мало: шлюз v1 жив, но видео не умеет — кнопка съёмки не оживает
-                return _alive && VideoSupported;
+                if (_probedAt == DateTime.MinValue) firstProbe = StartProbe();
+                else if (DateTime.UtcNow - _probedAt >= ProbeTtl) StartProbe();
             }
+
+            if (firstProbe is not null)
+            {
+                try
+                {
+                    firstProbe.Wait(FirstProbeWait);
+                }
+                catch (AggregateException)
+                {
+                    // Неожиданное исключение пробы — не вердикт: читаем кеш как обычно
+                }
+            }
+
+            // Живости мало: шлюз v1 жив, но видео не умеет — кнопка съёмки не оживает
+            lock (_probeGate) return _alive && VideoSupported;
         }
     }
 
@@ -76,10 +101,11 @@ public sealed class RemoteVideoMediaAdapter(
         get { lock (_probeGate) return _probing; }
     }
 
-    // Не блокирует никогда: отдаёт последний известный ответ, устаревший освежает в фоне
-    private void StartProbe()
+    // Не блокирует никогда: отдаёт последний известный ответ, устаревший освежает в фоне.
+    // Возвращает задачу пробы, чтобы Available мог коротко подождать первую после старта
+    private Task StartProbe()
     {
-        lock (_probeGate) _probing ??= ProbeAsync();
+        lock (_probeGate) return _probing ??= ProbeAsync();
     }
 
     private async Task ProbeAsync()
@@ -108,7 +134,21 @@ public sealed class RemoteVideoMediaAdapter(
         }
         catch (OperationCanceledException)
         {
-            // Остановили на выключении — живость не меняем
+            // Отмена — выключение или отмена цепочки пробы: живость не меняем, но кеш
+            // пробы освежаем: после пробы вердикт известен, следующий Available не ждёт
+            // новую пробу занов (ревью 2a1178ab: до правки _probedAt оставался
+            // DateTime.MinValue — каждый вызов Available заводил новую пробу и ждал
+            // FirstProbeWait)
+            lock (_probeGate) _probedAt = DateTime.UtcNow;
+        }
+        catch (Exception ex)
+        {
+            // Необработанное исключение пробы: клиент оборачивает в MediaGatewayException
+            // только HttpRequestException и OperationCanceledException вокруг send() —
+            // любой другой тип (например, IOException от шлюза) доходит сюда как есть.
+            // Вердикт — «шлюз лежит»: кеш обновляем на любом исходе (ревью 2a1178ab)
+            log?.LogWarning("Проба живости медиа-шлюза упала необработанным исключением: {Error}", ex.Message);
+            Remember(alive: false);
         }
         finally
         {

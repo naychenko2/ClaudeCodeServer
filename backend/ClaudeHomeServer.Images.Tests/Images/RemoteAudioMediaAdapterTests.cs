@@ -413,6 +413,26 @@ public class RemoteAudioMediaAdapterTests : IDisposable
     // ─── живость и версия протокола ───────────────────────────────────────────
 
     [Fact]
+    public void ПервыйВызовAvailable_ПустойКеш_ЖдётПробу_НеДаётЛожногоОтказа()
+    {
+        // Ревью eb1ac391: первый вызов при пустом кеше отвечал умолчанием _alive=false —
+        // ложный 409 «шлюз лежит» на первой проверке после рестарта. Ждём первую пробу
+        // (потолок короткого таймаута) и отдаём настоящий вердикт живого шлюза v2
+        var gateway = new StubGateway { Respond = request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            return path switch
+            {
+                "/v1/health" => Json("""{"status":"ok","version":"2"}"""),
+                _ => Json("{}"),
+            };
+        }};
+        var adapter = Adapter(gateway);
+
+        adapter.Available.Should().BeTrue("живой шлюз v2: первый вызов ждёт пробу, а не отвечает умолчанием");
+    }
+
+    [Fact]
     public async Task ШлюзV1_ЗвукНеДоступно()
     {
         // Окно перехода (ADR-044 §9): шлюз v1 жив и принимает health, но секции audio

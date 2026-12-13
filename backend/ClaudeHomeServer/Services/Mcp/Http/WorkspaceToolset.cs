@@ -1621,16 +1621,19 @@ public sealed partial class WorkspaceToolset(
                 // (ChatSettings.SwitchSpeaker). Иначе чат с персоной создавался с дефолтом
                 // места «чат с персоной» (CliRoute.UsageKeyFor → ChatPersona) и
                 // Session.Effort=null: Session.Model/Effort расходились бы с маршрутом персоны.
-                // Явный аргумент model — выбор человека — не затирается: модель маршрута
-                // заполняет только пробел. Сырое усилие (значение шкалы) едет в Session.Effort,
-                // подгонка под провайдера — EffortFor на старте хода, здесь её не дублируем.
+                // Модель маршрута НЕ подмешивается в явный аргумент model (дефект beed4992):
+                // она едет отдельным признаком personaRouteModel — неявной, как и модель персоны
+                // в ChatCreation.CreateAsync: B3-гейты явного выбора (EnsureExplicitModelAllowed/
+                // EnsureProjectAdmission) видят только сырой выбор человека. Явный аргумент
+                // model не затирается: маршрут заполняет только пробел (model ?? personaRouteModel
+                // в фабрике). Сырое усилие (значение шкалы) едет в Session.Effort, подгонка
+                // под провайдера — EffortFor на старте хода, здесь её не дублируем.
                 var explicitPersona = personaId is null ? null : personas.Get(personaId, context.OwnerId);
                 (string? routeModel, string? routeEffort) =
                     explicitPersona is not null && assignments is not null
                         ? assignments.PersonaRoute(explicitPersona, context.OwnerId,
                             LocalActionCatalog.DefaultTierOf(LocalActionCatalog.ChatPersona))
                         : (null, null);
-                model ??= routeModel;
                 Session created;
                 try
                 {
@@ -1674,7 +1677,7 @@ public sealed partial class WorkspaceToolset(
                         }
                         created = await sessions.CreateAsync(p.Id, ClaudeMode.AcceptEdits,
                             resumeSessionId: null, name: name, model: model, effort: routeEffort,
-                            personaId: personaId);
+                            personaId: personaId, personaRouteModel: routeModel);
                     }
                     else
                     {
@@ -1683,7 +1686,7 @@ public sealed partial class WorkspaceToolset(
                             return Deny("Новый чат создаётся только с персоной: укажите personaId");
                         created = await sessions.CreateChatAsync(context.OwnerId, ClaudeModeExtensions.ForNewChat(null, hasPersona: true),
                             resumeSessionId: null, name: name, model: model, effort: routeEffort,
-                            personaId: personaId);
+                            personaId: personaId, personaRouteModel: routeModel);
                     }
                 }
                 catch (InvalidOperationException ex) { return Deny(ex.Message); }

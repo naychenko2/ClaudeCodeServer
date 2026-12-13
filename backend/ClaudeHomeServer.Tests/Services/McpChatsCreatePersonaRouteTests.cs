@@ -34,6 +34,14 @@ namespace ClaudeHomeServer.Tests.Services;
 /// маршрут персоны туда не применяется; явный аргумент model (выбор человека) не затирается;
 /// последующая реакция (chats_update-переименование, повторное назначение той же персоны)
 /// сырое усилие и модель не теряют (PATCH-семантика UpdateAsync и ?? в SwitchSpeaker).
+/// Дефект beed4992 (после сведения с master f0723cefd): маршрутная модель НЕ должна проходить
+/// через параметр явного выбора model — иначе гейты допуска B3 (EnsureExplicitModelAllowed/
+/// EnsureProjectAdmission в ChatCreation.CreateAsync) ловят её как явный выбор человека и
+/// отклоняют MCP-чат с персоной в локальном проекте («Провайдер запрещён в локальных
+/// проектах»), хотя чат из UI (CreatePersonaChatAsync, гейтов не спрашивает) создаётся.
+/// Маршрут едет отдельным признаком personaRouteModel; здесь же — контроль, что явный выбор
+/// человека по-прежнему спрашивает гейт, и маршрутизация проектной персоны из мастер-ветки
+/// (И-6 в CreateChatAsync) несёт маршрут через рекурсию в её проект.
 /// </summary>
 public sealed class McpChatsCreatePersonaRouteTests : IDisposable
 {
@@ -43,6 +51,9 @@ public sealed class McpChatsCreatePersonaRouteTests : IDisposable
     private const string PersonaModel = "persona-model";
     private const string ExplicitModel = "explicit-model";
     private const string PersonaEffort = "high";
+    // Модель запрещённого в локальных проектах провайдера (acme, HiddenInLocalProjects):
+    // маршрутная модель персоны с ней проверяет, что гейт B3 НЕ ловит неявный маршрут
+    private const string ForbiddenModel = "acme-model";
 
     private readonly string _tempDir;
     private readonly IConfiguration _config;
@@ -73,6 +84,13 @@ public sealed class McpChatsCreatePersonaRouteTests : IDisposable
                 // Личная ветка chats_create: корень чатов вне проекта — {дом}/Chats,
                 // домашняя папка обязана резолвиться (UserHomeResolver)
                 ["DefaultProjectsPath"] = Path.Combine(_tempDir, "homes"),
+                // acme — запрещён в локальных проектах (B1-флаг, образец ProjectAdmissionWritePathsTests):
+                // для тестов маршрута персоны в локальном проекте (дефект beed4992)
+                ["LlmProviders:acme:DisplayName"] = "Acme",
+                ["LlmProviders:acme:ApiKey"] = "acme-key",
+                ["LlmProviders:acme:AnthropicBaseUrl"] = "https://acme.example.com/anthropic",
+                ["LlmProviders:acme:HiddenInLocalProjects"] = "true",
+                ["LlmProviders:acme:Models:0:Id"] = "acme-model",
             })
             .Build();
 
@@ -154,6 +172,14 @@ public sealed class McpChatsCreatePersonaRouteTests : IDisposable
             s.AddSingleton<ISessionBroadcaster>(new TestSessionBroadcaster());
             // Перекрытие дефолта SessionCoreTestHost: тот же экземпляр, что стоит в тулсете
             s.AddSingleton(assignments);
+            // Единый предикат B1 (LlmProviderAvailability.IsAllowedInProject): боевая
+            // регистрация — в слое Llm (LlmSubsystem), тестовый контейнер её не поднимает.
+            // Без неё гейт CreateAsync — no-op (availability == null), и тесты локального
+            // проекта (дефект beed4992) теряют смысл
+            s.AddSingleton(sp => new LlmProviderAvailability(
+                sp.GetRequiredService<LlmProviderRegistry>(),
+                sp.GetRequiredService<ClaudeSubscriptionPool>(),
+                sp.GetRequiredService<IConfiguration>()));
         });
         _sessions = _host.Manager;
 
@@ -318,5 +344,72 @@ public sealed class McpChatsCreatePersonaRouteTests : IDisposable
         var switched = _sessions.SetPersona(chat.Id, _ownerId, target.Id);
         switched!.Model.Should().Be(PersonaModel);
         switched.Effort.Should().Be(PersonaEffort, "сырое усилие сохраняется при повторном назначении");
+    }
+
+    // ── локальный проект: маршрут персоны — НЕявный выбор (дефект beed4992) ────────────────
+
+    private Project MkLocalProject(string suffix) =>
+        _projects.CreateLocal("LOC-" + suffix, "/home/dev/ccs-local-" + suffix, _ownerId, "dev-1");
+
+    private (Project Project, Persona Persona) MkLocalProjectWithPersona(string suffix, string model)
+    {
+        var project = MkLocalProject(suffix);
+        var persona = _personas.Create(_ownerId, "Маршрутная-" + suffix, null, null, null,
+            model, PersonaEffort, PersonaScope.Project, project.Id, null, null, false);
+        return (project, persona);
+    }
+
+    [Fact]
+    public async Task ЛокальныйПроект_МСПЧатСПерсонойЗапрещённогоПровайдера_НеОтклоняетсяИРавенUI()
+    {
+        // Маршрутная модель персоны — запрещённый провайдер локального проекта. Модель персоны
+        // НЕявная (комментарий гейта в CreateAsync: «назначение места и модель персоны —
+        // неявные»): маршрут едет отдельным признаком personaRouteModel, B3-гейт его не видит.
+        // До правки (fd557bea2 → сведение с f0723cefd) маршрут подмешивался в `model` —
+        // chats_create отвечал «Провайдер запрещён в локальных проектах», а чат из UI
+        // (CreatePersonaChatAsync, гейтов не спрашивает) создавался — расхождение UI/MCP
+        var (project, target) = MkLocalProjectWithPersona("запрещённый", ForbiddenModel);
+
+        var chat = CreatedChat(await CallCreateAsync(new JsonObject
+            { ["projectId"] = project.Id, ["personaId"] = target.Id }));
+
+        chat.ProjectId.Should().Be(project.Id);
+        chat.Model.Should().Be(ForbiddenModel, "маршрутная модель — неявная, гейт B3 её не ловит");
+        chat.Effort.Should().Be(PersonaEffort, "усилие маршрута едет прежним путём (параметр effort)");
+
+        // Паритет UI: фабрика чата от лица персоны даёт ту же пару — без отказа
+        var uiChat = await _sessions.CreatePersonaChatAsync(_ownerId, target.Id, ClaudeMode.AcceptEdits);
+        uiChat.Model.Should().Be(chat.Model, "UI и MCP ведут себя одинаково");
+        uiChat.Effort.Should().Be(chat.Effort, "усилие одинаково");
+    }
+
+    [Fact]
+    public async Task ЛокальныйПроект_ЯвнаяЗапрещённаяМодельВсёЕщёОтклоняетсяГейтом()
+    {
+        // Контроль обратного: отдельный признак не отключил B3 — ЯВНЫЙ выбор человека
+        // (аргумент model) на запрещённую модель в локальном проекте отклоняется, как и было
+        // в мастер-ветке (ProjectAdmissionWritePathsTests)
+        var (project, target) = MkLocalProjectWithPersona("явная-запрещённая", PersonaModel);
+
+        var result = await CallCreateAsync(new JsonObject
+            { ["projectId"] = project.Id, ["personaId"] = target.Id, ["model"] = ForbiddenModel });
+
+        result.IsError.Should().BeTrue("явный выбор — гейт B3 спрашивается");
+        result.Text.Should().Contain("запрещён", "отказ — текстом мастер-ветки");
+    }
+
+    [Fact]
+    public async Task ЛичнаяВеткаПроектнойПерсоной_ЧатЕдетВСвойПроектСМаршрутом()
+    {
+        // Маршрутизация И-6 из мастер-ветки (CreateChatAsync → рекурсия в проект персоны):
+        // личная ветка chats_create с ПРОЕКТНОЙ персоной ведёт чат в её проект, а маршрут
+        // персоны доезжает туда через personaRouteModel (неявный — гейт рекурсии не ловит)
+        var target = CreateProjectPersona("Маршрутная-в-свой-проект", PersonaModel, PersonaEffort);
+
+        var chat = CreatedChat(await CallCreateAsync(new JsonObject { ["personaId"] = target.Id }));
+
+        chat.ProjectId.Should().Be(_projectId, "проектная персона не создаёт чат вне своего проекта (И-6)");
+        chat.Model.Should().Be(PersonaModel, "маршрут доехал через рекурсию отдельным признаком");
+        chat.Effort.Should().Be(PersonaEffort, "усилие маршрута не потеряно в рекурсии");
     }
 }

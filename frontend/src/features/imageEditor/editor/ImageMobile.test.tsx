@@ -25,6 +25,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll, type MockInstance } from 'vitest';
 import { act, createElement } from 'react';
 import { installFakeDom, mount, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../../../components/chat/__tests__/fakeDom';
+// Порог мобильной раскладки — из единого источника (после сведения с master он 640,
+// литерал 600 в фикстуре оставлял useIsMobile выключенным)
+import { MOBILE_MAX } from '../../../lib/breakpoints';
 
 // Хранилища браузера: ре-экспортируемым модулям нужны при импорте; в node-окружении
 // их подкладывает fakeDom только после install — ставим до первых импортов.
@@ -255,10 +258,12 @@ async function tick(): Promise<void> {
   await act(async () => { await vi.advanceTimersByTimeAsync(100); });
 }
 
-// Мобильная раскладка: fakeDom даёт matchMedia с matches=false — подменяем на телефон
+// Мобильная раскладка: fakeDom даёт matchMedia с matches=false — подменяем на телефон.
+// Порог берём из MOBILE_MAX, а не литералом: после сведения с master он 640, и строка
+// '600px' в запросе (max-width: 640px) не находилась — мобильная ветка не включалась.
 function setMobile(on: boolean): void {
   (globalThis as unknown as { window: { matchMedia: (q: string) => unknown } }).window.matchMedia =
-    (q: string) => ({ matches: on && q.includes('600px'), media: q, addEventListener: () => {}, removeEventListener: () => {} });
+    (q: string) => ({ matches: on && q.includes(`${MOBILE_MAX}px`), media: q, addEventListener: () => {}, removeEventListener: () => {} });
 }
 
 async function mountEditor(opts: { projectId?: string; sessionId?: string; versionId?: string | null; startTool?: EditorTool } = {}): Promise<FNode> {

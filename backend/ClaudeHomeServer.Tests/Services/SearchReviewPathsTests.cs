@@ -131,7 +131,21 @@ public class SearchReviewPathsTests : IClassFixture<TestWebApplicationFactory>
     [Fact]
     public async Task RestDone_PUTЗакрытиемПоискаВердиктНеПишется()
     {
-        var (_, _, epicId, _, searchId) = await MkPairFeatureAsync("rest");
+        var (projectId, _, epicId, _, searchId) = await MkPairFeatureAsync("rest");
+
+        // Колонка Done (перетаскивание): дверь маппит columnId в статус, отказ и штатное
+        // закрытие идут тем же UpdateCore.
+        var board = await _client.PutAsJsonAsync($"/api/projects/{projectId}/board-columns",
+            new { columns = new[] { new { id = "done-col", name = "Done", category = "done" } } });
+        board.EnsureSuccessStatusCode();
+        var colDenied = await _client.PutAsJsonAsync($"/api/tasks/{searchId}", new
+        {
+            columnId = "done-col",
+            verification = new { verdict = "accepted", notes = "кандидаты" },
+        });
+        colDenied.StatusCode.Should().Be(HttpStatusCode.BadRequest,
+            "закрытие через колонку Done с вердиктом отклоняется так же, как по status");
+        Tasks.GetById(searchId)!.Status.Should().Be(TaskItemStatus.Todo, "отказ — без частичной записи");
 
         // Присланный accepted отклоняется ДО мутации: 400, карточка цела, журнал пуст.
         var denied = await _client.PutAsJsonAsync($"/api/tasks/{searchId}", new
@@ -146,16 +160,24 @@ public class SearchReviewPathsTests : IClassFixture<TestWebApplicationFactory>
         Tasks.GetById(searchId)!.Status.Should().Be(TaskItemStatus.Todo, "отказ — без частичной записи");
         VerdictEntries(epicId, searchId).Should().BeEmpty("в журнале ни одного вердикта поиска");
 
-        // Штатное закрытие поиска — без вердикта: 200, ложного предупреждения нет.
+        // Штатное закрытие через колонку Done — без вердикта: 200, предупреждения нет.
+        var colClosed = await _client.PutAsJsonAsync($"/api/tasks/{searchId}", new
+        {
+            columnId = "done-col",
+        });
+        colClosed.StatusCode.Should().Be(HttpStatusCode.OK);
+        JsonDocument.Parse(await colClosed.Content.ReadAsStringAsync()).RootElement
+            .TryGetProperty("warning", out _).Should()
+            .BeFalse("поиск закрывается без вердикта намеренно — предупреждение ложное");
+        Tasks.GetById(searchId)!.Status.Should().Be(TaskItemStatus.Done, "колонка Done закрывает карточку");
+
+        // Повторная запись в Done (status-путь) вердикта не добавляет.
         var resp = await _client.PutAsJsonAsync($"/api/tasks/{searchId}", new
         {
             status = "done",
             resultMarkdown = "список кандидатов: A, B, C",
         });
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
-        var body = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
-        body.RootElement.TryGetProperty("warning", out _)
-            .Should().BeFalse("поиск закрывается без вердикта намеренно — предупреждение ложное");
 
         var stored = Tasks.GetById(searchId)!;
         stored.Status.Should().Be(TaskItemStatus.Done);

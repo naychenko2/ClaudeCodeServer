@@ -980,9 +980,8 @@ ComfyUI 0.48 (keep 20 %), «pi-Flow Scheduler» на 2 шага, «DWD Decode».
 - адаптер `LocalVideoMediaAdapter.Sana25.cs` — непустой `FirstFrame` или любой `LastFrame`, включая пустой массив.
 
 Фронт видит признак `textOnly` в `VideoModelDto` (контракт ADR-022). `runReason` не даёт запуск со сценой с кадром
-и пишет «SANA-Video 2.5 снимает только по тексту: уберите кадры A и B или выберите другую модель». Этот контракт
-(`textOnly` в `VideoSceneDto.cs` и `runReason` в `frontend/src/features/videoEditor/scene/model.ts`) идёт из ветки
-`feat/sana25-front`: в `feat/sana25-back` его нет, в одном дереве он появится после слияния веток.
+и пишет «SANA-Video 2.5 снимает только по тексту: уберите кадры A и B или выберите другую модель» (`textOnly` в
+`VideoSceneDto.cs`, `runReason` в `frontend/src/features/videoEditor/scene/model.ts`).
 
 **Граф** — `ComfyWorkflows.Sana25Video`: эталон стенда (`ComfyReference/sana25_1344x768.json`), узлы
 `SANAVideo25ModelLoader` (`gpu_resident`), `SANAVideo25TextEncode`, `SANAVideo25Sampler` (звук — его второй выход),
@@ -998,9 +997,11 @@ NVIDIA лицензия видео-VAE не указана, совпадение
 
 **Ограничения.**
 
-- Узел грузит модель мимо `comfy.model_management`, пик ≈ 23 ГиБ из 24. Модели предыдущего графа ComfyUI он не
-  выгружает, а CCS не зовёт `/free`. Пока это не решено, включать на бою нельзя (README, раздел 3). Решение по
-  дефекту 1b6acae3 — `/free` перед заданием SANA делает адаптер (шаг SANA-6), действует после его принятия.
+- Узел грузит модель мимо `comfy.model_management`, пик ≈ 23 ГиБ из 24, и модели предыдущего графа ComfyUI сам не
+  выгружает. Это делает адаптер: перед постановкой графа он зовёт `ComfyClient.FreeAsync` (`POST /free`, шаг SANA-6,
+  дефект 1b6acae3), сбой выгрузки съёмку не роняет. Пределы — флаг `/free` потребляется между заданиями и может
+  опоздать за чужим прогоном, а модели самой SANA он не снимает; их проверяют пункты 7, 9 и 10 приёмки
+  (README, раздел 5) до включения на бою.
 - Качество против H3 и LTX не сравнивалось.
 - В каталоге видна только после починки проброса `Installed` в `LocalVideoMediaRouter` (дефект 1a3d228a).
 

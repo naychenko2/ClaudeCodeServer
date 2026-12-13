@@ -1585,6 +1585,8 @@ public sealed class TasksToolset(
     {
         var json = MutationCard(task, arguments)
             ?? JsonNode.Parse(JsonSerializer.Serialize(task, JsonOpts))!.AsObject();
+        // B1: подавление подсказки «нет вердикта» у этапа поиска живёт в FeatureVerdict.Warning
+        // (явный флаг NoVerdict слепка) — одна точка правды для обеих дверей.
         if (FeatureVerdict.Warning(task) is { } warning)
             json["warning"] = warning;
         return new(json.ToJsonString(JsonOpts));
@@ -2260,7 +2262,7 @@ public sealed class TasksToolset(
     private static JsonObject VerificationSchema() => new()
     {
         ["type"] = "object",
-        ["description"] = "Вердикт: исполнитель своего step/rework не снимает; withdrawn агента — только с notes; returnReason — при returned (other — с текстом в notes)",
+        ["description"] = "Вердикт: исполнитель своего step/rework не снимает; withdrawn агента — только с notes; returnReason — при returned (other — с текстом в notes); этап поиска (флаг NoVerdict маршрута) закрывается без вердикта-суждения: присланные accepted/accepted_with_remarks/returned отклоняются до записи, withdrawn разрешён",
         ["properties"] = new JsonObject
         {
             ["notes"] = new JsonObject { ["type"] = "string" },

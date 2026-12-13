@@ -448,7 +448,7 @@ const REPRO_SCHEMA = {
 // сам по сессии вызова; MCP передаёт комментарий проверяющего и вердикт (исход витка).
 const VERIFICATION_SCHEMA = {
   type: 'object',
-  description: 'Вердикт: исполнитель своего step/rework не снимает; withdrawn агента — только с notes; returnReason — при returned (other — с текстом в notes)',
+  description: 'Вердикт: исполнитель своего step/rework не снимает; withdrawn агента — только с notes; returnReason — при returned (other — с текстом в notes); этап поиска (флаг NoVerdict маршрута) закрывается без вердикта-суждения: присланные accepted/accepted_with_remarks/returned отклоняются до записи, withdrawn разрешён',
   properties: {
     notes: { type: 'string' },
     verdict: {

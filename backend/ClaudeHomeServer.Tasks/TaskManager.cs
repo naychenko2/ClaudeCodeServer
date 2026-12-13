@@ -655,6 +655,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             task.Verification = null;
             task.Outcome = null;
         }
+        // B1: поиск, рождённый закрытым (BornDone), вердикта-суждения не несёт: явный отказ
+        // ДО вставки в словарь (та же единственная точка, что у UpdateCore; поправка 13.12 п.3 —
+        // accepted молча не нормализуем). Слепок этапа уже выставлен (ApplyWorkflowStage выше).
+        SearchReviewPair.EnsureNoJudgmentVerdict(task, task.Verification);
         // Самоснятие при рождении (§8.4 путь 5): тот же гард, что в Update. Вердикт живёт только
         // у рождённой закрытой задачи (обнулён выше) — гард смотрит на оставленный вердикт.
         // Исполнитель здесь — создатель, назначивший задачу себе (task.PersonaId == CreatedByPersonaId):
@@ -1230,6 +1234,9 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 StageId = routeStage.Id,
                 Lane = routeStage.Lane,
                 After = routeStage.After.ToList(),
+                // Признак поиска (B1) читается из ЗАМОРОЖЕННОГО маршрута, а не из шаблона:
+                // слепок не зависит от наличия шаблона (ветка выше — шаблон удалён).
+                NoVerdict = routeStage.NoVerdict,
             };
         }
         return new StageSnapshot
@@ -1240,6 +1247,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             StageId = routeStage.Id,
             Lane = routeStage.Lane,
             After = routeStage.After.ToList(),
+            NoVerdict = routeStage.NoVerdict,
             Specialty = stage.Specialty,
             PersonaId = Trimmed(stage.PersonaId),
             Prompt = stage.Prompt,
@@ -2638,6 +2646,17 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         UpdateInternal(id, req, effectiveColumn, isAgentCall, callerIsExecutor, denyFeatureClose,
             denyFeatureReopen, tenantOwnerId, callerSessionId, staffPlanWriter: false);
 
+    // Замок закрытия по ключу задачи (B1 CloseRace): два одновременных закрытия одной карточки
+    // (Update ∥ tasks_complete через барьер) сериализуются по ключу задачи — состояние
+    // перечитывается под замком, поэтому запоздалая запись не восстановит снятый вердикт, а
+    // переход в Done пишется в журнал один раз. Ключ — id задачи (образец — _stageDecisionLocks).
+    private readonly ConcurrentDictionary<string, Lock> _closeLocks = new(StringComparer.Ordinal);
+
+    // Тестовый шов атомарности (образец — StageDecisionInterleaveHook): внутри замка закрытия,
+    // ДО перечитывания состояния. Другой вызов не встанет между чтением и записью — он ждёт
+    // этот же замок (прод-путь — null).
+    internal Action? CloseInterleaveHook { get; set; }
+
     // staffPlanWriter (P2-4): внутренний флаг единственного писателя plan-задачи штаб-фичи
     // (WithdrawPreviousStaffPlans из RecordStaffPlan). Публичная дверь Update его не передаёт
     // (fail-closed): гейты withdrawn и planSteps по нему не срабатывают только у внутреннего
@@ -2647,8 +2666,37 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         bool denyFeatureReopen = false, string? tenantOwnerId = null, string? callerSessionId = null,
         bool staffPlanWriter = false)
     {
+        if (_tasks.GetValueOrDefault(id) is null) return null;
+        // Закрытие (переход в Done) сериализуется по ключу задачи (B1): остальное правка идёт
+        // как раньше — закрытие единственная ситуация двух писателей об одной и той же записи.
+        // Под замком состояние перечитывается (тело UpdateCore читает задачу своей первой
+        // строкой), поэтому запоздалая запись вердикта отклоняется до мутации (B1) и переход
+        // в Done записывается в журнал один раз.
+        if (req.Status != TaskItemStatus.Done)
+            return UpdateCore(id, req, effectiveColumn, isAgentCall, callerIsExecutor,
+                denyFeatureClose, denyFeatureReopen, tenantOwnerId, callerSessionId, staffPlanWriter);
+        var closeLock = _closeLocks.GetOrAdd(id, _ => new Lock());
+        lock (closeLock)
+        {
+            CloseInterleaveHook?.Invoke();
+            return UpdateCore(id, req, effectiveColumn, isAgentCall, callerIsExecutor,
+                denyFeatureClose, denyFeatureReopen, tenantOwnerId, callerSessionId, staffPlanWriter);
+        }
+    }
+
+    private TaskItem? UpdateCore(string id, UpdateTaskRequest req, BoardColumn? effectiveColumn = null,
+        bool isAgentCall = false, bool callerIsExecutor = false, bool denyFeatureClose = false,
+        bool denyFeatureReopen = false, string? tenantOwnerId = null, string? callerSessionId = null,
+        bool staffPlanWriter = false)
+    {
         var task = _tasks.GetValueOrDefault(id);
         if (task is null) return null;
+        // B1: этап поиска не выносит суждения о коде — ЕДИНСТВЕННАЯ точка до всех гейтов и
+        // записей: REST PUT, tasks_update, tasks_complete и внутреннее Update покрыты ею.
+        // Присланный вердикт-суждение (accepted/accepted_with_remarks/returned) ОТКЛОНЯЕТСЯ
+        // явно до мутации (поправка 13.12 п.3: молча не нормализуем — агент не узнал бы, что
+        // разметка не легла); поиск закрывается без вердикта, withdrawn разрешён.
+        SearchReviewPair.EnsureNoJudgmentVerdict(task, req.Verification);
         // Эпик фичи закрывает только человек: чат-исполнитель любой задачи и делегированный ход (вызыватель
         // считает denyFeatureClose) переводить role=feature в Done не вправе. Проверка до мутаций.
         if (denyFeatureClose && task.Role == TaskRoles.Feature
@@ -3222,8 +3270,13 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 .Where(t => string.Equals(t.FeatureId, featureId, StringComparison.Ordinal))
                 .ToList();
             var steps = featureTasks.Where(t => t.Role is TaskRoles.Step or TaskRoles.Rework).ToList();
+            // B1: тот же учёт, что показал ключи фронту (проектор исключает задачи-поиски из
+            // витков) — второй точки правды «какой ревью-виток живой» здесь нет: поиск по
+            // явному флагу слепка хвост и снятие не решает.
             var verdictTasks = featureTasks
-                .Where(t => t.Role is TaskRoles.Review or TaskRoles.Qa or TaskRoles.Final).ToList();
+                .Where(t => t.Role is TaskRoles.Review or TaskRoles.Qa or TaskRoles.Final)
+                .Where(t => !SearchReviewPair.IsSearchStage(t))
+                .ToList();
             var index = FeatureStepAccounting.IndexChains(steps, verdictTasks);
 
             // Перепроверка хвоста под тем же замком, где пишется снятие: решает тот же проход учёта,

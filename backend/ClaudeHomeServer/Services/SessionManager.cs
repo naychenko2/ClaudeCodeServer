@@ -1866,9 +1866,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // плана тем же путём, что и план штаба — обёртка по образцу остальных (тело в
     // TeamPlanService.PublishTeamPlanAsync): версия, файл плана, стадия Confirming и
     // рассылка TeamPlanMessage — одна точка на оба источника плана.
+    // versionBase — база версии из снимка вызывающего (ревью 04b9d872); null — база
+    // берётся из переданной сессии (адаптер перечитывает состояние под замком волны).
     internal Task PublishTeamPlanAsync(string sessionId, Session session, TeamImplementPlan plan,
-        bool fromHuman) =>
-        _teamPlan.PublishTeamPlanAsync(sessionId, session, plan, fromHuman);
+        bool fromHuman, int? versionBase = null) =>
+        _teamPlan.PublishTeamPlanAsync(sessionId, session, plan, fromHuman, versionBase);
 
     // Обработчики волны переехали в вертикаль (шаг 2г-4, волна 1): их держит
     // TeamCoordinator, а ядро отдаёт его одной ссылкой вместо четырёх публичных

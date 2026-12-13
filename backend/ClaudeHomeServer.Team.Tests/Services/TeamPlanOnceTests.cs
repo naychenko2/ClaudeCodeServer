@@ -391,13 +391,15 @@ public class TeamPlanOnceTests : IDisposable
         ran2.Should().NotBeNull("непокрытый R не отклоняет Run");
     }
 
-    // === Конкурентность (шаг 3A, критерий c3): LatePlanCoverage — гард публикатора ===
-    // Снимок на версию: два публикационных вызова, порядок управляемый. Новая версия
-    // (v2, покрытие []) опубликована; поздний вызов со СТАРОЙ версией (v1 при актуальной
-    // v2) публикацию пропускает — состояние и лента остаются на новой версии с её списком.
-    // Предикат тот же, что у гарда Э8 (TeamWaveService.StartWaveCoreAsync): версия ниже
-    // актуальной — устаревшая. Мутация «снятие гарда версии» → красный: старая карточка
-    // публикуется и откатывает состояние (PlanCardId/PlanVersion на v1).
+    // === Конкурентность (шаг 3A, критерий c3 / ревью 04b9d872): LatePlanCoverage ===
+    // Поздний вызов — тот, у которого БАЗА вызывающего (версия, которую он видел
+    // в начале планирования — продуктовый путь CreateTeamPlanAsync снимает её до
+    // вызова планировщика) СТАРЕ актуальной: база v1 при актуальной v2 — публикация молча
+    // пропускается, состояние и лента остаются на новой версии с её списком. Гард
+    // НЕЗАВИСИМ от fromHuman (ревью 04b9d872: раньше версия считалась по живому
+    // состоянию, и на человеческом пути гард не срабатывал никогда). Мутация
+    // «снятие гарда базы» → красный: старая карточка публикуется и откатывает
+    // состояние (PlanCardId/PlanVersion на stale-card).
     [Fact]
     public async Task LatePlanCoverage_ПоздняяСтараяВерсияНеПодменяетНовую()
     {
@@ -432,8 +434,9 @@ public class TeamPlanOnceTests : IDisposable
         v2.Plan.Version.Should().Be(2, "arrange: перепланирование — версия vN+1");
         v2.Plan.UncoveredRequirementIds.Should().BeEmpty("arrange: новая версия покрывает оба");
 
-        // Поздний ПУБЛИКАЦИОННЫЙ вызов со старой версией: план без связей, версия
-        // вычислится как v1 (вне перепланирования) при актуальной v2.
+        // Поздний ПУБЛИКАЦИОННЫЙ вызов: база вызывающего v1 (продуктовый путь —
+        // CreateTeamPlanAsync снимает её до вызова планировщика и передаёт публикации),
+        // актуальная v2.
         var stale = new TeamImplementPlan
         {
             Id = "stale-card",
@@ -442,7 +445,7 @@ public class TeamPlanOnceTests : IDisposable
             Subtasks = [new TeamImplementSubtask { Id = "S1", Title = "старый шаг" }],
         };
         await _sessions.PublishTeamPlanAsync(session.Id, _sessions.GetById(session.Id)!, stale,
-            fromHuman: false);
+            fromHuman: false, versionBase: 1);
 
         // Состояние и лента — по-прежнему новая версия с её списком.
         var team = Team(session.Id);
@@ -505,17 +508,24 @@ public class TeamPlanOnceTests : IDisposable
         team.PlanVersion.Should().Be(3, "версия на состоянии не откатывается");
     }
 
-    // === Снимок до публикации v2 (ревью f447e073, major 2 / доработка 3A): гард читает
-    // ТЕКУЩЕЕ состояние в точке публикации. На продуктовом пути сессия снимается до вызова
-    // планировщика (CreateTeamPlanAsync), поздний публикатор несёт снимок ДО публикации
-    // новой версии: гард по снимку видит v1 (1 < 1 — не срабатывает) и поздняя старая
-    // карточка перетирает PlanCardId/PlanVersion. Снимок в тесте ДЕТАЧИТ (JSON
+    // === Снимок до публикации v2 (ревью f447e073, major 2 / доработка 3A / ревью
+    // 04b9d872, major): гард сравнивает БАЗУ вызывающего (снимок до перечитывания) с
+    // АКТУАЛЬНОЙ из стора. На продуктовом пути сессия снимается до вызова планировщика
+    // (CreateTeamPlanAsync захватывает базу до планировщика), поздний публикатор несёт
+    // снимок ДО публикации новой версии: база v1 при актуальной v2 → тихий выход.
+    // Гард НЕЗАВИСИМ от fromHuman: прежде (8d934104d) версия считалась по живому
+    // состоянию, и на человеческом пути (fromHuman=true, «Изменить план» —
+    // TeamDecisionService.cs:586) гард не срабатывал никогда — поздняя старая карточка
+    // подменяла новую; теория покрывает оба пути кнопки. Снимок в тесте ДЕТАЧИТ (JSON
     // round-trip, как sessions.json): живая ссылка GetById — тот же объект и дефект бы
     // маскировала.
-    // Мутация «убрать перечитывание текущего состояния в PublishTeamPlanAsync» → красный
-    // на этом тесте: гард по снимку публикует "stale-card".
-    [Fact]
-    public async Task LatePlanCoverage_ПоздняяСтараяКарточкаСоСнимкомДоV2_НеПодменяетНовую()
+    // Мутация «база из живого состояния» (читать callerVersion после перечитывания) →
+    // красный: гард не срабатывает, "stale-card" подменяет v2.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LatePlanCoverage_ПоздняяСтараяКарточкаСоСнимкомДоV2_НеПодменяетНовую(
+        bool fromHuman)
     {
         var (session, _) = await MakeStabAsync("late-plan-presnapshot");
         _planner.Answer = PlanAnswer;
@@ -536,7 +546,9 @@ public class TeamPlanOnceTests : IDisposable
         var v2 = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
         v2.Plan.Version.Should().Be(2, "arrange: перепланирование — версия vN+1");
 
-        // Поздняя публикация СТАРОЙ карточки со старым снимком.
+        // Поздняя публикация СТАРОЙ карточки со старым снимком: гард обязан сработать
+        // на обоих путях — агентском (fromHuman=false) и человеческом («Изменить
+        // план» — fromHuman=true, ревью 04b9d872).
         var stale = new TeamImplementPlan
         {
             Id = "stale-card",
@@ -544,7 +556,7 @@ public class TeamPlanOnceTests : IDisposable
             Summary = "старый план",
             Subtasks = [new TeamImplementSubtask { Id = "S1", Title = "старый шаг" }],
         };
-        await _sessions.PublishTeamPlanAsync(session.Id, preV2, stale, fromHuman: false);
+        await _sessions.PublishTeamPlanAsync(session.Id, preV2, stale, fromHuman);
 
         // Состояние и лента — по-прежнему на новой версии: поздняя старая карточка не
         // подменяет PlanCardId/PlanVersion.

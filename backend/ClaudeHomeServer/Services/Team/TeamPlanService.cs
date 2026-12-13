@@ -98,6 +98,12 @@ internal sealed class TeamPlanService
         bool fromHuman = true, string? feedback = null)
     {
         if (_sessions.GetById(sessionId) is not { } session) return (null, "Чат не найден");
+        // База версии — снимок вызывающего, ЗАХВАЧЕННЫЙ до вызова планировщика (ревью
+        // 04b9d872, major): GetById возвращает живой объект (SessionStore.cs:592-593),
+        // поэтому параллельная публикация за время долгого планирования уже сдвинет
+        // PlanVersion на том же экземпляре. Снятое значение уходит в PublishTeamPlanAsync
+        // как база версии — гард публикации сравнивает с ней.
+        var versionBase = session.TeamImplement?.PlanVersion ?? 0;
         var ownerId = _sessions.ResolveOwnerId(session);
         if (ownerId is null || (userId is not null && ownerId != userId)) return (null, "Чат не найден");
         if (session.TeamImplement is null) return (null, "Режим «Командная реализация» не включён");
@@ -153,7 +159,7 @@ internal sealed class TeamPlanService
         // «Повторить планирование» после успеха не нужен)
         _run.WithTeamState(sessionId, t => { t.LastPlanRequest = null; t.LastPlanFeedback = null; return true; });
         await _coordinator.BroadcastTeamPlanningFinishedAsync(sessionId, planning, plannerPersonaId);
-        await PublishTeamPlanAsync(sessionId, session, planning.Plan, fromHuman);
+        await PublishTeamPlanAsync(sessionId, session, planning.Plan, fromHuman, versionBase);
         return (planning.Plan, null);
     }
 
@@ -164,46 +170,53 @@ internal sealed class TeamPlanService
     // fromHuman (M7): «вводная человека» — буквально. Агентская вводная (chats_send в штаб),
     // классифицированная координатором как работа, авто-подтверждения НЕ получает: план
     // ждёт клика человека, как первоначальный — иначе единственное согласование обходится.
+    // versionBase — база версии из снимка вызывающего (ревью 04b9d872, major): версия,
+    // которую вызывающий видел в начале планирования. null — база берётся из переданной
+    // сессии до перечитывания (прямая публикация: адаптер под замком, тестовый снимок).
     public async Task PublishTeamPlanAsync(string sessionId, Session session, TeamImplementPlan plan,
-        bool fromHuman)
+        bool fromHuman, int? versionBase = null)
     {
         // Точка публикации: текущее состояние ЧИТАЕТСЯ ИЗ СТОРА, а не берётся из снимка
         // вызывающего (ревью f447e073, major 2): вызов планировщика долгий, сессия снимается
         // до него (CreateTeamPlanAsync), и поздний публикатор может нести снимок, взятый ДО
-        // публикации новой версии — сравнение со старым снимком пропустило бы позднего
-        // (оба операнда гарда устаревают вместе). Чат удалён за время планирования — снять
-        // нечего, работаем по переданному снимку (запись состояния через WithTeamState по
-        // удалённому чату — no-op).
+        // публикации новой версии. Чат удалён за время планирования — снять нечего, работаем
+        // по переданному снимку (запись состояния через WithTeamState по удалённому чату —
+        // no-op).
+        //
+        // База версии — из снимка ВЫЗЫВАЮЩЕГО (до перечитывания), актуальная — из стора
+        // (ревью 04b9d872, major): база — та версия, которую вызывающий видел в начале
+        // планирования (CreateTeamPlanAsync снимает её до вызова планировщика; прямая
+        // публикация берёт базу из самой сессии-снимка). База, взятая из живого состояния —
+        // того же, против которого сравнивает гард, — теряет признак свежести: версия,
+        // вычисленная по живому состоянию, никогда не ниже актуальной, гард
+        // «plan.Version < publishedVersion» не срабатывает и поздняя старая карточка
+        // ПОДМЕНЯЕТ новую независимо от fromHuman (человеческий путь «Изменить план» —
+        // TeamDecisionService.cs:586). База < актуальной → поздняя (тихий выход);
+        // база == актуальной → свежая легитимная (продолжает нумерацию). Тот же
+        // предикат, что у гарда Э8 в StartWaveCoreAsync («план версии N устарел:
+        // актуальна версия M»). Штатный выход: ни карточки, ни состояния, ни исключения —
+        // путь ошибки вызывающего (RaiseAdapterFailedAsync у адаптера) не срабатывает,
+        // пропуск версий — не ошибка публикации.
+        var callerVersion = versionBase ?? session.TeamImplement?.PlanVersion ?? 0;
         session = _sessions.GetById(sessionId) ?? session;
-
-        // Версия плана (Э8 + ревью f447e073, major 1): перепланирование после интервью даёт
-        // vN+1. Свежая публикация вводной (добавочный план Э5, staff с авто-волнами) в
-        // итерации, где план уже опубликован (vN, N≥1), ПРОДОЛЖАЕТ нумерацию (vN+1):
-        // Version=1 столкнулся бы с опубликованной версией и съелся гардом ниже — вводная
-        // терялась бы молча. Нумерация на состоянии не откатывается. Автор карточки —
-        // планировщик НА МОМЕНТ публикации: карточка рисуется как его речь и переживает
-        // смену координатора.
-        var replanning = session.TeamImplement is { Replanning: true };
         var publishedVersion = session.TeamImplement?.PlanVersion ?? 0;
-        plan.Version = replanning || (fromHuman && publishedVersion > 0) ? publishedVersion + 1 : 1;
-        plan.PlannerPersonaId ??= session.TeamImplement?.CoordinatorPersonaId ?? session.PersonaId;
-
-        // Снимок на версию (разрез «требования фичи и сходимость» §2.3, шаг 3A; ревью
-        // f447e073): два публикационных вызова — поздняя публикация СТАРОЙ карточки не
-        // подменяет новую. Страж отличает «позднюю старую» от «свежей»: свежая публикация
-        // по построению не ниже актуальной версии (и перепланирование, и свежая вводная
-        // продолжают нумерацию выше), поэтому версия ниже актуальной — только публикация,
-        // не рождённая новой вводной. Тот же предикат, что у гарда Э8 в StartWaveCoreAsync
-        // («план версии N устарел: актуальна версия M»). Штатный выход: ни карточки, ни
-        // состояния, ни исключения — путь ошибки вызывающего (RaiseAdapterFailedAsync у
-        // адаптера) не срабатывает, пропуск версий — не ошибка публикации.
-        if (plan.Version < publishedVersion)
+        if (callerVersion < publishedVersion)
         {
-            _log.LogInformation("Публикация плана {PlanId} (v{Version}) пропущена: поздняя старая, " +
-                "актуальна версия v{Current} (чат {SessionId})", plan.Id, plan.Version,
+            _log.LogInformation("Публикация плана {PlanId} (база вызывающего v{Base}) пропущена: " +
+                "поздняя, актуальна версия v{Current} (чат {SessionId})", plan.Id, callerVersion,
                 publishedVersion, sessionId);
             return;
         }
+
+        // Нумерация продолжается ОТ БАЗЫ: перепланирование и добавочная публикация (Э5)
+        // получают базу+1, первоначальный план (база 0) — v1; нумерация на состоянии не
+        // откатывается. Флаг перепланирования читается ПОСЛЕ перечитывания: он ведёт
+        // гашение старой карточки и добавочную ветку ниже, а не версию. Автор карточки —
+        // планировщик НА МОМЕНТ публикации: карточка рисуется как его речь и переживает
+        // смену координатора.
+        var replanning = session.TeamImplement is { Replanning: true };
+        plan.Version = callerVersion > 0 ? callerVersion + 1 : 1;
+        plan.PlannerPersonaId ??= session.TeamImplement?.CoordinatorPersonaId ?? session.PersonaId;
 
         // Покрытие требованиями (шаг 3A): карточка публикуется ДО создания задач — считается
         // по критериям под-задач именно этой опубликованной версии (TeamImplementSubtask.

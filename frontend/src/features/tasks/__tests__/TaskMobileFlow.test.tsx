@@ -38,6 +38,11 @@
 //     в upsert/upsertOpened — проверки _deletedTombstones.has) → краснеет
 //     «поздний успех правки после удаления не воскрешает задачу (tombstone)»
 //     (M2-W2Tд-4, блокер).
+//  12. Не снимать след при возврате с сервера (lib/tasks.ts reloadTasks: убрать
+//     `for (const t of _tasks) _deletedTombstones.delete(t.id)`) → краснеет
+//     «офлайн-удаление с провалом enqueue: после reload мутации и realtime
+//     применяются» (M2-W2Tд-5, блокер). Гидрация снапшота — проба в
+//     lib/__tests__/tasksFullLru.test.ts («задача в снапшоте — tombstone снят»).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
@@ -67,6 +72,9 @@ const m = vi.hoisted(() => ({
   // Очередь outbox на Map: по умолчанию пуста (как раньше), наполняет её только
   // проба «поздний OfflineError» (M2-W2Tд-2, блокер 1)
   outbox: new Map<string, { taskId: string; kind: string; dto: Record<string, unknown> }>(),
+  // Сбой записи в очередь (квота IDB): проба «офлайн-удаление с провалом
+  // enqueue» (M2-W2Tд-5, блокер) — op не сохраняется, тост «Не сохранено»
+  failOutboxPut: false,
   nextId: 100,
 }));
 
@@ -194,7 +202,10 @@ vi.mock('../../../lib/idb', () => ({
   // taskOutbox (проба «поздний OfflineError», M2-W2Tд-2)
   outboxAll: async () => [...m.outbox.values()],
   outboxGet: async (id: string) => m.outbox.get(id),
-  outboxPut: async (op: { taskId: string }) => { m.outbox.set(op.taskId, op); },
+  outboxPut: async (op: { taskId: string }) => {
+    if (m.failOutboxPut) throw new Error('quota');   // сбой записи (M2-W2Tд-5)
+    m.outbox.set(op.taskId, op);
+  },
   outboxDelete: async (id: string) => { m.outbox.delete(id); },
 }));
 vi.mock('../../../lib/toast', () => ({
@@ -262,6 +273,7 @@ const { TaskBoard, applyBoardDrop } = await import('../board/TaskBoard');
 const { BoardColumnsDialog } = await import('../board/BoardColumnsDialog');
 const { reloadTasks, getTaskById, todayIso, addDaysIso, updateTask, deleteTask, ensureTasksLoaded } = await import('../../../lib/tasks');
 const { setOnline, OfflineError } = await import('../../../lib/offline');
+const { drainTaskOutbox } = await import('../../../lib/taskOutbox');
 type ReactEl = import('react').ReactElement;
 
 // === Фикстуры и хелперы ===
@@ -351,6 +363,7 @@ beforeEach(async () => {
   // Очередь и связь восстанавливаются на каждый тест (проба «поздний OfflineError»
   // выключает setOnline и наполняет Map)
   m.outbox.clear();
+  m.failOutboxPut = false;
   setOnline(true);
   // Стор синхронизируется с «сервером» каждого теста (reloadTasks — публичный API)
   await act(async () => { await reloadTasks(); });
@@ -1037,5 +1050,68 @@ describe('M2-W2Tд-4: tombstone удалённого id — поздние от�
     // Поздний успех удаления (seq=1) гейт пропускает молча: задача всё ещё отсутствует
     await act(async () => { m.deleteDeferreds[0].resolve(); await pDel; });
     expect(getTaskById('rd1')).toBeUndefined();
+  });
+});
+
+// ============================================================================
+// M2-W2Tд-5: tombstone не бессрочен — серверный список снимает след удаления
+// ============================================================================
+describe('M2-W2Tд-5: reload снимает след воскрешённой задачи', () => {
+  // Трасса вердикта: офлайн-удаление → deleteTaskOffline ставит tombstone до
+  // enqueue; putOrWarn падает (квота) — op не записан, на сервере задача живёт.
+  // Возврат связи: drain (reloadWhenEmpty) → reload воскрешает задачу серверным
+  // списком. Без снятия следа карточка заморожена навсегда: все мутации и
+  // realtime по id молча отбракованы — сервер правки принимает, клиент не применяет.
+  it('офлайн-удаление с провалом enqueue: после reload мутации и realtime применяются', async () => {
+    await act(async () => { await ensureTasksLoaded(); });
+    await seed([task({ id: 'rz1', projectId: 'p-r' }) as never]);
+    // Офлайн-удаление: tombstone поставлен, запись в очередь провалилась
+    setOnline(false);
+    m.failOutboxPut = true;
+    await act(async () => {
+      await deleteTask('rz1');
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    expect(getTaskById('rz1')).toBeUndefined();
+    expect(m.toasts.some(t => t.title === 'Не сохранено' && t.kind === 'error')).toBe(true);
+    expect([...m.outbox.keys()]).toEqual([]);               // op не записан — дренажу нечего
+    expect(m.serverTasks.map(t => t.id)).toContain('rz1');  // сервер: задача живёт
+    // Возврат связи: drain (reloadWhenEmpty) → reload воскрешает задачу
+    m.failOutboxPut = false;
+    await act(async () => {
+      setOnline(true);   // подписчик online-эффекта сам запустит drain
+      await drainTaskOutbox({ reloadWhenEmpty: true });
+      for (let i = 0; i < 30; i++) await Promise.resolve();
+    });
+    expect(getTaskById('rz1')).toBeTruthy();
+    // Правка (и перетаскивание — тот же store-путь updateTask) применяется:
+    // без снятия следа upsertOpened отбраковал бы её tombstone'ом
+    await act(async () => { await updateTask('rz1', { status: 'done' }); });
+    expect(getTaskById('rz1')!.status).toBe('done');
+    expect(m.updateCalls).toHaveLength(1);
+    // Realtime по id снова применяется
+    await act(async () => {
+      rt.handlers.forEach(fn => fn({ type: 'task_changed', action: 'updated', task: task({ id: 'rz1', projectId: 'p-r', priority: 'urgent' }) }));
+    });
+    expect(getTaskById('rz1')!.priority).toBe('urgent');
+  });
+
+  // Класс M2-W2Tд-4 остаётся закрытым: реально удалённая задача в серверный
+  // список не приходит — след не снимается, поздние ответы по-прежнему отбракованы.
+  it('reload без задачи в серверном списке: след остаётся — realtime-upsert не воскрешает', async () => {
+    await act(async () => { await ensureTasksLoaded(); });
+    await seed([task({ id: 'rz2', projectId: 'p-r' }) as never]);
+    // Online-удаление: сервер убирает задачу, remove ставит tombstone
+    await act(async () => { await deleteTask('rz2'); });
+    expect(getTaskById('rz2')).toBeUndefined();
+    expect(m.serverTasks.map(t => t.id)).not.toContain('rz2');
+    // Reload: серверного списка без rz2 — след обязан сохраниться
+    await act(async () => { await reloadTasks(); });
+    expect(getTaskById('rz2')).toBeUndefined();
+    // Поздний realtime-upsert по id под следом всё ещё отбраковывается
+    await act(async () => {
+      rt.handlers.forEach(fn => fn({ type: 'task_changed', action: 'updated', task: task({ id: 'rz2', projectId: 'p-r' }) }));
+    });
+    expect(getTaskById('rz2')).toBeUndefined();
   });
 });

@@ -122,8 +122,14 @@ function touchOpened(id: string): void {
 // Tombstone удалённых id (M2-W2Tд-4, блокер): remove запоминает id, и поздний ответ
 // (в частности запоздавший успех ПРАВКИ, всё ещё «последний» по seq-гейту) не может
 // воскресить удалённую задачу фантомной карточкой — reconcile-пути (realtime deleted,
-// reload, drain 404) к тому моменту уже потреблены, tombstone — последняя линия
+// drain 404) к тому моменту уже потреблены, tombstone — последняя линия
 // защиты. Id не переиспользуются: сервер выдаёт uuid, офлайн-создание — crypto.randomUUID.
+// След НЕ бессрочен (M2-W2Tд-5, блокер): серверный список — источник истины, вернувшаяся
+// задача уже не под следом удаления — reloadTasks и hydrateFromCache снимают след для
+// id, попавших в возвращённое состояние. Иначе офлайн-удаление с провалившейся записью
+// в очередь (putOrWarn — тост «Не сохранено») заморожвало бы карточку навсегда:
+// reload воскрешает задачу, но upsert/upsertOpened отбраковывают по следу все её
+// мутации и realtime.
 const _deletedTombstones = new Set<string>();
 
 // Полная задача, с которой работает человек (открытие, ответ мутации): держим полной
@@ -224,6 +230,14 @@ export async function reloadTasks(): Promise<void> {
   // Поверх серверного списка накатываем ещё не синхронизированные офлайн-правки
   // (защита от reload при непустой очереди — напр. online-эффект опередил дренаж).
   _tasks = await mergePending(list, _tasks);
+  // Серверный список — источник истины (M2-W2Tд-5): задача вернулась — сервер её
+  // ещё имеет, след удаления снимается. Иначе tombstone, поставленный deleteTaskOffline
+  // с провалившейся записью в очередь, замороживает карточку: reload воскрешает задачу,
+  // но upsertOpened/upsert отбраковывают по следу все её мутации и realtime
+  // (сервер правки принимает, клиент не применяет). Класс M2-W2Tд-4 закрыт и здесь:
+  // реально удалённая задача в список не приходит (mergePending её тоже не вернёт) —
+  // след сохраняется.
+  for (const t of _tasks) _deletedTombstones.delete(t.id);
   _loaded = true;
   emit();
 }
@@ -328,8 +342,14 @@ function hydrateFromCache(): Promise<void> {
     void purgeLegacyTaskListCache();
     const cached = await idbGet<Task[]>(TASKS_SNAPSHOT_KEY).catch(() => undefined);
     if (cached?.data && !_loaded) {
-      // Прежний снапшот мог хранить полные задачи: недавно открытые (до K) остаются полными
-      for (const t of cached.data) if (!t.listItem) pushOpened(t.id);
+      // Прежний снапшот мог хранить полные задачи: недавно открытые (до K) остаются полными.
+      // След удаления снимается (M2-W2Tд-5, то же правило, что в reloadTasks): задача
+      // в возвращённом состоянии — не под следом удаления, карточка должна быть
+      // изменяемой.
+      for (const t of cached.data) {
+        _deletedTombstones.delete(t.id);
+        if (!t.listItem) pushOpened(t.id);
+      }
       _tasks = cached.data.map(lightenTask);
       emit();
     }

@@ -1,5 +1,7 @@
 // F24: поля настройки этапа — имя со счётчиком, присутствие, промпт со счётчиком и ошибкой,
 // модели «как у специальности»/«своя», радио-карточки молчания, порог с ошибкой, MCP «не выдан персоне».
+// Шаг 2F: флаг требований фичи (requireRequirements) — «Требования: по ситуации / запросить список»
+// у interview|cut, пустое значение — «по ситуации», у прочих ролей контрола нет.
 // Статический рендер (паттерн WorkflowStageSettings.test).
 import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
@@ -129,5 +131,61 @@ describe('поля этапа', () => {
     expect(canSave(tpl(300))).toBe(false);
     expect(canSave(tpl(30))).toBe(true);
     expect(normalizeForSave(tpl(30)).stages[0].defaultTier).toBe('weak');
+  });
+
+  // ─── Шаг 2F: флаг требований фичи (requireRequirements) ───
+
+  // Сегмент InlineSegmented: нажатие видно по aria-pressed на самой кнопке.
+  const pressedOf = (h: string, label: string): string | null => {
+    const i = h.indexOf(`>${label}</button>`);
+    if (i < 0) return null;
+    const open = h.lastIndexOf('<button', i);
+    return /aria-pressed="(true|false)"/.exec(h.slice(open, i))?.[1] ?? null;
+  };
+
+  it('требования: у interview и cut выбор есть; пустое значение и false — «по ситуации», true — «запросить список»', () => {
+    const iv: WorkflowStage = { role: 'interview', presence: 'on' };
+    const h = html(iv);
+    expect(h).toContain('Требования');
+    expect(pressedOf(h, 'По ситуации')).toBe('true');
+    expect(pressedOf(h, 'Запросить список')).toBe('false');
+    const hTrue = html({ ...iv, requireRequirements: true });
+    expect(pressedOf(hTrue, 'Запросить список')).toBe('true');
+    expect(pressedOf(hTrue, 'По ситуации')).toBe('false');
+    expect(pressedOf(html({ ...iv, requireRequirements: false }), 'По ситуации')).toBe('true');
+    // cut — тот же контрол: нарезка уточняет список на своём результате
+    const hc = html({ role: 'cut', presence: 'on', requireRequirements: true });
+    expect(hc).toContain('Требования');
+    expect(pressedOf(hc, 'Запросить список')).toBe('true');
+  });
+
+  it('требования: не привязаны к включению этапа — контрол есть и у выключенного (presence=off)', () => {
+    const h = html({ role: 'interview', presence: 'off', requireRequirements: true });
+    expect(pressedOf(h, 'Запросить список')).toBe('true');
+  });
+
+  it('требования: у прочих ролей контрола нет — флаг не отправляется; чужой флаг из записи canSave ловит', () => {
+    for (const role of ['plan', 'review', 'step']) {
+      const h = html({ role, presence: 'on' });
+      expect(h).not.toContain('Требования');
+      expect(h).not.toContain('Запросить список');
+    }
+    // Чужой флаг (битая/старая запись) не доходит до сервера: stageErrors блокирует «Сохранить»
+    const tpl = { id: 'g', name: 'n', version: 1, stages: [{ role: 'plan', presence: 'on', requireRequirements: true }] };
+    expect(canSave(tpl)).toBe(false);
+    // interview/cut с флагом (true и false) — легальны
+    expect(canSave({ ...tpl, stages: [{ role: 'interview', presence: 'on', requireRequirements: true }] })).toBe(true);
+    expect(canSave({ ...tpl, stages: [{ role: 'cut', presence: 'on', requireRequirements: false }] })).toBe(true);
+  });
+
+  it('снимок dirty знает флаг требований; normalizeForSave проносит его в тело сохранения', () => {
+    const snap = (v: boolean | null) => templateSnapshot({
+      id: 'g', name: 'n', version: 1, stages: [{ role: 'interview', presence: 'on', requireRequirements: v }],
+    });
+    expect(snap(true)).not.toBe(snap(null));
+    expect(snap(false)).not.toBe(snap(null));
+    expect(snap(null)).toBe(snap(null));
+    const tpl = { id: 'g', name: 'n', version: 1, stages: [{ role: 'cut', presence: 'on', requireRequirements: true }] };
+    expect(normalizeForSave(tpl).stages[0].requireRequirements).toBe(true);
   });
 });

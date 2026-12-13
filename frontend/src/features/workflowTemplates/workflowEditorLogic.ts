@@ -115,6 +115,9 @@ export function templateSnapshot(t: WorkflowTemplate): string {
       // «Требовать согласования»/«План ведёт» делает форму «грязной» — без этих
       // полей снимок не заметил бы переключение и «Сохранить» осталось бы серым.
       show: s.show ?? null, approval: s.approval ?? null, executor: s.executor ?? null,
+      // Флаг требований фичи (шаг 2A): без него переключение «Запросить список» не
+      // делало бы форму «грязной» и «Сохранить» осталось бы серым.
+      requireRequirements: s.requireRequirements ?? null,
       specialty: s.specialty ?? null, personaId: s.personaId ?? null,
       prompt: s.prompt ?? '', tierStrong: s.tierStrong ?? null, tierMedium: s.tierMedium ?? null,
       tierWeak: s.tierWeak ?? null, defaultTier: s.defaultTier ?? null, disallowedTools: s.disallowedTools ?? null,

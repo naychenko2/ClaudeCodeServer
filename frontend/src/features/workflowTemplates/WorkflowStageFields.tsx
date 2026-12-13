@@ -2,6 +2,8 @@
 // исполнитель, промпт, модели по уровням, уровень по умолчанию, права, порог и действие при молчании.
 // Интерактивные этапы (разрез d605d245 §2.1, макет templates-editor-interview.html): у ролей
 // interview|plan|design — «Результат этапа» (Show/Approval) и у plan — «План ведёт» (executor).
+// Флаг требований фичи (шаг 2A «требования фичи и сходимость»): у ролей interview|cut —
+// «Требования: по ситуации / запросить список» (requireRequirements), не привязан к Presence.
 // Состояний черновика не держит (кроме набираемого текста id/«+ Инструмент» и режима исполнителя):
 // правка идёт через onChange родителя. Оболочка (шторка/экран) — в WorkflowStageSettings.
 
@@ -18,7 +20,7 @@ import { useIsMobile } from '../../lib/breakpoints';
 import { specialtyOf } from '../../lib/specialties';
 import type { Persona } from '../personas/types';
 import type { SpecialtyCatalogEntry } from '../specialties/types';
-import { GATES_ROLES, PROMPT_LIMIT, STALL_POLICIES, STALL_RANGE_ERROR, TITLE_LIMIT, stallInRange, titleRequired } from './workflowTemplateModel';
+import { GATES_ROLES, PROMPT_LIMIT, REQUIREMENTS_ROLES, STALL_POLICIES, STALL_RANGE_ERROR, TITLE_LIMIT, stallInRange, titleRequired } from './workflowTemplateModel';
 import { listOrNull, presenceEditable } from './workflowEditorLogic';
 import { afterOptions, normalizeStages } from './workflowGraphModel';
 import { NON_SKIPPABLE_HINT, STAGE_ROLE_LABEL } from './WorkflowStageRow';
@@ -170,6 +172,10 @@ export function StageFields({
 
       {GATES_ROLES.includes(stage.role) && (
         <StageGatesFields stage={stage} readOnly={readOnly} patch={patch} />
+      )}
+
+      {REQUIREMENTS_ROLES.includes(stage.role) && (
+        <RequirementsField stage={stage} readOnly={readOnly} patch={patch} />
       )}
 
       <ExecutorField stage={stage} specialties={specialties} personas={personas} readOnly={readOnly} patch={patch} />
@@ -412,6 +418,46 @@ function StageGatesFields({ stage, readOnly, patch }: {
       )}
       <span style={hintStyle}>Пусто — значение по умолчанию сервера: план штаб-фичи показывают и согласуют, прочие интерактивные этапы — показывают.</span>
     </div>
+  );
+}
+
+// «Требования» (шаг 2A фичи «требования фичи и сходимость»): выбор «по ситуации» /
+// «запросить список» — флаг состава результата этапа (RequireRequirements). «Запросить
+// список» — результат (бриф интервью, нарезка) несёт нумерованный список проверяемых
+// требований R1…Rn. НЕ привязан к включению этапа (Presence): рисуется у этапа при любом
+// присутствии. Только у ролей interview|cut (REQUIREMENTS_ROLES, на бэке —
+// WorkflowRules.RequirementsRoles): у прочих контрол не рисуется и флаг не отправляется.
+// Значения нет (null/undefined) — сегмент «по ситуации»: пустое = «по ситуации» (бэкенд
+// читает false и отсутствие поля одинаково).
+const REQUIREMENTS_SEG: { value: 'auto' | 'list'; label: string }[] = [
+  { value: 'auto', label: 'По ситуации' },
+  { value: 'list', label: 'Запросить список' },
+];
+
+function RequirementsField({ stage, readOnly, patch }: {
+  stage: WorkflowStage; readOnly: boolean; patch: Patch;
+}): React.ReactElement {
+  const isMobile = useIsMobile();
+  return (
+    <Field
+      label="Требования"
+      hint="«Запросить список» — результат этапа (бриф интервью, разрез) несёт нумерованный список проверяемых требований R1…Rn. «По ситуации» — исполнитель решает сам (по умолчанию). Настройка не влияет на присутствие этапа в маршруте."
+    >
+      <InlineSegmented<'auto' | 'list'>
+        value={stage.requireRequirements === true ? 'list' : 'auto'}
+        options={REQUIREMENTS_SEG}
+        onChange={v => {
+          if (readOnly) return;
+          // Ре-тап активного сегмента не делает форму «грязной»: пишем только когда
+          // значение действительно изменилось — снимок различает null и false, и
+          // ре-тап «по ситуации» при незаданном флаге не должен зажигать «Сохранить».
+          const next = v === 'list';
+          if ((stage.requireRequirements === true) !== next) patch({ requireRequirements: next });
+        }}
+        disabled={readOnly}
+        isMobile={isMobile}
+      />
+    </Field>
   );
 }
 

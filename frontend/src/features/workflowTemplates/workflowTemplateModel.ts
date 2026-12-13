@@ -32,6 +32,13 @@ export const SINGLE_ROLES: readonly WorkflowStageRole[] = ['cut', 'final', 'merg
 // трёх — ошибка валидации.
 export const GATES_ROLES: readonly string[] = ['interview', 'plan', 'design'];
 
+// Роли, которым допустим флаг требований фичи RequireRequirements (шаг 2A фичи «требования
+// фичи и сходимость», на бэке — WorkflowRules.RequirementsRoles): interview и cut — два этапа,
+// где список R1…Rn рождается (интервью предлагает, нарезка уточняет). Флаг не привязан к
+// включению этапа (Presence) и не подменяет Show/Approval — это отдельный флаг состава
+// результата; у прочих ролей любое значение (и true, и false) — ошибка валидации.
+export const REQUIREMENTS_ROLES: readonly string[] = ['interview', 'cut'];
+
 // Белый список исполнителей плана (на бэке — WorkflowStageExecutors.All).
 export const STAGE_EXECUTORS: readonly string[] = ['staff', 'task'];
 
@@ -219,6 +226,13 @@ export function stageErrors(tpl: WorkflowTemplate | null | undefined): string[] 
     const executor = (stage.executor ?? '').trim();
     if (executor !== '' && !STAGE_EXECUTORS.includes(executor)) {
       errors.push(`${label}: неизвестный Executor «${executor}». Допустимы: ${STAGE_EXECUTORS.join(', ')}.`);
+    }
+
+    // Флаг требований фичи (шаг 2A): только interview|cut; у прочих ролей любое значение
+    // (и true, и false) — ошибка. Текст тот же, что у серверного WorkflowRules.Validate.
+    if (stage.requireRequirements !== null && stage.requireRequirements !== undefined
+      && !REQUIREMENTS_ROLES.includes(role)) {
+      errors.push(`${label}: флаг RequireRequirements задаётся только у этапов interview|cut.`);
     }
 
     // Кого звать — одно: специальность ИЛИ конкретная персона (разрез §1).

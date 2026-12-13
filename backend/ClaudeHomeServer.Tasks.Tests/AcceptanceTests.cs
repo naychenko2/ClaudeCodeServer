@@ -843,4 +843,108 @@ public class AcceptanceTests : IDisposable
         }
 #pragma warning restore xUnit1031
     }
+
+    [Fact]
+    public async Task Гонка_ПравкаШагаБезAcceptanceИУдалениеREпика_ЧисткаCoversНеОткатывается()
+    {
+        // Доработка 3 (вердикт af74085c, major): UpdateCore безусловно писала
+        // task.Acceptance = effAcceptance, и при req.Acceptance == null это тот же список,
+        // прочитанный до мутации. Правка задачи фичи БЕЗ acceptance (закрытие шага
+        // Status=Done — самый частый ход) шла ВНЕ замка эпика: запись обратно ПОСЛЕ чистки
+        // R эпика откатывала снятие висящих Covers (снова Covers=[удалённый R1], следующий
+        // Update acceptance → 400). Фикс: поле не пишется обратно при req.Acceptance == null.
+        // Проба (образец — Гонка_ПравкаRЭпикомИЗакрытиеФинала): правка шага ставится на
+        // паузу в окне «прочитал список → записала обратно»
+        // (AcceptanceWriteBackInterleaveHook); в это окно правка эпика (удаление R) под
+        // замком применяет чистку Covers; затем правку шага отпускают. Мутация «вернуть
+        // безусловную запись Acceptance» → красный: старый список возвращается в стор.
+        static List<AcceptanceCriterion> Resend(TaskItem t) =>
+            t.Acceptance.Select(c => new AcceptanceCriterion(c.Id, c.Text,
+                c.Covers is null ? null : [.. c.Covers])).ToList();
+
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var step = StepOf(epic, new AcceptanceCriterion("c1", "ручной критерий", ["R1"]));
+        _sut.Update(step.Id, new UpdateTaskRequest(Evidence: [Ev("c1")]));
+        var old = _sut.GetById(step.Id)!.Acceptance;
+        old.Single().Covers.Should().Equal("R1");
+
+        // Блокировка шов — на потоке пула (Task.Run), тест ждёт асинхронно (WaitAsync):
+        // xUnit1031 глушится осознанно — блокирующий GetResult внутри шов, не в теле теста.
+#pragma warning disable xUnit1031
+        var editEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var editRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writeRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sut.FeatureEditInterleaveHook = () =>
+        {
+            editEntered.TrySetResult();
+            editRelease.Task.GetAwaiter().GetResult();
+        };
+        // Шов write-back срабатывает только на правках БЕЗ acceptance: первый такой вызов
+        // (закрытие шага) ставим на паузу, остальные (порядок B ниже) пропускаем.
+        var writeBackCalls = 0;
+        _sut.AcceptanceWriteBackInterleaveHook = () =>
+        {
+            if (Interlocked.Increment(ref writeBackCalls) == 1)
+            {
+                writeEntered.TrySetResult();
+                writeRelease.Task.GetAwaiter().GetResult();
+            }
+        };
+        try
+        {
+            // Порядок A (сама гонка): правка эпика висит на шве ДО мутации, под замком;
+            // закрытие шага без acceptance идёт ВНЕ замка, читает список (Covers=[R1])
+            // и встаёт на паузу перед записью обратно. В это окно правка эпика
+            // применяется: чистка снимает ссылку на R1 (поле получает НОВЫЙ список).
+            var edit = Task.Run(() => _sut.Update(epic.Id, new UpdateTaskRequest(
+                Acceptance: [new("R2", "второе")])));
+            await editEntered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            var close = Task.Run(() => _sut.Update(step.Id,
+                new UpdateTaskRequest(Status: TaskItemStatus.Done)));
+            await writeEntered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            editRelease.TrySetResult();
+            await edit;
+            // Чистка под замком применена: у шага нет висячих Covers — ещё до записи
+            // обратно (правка шага всё ещё на паузе).
+            var cleaned = _sut.GetById(step.Id)!;
+            cleaned.Acceptance.Single().Covers.Should().BeNull("чистка под замком сняла ссылку на R1");
+
+            // Правку шага отпускаем: с фиксом Acceptance не записывается — остаётся
+            // очищенный список; статус закрытия применён. Без фикса (мутация «вернуть
+            // безусловную запись») сюда возвращается СТАРЫЙ список с Covers=[R1] —
+            // NotBeSameAs и Covers краснеют, пересылка сохранённого списка даёт 400.
+            writeRelease.TrySetResult();
+            var closed = await close;
+
+            closed!.Status.Should().Be(TaskItemStatus.Done, "статус закрытия шага применён");
+            var after = _sut.GetById(step.Id)!;
+            after.Acceptance.Should().NotBeSameAs(old,
+                "Acceptance не перезаписан списком, прочитанным до мутации эпика");
+            after.Acceptance.Single().Covers.Should().BeNull("чистка не откатана записью обратно");
+            var resend = _sut.Update(step.Id, new UpdateTaskRequest(Acceptance: Resend(after)))!;
+            resend.Acceptance.Single().Covers.Should().BeNull("пересылка сохранённого списка проходит");
+
+            // Порядок B (последовательный): правка эпика полностью применена, затем
+            // закрытие шага без acceptance — чистка не откатывается, статус применён,
+            // пересылка сохранённого списка проходит.
+            var epic2 = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+            var step2 = StepOf(epic2, new AcceptanceCriterion("c1", "ручной критерий", ["R1"]));
+            _sut.Update(step2.Id, new UpdateTaskRequest(Evidence: [Ev("c1")]));
+            _sut.Update(epic2.Id, new UpdateTaskRequest(Acceptance: [new("R2", "второе")]));
+            var closed2 = _sut.Update(step2.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done))!;
+            closed2.Status.Should().Be(TaskItemStatus.Done);
+            var after2 = _sut.GetById(step2.Id)!;
+            after2.Acceptance.Single().Covers.Should().BeNull("чистка после удаления R1 в силе");
+            var resend2 = _sut.Update(step2.Id, new UpdateTaskRequest(Acceptance: Resend(after2)))!;
+            resend2.Acceptance.Single().Covers.Should().BeNull();
+        }
+        finally
+        {
+            _sut.FeatureEditInterleaveHook = null;
+            _sut.AcceptanceWriteBackInterleaveHook = null;
+        }
+#pragma warning restore xUnit1031
+    }
 }

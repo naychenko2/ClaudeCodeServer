@@ -45,6 +45,15 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // он ждёт тот же замок.
     internal Action? FeatureEditInterleaveHook { get; set; }
 
+    // Тестовый шов атомарности (доработка 3, вердикт af74085c): срабатывает ТОЛЬКО для
+    // правок БЕЗ Acceptance (req.Acceptance == null) — в окне между чтением списка
+    // (effAcceptance в UpdateCore) и записью обратно. Проба гонки «правка задачи фичи
+    // без acceptance ↔ чистка R эпика»: тест ставит такую правку на паузу в этом окне,
+    // параллельная правка эпика (под замком эпика) чистит висящие Covers, затем правку
+    // отпускают — безусловная запись обратно затирала бы чистку. Фикс (поле не пишется
+    // при req.Acceptance == null) делает это окно безопасным. В проде — null.
+    internal Action? AcceptanceWriteBackInterleaveHook { get; set; }
+
     /// <summary>
     /// Формат записи ТОЛЬКО этого стора. <see cref="JsonFileStore"/> общий для всех сторов,
     /// поэтому опции передаются точечно в <c>JsonFileStore.Save</c> отсюда, а его дефолт
@@ -2705,6 +2714,11 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // замком перечитывает задачу из стора — «под защитой заново прочитать состояние»:
     // параллельная синхронизация уже применена, гейты видят последний список, закрытие по
     // устаревшим R невозможно, чистка висящих Covers не пересекается с правками задач.
+    // СЕРИАЛИЗУЮТСЯ НЕ ЛЮБЫЕ ПРАВКИ, А несущие Acceptance (или закрытие финала / правку R
+    // эпика): апдейт БЕЗ Acceptance (например, закрытие шага Status=Done) идёт без замка —
+    // и безопасен, потому что UpdateCore в этом случае не перезаписывает Acceptance
+    // (доработка 3, вердикт af74085c): отставшая запись обратно не откатывает чистку
+    // под замком эпика.
     private TaskItem? UpdateInternal(string id, UpdateTaskRequest req, BoardColumn? effectiveColumn = null,
         bool isAgentCall = false, bool callerIsExecutor = false, bool denyFeatureClose = false,
         bool denyFeatureReopen = false, string? tenantOwnerId = null, string? callerSessionId = null,
@@ -2728,7 +2742,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // следующий Update → 400), либо теряет правку задачи. Тот же замок эпика, порядок
         // «эпик → задача»: захват до мутаций, тело (UpdateCore) под замком перечитывает
         // состояние из стора; обратного захвата нет (тела UpdateCore замок эпика не берут),
-        // новых замков нет.
+        // новых замков нет. Под замком — ПРАВКА ACCEPTANCE, а не любая правка задачи:
+        // апдейты без Acceptance замка не берут и в чистку не пересекаются, потому что
+        // UpdateCore не перезаписывает Acceptance при req.Acceptance == null
+        // (доработка 3, вердикт af74085c).
         else if (req.Acceptance is not null && probe.FeatureId is { } accEditFid)
             featureLock = FeatureRequirementLock(accEditFid);
 
@@ -3080,7 +3097,16 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         if (req.Repro is not null) task.Repro = req.Repro;
         if (req.Verification is not null) task.Verification = req.Verification;
         if (req.Outcome is not null) task.Outcome = req.Outcome;
-        task.Acceptance = effAcceptance;
+        // Acceptance пишется обратно ТОЛЬКО если запрос его меняет (доработка 3, вердикт
+        // af74085c, вариант б): при req.Acceptance == null effAcceptance — тот же список,
+        // прочитанный в начале метода (до мутаций), и безусловная запись откатывала бы
+        // параллельную чистку R эпика (SyncOpenFinalRequirements под замком эпика заменяет
+        // поле НОВЫМ списком) — висящие Covers возвращались бы в стор, а следующий Update
+        // acceptance давал 400. Правки без Acceptance замком эпика не сериализуются,
+        // поэтому откат именно через запись поля устраняется, а не расширением замка.
+        // Шов AcceptanceWriteBackInterleaveHook срабатывает ровно на этом пути (см. свойство).
+        if (newAcceptance is not null) task.Acceptance = effAcceptance;
+        else AcceptanceWriteBackInterleaveHook?.Invoke();
         task.Evidence = effEvidence;
         // Фича (режим «Исполнение фичи»): null = не менять, "" = сбросить (строки);
         // ReviewOf — null = не менять, список = задать целиком; AwaitingHuman* — null = не менять

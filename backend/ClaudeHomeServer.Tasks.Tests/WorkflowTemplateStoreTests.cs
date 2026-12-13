@@ -100,6 +100,56 @@ public class WorkflowTemplateStoreTests : IDisposable
         reread.Version.Should().Be(1);
     }
 
+    // Ячейки effort этапа: round-trip через файл, сброс, нормализация (trim + нижний регистр).
+    [Fact]
+    public void Save_EffortЯчейкиЭтапа_RoundTripISброс()
+    {
+        var store = NewStore();
+        var t = Custom("шаблон с усилием");
+        t.Stages[0].EffortStrong = "  XHigh ";
+        t.Stages[0].EffortMedium = "   "; // пробелы — то же, что «не задано»
+
+        var saved = store.Save(t, WorkflowTemplateScope.Global);
+        saved.Stages[0].EffortStrong.Should().Be("xhigh", "стор нормализует: trim + нижний регистр");
+        saved.Stages[0].EffortMedium.Should().BeNull("пустая ячейка — «не задано»");
+
+        var reread = NewStore().Get(saved.Id, WorkflowTemplateScope.Global);
+        reread.Should().NotBeNull();
+        reread!.Stages[0].EffortStrong.Should().Be("xhigh", "значение переживает перезапуск стора");
+
+        reread.Stages[0].EffortStrong = null;
+        var reset = store.Save(reread, WorkflowTemplateScope.Global);
+        reset.Stages[0].EffortStrong.Should().BeNull();
+        NewStore().Get(reset.Id, WorkflowTemplateScope.Global)!.Stages[0].EffortStrong.Should().BeNull();
+    }
+
+    [Fact]
+    public void Save_НеизвестноеУсилиеЭтапа_ОтказВалидацией()
+    {
+        var store = NewStore();
+        var t = Custom();
+        t.Stages[0].EffortWeak = "turbo";
+
+        var fail = Fail(() => store.Save(t, WorkflowTemplateScope.Global));
+
+        fail.Kind.Should().Be(WorkflowTemplateErrorKind.Validation);
+        fail.Message.Should().Contain("неизвестное усилие: turbo");
+        fail.Message.Should().Contain(TaskRoles.Step, "ошибка адресована этапу");
+    }
+
+    // Слепки до фичи effort-ячеек читаются без миграции: absence полей = «не задано».
+    [Fact]
+    public void Save_СтараяЗаписьБезEffortПолей_ЧитаетсяКакНеЗадано()
+    {
+        var store = NewStore();
+        var saved = store.Save(Custom(), WorkflowTemplateScope.Global);
+
+        var reread = NewStore().Get(saved.Id, WorkflowTemplateScope.Global)!;
+
+        reread.Stages.Should().OnlyContain(s =>
+            s.EffortStrong == null && s.EffortMedium == null && s.EffortWeak == null);
+    }
+
     [Fact]
     public void Save_Существующий_ВерсияПлюсОдин_БезОбъявленияВстроенным()
     {

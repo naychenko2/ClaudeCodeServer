@@ -433,7 +433,7 @@ CLI (≈199k при лимите вывода 20000), а не от базы 232k
 | `COMPACT_TIMEOUT` | `300` | Таймаут облака, секунды. Истёк — фолбэк на локаль. |
 | `COMPACT_ANTHROPIC_VERSION` | `2023-06-01` | Заголовок `anthropic-version` к облаку. |
 | `BACKEND_EVENTS_URL` | пусто | Ручка бэкенда для карточки обрезки, например `http://127.0.0.1:5000/api/internal/llm-proxy/events`. **Пусто = карточек нет.** |
-| `EVENT_SECRET_FILE` / `EVENT_SECRET_PATH` | как `COMPACT_KEY_FILE` / `LlmProxy.EventSecret` | Откуда брать секрет ручки. Только ASCII: заголовки кодируются latin-1. |
+| `EVENT_SECRET_FILE` / `EVENT_SECRET_PATH` | как `COMPACT_KEY_FILE` / `LlmProxy.EventSecret` | Откуда брать секрет ручки. Только ASCII: заголовки кодируются latin-1. Файл по умолчанию следует за `COMPACT_KEY_FILE`: ключ облака уехал в другой файл — файл секрета задают в `mode.conf` явно, иначе канал карточек выключается молча (одна строка в журнале при первом событии, `events_sent`/`events_failed` не растут): сжатие в облако уходит, а строки «сжатие в облаке» в ленте нет. Держит тест `test_mode_conf_задаёт_файл_секрета_явно`. |
 | `EVENT_TIMEOUT` | `5` | Таймаут отправки события, секунды. Канал декоративный — ждать дольше нечего. |
 | `EVENT_SESSION_HEADER` | `X-CCS-Session` | Заголовок с id чата; его ставит бэкенд через `ANTHROPIC_CUSTOM_HEADERS` процесса CLI. |
 

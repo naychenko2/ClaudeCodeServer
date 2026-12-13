@@ -58,6 +58,28 @@ public class MediaGatewayInstallationStoreTests : IDisposable
         store.Revoke("нет-такой").Should().BeFalse();
     }
 
+    // Снятие надгробия: удаляется только отозванная запись, удаление переживает
+    // перечитывание стора (Save под тем же замком, что и остальные мутации)
+    [Fact]
+    public void Удаление_ТолькоОтозванныхИПереживаетПеречитывание()
+    {
+        var store = new InstallationStore(_dir);
+        var (live, _) = store.Issue("живая");
+        var (revoked, _) = store.Issue("отозванная");
+
+        // Живую не удаляем: стор отказывает, запись на месте
+        store.Delete(live.Id).Should().Be(InstallationStore.InstallationDeletion.NotRevoked);
+        store.Find(live.Id).Should().NotBeNull();
+
+        store.Revoke(revoked.Id).Should().BeTrue();
+        store.Delete(revoked.Id).Should().Be(InstallationStore.InstallationDeletion.Deleted);
+        store.Delete(revoked.Id).Should().Be(InstallationStore.InstallationDeletion.NotFound);
+        store.Delete("нет-такой").Should().Be(InstallationStore.InstallationDeletion.NotFound);
+
+        // На диске осталась только живая запись
+        new InstallationStore(_dir).Snapshot().Select(i => i.Id).Should().Equal(live.Id);
+    }
+
     [Fact]
     public void ЧужойИПустойКлюч_НеПроходят()
     {

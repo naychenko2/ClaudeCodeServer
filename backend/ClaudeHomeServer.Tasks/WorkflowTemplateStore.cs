@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Llm; // ModelCellRules — нормализация ячеек усилия этапа
 
 namespace ClaudeHomeServer.Services.Tasks;
 
@@ -212,6 +213,7 @@ public sealed class WorkflowTemplateStore
                 Role = s.Role, Id = s.Id, Title = s.Title, After = s.After, Lane = s.Lane,
                 Presence = s.Presence, Specialty = s.Specialty, PersonaId = s.PersonaId, Prompt = s.Prompt,
                 TierStrong = s.TierStrong, TierMedium = s.TierMedium, TierWeak = s.TierWeak,
+                EffortStrong = s.EffortStrong, EffortMedium = s.EffortMedium, EffortWeak = s.EffortWeak,
                 DefaultTier = s.DefaultTier, DisallowedTools = s.DisallowedTools, McpAllow = s.McpAllow,
                 StallMinutes = s.StallMinutes, StallPolicy = s.StallPolicy,
             }).ToList(),
@@ -411,6 +413,11 @@ public sealed class WorkflowTemplateStore
             s.Title = string.IsNullOrWhiteSpace(s.Title) ? null : s.Title.Trim();
             s.StallPolicy = string.IsNullOrWhiteSpace(s.StallPolicy) ? null : s.StallPolicy.Trim();
             s.StallMinutes = WorkflowRules.NormalizeStall(s.StallMinutes);
+            // Ячейки усилия — trim + нижний регистр, пусто → null (та же нормализация,
+            // что у ячеек усилия специальности: SpecialtySettingsStore.NormalizeSettings).
+            s.EffortStrong = ModelCellRules.NormalizeEffortCell(s.EffortStrong);
+            s.EffortMedium = ModelCellRules.NormalizeEffortCell(s.EffortMedium);
+            s.EffortWeak = ModelCellRules.NormalizeEffortCell(s.EffortWeak);
         }
         return t;
     }

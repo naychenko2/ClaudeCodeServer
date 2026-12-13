@@ -48,6 +48,7 @@ public class SelectelLocalTemplateTests
         "Forgejo:BaseUrl",                 // GitServerService.cs:19
         "Forgejo:AdminToken",              // GitServerService.cs:20
         "Forgejo:PublicUrl",               // GitServerService.cs:22
+        "Fal:ApiKey",                      // FalAudioEngine.cs:64, FalVideoEngine, FalImageEditor.cs:42 (ключ инстанса fal)
         "LocalMedia:Enabled",              // LocalMediaOptions.cs:73 (GetSection(Section).Bind, Section = "LocalMedia" :9)
         "LocalModelStats:AdminForeignContent", // LocalModelStatsMediaOptions.cs (ADR-044 §7, площадка — false)
         "MediaGateway:Enabled",            // MediaGatewayOptions.cs (рубильник стороны-шлюза, ADR-044 §1)
@@ -302,17 +303,37 @@ public class SelectelLocalTemplateTests
         expected["audioeditor"].Should().Be(5);
         expected["videoeditor"].Should().Be(6);
 
-        // Шаблон выключает ровно эти индексы, и каждое значение Enabled=false.
+        // Шаблон переопределяет ровно эти индексы: картинки (3) выключены — включаются на
+        // стенде шагом шлюза; звук (5) и видео (6) включены — МП «Полный объём медиа»,
+        // облачные fal и Higgsfield плюс монтаж ffmpeg. Значение — literal в файле, а не
+        // resolved-конфиг: отсутствие Enabled в шаблоне молча оставило бы базовое true.
+        // Мутация: вернуть 5 или 6 в false — тест обязан покраснеть.
         using var doc = LoadTemplate();
-        var disabled = TemplateDynamicModulesIndices(doc.RootElement);
-        disabled.Should().BeEquivalentTo(new[] { 3, 5, 6 });
-        foreach (var idx in disabled)
+        TemplateDynamicModulesIndices(doc.RootElement).Should().BeEquivalentTo(new[] { 3, 5, 6 });
+        var expectedEnabled = new Dictionary<int, bool> { [3] = false, [5] = true, [6] = true };
+        var dm = doc.RootElement.GetProperty("DynamicModules");
+        foreach (var (idx, enabled) in expectedEnabled)
         {
-            var dm = doc.RootElement.GetProperty("DynamicModules");
-            var entry = dm.TryGetProperty(idx.ToString(), out var e) ? e : default;
-            entry.TryGetProperty("Enabled", out var en).Should().BeTrue();
-            en.GetBoolean().Should().BeFalse();
+            dm.GetProperty(idx.ToString()).TryGetProperty("Enabled", out var en)
+                .Should().BeTrue($"у DynamicModules:{idx} в шаблоне явный Enabled");
+            en.GetBoolean().Should().Be(enabled, $"DynamicModules:{idx} — Enabled={enabled}");
         }
+    }
+
+    // МП: ключ fal — общий у редакторов звука, видео и картинок, в шаблоне только плейсхолдер:
+    // значение живёт в appsettings.Local.json на ВМ. Мутация: вписать в Fal:ApiKey ключ
+    // формата fal (<uuid>:<hex>) — тест обязан покраснеть.
+    [Fact]
+    public void Fal_КлючПлейсхолдером()
+    {
+        using var doc = LoadTemplate();
+        doc.RootElement.GetProperty("Fal").GetProperty("ApiKey").GetString()
+            .Should().Be("{FAL_API_KEY}", "секрет fal живёт только на ВМ");
+
+        var dir = Path.GetDirectoryName(TestRepoFiles.RepoFile(TemplateRelPath))!;
+        foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+            Regex.IsMatch(ReadAllTextLenient(file), @"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9a-f]{32}")
+                .Should().BeFalse($"в {Path.GetFileName(file)} не должно быть ключа fal");
     }
 
     // Шаблон едет в репозиторий: машинно-специфичные значения в нём не допустимы —

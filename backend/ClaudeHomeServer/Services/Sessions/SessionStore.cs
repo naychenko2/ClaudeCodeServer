@@ -1255,4 +1255,52 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
             return true;
         });
     }
+
+    // Атомарный захват «раздача волны карточки {planId} версии N начата» (SA1, I1 — волна
+    // версии N не более одного раза; две двери — хаб «Запустить» и REST «Согласовать»;
+    // доработка R-SA1 B1 — ключ карточка+версия, не чат+версия). Под WithTeamState
+    // (тот же лок, что у TryClaimTeamPlanning): метки нет — ставим и возвращаем true;
+    // метка есть — false (параллельная дверь уже зарезервировала). Заодно снимаются
+    // резервы ЧУЖИХ карточек (очистка при смене карточки/итерации): новая карточка
+    // публикуется с новым plan.Id, её резервы прежним картам не мешают, а метки — мёртвый
+    // груз. Защита ТЕКУЩЕЙ раздачи не снимается: её ключ (planId, версия) в очистку не
+    // попадает — claim и очистка под одним локом, гонки между ними нет.
+    // Случай «чат удалён» — ранний return БЕЗ исключения (метка живёт до удаления записи —
+    // как у клейма тишины и входа в планирование).
+    bool ITeamRunState.TryClaimTeamWave(string sessionId, string planId, int version)
+    {
+        if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+        return WithTeamState(sessionId, _ =>
+        {
+            entry.TeamWaveDispatchClaimed.RemoveWhere(c => c.PlanId != planId);
+            return entry.TeamWaveDispatchClaimed.Add((planId, version));
+        });
+    }
+
+    // Снятие резерва раздачи при ЛЮБОМ исходе продолжения КРОМЕ успешной раздачи: сбой
+    // WaveStarter/пауза/бюджет — решение человека сохранено, следующий клик раздачу
+    // дожимает. Успешная раздача метку держит: повтор той же версии вторую волну не поднимет.
+    // Под тем же локом WithTeamState, что и сам claim.
+    bool ITeamRunState.RollbackTeamWaveClaim(string sessionId, string planId, int version)
+    {
+        if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+        return WithTeamState(sessionId, _ => entry.TeamWaveDispatchClaimed.Remove((planId, version)));
+    }
+
+    // Видимый отказ маркера работы (AR1, пункт б): true — в этом чате отказ в ТЕКУЩЕЙ
+    // стадии первый (сторож шлёт ход), false — подряд идущий в той же стадии (ход уже был).
+    // Ключ чат+стадия — в метке хранится стадия последнего уведомления, поэтому смена
+    // стадии сбрасывает право на ход без отдельного сброса. Под тем же локом WithTeamState,
+    // что у клейм выше: два параллельных отказа сериализуются — ход уходит один.
+    bool ITeamRunState.TryNotifyMarkerRejection(string sessionId, TeamImplementStage stage)
+    {
+        if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+        var token = stage.ToString();
+        return WithTeamState(sessionId, _ =>
+        {
+            if (entry.MarkerRejectionNotifiedStage == token) return false;
+            entry.MarkerRejectionNotifiedStage = token;
+            return true;
+        });
+    }
 }

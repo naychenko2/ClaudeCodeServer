@@ -99,6 +99,17 @@ public class WorkflowStage
     public string? TierStrong { get; set; }
     public string? TierMedium { get; set; }
     public string? TierWeak { get; set; }
+    // Ячейки усилия по уровням (та же шкала ModelCellRules.EffortScale, что у персоны и
+    // специальности): этап закрепляет усилие ВЫБРАННОГО тира независимо от ячейки модели.
+    // Пустая ячейка = «не задано» — усилие берётся как раньше (персона, специальность).
+    // Проверка — WorkflowRules.Validate; нормализация — WorkflowTemplateStore.Normalize.
+    // Аддитивные nullable-поля: WhenWritingNull — формат старых записей не меняется.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EffortStrong { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EffortMedium { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EffortWeak { get; set; }
     // Уровень этапа: null — не задан (дальше персона → специальность → слоты).
     public ModelTier? DefaultTier { get; set; }
     // Только СУЖЕНИЕ прав поверх персоны (И5), никогда не расширение.
@@ -300,6 +311,16 @@ public class StageSnapshot
     public string? TierStrong { get; set; }
     public string? TierMedium { get; set; }
     public string? TierWeak { get; set; }
+    // Ячейки усилия этапа (шкала ModelCellRules.EffortScale): копируются из шаблона при
+    // создании задачи и читаются резолвером из слепка (шаблон никогда не читается, И4).
+    // Слепки до этой фичи не содержат — читаются как «не задано» без миграции.
+    // Аддитивные nullable-поля: WhenWritingNull — формат старых записей не меняется.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EffortStrong { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EffortMedium { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EffortWeak { get; set; }
     public ModelTier? DefaultTier { get; set; }
     public List<string>? DisallowedTools { get; set; }
     public List<string>? McpAllow { get; set; }

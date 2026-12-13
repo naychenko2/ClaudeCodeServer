@@ -1228,8 +1228,8 @@ public abstract class SessionManagerTestBase : IDisposable
                 return true;
             });
             var featureId = s.TeamImplement!.FeatureId!;
-            CreateStep(s.ProjectId!, featureId, s.Id, "шаг волны");
-            return Task.CompletedTask;
+            // R-SA1 M1: хук отдаёт ФАКТИЧЕСКИ созданные задачи волны.
+            return Task.FromResult<IReadOnlyList<TaskItem>>([CreateStep(s.ProjectId!, featureId, s.Id, "шаг волны")]);
         };
         return (session, plan!, () => handed);
     }

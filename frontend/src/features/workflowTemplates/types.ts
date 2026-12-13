@@ -85,6 +85,13 @@ export interface WorkflowStage {
   tierStrong?: string | null;
   tierMedium?: string | null;
   tierWeak?: string | null;
+  // Ячейки усилия по уровням (та же шкала ModelCellRules.EffortScale, что у персоны и
+  // специальности): этап закрепляет усилие выбранного тира независимо от ячейки модели.
+  // Пустая ячейка = «не задано» — усилие берётся у исполнителя как раньше.
+  // Значения даёт EffortPicker (шкала не настраивается), валидирует сервер (WorkflowRules).
+  effortStrong?: string | null;
+  effortMedium?: string | null;
+  effortWeak?: string | null;
   // Уровень этапа: null — не задан (дальше персона → специальность → слоты).
   defaultTier?: ModelTierValue | null;
   // Только СУЖЕНИЕ прав поверх персоны (И5), никогда не расширение.

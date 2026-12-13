@@ -9,6 +9,7 @@ import http.client
 import io
 import json
 import os
+import shlex
 import shutil
 import tempfile
 import threading
@@ -1278,6 +1279,23 @@ class ОтправкаСобытияTests(unittest.TestCase):
         finally:
             proxy.EVENT_SECRET_FILE = файл_был
             shutil.rmtree(каталог, ignore_errors=True)
+
+    def test_mode_conf_задаёт_файл_секрета_явно(self):
+        """11.12.2026: COMPACT_KEY_FILE уехал в файл-секрет, а EVENT_SECRET_FILE по умолчанию
+        следует за ним — секрета ручки в том файле нет, канал карточек выключился молча."""
+        путь = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "thinking-strip-proxy.service.d", "mode.conf")
+        переменные = {}
+        with open(путь, encoding="utf-8") as f:
+            for строка in f:
+                if not строка.startswith("Environment="):
+                    continue
+                for пара in shlex.split(строка[len("Environment="):]):
+                    имя, _, значение = пара.partition("=")
+                    переменные.setdefault(имя, значение)
+        self.assertIn("COMPACT_KEY_FILE", переменные, "строка ключа облака пропала из mode.conf")
+        self.assertIn("EVENT_SECRET_FILE", переменные,
+                      "файл секрета ручки не задан явно и следует за COMPACT_KEY_FILE")
 
     def test_отказ_бэкенда_не_ломает_ход(self):
         """Fail-open: и сеть, и не-200 кончаются строкой в журнал, а не исключением."""

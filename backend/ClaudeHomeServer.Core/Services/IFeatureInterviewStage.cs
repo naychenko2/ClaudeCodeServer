@@ -13,11 +13,19 @@ public interface IFeatureInterviewStage
     // к ЭТОМУ чату (RecordInterviewStart ставит LinkedSessionId = ключевой чат фичи —
     // FeatureKeyChain.FirstLive).
     bool HasOpenInterview(string ownerId, string chatId);
+
+    // true — у ЭТОГО открытого интервью этап требует список требований R1…Rn в результате
+    // (флаг RequireRequirements шаблона, заморожен в подтверждённом маршруте и слепке задачи:
+    // шаг 2A фичи «требования фичи и сходимость»). Предикат тот же, что у HasOpenInterview,
+    // плюс Stage.RequireRequirements == true.
+    bool InterviewRequiresRequirements(string ownerId, string chatId);
 }
 
 // IFeatureInterviewStage при выключенной подсистеме tasks (TaskManager не зарегистрирован):
-// задач нет — этапа интервью нет. Настоящая реализация — Services.Tasks.FeatureInterviewStage.
+// задач нет — этапа интервью нет, флаг требований не задан. Настоящая реализация —
+// Services.Tasks.FeatureInterviewStage.
 public sealed class NoFeatureInterviewStage : IFeatureInterviewStage
 {
     public bool HasOpenInterview(string ownerId, string chatId) => false;
+    public bool InterviewRequiresRequirements(string ownerId, string chatId) => false;
 }

@@ -2832,6 +2832,17 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         return (stage, wave.WaveNumber, wave.PlannedWaves);
     }
 
+    // 2A (шаг фичи «требования фичи и сходимость»): флаг требований этапа интервью для
+    // промпта координатора — тот же реестр задач, что у ReadTeamPromptState (TeamStageReader).
+    // Нет сессии или режима — false: «по ситуации».
+    bool ITeamNotifier.InterviewRequiresRequirements(string sessionId)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var entry)
+            || entry.Info.TeamImplement is not { } team)
+            return false;
+        return TeamStageReader.ReadRequirementsFlag(team.FeatureId, _tasks);
+    }
+
     // === Четыре шва данных «штаб → ядро» (этап 4, шаг 2г-3б) ===
     // Явные реализации контрактов из Services/Team/TeamCoreSeams.cs: наружу недоступны, штаб
     // ходит через поля-интерфейсы. Тела — обёртки над прежними методами ядра, поведение один

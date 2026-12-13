@@ -290,6 +290,45 @@ public class TaskManagerWorkflowTests : IDisposable
         step.Stage.EffortMedium.Should().BeNull("ячейка не задана");
     }
 
+    // 2A (шаг фичи «требования фичи и сходимость»): флаг требований фичи проходит цепочку
+    // сохранение → подтверждение → слепок: задача этапа получает в слепок ЗАМОРОЖЕННЫЙ из
+    // маршрута флаг. Правка шаблона после подтверждения не меняет слепки новых задач:
+    // подтверждённый маршрут не читает свежую настройку задним числом.
+    [Fact]
+    public void Create_СлепокНесётФлагТребованийИзЗамороженногоМаршрута()
+    {
+        var tpl = _store.Save(new WorkflowTemplate
+        {
+            Name = "флаг-режем",
+            Stages =
+            [
+                new() { Role = TaskRoles.Interview, Presence = WorkflowStagePresence.Optional, RequireRequirements = true },
+                new() { Role = TaskRoles.Cut, RequireRequirements = true },
+                new() { Role = TaskRoles.Step },
+                new() { Role = TaskRoles.Final },
+                new() { Role = TaskRoles.Merge },
+            ],
+        }, WorkflowTemplateScope.Global);
+        var epic = _tasks.Create(null, Owner, new CreateTaskRequest("фича", Role: TaskRoles.Feature));
+        _tasks.ConfirmWorkflow(epic.Id, RouteOf(tpl));
+
+        var cut = _tasks.Create(null, Owner, new CreateTaskRequest("нарезка", FeatureId: epic.Id,
+            Role: TaskRoles.Cut, StageId: "cut"));
+        cut.Stage!.RequireRequirements.Should().BeTrue("флаг заморожен в маршруте и едет в слепок");
+
+        // Шаблон отредактирован ПОСЛЕ подтверждения (флаг снят) — маршрут заморожен:
+        // слепок новой задачи прежнего маршрута несёт прежнее значение.
+        var v2 = _store.Get(tpl.Id, WorkflowTemplateScope.Global)!;
+        v2.Stages.Single(s => s.Role == TaskRoles.Cut).RequireRequirements = false;
+        _store.Save(v2, WorkflowTemplateScope.Global);
+
+        var cut2 = _tasks.Create(null, Owner, new CreateTaskRequest("нарезка-2", FeatureId: epic.Id,
+            Role: TaskRoles.Cut, StageId: "cut"));
+        cut2.Stage!.RequireRequirements.Should().BeTrue(
+            "подтверждённый маршрут не читает свежую настройку задним числом: "
+            + "слепок берёт флаг из маршрута, а не из шаблона");
+    }
+
     [Fact]
     public void Create_ПереданныйPersonaId_НеПерезаписываетсяЭтапом()
     {

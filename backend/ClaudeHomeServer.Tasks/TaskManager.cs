@@ -1291,6 +1291,8 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 StageId = routeStage.Id,
                 Lane = routeStage.Lane,
                 After = routeStage.After.ToList(),
+                // Флаг требований фичи — заморозка маршрута, а не поле шаблона: едет и без шаблона.
+                RequireRequirements = routeStage.RequireRequirements,
             };
         }
         return new StageSnapshot
@@ -1315,6 +1317,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             McpAllow = stage.McpAllow?.ToList(),
             StallMinutes = WorkflowRules.NormalizeStall(stage.StallMinutes),
             StallPolicy = stage.StallPolicy,
+            // Флаг требований фичи (шаг 2A) — ИЗ МАРШРУТА, не из шаблона: подтверждённый
+            // маршрут не читает свежую настройку задним числом (правка шаблона после
+            // подтверждения не меняет слепки новых задач прежнего маршрута).
+            RequireRequirements = routeStage.RequireRequirements,
         };
     }
 
@@ -2001,6 +2007,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             Id = s.Id, Role = s.Role, Lane = s.Lane, Title = s.Title,
             After = [.. s.After],
             Presence = s.Presence, Show = s.Show, Approval = s.Approval, Executor = s.Executor,
+            RequireRequirements = s.RequireRequirements,
         }).ToList(),
         Skipped = [.. r.Skipped],
         ConfirmedVersion = r.ConfirmedVersion,

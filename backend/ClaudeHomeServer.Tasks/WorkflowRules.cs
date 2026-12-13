@@ -34,6 +34,13 @@ public static class WorkflowRules
     public static readonly IReadOnlyList<string> GatesRoles =
         [TaskRoles.Interview, TaskRoles.Plan, TaskRoles.Design];
 
+    // Роли, которым допустим флаг требований фичи RequireRequirements (шаг 2A фичи
+    // «требования фичи и сходимость»): interview и cut — два этапа, где список R1…Rn
+    // рождается (интервью предлагает, нарезка уточняет). Флаг не подменяет Presence/Approval
+    // и обязательности для остальных фич не вводит: у прочих ролей любое значение — ошибка.
+    public static readonly IReadOnlyList<string> RequirementsRoles =
+        [TaskRoles.Interview, TaskRoles.Cut];
+
     // Лимит текста промпта этапа (разрез §1).
     public const int PromptLimit = 4000;
 
@@ -173,6 +180,12 @@ public static class WorkflowRules
                 errors.Add($"{label}: Approval=true требует Show=true («Показать» включено автоматически).");
             if (stage.Executor is { } executor && !WorkflowStageExecutors.All.Contains(executor))
                 errors.Add($"{label}: неизвестный Executor «{executor}». Допустимы: {string.Join(", ", WorkflowStageExecutors.All)}.");
+
+            // Флаг требований фичи (шаг 2A): только interview|cut; у прочих ролей любое
+            // значение (и true, и false) — ошибка: поле состава результата им не принадлежит.
+            // Отказ валидации происходит ДО записи: стор зовёт Validate до лока и Commit.
+            if (stage.RequireRequirements is not null && !RequirementsRoles.Contains(role))
+                errors.Add($"{label}: флаг RequireRequirements задаётся только у этапов interview|cut.");
 
             // Кого звать — одно: специальность ИЛИ конкретная персона (разрез §1).
             // Specialty=None — «не задана», не выбор, с PersonaId не конфликтует.

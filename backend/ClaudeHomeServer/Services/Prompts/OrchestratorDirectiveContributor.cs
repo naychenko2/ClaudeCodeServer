@@ -46,13 +46,27 @@ public sealed class OrchestratorDirectiveContributor : IPromptSectionContributor
     {
         // S-IV (разрез d605d245 §1.5): нештабной фиче строка про этап интервью добавляется,
         // когда этап действительно текущий. Штаб строку не получает: режим интервью уже в
-        // TeamImplementPrompts (P2-2), дублирования нет.
+        // TeamImplementPrompts (P2-2), дублирования нет. 2A (фича «требования фичи и
+        // сходимость»): поверх строки этапа — строка про список R1…Rn, только когда у
+        // открытого интервью флаг RequireRequirements=true (иначе «по ситуации»).
         var text = OrchestratorDirective.SectionText;
         if (IsInterviewStageNow(sessionContext))
+        {
             text += "\n" + OrchestratorDirective.InterviewStageLine;
+            if (InterviewRequiresRequirementsNow(sessionContext))
+                text += "\n" + OrchestratorDirective.InterviewRequirementsLine;
+        }
         return Task.FromResult<PromptSectionContribution?>(new PromptSectionContribution(
             [new PromptSection(Key, text, Title)]));
     }
+
+    // Тот же гейт, что у IsInterviewStageNow (нештабный чат, владелец известен), плюс флаг
+    // требований из слепка interview-задачи (шов IFeatureInterviewStage, реализация Tasks).
+    private bool InterviewRequiresRequirementsNow(PromptSessionContext sessionContext) =>
+        _stage is not null
+        && sessionContext.Session.TeamImplement is null
+        && sessionContext.OwnerId is { } ownerId
+        && _stage.InterviewRequiresRequirements(ownerId, sessionContext.Session.Id);
 
     // Текущий этап фичи — интервью: у владельца есть interview-задача, не доведённая до Done,
     // и привязанная к ЭТОМУ чату (правило — в шве IFeatureInterviewStage, реализация Tasks).

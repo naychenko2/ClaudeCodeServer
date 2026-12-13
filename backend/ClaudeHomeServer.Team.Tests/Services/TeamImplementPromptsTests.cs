@@ -67,6 +67,43 @@ public class TeamImplementPromptsTests
         TeamImplementPrompts.InterviewProtocol(MkTeam(0)).Should().Contain("дословно");
     }
 
+    // 2A (шаг фичи «требования фичи и сходимость»): флаг этапа RequireRequirements=true —
+    // протокол интервью дополнительно просит список R1…Rn в маркере работы. Требования —
+    // ПРЕДЛОЖЕНИЕ: координатор эпик сам не правит и исполнителям не поручает.
+    [Fact]
+    public void InterviewProtocol_SFlegomTrebovanij_ProSitR1RnVMarkerRaboty()
+    {
+        var text = TeamImplementPrompts.InterviewProtocol(MkTeam(0), requireRequirements: true);
+
+        text.Should().Contain("R1…Rn");
+        text.Should().Contain("человек или постановщик",
+            "Acceptance эпика пишет человек или постановщик — координатор только предлагает");
+        text.Should().Contain("сам эпик не правь").And.Contain("не поручай",
+            "правку эпика координатору и исполнителям не поручают");
+    }
+
+    [Fact]
+    public void InterviewProtocol_BFezFlaga_BezTrebovanijSpiska()
+    {
+        // Флага нет (старые записи, «по ситуации») — список не запрашивается,
+        // результат без R1…Rn допускается.
+        TeamImplementPrompts.InterviewProtocol(MkTeam(0))
+            .Should().NotContain("R1…Rn");
+    }
+
+    [Fact]
+    public void CoordinatorTurnVInterviewFPередаетFlegTrebovanij()
+    {
+        // Стадия интервью — единственный путь, где флаг доходит до координатора
+        // (TurnIntake зовёт CoordinatorTurn со значением шва ITeamNotifier).
+        TeamImplementPrompts.CoordinatorTurn(new SessionTeamImplement(), TeamImplementStage.Interview,
+                requireRequirements: true)
+            .Should().Contain("R1…Rn");
+
+        TeamImplementPrompts.CoordinatorTurn(new SessionTeamImplement(), TeamImplementStage.Interview)
+            .Should().NotContain("R1…Rn");
+    }
+
     // Единый канал вопросов (запрос владельца 2026-08-04): интервью спрашивает ASK-карточками,
     // и эскалации в живом ходу обязаны тем же каналом — а не карточкой-«простынёй» с полем.
     [Fact]

@@ -66,8 +66,11 @@ public static class TeamImplementPrompts
     // C1c (I5): стадия и волна — обязательные параметры из единого читателя
     // (TeamStageReader.Read/ReadWave через ITeamNotifier.ReadTeamPromptState): в Session
     // больше нет ни Stage, ни WaveNumber/PlannedWaves, читать их в промпте негде.
+    // requireRequirements (шаг 2A фичи «требования фичи и сходимость»): у открытого
+    // интервью этапа флаг RequireRequirements=true — протокол просит список R1…Rn
+    // (читает TurnIntake через ITeamNotifier.InterviewRequiresRequirements).
     public static string CoordinatorTurn(SessionTeamImplement team, TeamImplementStage stage,
-        int wave = 0, int plannedWaves = 0)
+        int wave = 0, int plannedWaves = 0, bool requireRequirements = false)
     {
         var st = stage;
         var sb = new StringBuilder();
@@ -104,7 +107,7 @@ public static class TeamImplementPrompts
         // по ней. Вместо этого протокол вопросов: ASK-карточками, максимум 2 раунда.
         if (st == TeamImplementStage.Interview)
         {
-            sb.AppendLine(InterviewProtocol(team));
+            sb.AppendLine(InterviewProtocol(team, requireRequirements));
             // M6: легальный выход без работы. Без него честный разговорный ответ (файлы
             // менять не нужно) детерминированно ловил stall-гард «Координатор не понял
             // вводную» — у модели не было способа сказать «работы нет» (аудит 2026-08-01).
@@ -135,7 +138,10 @@ public static class TeamImplementPrompts
     // вопросов-простыней в тексте. Своих карточек вопросов не заводим.
     // Раундов осталось считает бэкенд (InterviewRounds на состоянии): модель не помнит,
     // сколько уже спрашивала, а исчерпанный лимит обязан переводить её к допущениям.
-    public static string InterviewProtocol(SessionTeamImplement team)
+    // requireRequirements (шаг 2A фичи «требования фичи и сходимость»): флаг этапа
+    // RequireRequirements=true — протокол дополнительно просит список R1…Rn в маркере
+    // работы (предложение требований, не запись Acceptance эпика).
+    public static string InterviewProtocol(SessionTeamImplement team, bool requireRequirements = false)
     {
         var left = MaxInterviewRounds - team.InterviewRounds;
         var sb = new StringBuilder();
@@ -157,6 +163,14 @@ public static class TeamImplementPrompts
         sb.AppendLine("— если этап интервью помечен «По ситуации» (optional) и вопросов действительно нет — " +
                       "пропустить интервью с причиной можно маркером <team:interview-skip>причина 1–200 знаков</team>; " +
                       "«Обязательно» (on) пропуска не допускает.");
+        // 2A (шаг фичи «требования фичи и сходимость»): флаг этапа RequireRequirements=true —
+        // маркер работы приносит планировщику список требований R1…Rn. Это ПРЕДЛОЖЕНИЕ:
+        // Acceptance эпика пишет человек или постановщик, координатор эпик сам не правит.
+        if (requireRequirements)
+            sb.AppendLine("— этап интервью требует список требований: в маркер работы включи нумерованный " +
+                          "список проверяемых требований R1…Rn (по одной строке в виде «R1. <условие>») — " +
+                          "это предложение: Acceptance эпика пишет человек или постановщик, сам эпик не правь " +
+                          "и правку эпика исполнителям не поручай.");
         sb.Append("— когда постановка ясна, заверши интервью маркером " +
                   "<team:work>постановка для планировщика с учётом ответов и допущений</team> — " +
                   "по нему команда построит план и покажет его тебе и человеку. Конкретные значения " +

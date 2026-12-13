@@ -454,4 +454,102 @@ public class TaskExecutionServiceStageTests : IDisposable
 
         prompt.Should().Contain("промпт-v1").And.NotContain("промпт-v2");
     }
+
+    // ─── 2A: требования фичи в постановке (cut/step/final, шаг «требования фичи и сходимость») ───
+    // Секция «## Требования фичи» только ДОБАВЛЯЕТСЯ к постановке (И6): ПРАВИЛА/ЭТАП не
+    // тронуты ни байтом. Флаг cut и ссылки step/final читаются из слепка и критериев задачи
+    // (И4), шаблон на постановку не влияет. Без R секции нет — новых обязательств нет.
+
+    private static TaskItem ReqTask(string role, bool? require = null, params AcceptanceCriterion[] acceptance) => new()
+    {
+        Title = "задача",
+        Role = role,
+        Stage = new StageSnapshot { Role = role, RequireRequirements = require },
+        Acceptance = [.. acceptance],
+    };
+
+    [Fact]
+    public void Промпт_CutSFlegomTrebovanij_ProSitR1RnINePoruchaetPravkuEpika()
+    {
+        var task = ReqTask(TaskRoles.Cut, require: true);
+
+        var prompt = TaskExecutionService.BuildPrompt(task);
+
+        prompt.Should().Contain("## Требования фичи")
+            .And.Contain("R1…Rn", "при флаге просят список требований в результате этапа");
+        prompt.Should().Contain("человек или постановщик",
+            "требования — предложение: Acceptance эпика пишет человек или постановщик");
+        prompt.Should().Contain("не записывай").And.Contain("не поручай",
+            "исполнителю НЕ поручают правку эпика — это прямо запрещено текстом");
+
+        // Тот же блок едет и в постановке с персоной (второй путь BuildPrompt).
+        TaskExecutionService.BuildPrompt(task, new Persona { Name = "Тимур" })
+            .Should().Contain("R1…Rn");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    public void Промпт_CutBFezFlaga_DopuskaetRezultatBezSpiska(bool? require)
+    {
+        // null (старые записи, флаг не задан) и явный false — «по ситуации»:
+        // секции нет, результат без списка R1…Rn допускается.
+        var prompt = TaskExecutionService.BuildPrompt(ReqTask(TaskRoles.Cut, require: require));
+
+        prompt.Should().NotContain("## Требования фичи");
+    }
+
+    [Fact]
+    public void Промпт_StepNazivaetRIzSobstvennyhCovers()
+    {
+        var prompt = TaskExecutionService.BuildPrompt(ReqTask(TaskRoles.Step, acceptance:
+        [
+            new AcceptanceCriterion("c1", "критерий", ["R1", "R3"]),
+            new AcceptanceCriterion("c2", "критерий", ["R3"]),
+        ]));
+
+        prompt.Should().Contain("## Требования фичи")
+            .And.Contain("R1, R3", "список — из Covers собственных критериев шага, дедуп по порядку");
+    }
+
+    [Fact]
+    public void Промпт_StepBezCovers_BezNovyhObyazatelstv()
+    {
+        var prompt = TaskExecutionService.BuildPrompt(ReqTask(TaskRoles.Step, acceptance:
+        [
+            new AcceptanceCriterion("c1", "критерий"),
+        ]));
+
+        prompt.Should().NotContain("## Требования фичи", "нет R — новых обязательств у задачи нет");
+    }
+
+    [Fact]
+    public void Промпт_FinalProSitSvidetelstvoPoRiReturnedContract()
+    {
+        // R-копии финала: id критерия = id требования эпика, Covers=[свой id] (AssembleFinal).
+        var prompt = TaskExecutionService.BuildPrompt(ReqTask(TaskRoles.Final, acceptance:
+        [
+            new AcceptanceCriterion("R1", "требование одно", ["R1"]),
+            new AcceptanceCriterion("R2", "требование два", ["R2"]),
+            new AcceptanceCriterion("c1", "ручной критерий"),
+        ]));
+
+        prompt.Should().Contain("R1, R2", "свидетельство запрашивается по КАЖДОМУ R из критериев");
+        prompt.Should().Contain("свидетельство").And.Contain("фактический вывод прогона");
+        prompt.Should().Contain("returned").And.Contain("contract",
+            "при расхождении задача не закрывается, а возвращается с причиной contract");
+        prompt.Should().Contain("не доказательство",
+            "наличие свидетельства НЕ выдаётся за истинность требования");
+    }
+
+    [Fact]
+    public void Промпт_FinalBezR_BezNovyhObyazatelstv()
+    {
+        var prompt = TaskExecutionService.BuildPrompt(ReqTask(TaskRoles.Final, acceptance:
+        [
+            new AcceptanceCriterion("c1", "ручной критерий"),
+        ]));
+
+        prompt.Should().NotContain("## Требования фичи", "нет R-копий — новых обязательств нет");
+    }
 }

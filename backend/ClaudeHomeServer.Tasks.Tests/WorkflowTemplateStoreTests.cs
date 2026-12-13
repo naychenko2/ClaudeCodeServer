@@ -204,6 +204,122 @@ public class WorkflowTemplateStoreTests : IDisposable
         File.ReadAllText(FilePath).Should().Be(before);
     }
 
+    // ─── Флаг требований фичи (шаг 2A «требования фичи и сходимость») ────────────────────
+
+    // Шаблон с флагом RequireRequirements у interview/cut: round-trip через файл и перезапуск
+    // стора; настройка одного этапа не задевает другой.
+    private static WorkflowTemplate RequirementsTemplate() => new()
+    {
+        Name = "флаг-требований",
+        Stages =
+        [
+            new WorkflowStage { Role = TaskRoles.Interview, Presence = WorkflowStagePresence.Optional, RequireRequirements = true },
+            new WorkflowStage { Role = TaskRoles.Cut, RequireRequirements = false },
+            new WorkflowStage { Role = TaskRoles.Step },
+            new WorkflowStage { Role = TaskRoles.Final },
+            new WorkflowStage { Role = TaskRoles.Merge },
+        ],
+    };
+
+    [Fact]
+    public void Save_RequireRequirements_RoundTripIPorstyehZapiseyNetPolya()
+    {
+        var store = NewStore();
+
+        var saved = store.Save(RequirementsTemplate(), WorkflowTemplateScope.Global);
+        saved.Stages.Single(s => s.Role == TaskRoles.Interview).RequireRequirements.Should().BeTrue();
+        saved.Stages.Single(s => s.Role == TaskRoles.Cut).RequireRequirements.Should().BeFalse();
+        saved.Stages.Single(s => s.Role == TaskRoles.Step).RequireRequirements.Should().BeNull(
+            "настройка interview/cut не задевает этап step");
+
+        var reread = NewStore().Get(saved.Id, WorkflowTemplateScope.Global)!;
+        reread.Stages.Single(s => s.Role == TaskRoles.Interview).RequireRequirements
+            .Should().BeTrue("значение переживает перезапуск стора");
+
+        // Старая запись (в JSON поля нет — формат до шага 2A): читается как «не задано»
+        // («по ситуации»), миграция не нужна — поле аддитивное nullable.
+        var old = new
+        {
+            Version = 1,
+            Global = new[]
+            {
+                new
+                {
+                    Id = "old-tpl", Name = "старый", Version = 1,
+                    Stages = new[] { new { Role = "interview", Presence = "optional" } },
+                },
+            },
+        };
+        File.WriteAllText(FilePath, JsonSerializer.Serialize(old));
+        var fromOld = NewStore().Get("old-tpl", WorkflowTemplateScope.Global)!;
+        fromOld.Stages[0].RequireRequirements.Should().BeNull();
+    }
+
+    // Флаг у чужой роли (не interview|cut) — отказ валидацией ДО записи: файл не создан.
+    [Fact]
+    public void Save_RequireRequirementsUChuzhoyRoli_OtkazValidationDoZapisi()
+    {
+        var store = NewStore();
+        var t = Custom("флаг-на-step");
+        t.Stages[0].RequireRequirements = true; // step — чужая роль
+
+        var ex = Fail(() => store.Save(t, WorkflowTemplateScope.Global));
+
+        ex.Kind.Should().Be(WorkflowTemplateErrorKind.Validation);
+        ex.Message.Should().Contain("RequireRequirements")
+            .And.Contain(TaskRoles.Step, "ошибка адресована этапу");
+        File.Exists(FilePath).Should().BeFalse("отказ валидации до записи");
+    }
+
+    // Конкурентность 2A: два сохранения ОДНОЙ версии шаблона — ровно один успех
+    // (оптимистичная проверка expectedVersion под локом стора), второму Conflict без
+    // перезаписи. Подтверждённый маршрут (заморозка Resolve) не читает свежую настройку
+    // задним числом: флаг в нём остаётся прежним. Отказ валидации — до записи.
+    // Тест с барьером, без задержек.
+    [Fact]
+    public async Task ConcurrentTemplateRequirementsSave_ОдинУспехОдинКонфликт_ЗаморозкаПрежняя()
+    {
+        var store = NewStore();
+        var v1 = store.Save(RequirementsTemplate(), WorkflowTemplateScope.Global);
+        // Подтверждённый маршрут: Resolve замораживает флаг в момент подтверждения.
+        var route = WorkflowGraph.Resolve(v1, []);
+
+        using var barrier = new Barrier(2);
+        Task<(WorkflowTemplate? Ok, WorkflowTemplateException? Fail)> Run(bool flip) => Task.Run(() =>
+        {
+            var copy = store.Get(v1.Id, WorkflowTemplateScope.Global)!;
+            copy.Name = flip ? "переворот" : "переименование";
+            if (flip) copy.Stages.Single(s => s.Role == TaskRoles.Interview).RequireRequirements = false;
+            barrier.SignalAndWait();
+            WorkflowTemplate? ok = null;
+            WorkflowTemplateException? fail = null;
+            try { ok = store.Save(copy, WorkflowTemplateScope.Global, expectedVersion: 1); }
+            catch (WorkflowTemplateException ex) { fail = ex; }
+            return (ok, fail);
+        });
+
+        var results = await Task.WhenAll(Run(false), Run(true));
+
+        results.Count(r => r.Ok is not null).Should().Be(1, "на одну версию ровно один успех");
+        var loser = results.Single(r => r.Fail is not null);
+        loser.Fail!.Kind.Should().Be(WorkflowTemplateErrorKind.Conflict);
+        loser.Fail.Message.Should().Contain("изменился");
+
+        // Замороженное значение прежнее: подтверждённый маршрут не читает свежую настройку
+        // задним числом — флаг в нём тот, что зафиксирован при подтверждении.
+        route.Single(s => s.Id == TaskRoles.Interview).RequireRequirements.Should().BeTrue();
+
+        // Отказ валидации до записи: невалидное сохранение файл не трогает.
+        var before = File.ReadAllText(FilePath);
+        var bad = store.Get(v1.Id, WorkflowTemplateScope.Global)!;
+        bad.Stages.Single(s => s.Role == TaskRoles.Step).RequireRequirements = true;
+
+        var ex = Fail(() => store.Save(bad, WorkflowTemplateScope.Global));
+
+        ex.Kind.Should().Be(WorkflowTemplateErrorKind.Validation);
+        File.ReadAllText(FilePath).Should().Be(before);
+    }
+
     [Fact]
     public void Save_НевалидныйШаблон_ВалидацияСПолнымСписком_ФайлНеСоздан()
     {

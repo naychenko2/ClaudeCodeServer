@@ -84,6 +84,20 @@ internal static class TeamStageReader
             waveTasks.Count > 0 ? waveTasks.Max(t => t.UpdatedAt) : null);
     }
 
+    // Флаг требований фичи этапа интервью (шаг 2A фичи «требования фичи и сходимость»):
+    // у фичи есть незакрытое interview-задача, а её слепок несёт RequireRequirements=true
+    // (заморозка подтверждённого маршрута — BuildStageSnapshot копирует флаг из RouteStage,
+    // шаблон на чтение слепка не влияет). Легаси-штаб без фичи, фича без interview-задачи
+    // или записи до шага 2A (поля нет) — false: «по ситуации».
+    internal static bool ReadRequirementsFlag(string? featureId, TaskManager? tasks)
+    {
+        if (featureId is null || tasks is null) return false;
+        return tasks.GetAll().Any(t => t.FeatureId == featureId
+            && t.Role == TaskRoles.Interview
+            && t.Status != TaskItemStatus.Done
+            && t.Stage?.RequireRequirements == true);
+    }
+
     // Разговорная фаза (Models, C1a) → фаза проекции (internal-enum шага A2): два enum
     // живут параллельно — у проекции свой набор фаз (None/Interview/Confirming).
     private static TeamStageProjection.TeamConversationPhase ToConversationPhase(TeamImplementPhase phase) =>

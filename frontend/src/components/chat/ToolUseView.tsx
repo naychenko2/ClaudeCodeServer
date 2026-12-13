@@ -325,6 +325,11 @@ export const ToolUseView = memo(function ToolUseView({ item, online = true, onOp
   // Медиа показываем сразу, без клика; текст/diff — за клик. Команда, ушедшая из шапки в
   // тело, раскрывается и до результата
   const hasBody = hasDiff || (hasResult && !hasMedia) || commandText != null;
+  // Открытие файла — независимая цель, отдельная от раскрытия: тап по имени файла открывает
+  // файл и не всплывает в раскрытие карточки (stopPropagation на самой цели). Наличие цели
+  // решает обработчик (onOpenFile), а не пустота текста: карточка без тела, но с доступным
+  // открытием, цель имеет — пустой результат равенству «действий нет» не равен
+  const fileTarget = argIsPath && !!onOpenFile && pathVal != null;
   // Консольные инструменты (Bash/shell) → тёмный «терминальный» вывод.
   // Остальные (Read/Grep/Glob/MCP и пр.) → светлая «панель вывода», чтобы текст/код не давил тёмным фоном.
   const isConsole = isConsoleTool(item.name);
@@ -400,10 +405,13 @@ export const ToolUseView = memo(function ToolUseView({ item, online = true, onOp
       <div
         // Справа — запас под полосу прокрутки ленты: таймер и итог прижаты к правому краю
         // колонки, и полоса-накладка (её ширина в замере 0, рисуется поверх) съедала
-        // последнюю цифру «идёт 1:0». minWidth: 0 — шапка не шире колонки при любом аргументе.
-        // Ч2: на мобиле строка — тач-цель 48 (раскрывается тапом на месте)
-        style={{ padding: `3px ${SP.sm}px 3px 0`, minWidth: 0, display: 'flex', alignItems: 'center', gap: 10, minHeight: isMobile ? 48 : undefined, cursor: hasBody ? 'pointer' : 'default' }}
-        onClick={() => hasBody && setOpen(o => !o)}
+        // последнюю цифру «идёт 1:0». Кнопочный минимум — только у строки-кнопки: без
+        // обработчика (нет тела — нечего раскрывать) строка остаётся пассивной и на мобиле
+        // такой же высокой, как на десктопе. С минимумами 40×48 цель шапки задана по обеим
+        // осям явно; minWidth больше 0 не делает шапку шире колонки
+        style={{ padding: `3px ${SP.sm}px 3px 0`, minWidth: isMobile && hasBody ? 40 : 0, display: 'flex', alignItems: 'center', gap: 10, minHeight: isMobile && hasBody ? 48 : undefined, cursor: hasBody ? 'pointer' : 'default' }}
+        onClick={hasBody ? () => setOpen(o => !o) : undefined}
+        role={hasBody ? 'button' : undefined}
       >
         <span style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0, color: meta.color }}>
           <LeadIcon live={!settled && !aborted}>{meta.icon}</LeadIcon>
@@ -415,7 +423,6 @@ export const ToolUseView = memo(function ToolUseView({ item, online = true, onOp
               // Имя файла вынесено в отдельный span: каталог слева обрезается через direction: rtl,
               // basename всегда виден полностью и стилистически отделён — при длинном пути файл
               // читается как имя файла, а не как «…часть хвоста».
-              const clickable = argIsPath && !!onOpenFile && pathVal != null;
               const sepIdx = argIsPath ? toolArg.lastIndexOf('/') : -1;
               const dir = sepIdx >= 0 ? toolArg.slice(0, sepIdx + 1) : '';
               const base = sepIdx >= 0 ? toolArg.slice(sepIdx + 1) : toolArg;
@@ -433,12 +440,16 @@ export const ToolUseView = memo(function ToolUseView({ item, online = true, onOp
                     </span>
                   )}
                   <span
-                    onClick={clickable ? (e) => { e.stopPropagation(); onOpenFile!(relPath(String(pathVal), project?.rootPath)); } : undefined}
-                    title={clickable ? 'Открыть файл' : undefined}
+                    onClick={fileTarget ? (e) => { e.stopPropagation(); onOpenFile!(relPath(String(pathVal), project?.rootPath)); } : undefined}
+                    title={fileTarget ? 'Открыть файл' : undefined}
+                    role={fileTarget ? 'button' : undefined}
                     // Имя файла держим целиком (каталог слева обрежется сам); прочий аргумент —
-                    // подпись, команда — обрезаем многоточием, а не посреди слова
+                    // подпись, команда — обрезаем многоточием, а не посреди слова.
+                    // На мобиле открытие файла — цель ≥40×40 по обеим осям: размер задан явно,
+                    // высота строки под него не держится (минимум строки — только у её обработчика)
                     style={{
-                      color: clickable ? C.accent : C.textMuted, cursor: clickable ? 'pointer' : 'inherit',
+                      color: fileTarget ? C.accent : C.textMuted, cursor: fileTarget ? 'pointer' : 'inherit',
+                      ...(isMobile && fileTarget ? { minWidth: 40, minHeight: 40, display: 'inline-flex', alignItems: 'center' } : {}),
                       ...(argIsPath ? { flexShrink: 0 } : { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),
                     }}
                   >

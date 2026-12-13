@@ -446,16 +446,29 @@ function KnowledgePanelBody({ project, isMobile = false, alwaysShowIcons = false
   const notifTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchShouldFocus = useListAutoFocus();
 
+  // Поколение запроса (docsRace, M2-W2D): при смене проекта loadStatus пересоздаётся
+  // и каждый новый запрос поднимает счётчик. Поздний ответ/ошибка СТАРОГО проекта
+  // отбрасываются — статус обязан принадлежать последнему запросу, иначе панель
+  // нового проекта на миг показывает документы чужой базы
+  const genRef = useRef(0);
   const loadStatus = useCallback(async (silent = false) => {
+    const gen = ++genRef.current;
     if (!silent) setLoading(true);
     if (!silent) setError(null);
     try {
       const s = await api.knowledge.getStatus(project.id);
+      if (gen !== genRef.current) return; // поздний ответ старого проекта — отброшен
       setStatus(s);
     } catch (e) {
+      if (gen !== genRef.current) return;
       if (!silent) setError(e instanceof Error ? e.message : 'Ошибка загрузки');
     } finally {
-      if (!silent) setLoading(false);
+      // loading снимает ПОСЛЕДНЕЕ поколение — чем silent, тем нет: иначе гонка
+      // «ручной вызов + silent в полёте» запирала панель на «Загрузка…» навсегда
+      // (silent-вызов поднимает счётчик, и finally отброшенного ручного его не
+      // снимал, а у silent не снимал вовсе). Данные по-прежнему применяются
+      // строго по поколению — guard в try/catch не тронут
+      if (gen === genRef.current) setLoading(false);
     }
   }, [project.id]);
 

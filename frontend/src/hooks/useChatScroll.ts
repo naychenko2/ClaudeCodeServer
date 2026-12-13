@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react
 import type { ChatItem } from '../types';
 import { onChatFollow } from '../lib/chatFollow';
 import { stickAfterScroll } from '../lib/chatStick';
+import { findReturnTicket, isTicketCurrent, consumeReturnTicket, subscribeReturnStore, type ChatReturnTicket } from '../lib/chatReturn';
 
 // Позиция чтения живёт ровно один reload: пишется только при выгрузке страницы
 // (pagehide), в sessionStorage (умирает вместе с вкладкой) и потребляется первым же
@@ -72,6 +73,33 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
   const scrollKey = `cc-scroll-${sessionId}`;
   const pendingRestoreRef = useRef<{ top: number; h: number } | null>(null);
   const restoredRef = useRef(false);
+  // Возврат по билету (K5, lib/chatReturn): якорь и смещение, выданные уходом из чата.
+  // Отличается от pendingRestoreRef тем, что живёт в памяти SPA (не после reload) и
+  // ждёт не роста ленты до записи, а появления якоря в ленте. Чужой билет сюда не
+  // попадает: reset-эффект берёт только билет ЭТОЙ сессии
+  const returnPendingRef = useRef<ChatReturnTicket | null>(null);
+  // Потолок, запущенный подпиской билета (S1д2): отменяется при применении/гашении
+  // билета, при новом уходе и при размонтировании. Без него потолок билета из
+  // подписки жил бы до конца жизни страницы
+  const returnCeilingStopRef = useRef<(() => void) | null>(null);
+  // Выделение в момент ухода (Q0д, дефект 3): браузер «забывает» выделение под
+  // display:none (а окно ленты может вынести узлы из DOM), поэтому range ленты
+  // сохраняется при выдаче билета — пока панель ещё видима (уведомление стора
+  // синхронно внутри issueReturnTicket, до того как хозяин спрятает контейнер).
+  // Сам range в билет НЕ кладётся: стор chatReturn текст не хранит, ссылка живёт
+  // в ref этого хука. Поколение выдачи — чтобы повторные уведомления стора
+  // (чужой билет, погашение) не перезаписывали снятый range пустым
+  const savedRangeRef = useRef<Range | null>(null);
+  const savedRangeGenRef = useRef(0);
+  // Последний непустой range ленты (Q0д2, дефект 451b43b6): хранится слушателем
+  // selectionchange В МОМЕНТ выделения — раньше любого клика ухода. Живого
+  // снимка при выдаче билета недостаточно: реальный mousedown по элементу ухода
+  // («Панели», строка файла, тап по ссылке в ленте) сбрасывает window.getSelection()
+  // ДО выдачи билета, и захват приходит к пустому range. В память попадают только
+  // непустые выделения, принадлежащие ленте: композер, шапки и панели — вне
+  // ленты, в память не берутся. Схлопывание выделения память не очищает:
+  // последний непустой range держится, пока его не сменит новый
+  const lastFeedRangeRef = useRef<Range | null>(null);
   // Показывать плавающую кнопку «вниз», когда пользователь отлистал вверх
   const [showScrollDown, setShowScrollDown] = useState(false);
   // Лента сдвинута от начала — шапка приподнимается тенью над уехавшим под неё текстом.
@@ -88,6 +116,14 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
     setShowScrollDown(false);
     // Иначе тень шапки переезжает из прошлого чата в новый
     setScrolled(false);
+    // Билет возврата (K5): только для ЭТОЙ сессии. Чужой (в сторе лежит билет
+    // другого чата того же хозяина) здесь не находится — чат открывается в конце,
+    // как без билета. Погасление — однократное, в applyReturn после применения
+    returnPendingRef.current = findReturnTicket(sessionId);
+    // Выделение прошлого чата (Q0д) на новый не переносится: снятый range
+    // очищается вместе со сменой сессии — и память selectionchange (Q0д2)
+    savedRangeRef.current = null;
+    lastFeedRangeRef.current = null;
     // Загружаем позицию, оставленную выгрузкой страницы (свежую — протухшую игнорируем:
     // sessionStorage переживает bfcache, а через полчаса возврата лента уже неактуальна)
     let saved: { top: number; h: number } | null = null;
@@ -115,7 +151,9 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
     window.setTimeout(() => {
       try { sessionStorage.removeItem(scrollKey); } catch { /* недоступен sessionStorage */ }
     }, 0);
-  }, [scrollKey]);
+    // sessionId в зависимостях: билет возврата ищется по нему; меняется ровно
+    // вместе со scrollKey, лишнего перезапуска эффект не получает
+  }, [scrollKey, sessionId]);
 
   // Позиция чтения сохраняется только при выгрузке страницы (reload/закрытие вкладки).
   // Уход в другой чат её не пишет — так «вернулся в чат» всегда означает конец ленты.
@@ -241,19 +279,196 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
     setShowScrollDown(!atBottom);
   }, []);
 
+  // Снимок выделения ленты в момент ухода (Q0д, дефект 3; точка захвата —
+  // Q0д2, дефект 451b43b6): сначала ЖИВОЕ выделение (программный клик и выдача
+  // в том же таске — range ещё под курсором), иначе — память selectionchange.
+  // Реальный mousedown по элементу ухода сбрасывает выделение ДО выдачи
+  // билета, и живой снимок к этому моменту пуст — его закрывает
+  // lastFeedRangeRef. Хранится сам Range-объект (не текст): при восстановлении
+  // те же узлы возвращают ту же подсветку. Выделение ВНЕ ленты (панели,
+  // композер) не снимается: возврат в чат его не трогает
+  const captureFeedSelection = useCallback(() => {
+    savedRangeRef.current = null;
+    const el = scrollRef.current;
+    const sel = window.getSelection();
+    if (!el || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+      // Живое выделение пусто — его сбросил mousedown ухода: берём последний
+      // непустой range ленты из памяти слушателя selectionchange
+      savedRangeRef.current = lastFeedRangeRef.current;
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    if (!el.contains(range.commonAncestorContainer)) return;
+    savedRangeRef.current = range;
+  }, []);
+
+  // Память последнего выделения ленты (Q0д2, дефект 451b43b6): ОДИН слушатель
+  // selectionchange на документ — точка захвата раньше сброса выделения любым
+  // кликом ухода. Элементы ухода не перечисляются (их набор различается по
+  // экранам: «Панели», строка файла, тап по ссылке в ленте) — слушатель ловит
+  // сам факт смены выделения, и при выдаче билета range уже в памяти.
+  // Принадлежность ленте проверяется здесь же: выделение композера, шапок и
+  // панелей в память не попадает. С снятием выделения память остаётся —
+  // «последний непустой range» держится до новой смены
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const el = scrollRef.current;
+      const sel = window.getSelection();
+      if (!el || !sel || sel.isCollapsed || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      if (!el.contains(range.commonAncestorContainer)) return;
+      lastFeedRangeRef.current = range;
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => document.removeEventListener('selectionchange', onSelectionChange);
+  }, []);
+
+  // Возврат по билету (K5): ставим ленту на якор+смещение, когда якорный элемент
+  // отрисован. Билет гасим ОДНОКРАТНО (consumeReturnTicket): повторное открытие
+  // того же чата даёт конец ленты. Поколение (isTicketCurrent) отсекает позднее
+  // применение: если пока ждали якорь, уже выписали новый билет — старое
+  // измерение молча сбрасывается, чужую позицию не восстанавливаем. Якорь не
+  // нашёлся за отведённое время (сообщение ушло из ленты) — билет гасится, чат
+  // живёт обычным образом. Сбой измерения не поднимает исключение наружу
+  const applyReturn = useCallback(() => {
+    const el = scrollRef.current;
+    const t = returnPendingRef.current;
+    if (!el || t == null) return;
+    // Факт возврата (доработка ревью 6069d52e): уход в файл/ридер/задачу панель
+    // НЕ размонтирует — хозяин экрана прячет контейнер display:none, и геометрия
+    // нулевая. По скрытой геометрии позиция невосстановима, а билет гасить нельзя:
+    // применение откладываем до повторного показа — ResizeObserver контента зовёт
+    // applyReturn заново, и возврат встаёт на записанный якорь.
+    if (el.clientHeight === 0) return;
+    if (!isTicketCurrent(t)) { returnPendingRef.current = null; return; }
+    if (t.anchorMessageId != null) {
+      const anchor = el.querySelector(`[data-feed-index="${t.anchorMessageId}"]`);
+      if (!anchor) return; // лента ещё не дорисовала сообщение — ждём следующий проход
+    }
+    const top = typeof t.scrollOffset === 'number' && Number.isFinite(t.scrollOffset) ? t.scrollOffset : 0;
+    el.scrollTop = Math.max(0, Math.min(Math.round(top), Math.max(0, el.scrollHeight - el.clientHeight)));
+    // Выделение возвращается ВМЕСТЕ с позицией (Q0д, дефект 3): range, снятый
+    // при уходе. Узлы выбыли из ленты (окно вынесло, реплика переписана) —
+    // не восстанавливаем, чат живёт обычным образом; сбой не роняет возврат
+    const savedRange = savedRangeRef.current;
+    savedRangeRef.current = null;
+    if (savedRange != null) {
+      try {
+        const sel = window.getSelection();
+        if (sel && savedRange.startContainer.isConnected && savedRange.endContainer.isConnected) {
+          sel.removeAllRanges();
+          sel.addRange(savedRange);
+        }
+      } catch { /* выделение уже не восстановимо */ }
+    }
+    returnPendingRef.current = null;
+    consumeReturnTicket(t);
+    restoredRef.current = true;
+    pendingRestoreRef.current = null; // позиция reload и билет возврата не смешиваются
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_EPS;
+    atBottomRef.current = atBottom;
+    setShowScrollDown(!atBottom);
+    setScrolled(el.scrollTop > 2);
+  }, []);
+
+  // Потолок ожидания якоря билета (K5 + S1д2): вернуть ленту на якорь и дать
+  // ленте время дорасти — но не дольше 5 с; дальше чат живёт в обычном режиме
+  // (в конце ленты, если восстановиться не удалось). Запуск из двух точек:
+  // эффект потолка ниже (билет найден при монтировании/загрузке истории) и
+  // подписка стора ниже (билет выдан смонтированному чату — уход в файл/ридер/
+  // задачу панель не размонтирует, и основной эффект не перезапускается, его
+  // зависимости при выдаче билета не меняются). Скрытый контейнер (display:none
+  // — уход в файл/ридер/задачу) — не «якорь так и не появился», а «чат ещё не
+  // показан»: билет гасится только по видимой геометрии, иначе возврат потеряет
+  // записанную позицию. Билет не применился (якорь не появился) — ленту ведём
+  // в конец: он же стоял в applyReturn стеной между новыми сообщениями и
+  // прилипанием к низу. fire — немедленное применение: true только при
+  // монтировании; из подписки false — билет выдан УХОДОМ в другой экран, и
+  // применять его в момент выдачи нельзя, позиция встаёт по факту возврата
+  // (RO контента при живой геометрии зовёт applyReturn)
+  const startReturnCeiling = useCallback((fire: boolean) => {
+    let raf = 0;
+    if (fire) {
+      applyReturn();
+      raf = requestAnimationFrame(applyReturn);
+    }
+    const done = window.setTimeout(() => {
+      const el = scrollRef.current;
+      const t = returnPendingRef.current;
+      // Часы отсчитывают ожидание ВИДИМОЙ геометрии (S1д3), а не время от выдачи:
+      // контейнер скрыт — гасить билет нельзя (позиция потеряется), но и оставить
+      // часы истёкшими тоже нельзя: после возврата билет остался бы без потолка
+      // навсегда, applyReturn ждал бы несуществующий якорь до перезагрузки, и лента
+      // переставала следовать за новыми сообщениями. Перевзвод от текущего момента
+      // с тем же fire; отмену держит тот же ref — идёт по-прежнему один потолок
+      if (t != null && el != null && el.clientHeight === 0) {
+        returnCeilingStopRef.current = startReturnCeiling(fire);
+        return;
+      }
+      if (t != null && el != null && el.clientHeight > 0) {
+        consumeReturnTicket(t);
+        returnPendingRef.current = null;
+        if (el && !hasSelectionIn(el)) el.scrollTop = el.scrollHeight;
+        atBottomRef.current = true;
+        setShowScrollDown(false);
+        setScrolled(el.scrollTop > 2);
+      }
+      restoredRef.current = true;
+      pendingRestoreRef.current = null;
+      syncScrollState();
+    }, 5000);
+    return () => { if (raf) cancelAnimationFrame(raf); clearTimeout(done); };
+  }, [applyReturn, syncScrollState]);
+
+  // Подхват по факту возврата (доработка ревью 6069d52e): в основном мобильном
+  // потоке панель при уходе НЕ размонтируется — хозяин экрана прячет контейнер
+  // display:none, и reset-эффект выше (deps [scrollKey, sessionId]) при возврате
+  // не перезапустится. Подписка стора ловит выдачу билета (уход в файл/ридер/
+  // задачу) и подхватывает её в returnPendingRef; само применение — под стражем
+  // видимости в applyReturn: позиция восстанавливается, когда контейнер снова
+  // показан, а не в момент выдачи под курсором ухода. При выдаче подписка
+  // запускает общий потолок (startReturnCeiling выше): основной эффект потолка
+  // не перезапускается — его зависимости при выдаче билета не меняются, и
+  // без подписки билет, чей якорь так и не появился, висел бы вечно, а лента
+  // переставала следовать за новыми сообщениями до перезагрузки. Идущие часы
+  // отменяются при применении билета (consumeReturnTicket уведомляет этот же
+  // стор) и при новом уходе — всегда идёт только один потолок
+  useEffect(() => {
+    const un = subscribeReturnStore(() => {
+      const t = findReturnTicket(sessionId);
+      returnPendingRef.current = t;
+      // Снятие выделения — на НОВОМ билете (Q0д, дефект 3): уведомление стора
+      // синхронно внутри issueReturnTicket, панель ещё видима. Поколение не
+      // меняется — то же выделение (повторное уведомление о том же билете,
+      // чужая выдача по другой области) его не перезаписывает
+      if (t != null && t.generation !== savedRangeGenRef.current) {
+        savedRangeGenRef.current = t.generation;
+        captureFeedSelection();
+      }
+      returnCeilingStopRef.current?.();
+      returnCeilingStopRef.current = t != null ? startReturnCeiling(false) : null;
+    });
+    return () => {
+      returnCeilingStopRef.current?.();
+      returnCeilingStopRef.current = null;
+      un();
+    };
+  }, [sessionId, startReturnCeiling, captureFeedSelection]);
+
   // Прилипание к низу при росте КОНТЕНТА (асинхронный дорендер — картинки, код, markdown)
   useEffect(() => {
     const content = contentRef.current;
     const el = scrollRef.current;
     if (!content || !el) return;
     const ro = new ResizeObserver(() => {
+      if (returnPendingRef.current != null) { applyReturn(); return; }
       if (!restoredRef.current && pendingRestoreRef.current != null) { applyRestore(); return; }
       if (atBottomRef.current && !hasSelectionIn(el)) el.scrollTop = el.scrollHeight;
       syncScrollState();
     });
     ro.observe(content);
     return () => ro.disconnect();
-  }, [syncScrollState, applyRestore]);
+  }, [syncScrollState, applyRestore, applyReturn]);
 
   // Запуск из подсистемы по действию человека (генерация картинки) — как своё сообщение:
   // прыгаем вниз и прилипаем, дальше рост ленты держит низ, пока жест не отклеит
@@ -284,6 +499,10 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
   // прилипание работает как раньше.
   useLayoutEffect(() => {
     if (earlierActive) return;
+    // Возврат по билету (K5) — раньше авто-докрутки вниз: читателя вернут на якорь,
+    // а не в конец; новый ответ при этом ленты не отматывает (atBottom после
+    // применения — по фактической позиции)
+    if (returnPendingRef.current != null) { applyReturn(); return; }
     if (!restoredRef.current && pendingRestoreRef.current != null) { applyRestore(); return; }
     if (atBottomRef.current) {
       const el = scrollRef.current;
@@ -292,12 +511,15 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
     } else {
       setShowScrollDown(true);
     }
-  }, [items, applyRestore, earlierActive]);
+  }, [items, applyRestore, applyReturn, earlierActive]);
 
   // Финал восстановления после загрузки истории: даём ленте дорасти, но не дольше 5с —
   // дальше чат живёт в обычном режиме (в конце ленты, если восстановиться не удалось).
+  // Билет возврата (K5) подчиняется тому же потолку: якорь так и не появился —
+  // билет гасится, чат остаётся в конце ленты.
   useEffect(() => {
     if (isHistoryLoading || restoredRef.current) return;
+    if (returnPendingRef.current != null) return startReturnCeiling(true);
     if (pendingRestoreRef.current == null) { restoredRef.current = true; return; }
     applyRestore();
     const raf = requestAnimationFrame(applyRestore);
@@ -307,7 +529,7 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
       syncScrollState();
     }, 5000);
     return () => { cancelAnimationFrame(raf); clearTimeout(done); };
-  }, [isHistoryLoading, applyRestore, syncScrollState]);
+  }, [isHistoryLoading, applyRestore, applyReturn, syncScrollState]);
 
   return {
     bottomRef, scrollRef, contentRef, composerWrapRef, composerH,

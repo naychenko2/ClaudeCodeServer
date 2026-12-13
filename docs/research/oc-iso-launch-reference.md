@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | OpenCode (тег) | `v2.5.1` | `https://github.com/sst/opencode.git`, тег `v2.5.1` | коммит `d98c6c183c72d0f9aa66108721b2a27c04936df2` | прочитано |
 | Claude Agent SDK | `0.3.301` | закреплён тегом: `packages/core/package.json:98`, `:168`; `bun.lock:1200` | `@anthropic-ai/claude-agent-sdk@0.3.301`, sha512 `mAe4zIFR…83Q==` | прочитано (пакет из реестра npm, разбор `package/sdk.mjs`) |
-| Claude Code | `2.1.345` | `/home/an/.local/share/claude/versions/2.1.345` (симлинк `~/.local/bin/claude`) | BuildID `559e71cb5d1f566d49366b11da2b22ce1c665ed9`, SHA256 `ae700e8e…39d6` (`docs/operations/harness-stand.md:24`) | `claude --version` / `claude --help` прочитаны |
+| Claude Code | `2.1.345` | `/home/an/.local/share/claude/versions/2.1.345` (симлинк `~/.local/bin/claude`) | BuildID `559e71cb5d1f566d49366b11da2b22ce1c665ed9`, SHA256 `ae700e8e…39d6` (`docs/operations/harness-stand.md:31`) | `claude --version` / `claude --help` прочитаны |
 | Спецификация провайдера | `v2.5.1` | тег, `specs/v2/claude-agent-provider.md` | — | прочитано целиком |
 
 Метод: статическое чтение исходников тега и справки бинарника. Пути `packages/…` и
@@ -151,7 +151,7 @@ SDK 0.3.301 (`package/sdk.mjs`, `initialize`) собирает argv в тако�
 | 2 | `--thinking=adaptive --thinking-display=summarized` | те же `thinking` | `packages/core/src/plugin/provider/claude-agent/claude/query-options.ts:97` |
 | 3 | `--effort=<level>`, `--model=<model>` | модель/effort сжатия | `packages/core/src/plugin/provider/claude-agent/claude/query-options.ts:125–126` |
 | 4 | `--resume=<fork-id>` | fork копии сессии-источника | `packages/core/src/plugin/provider/claude-agent/claude/sessions.ts:386–394`, `:188` |
-| 5 | `--session-id=<uuid>` — только если fork не удался и записи нет | `options.sessionId` | `packages/core/src/plugin/provider/claude-agent/claude/query-options.ts:141` |
+| 5 | `--session-id=<uuid>` — только если fork не удался и записи нет (**не проверено**: путь неудачного fork не подтверждён — тег `d98c6c18…` без сети недоступен) | `options.sessionId` | `packages/core/src/plugin/provider/claude-agent/claude/query-options.ts:141` |
 | 6 | `--allowedTools=mcp__opencode__*`, `--tools=` | базовые опции; инструменты чата уходят в `initialize` | `packages/core/src/plugin/provider/claude-agent/claude/query-options.ts:100–102` |
 | 7 | `--setting-sources=`, `--strict-mcp-config`, `--permission-mode=dontAsk` | базовые опции | `packages/core/src/plugin/provider/claude-agent/claude/query-options.ts:94–101` |
 | 8 | `--include-partial-messages` | `includePartialMessages: true` | `packages/core/src/plugin/provider/claude-agent/claude/query-options.ts:128` |
@@ -221,7 +221,7 @@ SDK 0.3.301 (`package/sdk.mjs`, `initialize`) собирает argv в тако�
 Источник набора — паспорт стенда: 24 ключа `StandBoundary.RequiredClearedEnvironment`
 (`backend/ClaudeHomeServer.Core/Services/Execution/StandBoundary.cs:112–137`) — это 23 ключа
 `LlmProviderRegistry.ProviderEnvKeys` плюс `CLAUDE_CODE_OAUTH_TOKEN` (сверка в
-`ClaudeSession.TurnClearEnv`, `backend/ClaudeHomeServer.Llm/Claude/ClaudeSession.cs:1360–1365`).
+`ClaudeSession.TurnClearEnv`, `backend/ClaudeHomeServer.Llm/Claude/ClaudeSession.cs:1398–1404`).
 На хосте они **нужны** — из них собирается маршрут хода, — и ни один не уезжает в контейнеры.
 
 | Ключ | Источник | Вердикт |
@@ -313,7 +313,7 @@ SDK 0.3.301 (`package/sdk.mjs`, `initialize`) собирает argv в тако�
 | `PATH`, `HOME`, `TMPDIR` | среда контейнера | allow | нужны процессу |
 | `ANTHROPIC_API_KEY` | `packages/core/src/plugin/provider/claude-agent/claude/query-options.ts:45` | deny | ключ провайдера в контейнере — секрет (У6) |
 | `ANTHROPIC_AUTH_TOKEN` | `packages/core/src/plugin/provider/claude-agent/claude/query-options.ts:46` | deny | токен провайдера — секрет (У6) |
-| `CLAUDE_CODE_OAUTH_TOKEN` | `backend/ClaudeHomeServer.Core/Services/Execution/StandBoundary.cs:137`; снимает `ClaudeSession.TurnClearEnv:1365` | deny | подписка — только профиль, не env |
+| `CLAUDE_CODE_OAUTH_TOKEN` | `backend/ClaudeHomeServer.Core/Services/Execution/StandBoundary.cs:137`; снимает `ClaudeSession.TurnClearEnv` (`ClaudeSession.cs:1398–1404`) | deny | подписка — только профиль, не env |
 | `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU,FABLE}_MODEL` | `backend/ClaudeHomeServer.Core/Services/Execution/StandBoundary.cs:118–123` | deny | подмена модели маршрута (У5) |
 | `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL`, `CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS` | `backend/ClaudeHomeServer.Core/Services/Execution/StandBoundary.cs:123–127` | deny | скрытая смена модели субагентов |
 | `ANTHROPIC_CUSTOM_HEADERS` | `packages/core/src/plugin/provider/claude-agent/claude/query-options.ts:56` | deny | заголовки — только конфиг сервера |
@@ -329,6 +329,16 @@ SDK 0.3.301 (`package/sdk.mjs`, `initialize`) собирает argv в тако�
 | `OPENCODE_CLAUDE_PATH` | `packages/core/src/plugin/provider/claude-agent/claude/io.ts:23` | deny | Claude не нужен путь к себе |
 | `DOCKER_HOST`, `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH`, `SSH_AUTH_SOCK` | хост-окружение | deny | У9 |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` | хост-окружение | deny | сеть выключена |
+
+**Канал доставки серверных значений — не назван (условие приёмки OC-1C).** В таблице 6
+allow-ключей с серверными значениями: 5 потолков повторов (`CLAUDE_CODE_MAX_RETRIES`,
+`CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS`, `CLAUDE_CODE_OVERLOADED_RETRY_MAX_DELAY_MS`,
+`CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS`, `CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES`) и
+`CLAUDE_CODE_MAX_OUTPUT_TOKENS`. При этом 4.2 снимает из окружения наружного контейнера все
+24 ключа 4.1 — включая эти 5. Как серверные значения доходят до внутреннего Claude (конфиг
+OpenCode, параметры запуска `serve` или иной канал) — в документе не описано. Условие
+приёмки OC-1C: определить канал доставки или снять эти строки из allow-списка; проверить
+на ревью OC-1C.
 
 Про `configDir`: в стоке `connectionEnv` берёт **первый** элемент списка
 (`packages/core/src/plugin/provider/claude-agent/claude/query-options.ts:51`, `configDirs` — `:63–72`) и умеет пропускать его из настроек,
@@ -399,9 +409,10 @@ SDK 0.3.301 (`package/sdk.mjs`, `initialize`) собирает argv в тако�
 
 - Код тега и SDK читались статически; `claude --version` и `claude --help` — только чтение
   справки. Контейнеров — 0, CLI-ходов — 0, обращений к модели — 0.
-- Ссылок `путь:строка` в документе — **157**; все разрешаются в существующий файл, номер
-  строки не выходит за его длину (скрипт сверки; тег `d98c6c18…`, ветка ХАРН `347af5062`).
-  Проблем — 0.
+- Ссылки `путь:строка` сверены скриптом на разрешимость: каждая ведёт в существующий файл,
+  номер строки не выходит за его длину (источники — тег `d98c6c18…` и ветка ХАРН
+  `347af5062`); проблем не найдено. Точное число ссылок не цитируется: при разных способах
+  подсчёта оно не воспроизводится — зафиксирован метод сверки, а не значение.
 - `grep -cE 'ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN'` по строкам
   вердикта **allow** таблицы 4.3 — **0** (проверено по файлу, см. отчёт шага).
 - `CLAUDE_CONFIG_DIR` в таблице 4.3 — **одна** строка allow с одним путём.

@@ -2721,11 +2721,14 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // замком перечитывает задачу из стора — «под защитой заново прочитать состояние»:
     // параллельная синхронизация уже применена, гейты видят последний список, закрытие по
     // устаревшим R невозможно, чистка висящих Covers не пересекается с правками задач.
-    // СЕРИАЛИЗУЮТСЯ НЕ ЛЮБЫЕ ПРАВКИ, А несущие Acceptance (или закрытие финала / правку R
-    // эпика): апдейт БЕЗ Acceptance (например, закрытие шага Status=Done) идёт без замка —
-    // и безопасен, потому что UpdateCore в этом случае не перезаписывает Acceptance
-    // (доработка 3, вердикт af74085c): отставшая запись обратно не откатывает чистку
-    // под замком эпика.
+    // СЕРИАЛИЗУЮТСЯ НЕ ЛЮБЫЕ ПРАВКИ, А несущие Acceptance, закрытие финала, запись его
+    // свидетельств (req.Evidence) и правку R эпика — решение о замке по ЭФФЕКТИВНОЙ привязке
+    // (req ?? probe): карта, становящаяся финалом этим же Update, берёт замок эпика
+    // (доработка, ревью c7fe451e). Апдейт БЕЗ Acceptance (например, закрытие шага
+    // Status=Done) идёт без замка — и безопасен, потому что UpdateCore в этом случае
+    // не перезаписывает Acceptance (доработка 3, вердикт af74085c): отставшая запись
+    // обратно не откатывает чистку под замком эпика. Исключение: Evidence финала пишется
+    // безусловно (см. UpdateCore), поэтому его запись сериализуется тем же замком.
     private TaskItem? UpdateInternal(string id, UpdateTaskRequest req, BoardColumn? effectiveColumn = null,
         bool isAgentCall = false, bool callerIsExecutor = false, bool denyFeatureClose = false,
         bool denyFeatureReopen = false, string? tenantOwnerId = null, string? callerSessionId = null,
@@ -2734,13 +2737,23 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         var probe = _tasks.GetValueOrDefault(id);
         if (probe is null) return null;
         Lock? featureLock = null;
+        // Привязка «до» мутаций — ЭФФЕКТИВНАЯ (req ?? probe): карта, СТАНОВЯЩАЯСЯ финалом
+        // этим же Update (Role/FeatureId в запросе), — тоже операция финала и берёт замок
+        // его эпика (доработка, ревью c7fe451e): проекция строится под замком, параллельная
+        // правка R эпика не расходит с записью.
+        var probeRole = req.Role is null ? probe.Role : Trimmed(req.Role);
+        var probeFid = req.FeatureId is null ? probe.FeatureId : Trimmed(req.FeatureId);
         // Изменение R эпика: acceptance самого эпика (ключ замка — собственный id эпика).
         if (probe.Role == TaskRoles.Feature && req.Acceptance is not null)
             featureLock = FeatureRequirementLock(probe.Id);
-        // Операции финала: закрытие (переход в Done) и смена acceptance — сериализуются
-        // с синхронизацией эпика: закрытие перечитывает финал после синхронизации.
-        else if (probe.Role == TaskRoles.Final && probe.FeatureId is { } finalOpFid
-            && (req.Status == TaskItemStatus.Done || req.Acceptance is not null))
+        // Операции финала: закрытие (переход в Done), смена acceptance И запись свидетельств
+        // — сериализуются с синхронизацией эпика: закрытие перечитывает финал после
+        // синхронизации. Evidence — под тем же замком (доработка, ревью c7fe451e): UpdateCore
+        // безусловно пишет task.Evidence = effEvidence, и правка финала БЕЗ acceptance и
+        // статуса вне замка затирала бы параллельную чистку синхронизацией (свидетельства
+        // по удалённым R возвращались бы в стор).
+        else if (probeRole == TaskRoles.Final && probeFid is { } finalOpFid
+            && (req.Status == TaskItemStatus.Done || req.Acceptance is not null || req.Evidence is not null))
             featureLock = FeatureRequirementLock(finalOpFid);
         // Правка acceptance ЛЮБОЙ не-финальной задачи фичи (шаг, ревью и др.; доработка R-1,
         // вердикт 8e2e33fd): синхронизация R эпика чистит висящие Covers таких задач
@@ -2910,12 +2923,23 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // выше). Чат-исполнитель своей задачи критерии не меняет — иначе гейт обходится удалением
         // критерия; постановщик и человек меняют свободно. Свидетельства добавляют все.
         var newAcceptance = req.Acceptance is null ? null : AcceptanceRules.Normalize(req.Acceptance);
+        // Эффективная привязка (req ?? task) считается ЗДЕСЬ, до гейта acceptance: проекция
+        // требований финала строится по ней (доработка, ревью c7fe451e) — карта, СТАНОВЯЩАЯСЯ
+        // финалом этим же Update (Role+FeatureId), не закрывается без требований эпика.
+        // Ниже по этим же признакам идут валидаторы полей фичи.
+        var effFeatureId = req.FeatureId is null ? task.FeatureId : Trimmed(req.FeatureId);
+        var effRole = req.Role is null ? task.Role : Trimmed(req.Role);
         // R-набор финала защищён (разрез §1): R-критерии финала всегда следуют за эпиком
         // (свежие копии, Covers=[id]) — входящий список меняет только РУЧНУЮ часть. Сравнение
         // исполнителя — тоже по ручной части: клиент без covers (MCP-схема — шаг 2B) пересылает
         // поле целиком (включая эхо R-копий) и не должен получать ложный отказ; подмена R
         // отсечена здесь и изменением не считается.
-        var finalEpic = task.Role == TaskRoles.Final && task.FeatureId is { } finalUpFid
+        // Эпик ищется по ЭФФЕКТИВНОЙ привязке (доработка, ревью c7fe451e): закрытый финал с R1
+        // после добавления в эпик R2 не должен закрываться снова по старому снимку — гейт
+        // закрывающего вызова собирает актуальную проекцию (свежие копии эпика + ручная
+        // часть). Синхронизация при этом закрытые финалы не трогает: исторический снимок
+        // до переоткрытия остаётся неизменным (см. SyncOpenFinalRequirements).
+        var finalEpic = effRole == TaskRoles.Final && effFeatureId is { } finalUpFid
             ? GetById(finalUpFid)
             : null;
         if (finalEpic is not null && newAcceptance is not null)
@@ -2930,11 +2954,16 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                     "Исполнитель не может менять критерии приёмки (acceptance): их задаёт постановщик. " +
                     "Свидетельства по критериям передавайте в evidence.");
         }
-        var effAcceptance = newAcceptance is null
-            ? task.Acceptance
-            : finalEpic is null
-                ? newAcceptance
-                : AcceptanceRules.AssembleFinal(finalEpic.Acceptance, newAcceptance);
+        // Эффективный список: у финала — ВСЕГДА актуальная проекция (гейт закрытия и проверка
+        // свидетельств видят требования эпика на момент вызова, а не замороженный снимок
+        // переоткрытой карты). Ручная часть без входящего списка — хранимый без устаревших
+        // R-копий и висящих ссылок: те же два прохода, что у SyncOpenFinalRequirements.
+        var effAcceptance = finalEpic is null
+            ? (newAcceptance ?? task.Acceptance)
+            : AcceptanceRules.AssembleFinal(finalEpic.Acceptance,
+                newAcceptance ?? AcceptanceRules.StripDanglingCovers(
+                    AcceptanceRules.StripEpicCopies(task.Acceptance, finalEpic.Acceptance),
+                    finalEpic.Acceptance));
         var effEvidence = req.Evidence is null
             ? AcceptanceRules.DropStaleEvidence(task.Evidence, task.Acceptance, effAcceptance)
             : AcceptanceRules.MergeEvidence(
@@ -2948,15 +2977,20 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // одним Update не снимает гейт — иначе смена роли в том же запросе обходила бы критерии.
         var epicClosedWithoutCheck = task.Role == TaskRoles.Feature
             && effective.Outcome == DefectOutcome.ClosedWithoutCheck;
+        // Закрытие финала (доработка, ревью c7fe451e): гейт ниже видит актуальную проекцию
+        // (effAcceptance собирается по эффективной привязке); при успехе проекция записывается
+        // в карточку (см. запись Acceptance ниже) — снимок закрываемого финала содержит
+        // требования, по которым он закрыт.
+        bool closingFinal = finalEpic is not null
+            && effective.Status == TaskItemStatus.Done && task.Status != TaskItemStatus.Done;
         if (effective.Status == TaskItemStatus.Done && task.Status != TaskItemStatus.Done
             && !epicClosedWithoutCheck)
             AcceptanceRules.EnsureClosable(effAcceptance, effEvidence);
 
         // Фича: fail-closed валидация на ЭФФЕКТИВНОМ состоянии (req ?? task), до мутации.
         // null в req = не менять (берём из task), "" = сбросить (null) — та же семантика,
-        // что и при применении полей ниже.
-        var effFeatureId = req.FeatureId is null ? task.FeatureId : Trimmed(req.FeatureId);
-        var effRole = req.Role is null ? task.Role : Trimmed(req.Role);
+        // что и при применении полей ниже. (effFeatureId/effRole посчитаны выше, до гейта
+        // acceptance: проекция финала строится по них.)
         var effVerdict = (req.Verification ?? task.Verification)?.Verdict;
         var effReviewOf = req.ReviewOf is null ? task.ReviewOf : req.ReviewOf;
         var effPersonaId = req.PersonaId is null ? task.PersonaId : (req.PersonaId == "" ? null : req.PersonaId);
@@ -3111,9 +3145,20 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // поле НОВЫМ списком) — висящие Covers возвращались бы в стор, а следующий Update
         // acceptance давал 400. Правки без Acceptance замком эпика не сериализуются,
         // поэтому откат именно через запись поля устраняется, а не расширением замка.
+        // Исключение (доработка, ревью c7fe451e): ЗАКРЫТИЕ финала (closingFinal) пишет
+        // актуальную проекцию — снимок закрываемого финала содержит требования эпика, по
+        // которым он закрыт (переоткрытый финал после добавления R закрывается со свежей
+        // проекцией, а не со старым снимком). Запись идёт ПОД замком эпика (закрытие финала
+        // — его операция, UpdateInternal), параллельную синхронизацию не откатывает.
+        // Закрытый финал ДО переоткрытия так не перезаписывается: синхронизация его не
+        // трогает — исторический снимок остаётся неизменным.
         // Шов AcceptanceWriteBackInterleaveHook срабатывает ровно на этом пути (см. свойство).
-        if (newAcceptance is not null) task.Acceptance = effAcceptance;
+        if (newAcceptance is not null || closingFinal) task.Acceptance = effAcceptance;
         else AcceptanceWriteBackInterleaveHook?.Invoke();
+        // Свидетельства пишутся безусловно; для финалов запись сериализуется замком эпика
+        // (req.Evidence — операция финала, UpdateInternal, доработка ревью c7fe451e):
+        // параллельная синхронизация (чистка осиротевших по удалённым R) не затирается
+        // записью, прочитанной до чистки.
         task.Evidence = effEvidence;
         // Фича (режим «Исполнение фичи»): null = не менять, "" = сбросить (строки);
         // ReviewOf — null = не менять, список = задать целиком; AwaitingHuman* — null = не менять

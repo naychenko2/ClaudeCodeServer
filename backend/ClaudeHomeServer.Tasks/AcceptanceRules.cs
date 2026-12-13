@@ -164,17 +164,35 @@ public static class AcceptanceRules
 
     // Исполнитель не меняет критерии: совпадающий список допустим (клиенты шлют поля целиком).
     // Сравнение по множеству троек (Id, Text, Covers), порядок не важен: иное порядок давал бы
-    // ложный отказ. Covers — по СОДЕРЖИМОМУ (множество id): посимвольное/ссылочное сравнение
-    // списков давало бы ложный отказ на пересланном списке (клиент читает и шлёт заново —
-    // другой экземпляр списка), а подмена ссылок исполнителем должна быть видна (разрез §1,
-    // инвариант И1: исполнитель не меняет требования, включая Covers).
+    // ложный отказ. Covers — КАК МНОЖЕСТВА СТРОК: нормализация допускает разделитель внутри
+    // id (только трим), поэтому склейка списка с фиксированным разделителем объявляла РАЗНЫЕ
+    // множества равными — ссылка с разделителем внутри id и две отдельные ссылки склеивались
+    // в одну строку (доработка, ревью c7fe451e; разрез §1, инвариант И1: подмена ссылок
+    // исполнителем должна быть видна). Структурное сравнение по-прежнему игнорирует
+    // порядок и дубли.
     public static bool SameCriteria(IReadOnlyList<AcceptanceCriterion> a, IReadOnlyList<AcceptanceCriterion> b)
     {
         if (a.Count != b.Count) return false;
-        return a.Select(KeyOf).ToHashSet().SetEquals(b.Select(KeyOf));
+        // Точное сопоставление без переиспользования: каждый элемент `a` сопоставляется с
+        // уникальным элементом `b`; совпадение — эквивалентность, поэтому жадное выборочное
+        // сопоставление эквивалентно сравнению мультимножеств троек.
+        var pool = b.ToList();
+        foreach (var c in a)
+        {
+            var i = pool.FindIndex(d => d.Id == c.Id && d.Text == c.Text && SameCovers(c.Covers, d.Covers));
+            if (i < 0) return false;
+            pool.RemoveAt(i);
+        }
+        return true;
     }
 
-    private static (string Id, string Text, string Covers) KeyOf(AcceptanceCriterion c) =>
-        (c.Id, c.Text,
-            c.Covers is null ? "" : string.Join('\u001F', c.Covers.Distinct().OrderBy(x => x, StringComparer.Ordinal)));
+    // Covers — множество строк: порядок и дубли внутри критерия не важны; null ≡ пустой
+    // список (NormalizeCovers пустой список в null превращает).
+    private static bool SameCovers(List<string>? a, List<string>? b) =>
+        CoverSet(a).SetEquals(CoverSet(b));
+
+    private static HashSet<string> CoverSet(List<string>? covers) =>
+        covers is null
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : covers.Distinct(StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
 }

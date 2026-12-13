@@ -1291,6 +1291,41 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     }
 
     [Fact]
+    public async Task НевалиднаяСсылкаБудущейВолны_АртефактПланаНеПишется()
+    {
+        // M1 (ревью 037b932c, доработка 2B): артефакт плана (RecordStaffPlan) пишет
+        // Acceptance ВСЕХ под-задач и идемпотентен по маркеру plan.Id:version. Сверка
+        // только по текущей волне пропускала неизвестный R9 волны 2 — артефакт залипал
+        // со ссылкой на несуществующее требование навсегда. Инвариант: в сторе не бывает
+        // ссылки на несуществующее требование — сверка идёт по всему плану до записи.
+        var (session, _, plan, _, _) = await MakeFeatureStabAsync("wave-trace-dangling-later-wave",
+            acceptance: [new("R1", "первое")],
+            plannerAnswer: (b, f) => $$"""
+                {"summary":"Две волны, вторая ссылается на неизвестное требование","subtasks":[
+                  {"title":"Бэкенд","goal":"г","executorPersonaId":"{{b.Id}}","executorRationale":"бэк",
+                   "files":[],"wave":1,"doneCriteria":"д","acceptance":["R1"]},
+                  {"title":"Фронт","goal":"г","executorPersonaId":"{{f.Id}}","executorRationale":"фронт",
+                   "files":[],"wave":2,"doneCriteria":"д","acceptance":["R9"]}]}
+                """);
+        plan.Subtasks.Select(s => s.Wave).Distinct().Should().HaveCount(2,
+            "план из двух волн — ровно сценарий M1");
+        plan.Subtasks.Single(s => s.Wave == 2).Acceptance!
+            .Should().Equal(new[] { "R9" }, "сценарий задан: в волне 2 неизвестное требование эпика");
+
+        var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        created.Should().BeEmpty("неизвестный R9 в волне 2 — сверка по всему плану отклоняет раздачу");
+
+        var inStore = _tasks.GetByProject(session.ProjectId!);
+        inStore.Should().NotContain(t => t.Role == TaskRoles.Plan,
+            "артефакт плана не записан — висящая ссылка не залипает");
+        inStore.Should().NotContain(t => t.Role == TaskRoles.Step,
+            "волна 1 не пишет частично — step-задач нет");
+        inStore.Where(t => t.PlanSteps is not null)
+            .Any(t => t.PlanSteps!.Any(s => s.Acceptance?.Contains("R9") == true))
+            .Should().BeFalse("в сторе нет ни одной записи со ссылкой на несуществующее требование R9");
+    }
+
+    [Fact]
     public async Task ПовторныйRunIPerevychadcha_SokhranyayutIdTekstICovers()
     {
         var (session, _, plan, _, _) = await MakeFeatureStabAsync("wave-trace-reissue",

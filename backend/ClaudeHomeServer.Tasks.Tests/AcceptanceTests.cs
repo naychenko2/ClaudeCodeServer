@@ -1122,4 +1122,126 @@ public class AcceptanceTests : IDisposable
         }
 #pragma warning restore xUnit1031
     }
+
+    [Fact]
+    public void ЗакрытыйФинал_ЛюбаяПравкаПослеПравкиREпика_СвидетельстваНеРоняются()
+    {
+        // Доработка 5 (дельта-ревью 64806b2c, major 1; проба ревьюера
+        // «Проба_ЗакрытыйФинал_ЛюбаяПравкаПослеПравкиREпика_РоняетСвидетельства»):
+        // UpdateCore считала effEvidence по СВЕЖЕЙ проекции эпика (DropStaleEvidence
+        // по изменившемуся тексту R + фильтр осиротевших) и писала task.Evidence
+        // безусловно — при ЛЮБОМ апдейте финала. После уточнения текста R в эпике
+        // переименование/метка закрытой карточки стирала свидетельство по R1, пока
+        // снимок Acceptance не перезаписан: критерий в снимке есть, свидетельства нет —
+        // аудит закрытой карточки испорчен. Фикс: закрытая карточка (Done, не
+        // переоткрыта) хранит историческую пару «снимок + свидетельства»; проекция
+        // применяется к свидетельствам только при закрытии/переоткрытии.
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var final = FinalOf(epic, manual: [new("c9", "ручной")]);
+        _sut.Update(final.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Evidence: [Ev("R1"), Ev("R2"), Ev("c9")]));
+        var closedEvidence = _sut.GetById(final.Id)!.Evidence.Select(e => e.CriterionId).ToList();
+
+        // Правка эпика: текст R1 изменён (тот же id), добавлен R3. Закрытый финал
+        // синхронизацией не тронут — исторический снимок остаётся прежним.
+        _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+            [new("R1", "первое, но другой смысл"), new("R2", "второе"), new("R3", "третье")]));
+
+        // ЛЮБАЯ правка закрытой карточки — переименование, метка, описание — свидетельств
+        // не стирает. Мутация «вернуть безусловную запись task.Evidence = effEvidence»
+        // красит тест: свежая проекция видит «текст R1 изменился» → свидетельство стирается.
+        _sut.Update(final.Id, new UpdateTaskRequest(Title: "Финальная проверка — переименована"));
+        _sut.Update(final.Id, new UpdateTaskRequest(Labels: ["архив"]));
+        _sut.Update(final.Id, new UpdateTaskRequest(Description: "уточнение к закрытию"));
+
+        var after = _sut.GetById(final.Id)!;
+        after.Status.Should().Be(TaskItemStatus.Done);
+        after.Title.Should().Be("Финальная проверка — переименована");
+        // Историческая пара сохранена ЦЕЛИКОМ: снимок закрытия (старый текст R1, R-копии
+        // эпика и ручной критерий) не перезаписан свежей проекцией — R3 в него не попал.
+        after.Acceptance.Select(c => (c.Id, c.Text)).Should().Equal(
+            ("R1", "первое"), ("R2", "второе"), ("c9", "ручной"));
+        after.Evidence.Select(e => e.CriterionId).Should().Equal(closedEvidence,
+            "свидетельства закрытого финала — историческая пара снимка: обычная правка их не стирает");
+
+        // Явная запись свидетельств по закрытой карточке — мерж в СНИМОК (критерии, по
+        // которым карточка закрывалась), а не в свежую проекцию: запись по R1 (текст
+        // изменён после закрытия) исправляется, а не стирается; остальные сохраняются.
+        var supplemented = _sut.Update(final.Id, new UpdateTaskRequest(
+            Evidence: [new("R1", "повторная проверка", "запись исправлена")]))!;
+        supplemented.Evidence.Single(e => e.CriterionId == "R1").How
+            .Should().Be("повторная проверка");
+        supplemented.Evidence.Select(e => e.CriterionId)
+            .Should().BeEquivalentTo("R1", "R2", "c9");
+        // Свидетельство по R3 (есть только в свежей проекции эпика) — отказ: закрытая
+        // карточка закрывалась без R3, проверять incoming по проекции нельзя.
+        var act = () => _sut.Update(final.Id, new UpdateTaskRequest(Evidence: [Ev("R3")]));
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    [Fact]
+    public async Task Гонка_ОбычнаяПравкаФиналаИЗаписьEvidence_СвидетельствоНеТеряется()
+    {
+        // Доработка 5 (дельта-ревью 64806b2c, major 2; проба ревьюера
+        // «Проба_Гонка_ЗаписьEvidenceИОбычнаяПравка_СвидетельствоТеряется»):
+        // UpdateCore писала task.Evidence = effEvidence безусловно, а обычная правка
+        // (переименование — без Acceptance/Status/Evidence) замка эпика не брала:
+        // читала задачу без синхронизации и затирала устаревшей копией параллельно
+        // записанное свидетельство — финал потом не закрывался. Фикс: обычная правка
+        // Evidence не пишет вовсе (запись — только когда апдейт его меняет). Проба
+        // детерминирована через AcceptanceWriteBackInterleaveHook: переименование
+        // встаёт на паузу в окне «прочитал состояние → записала обратно», запись
+        // свидетельств завершается в это окно под замком эпика, затем переименование
+        // отпускают. Мутация «вернуть безусловную запись» → красный: устаревшая копия
+        // переименования стирает запись агента.
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var final = FinalOf(epic);
+
+        // Блокировка швы — на потоке пула (Task.Run), тест ждёт асинхронно (WaitAsync):
+        // xUnit1031 глушится осознанно — блокирующий GetResult внутри швы, не в теле теста.
+#pragma warning disable xUnit1031
+        var renameEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var renameRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hookCalls = 0;
+        _sut.AcceptanceWriteBackInterleaveHook = () =>
+        {
+            // Первый апдейт без записи acceptance (переименование) встаёт на паузу ПЕРЕД
+            // записью полей обратно; следующие вызовы (запись свидетельств) проходят.
+            if (Interlocked.Increment(ref hookCalls) == 1)
+            {
+                renameEntered.TrySetResult();
+                renameRelease.Task.GetAwaiter().GetResult();
+            }
+        };
+        try
+        {
+            var rename = Task.Run(() => _sut.Update(final.Id,
+                new UpdateTaskRequest(Title: "Финальная проверка — переименована")));
+            await renameEntered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            // Запись свидетельств агента в окно паузы переименования: берёт замок эпика
+            // (req.Evidence — операция финала, UpdateInternal) и завершается. Переименование
+            // замка не держит — с этой записью оно не сериализовано.
+            var written = await Task.Run(() => _sut.Update(final.Id,
+                new UpdateTaskRequest(Evidence: [new("R2", "agent", "прогон зелёный")])));
+            written!.Evidence.Single(e => e.CriterionId == "R2").How.Should().Be("agent");
+
+            // Переименование отпускаем: с фиксом Evidence не пишет (апдейт его не меняет) —
+            // запись агента остаётся. Без фикса (мутация) устаревшая копия переименования
+            // стирает запись «agent» — ContainSingle краснеет.
+            renameRelease.TrySetResult();
+            var renamed = await rename;
+            renamed!.Title.Should().Be("Финальная проверка — переименована");
+
+            var after = _sut.GetById(final.Id)!;
+            after.Evidence.Should().ContainSingle(e => e.CriterionId == "R2" && e.How == "agent",
+                "параллельная обычная правка не теряет запись свидетельства");
+            after.Title.Should().Be("Финальная проверка — переименована");
+        }
+        finally
+        {
+            _sut.AcceptanceWriteBackInterleaveHook = null;
+        }
+#pragma warning restore xUnit1031
+    }
 }

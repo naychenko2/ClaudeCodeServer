@@ -3,7 +3,7 @@ import { C, SP, FS, FONT } from '../../lib/design';
 import { Button } from '../ui';
 import { NewChatSetup, WhoToTalkRow } from './NewChatSetup';
 import { useAssistantName } from './contexts';
-import { PersonaAvatar } from '../../features/personas/PersonaAvatar';
+import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
 import { useContextPersona } from '../../lib/contextPersona';
 import { useCreateShortcuts } from './composerShortcuts';
 

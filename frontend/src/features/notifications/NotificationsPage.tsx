@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { Bell, CheckCheck, Search, Trash2, Columns, SlidersHorizontal, Folder } from 'lucide-react';
 import { C, FONT, FS, R, SP, SHADOW, CONTENT_MAX_W } from '../../lib/design';
 import { NotificationAvatar, hasPersona, notifAccentColor } from './NotificationAvatar';
+import { personaTitleLines } from '../../lib/personaDisplay';
 import { HubHeader } from '../../components/HubHeader';
 import { PageCanvas } from '../../components/ui/PageCanvas';
 import { ConfirmDialog, Toggle } from '../../components/ui';
@@ -44,6 +45,10 @@ function NotificationCard({ item, onRead, onDelete }: {
 }) {
   const meta = KIND_META[item.kind] ?? KIND_META.info;
   const isPersona = hasPersona(item);
+  // Подпись персоны — из общего примитива: роль сверху, имя второй строкой
+  const personaLines = isPersona
+    ? personaTitleLines({ role: item.personaRole, name: item.personaName ?? '' })
+    : null;
   const senderColor = notifAccentColor(item, item.kind);   // цвет персоны (hex) или вида
   // Лёгкая тонировка шапки: цвет персоны с alpha (только валидный hex), иначе фон вида
   const headBg = isPersona
@@ -81,14 +86,14 @@ function NotificationCard({ item, onRead, onDelete }: {
         />
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 1 }}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: SP.sm }}>
-            {isPersona ? (
+            {isPersona && personaLines ? (
               <>
                 <span style={{ fontSize: FS.sm, fontWeight: 700, color: senderColor, whiteSpace: 'nowrap' }}>
-                  {item.personaRole || item.personaName}
+                  {personaLines.primary}
                 </span>
-                {item.personaRole && item.personaName && (
+                {personaLines.secondary && (
                   <span style={{ fontSize: FS.xs, color: C.textSecondary, whiteSpace: 'nowrap' }}>
-                    {item.personaName}
+                    {personaLines.secondary}
                   </span>
                 )}
               </>

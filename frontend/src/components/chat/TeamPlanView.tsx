@@ -6,7 +6,8 @@ import { relPath, basename } from '../../lib/paths';
 import { useIsMobile } from '../../lib/breakpoints';
 import { ensurePersonasLoaded, getPersonaById, usePersonas, usePersonasVersion } from '../../lib/personas';
 import { agentDotColor } from '../AgentSelector';
-import { PersonaAvatar } from '../../features/personas/PersonaAvatar';
+import { buildPersonaNumbers, personaLabel } from '../../lib/personaDisplay';
+import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
 import { teamPlanRunLabel } from '../../lib/teamImplement';
 import { Button } from '../ui/Button';
 import { Dot } from '../ui/Dot';
@@ -179,7 +180,9 @@ function ExecutorChip({ personaId, candidates, onPick, disabled }: {
 }) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const persona = personaId ? getPersonaById(personaId) : undefined;
-  const label = persona?.name ?? 'не назначен';
+  // Номер внутри группы одинаковых ролей — общий примитив по списку кандидатов
+  const numbers = buildPersonaNumbers(candidates);
+  const label = persona ? personaLabel(persona, numbers.get(persona.id)) : 'не назначен';
   const color = persona ? agentDotColor(persona.avatar?.color) : C.textMuted;
 
   return (
@@ -223,15 +226,7 @@ function ExecutorChip({ personaId, candidates, onPick, disabled }: {
                 }}
               >
                 <Dot color={agentDotColor(p.avatar?.color)} size={9} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</span>
-                {p.role && (
-                  <span style={{
-                    marginLeft: 'auto', flexShrink: 0, fontSize: FS.xs,
-                    color: current ? C.accent : C.textMuted,
-                  }}>
-                    {p.role}
-                  </span>
-                )}
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{personaLabel(p, numbers.get(p.id))}</span>
               </button>
             );
           })}

@@ -146,6 +146,14 @@ public class Persona
     // Для Scope == Sphere — id сферы (Project.GroupId), к которой привязана персона
     public string? SphereId { get; set; }
     public PersonaAvatar Avatar { get; set; } = new();
+    // Два независимых источника наследования (эпик 95956633): название роли и
+    // картинка аватара — каждое либо «как у специальности», либо своё. null —
+    // признак никогда не выставлялся: запись читается как собственные значения
+    // (миграция не делается). Аддитивное nullable-поле с WhenWritingNull:
+    // старый personas.json читается без правок, форма его записей не меняется,
+    // BackupSchema.Version не растёт (прецедент: Notice/AccessDiffCount)
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PersonaInheritance? Inheritance { get; set; }
     // Явный пол (дефолт Unspecified — род в промпт не подставляется). Заданный Gender
     // добавляет сигнал рода в системный промпт, чтобы малые модели не ошибались в роде.
     public PersonaGender Gender { get; set; }

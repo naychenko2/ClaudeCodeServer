@@ -98,7 +98,11 @@ public sealed class PersonasCrudService(
     public async Task<ActionResult<Persona>> CreateAsync(string userId, CreatePersonaRequest req,
         string? callerSessionId, string initiator, string? actorUserId = null,
         ProjectRole callerRole = ProjectRole.Owner, string? projectId = null,
-        CancellationToken ct = default, Action<AutoVoiceResult>? onAutoVoice = null)
+        CancellationToken ct = default, Action<AutoVoiceResult>? onAutoVoice = null,
+        // Источники наследования роли и аватара (эпик 95956633): null — дефолт по зоне
+        // в PersonaManager.Create (проектная — «как у специальности», личные и сферные —
+        // свои значения). Передаётся вызывающим, когда wire-поле запроса появится
+        PersonaInheritance? inheritance = null)
     {
         if (string.IsNullOrWhiteSpace(req.Name))
             return BadRequest("Не задано имя персоны");
@@ -206,7 +210,10 @@ public sealed class PersonasCrudService(
                 req.EffortStrong, req.EffortMedium, req.EffortWeak,
                 req.LightContext, req.Gender,
                 sphereId: req.SphereId, inheritsAccess: req.InheritsAccess,
-                promptSections: req.PromptSections, specialtyKey: specialtyRef.SpecialtyKey);
+                promptSections: req.PromptSections, specialtyKey: specialtyRef.SpecialtyKey,
+                // Источники наследования роли и аватара (эпик 95956633): дефолт по
+                // зоне применяет сам менеджер — параметр лишь явное переопределение
+                inheritance: inheritance);
         }
         catch (ArgumentException ex) { return BadRequest(new { error = ex.Message }); }
         if (bindingList.Count > 0)
@@ -290,7 +297,11 @@ public sealed class PersonasCrudService(
     // broadcast: false — вызывающий доводит правку следующей мутацией (голос в MCP
     // personas_update) и шлёт одно событие «updated» сам, по её итогу
     public async Task<ActionResult<Persona>> UpdateAsync(string userId, string id,
-        UpdatePersonaRequest req, string? callerSessionId, bool broadcast = true, bool callerIsOwner = true)
+        UpdatePersonaRequest req, string? callerSessionId, bool broadcast = true, bool callerIsOwner = true,
+        // Источники наследования роли и аватара (эпик 95956633): null — не менять;
+        // патч мержится пофлагово в PersonaManager.Update. Передаётся вызывающим,
+        // когда wire-поле запроса появится
+        PersonaInheritance? inheritance = null)
     {
         if (personas.Get(id, userId) is not { } current) return NotFound();
         // И-7 (W3-B3b, разрез §3.1 строка «PUT /{id}»): зону персоны не-владелец не меняет никогда.
@@ -437,7 +448,10 @@ public sealed class PersonasCrudService(
                 // этот же catch отдаёт 400, персона остаётся нетронутой (там же порядком,
                 // что валидация handle до мутаций)
                 promptSections: req.PromptSections,
-                specialtyKey: specialtyRef?.SpecialtyKey);
+                specialtyKey: specialtyRef?.SpecialtyKey,
+                // Источники наследования роли и аватара (эпик 95956633): null — не
+                // менять; мерж пофлагов — в менеджере
+                inheritance: inheritance);
         }
         catch (ArgumentException ex) { return BadRequest(new { error = ex.Message }); }
         // Ручная правка заготовки снимает её статус (план 2.8): если у нетронутой заготовки

@@ -11,7 +11,7 @@ import {
 import { MarkdownContent } from './MarkdownContent';
 import { VoiceMicButton } from './VoiceMicButton';
 import { ensurePersonasLoaded, getPersonaById, usePersonasVersion } from '../../lib/personas';
-import { PersonaAvatar } from '../../features/personas/PersonaAvatar';
+import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
 import { Button } from '../ui/Button';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { TeamEscalationContext } from './contexts';

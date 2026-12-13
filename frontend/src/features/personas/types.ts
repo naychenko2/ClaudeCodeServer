@@ -36,6 +36,17 @@ export interface PersonaAvatar {
   crop?: AvatarCropStateDto | null;
 }
 
+// Источники наследования проектной персоны (эпик 95956633, PersonaInheritance бэка):
+// каждый признак либо true — «как у специальности» (бэковый ApplyToCopy подставляет
+// значение специальности в ОТВЕТ: avatar.imageFile в этом случае — файл каталога
+// специальности, а не хранилище персоны — URL картинки строится из /specialties/{key}),
+// либо false — своё значение персоны; null/отсутствие (старый бэк) — читается как
+// собственное значение.
+export interface PersonaInheritance {
+  role?: boolean | null;
+  avatar?: boolean | null;
+}
+
 // Структурированный контракт персоны (P1): характер разложен по слотам,
 // каждый слот попадает в свою секцию системного промпта. Отсутствие контракта —
 // legacy-режим: весь характер живёт единым текстом в systemPrompt.
@@ -136,6 +147,9 @@ export interface Persona {
   // null/отсутствие — эффективный ключ выводится из specialty (SpecialtyCatalog.KeyOf на бэке).
   // Для чтения ключа на фронте — specialtyOf(p) из lib/specialties.
   specialtyKey?: string | null;
+  // Источники наследования роли/аватара (эпик 95956633); null/отсутствие — признак
+  // никогда не выставлялся (запись старой формы: значения — собственные)
+  inheritance?: PersonaInheritance | null;
   // Возможности персоны (ключи tasks/notes/web); null/отсутствие — без ограничений
   tools?: string[] | null;
   // Профиль доступа (P6); отсутствие — full

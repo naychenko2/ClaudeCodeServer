@@ -4,6 +4,7 @@ using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Llm;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 namespace ClaudeHomeServer.Controllers;
@@ -22,9 +23,57 @@ public class SpecialtiesController(
     PersonaManager personas,
     // Реестр специальностей-данных (B1b): чтение в каталоге и ЕДИНСТВЕННЫЙ путь записи —
     // CRUD api/specialties/custom под ролью admin (Д2).
-    SpecialtyRegistryStore registry) : ControllerBase
+    SpecialtyRegistryStore registry,
+    // Редактор аватаров специальностей (эпик 95956633, шаг 3): зарегистрирован в
+    // вертикали images, поэтому зависимость опциональная — на выключенной подсистеме
+    // контроллер активируется, а avatar-ручки отвечают гейтом (прецедент —
+    // ImageGenerationService? в PersonasController, S2b-1)
+    Services.Images.SpecialtyAvatarService? avatars = null) : ControllerBase
 {
     private string UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub)!;
+
+    // Вертикаль генерации выключена: сервиса аватаров в контейнере нет — 503 с причиной
+    // (ADR-014 форма 3), а не «провайдер не подключён». null в ответе — сервис на месте.
+    private IActionResult? AvatarUnavailable() => avatars is null
+        ? StatusCode(503, new { error = "Подсистема генерации изображений выключена (Subsystems:images:Enabled=false)" })
+        : null;
+
+    // Поле карточки каталога «аватар специальности»: null — переопределения нет,
+    // показывается штатная картинка (комплект фронта + фолбэк на значок)
+    private object? AvatarField(string key) => avatars is null ? null : AvatarStateDto(avatars.StateOf(key));
+
+    // Состояние аватара в карточке и ответах ручек редактора
+    private static object? AvatarStateDto(Services.Images.SpecialtyAvatarState? state) => state is null ? null : new
+    {
+        key = state.Key,
+        custom = true,
+        file = state.ImageFile,
+        hasOriginal = state.OriginalFile is not null,
+    };
+
+    // Ключ, ДОПУСТИМЫЙ для аватара: запись реестра либо встроенная специальность,
+    // кроме «Не задана» (у неё нет ни картинки, ни карточки роли). Ключ нормализуется
+    // один раз здесь — все avatar-ручки работают с каноническим ключом.
+    private bool TryResolveAvatarKey(string? key, out string normalized, out string label, out string? description)
+    {
+        normalized = key?.Trim() ?? "";
+        label = "";
+        description = null;
+        if (normalized.Length == 0) return false;
+        if (registry.TryGetByKey(normalized, out var definition))
+        {
+            label = definition.Label;
+            description = definition.Description;
+            return true;
+        }
+        if (SpecialtyCatalog.TryGetByKey(normalized, out var entry) && entry.Specialty != PersonaSpecialty.None)
+        {
+            label = entry.Label;
+            description = entry.Description;
+            return true;
+        }
+        return false;
+    }
 
     // Каталог специальностей: ключ (wire-значение), подпись, описание (для карточек
     // панели «Инструкции для роли»), семейство исполнителя, эффективный шаблон прав
@@ -51,6 +100,9 @@ public class SpecialtiesController(
                 template = TemplateDto(settings.EffectiveTemplate(UserId, e.Specialty)),
                 icon = e.Icon,
                 color = e.Color,
+                // Админское переопределение аватара (шаг 3 эпика 95956633): null —
+                // штатная картинка, иначе файл переопределения
+                avatar = AvatarField(e.Key),
             });
 
         // Записи реестра — данные инстанса поверх каталога: те же поля карточки плюс base,
@@ -72,7 +124,7 @@ public class SpecialtiesController(
         };
 
     // Карточка записи реестра специальностей-данных
-    private static object ProjectCustom(SpecialtyDefinition definition, SpecialtyTemplate? template) => new
+    private object ProjectCustom(SpecialtyDefinition definition, SpecialtyTemplate? template) => new
     {
         key = definition.Key,
         label = definition.Label,
@@ -88,6 +140,7 @@ public class SpecialtiesController(
         template = TemplateDto(template),
         icon = definition.Icon,
         color = definition.Color,
+        avatar = AvatarField(definition.Key),
     };
 
     // Одна специальность: подпись и наследники — персоны вызывающего, наследующие её секции
@@ -103,6 +156,7 @@ public class SpecialtiesController(
                 label = definition.Label,
                 custom = true,
                 @base = SpecialtyCatalog.KeyOf(definition.Base),
+                avatar = AvatarField(definition.Key),
                 inheritors = personas.SpecialtyInheritors(UserId, definition.Key)
                     .Select(i => new { personaId = i.PersonaId, name = i.Name, ownSections = i.OwnSections }),
             });
@@ -113,6 +167,7 @@ public class SpecialtiesController(
             key = entry.Key,
             label = entry.Label,
             custom = false,
+            avatar = AvatarField(entry.Key),
             inheritors = personas.SpecialtyInheritors(UserId, entry.Specialty)
                 .Select(i => new { personaId = i.PersonaId, name = i.Name, ownSections = i.OwnSections }),
         });
@@ -202,6 +257,186 @@ public class SpecialtiesController(
             return NotFound(new { error = storeError });
         settings.RemoveSpecialty(normalizedKey);
         return NoContent();
+    }
+
+    // --- Аватар специальности: загрузка, кроп, генерация, выбор, сброс ---
+    //
+    // Эпик 95956633, шаг 3 (разрез 7c75c982): все операции смены картинки — admin-only.
+    // Чтение ТЕКУЩЕЙ картинки открыто всем аутентифицированным (карточку видят все);
+    // исходник и кандидаты — только admin (это черновики редактора). Штатный комплект
+    // живёт на фронте (frontend/src/assets/specialties), здесь — управляемое
+    // переопределение: GET без переопределения отвечает 404, и фронт показывает штатное.
+    //
+    // Генерация запускается только ЯВНЫМ запросом (кнопка админа): очередь догоняющей
+    // генерации для специальностей не используется (ImageBackfillService зовётся лишь
+    // из явных путей — autoAvatar при создании, ручная генерация, онбординг; наследующий
+    // аватар персоны без явного действия в очередь не попадает — тест
+    // ПроектнаяПерсонаБезAutoAvatar_ГенерацияIBackfillNeZapuskautsa).
+    // Ключ допустим для аватара: запись реестра или встроенная специальность, кроме
+    // «Не задана» (TryResolveAvatarKey); неизвестный ключ — 404.
+
+    // Текущая картинка специальности: переопределение, если задано. Без параметра size
+    // отдаётся основной файл (комплект штатных картинок — 320×320, миниатюр нет).
+    // Кэш долгий и immutable: имя файла меняется при каждой смене аватара
+    // (прецедент — GET {id}/avatar персоны, PersonasController).
+    // Контракт ?v=<file> (эпик 95956633, хвосты плана v2): запрос с версией-именем
+    // файла отдаёт ЭТОТ файл — кэш-бастинг после смены аватара, пока браузер ещё
+    // держит immutable-ответ на URL без параметра. URL без параметра работает как
+    // прежде. Черновики (original-*) через ?v не отдаются: исходник — admin-ручка
+    // GET {key}/avatar/original, кандидаты — GET {key}/avatar/candidate/{file}
+    [HttpGet("{key}/avatar")]
+    public IActionResult GetAvatar(string key, [FromQuery] string? v = null)
+    {
+        if (!TryResolveAvatarKey(key, out var normalized, out _, out _))
+            return NotFound(new { error = $"Неизвестная специальность: {key}" });
+        // Вертикаль выключена: состояния нет — фронт показывает штатную картинку (404)
+        var state = avatars?.StateOf(normalized);
+        if (state is null || string.IsNullOrEmpty(state.ImageFile)) return NotFound();
+
+        var file = state.ImageFile;
+        if (!string.IsNullOrWhiteSpace(v))
+        {
+            // Имя — последний сегмент пути (защита от path-traversal, как у кандидата
+            // персоны); «.»/«..» отбрасываются явно — Path.GetFileName их сохраняет
+            file = Path.GetFileName(v!.Trim());
+            if (string.IsNullOrEmpty(file) || file is "." or "..") return NotFound();
+            if (file.StartsWith("original-", StringComparison.Ordinal)) return NotFound();
+        }
+
+        var full = SafePath.Join(avatars!.AssetsRoot, Path.Combine(normalized, file));
+        if (!System.IO.File.Exists(full)) return NotFound();
+
+        // Имя файла уникально для содержимого (GUID при каждой записи) — ответ
+        // кэшируется тем же заголовком, что и без параметра
+        Response.Headers.CacheControl = "private, max-age=604800, immutable";
+        return ImageAssetHelper.PhysicalFileByExt(full);
+    }
+
+    // Исходник загруженного аватара (превью для перекропа) — только admin
+    [HttpGet("{key}/avatar/original")]
+    [Authorize(Roles = "admin")]
+    public IActionResult GetAvatarOriginal(string key)
+    {
+        if (AvatarUnavailable() is { } unavailable) return unavailable;
+        if (!TryResolveAvatarKey(key, out var normalized, out _, out _))
+            return NotFound(new { error = $"Неизвестная специальность: {key}" });
+
+        var state = avatars!.StateOf(normalized);
+        if (state is null || string.IsNullOrEmpty(state.OriginalFile)) return NotFound();
+
+        var full = SafePath.Join(avatars.AssetsRoot, Path.Combine(normalized, state.OriginalFile));
+        if (!System.IO.File.Exists(full)) return NotFound();
+
+        Response.Headers.CacheControl = "private, max-age=604800, immutable";
+        return ImageAssetHelper.PhysicalFileByExt(full);
+    }
+
+    // Кандидат генерации (превью в галерее выбора) — только admin. Имя — сегмент пути
+    // папки candidates (защита от path-traversal, как у GET кандидата персоны)
+    [HttpGet("{key}/avatar/candidate/{file}")]
+    [Authorize(Roles = "admin")]
+    public IActionResult GetAvatarCandidate(string key, string file)
+    {
+        if (AvatarUnavailable() is { } unavailable) return unavailable;
+        if (!TryResolveAvatarKey(key, out var normalized, out _, out _))
+            return NotFound(new { error = $"Неизвестная специальность: {key}" });
+
+        var safe = Path.GetFileName(file);
+        var full = SafePath.Join(avatars!.AssetsRoot, Path.Combine(normalized, "candidates", safe));
+        if (!System.IO.File.Exists(full)) return NotFound();
+        return ImageAssetHelper.PhysicalFileByExt(full);
+    }
+
+    // Загрузка своего аватара: оригинал + кропнутый квадрат + параметры кропа.
+    // Валидация картинок (ContentType из белого списка И magic bytes) — в сервисе
+    [HttpPost("{key}/avatar/upload")]
+    [Authorize(Roles = "admin")]
+    [RequestSizeLimit(15_000_000)]
+    public async Task<IActionResult> UploadAvatar(string key,
+        [FromForm] IFormFile? original, [FromForm] IFormFile? cropped, [FromForm] string? crop)
+    {
+        if (AvatarUnavailable() is { } unavailable) return unavailable;
+        if (!TryResolveAvatarKey(key, out var normalized, out _, out _))
+            return NotFound(new { error = $"Неизвестная специальность: {key}" });
+        if (original is null || cropped is null)
+            return BadRequest(new { error = "Нужны файлы original и cropped" });
+
+        var (error, state) = await avatars!.UploadAsync(normalized, original, cropped, crop);
+        if (error is not null) return BadRequest(new { error });
+        return Ok(AvatarStateDto(state));
+    }
+
+    // Перекроп сохранённого оригинала: новая кропнутая картинка + параметры
+    [HttpPost("{key}/avatar/recrop")]
+    [Authorize(Roles = "admin")]
+    [RequestSizeLimit(5_000_000)]
+    public async Task<IActionResult> RecropAvatar(string key,
+        [FromForm] IFormFile? cropped, [FromForm] string? crop)
+    {
+        if (AvatarUnavailable() is { } unavailable) return unavailable;
+        if (!TryResolveAvatarKey(key, out var normalized, out _, out _))
+            return NotFound(new { error = $"Неизвестная специальность: {key}" });
+        if (cropped is null) return BadRequest(new { error = "Нужен файл cropped" });
+
+        var (error, state) = await avatars!.RecropAsync(normalized, cropped, crop);
+        if (error is not null) return BadRequest(new { error });
+        return Ok(AvatarStateDto(state));
+    }
+
+    public class GenerateSpecialtyAvatarRequest
+    {
+        // Пусто — штатный промпт стиля комплекта (бумажная аппликация)
+        public string? Prompt { get; set; }
+        // Число кандидатов; по умолчанию 4, потолок 4 (как у генерации аватара персоны)
+        public int? Count { get; set; }
+    }
+
+    // Явно сгенерировать кандидатов (состояние аватара не меняется до выбора).
+    // Трата атрибутируется вызвавшему админу: specialties — общесистемная сущность,
+    // projectId не называется; инициатор — человек (ручка REST, агентского входа нет)
+    [HttpPost("{key}/avatar/generate")]
+    [Authorize(Roles = "admin")]
+    public async Task<IActionResult> GenerateAvatar(string key, [FromBody] GenerateSpecialtyAvatarRequest? body)
+    {
+        if (AvatarUnavailable() is { } unavailable) return unavailable;
+        if (!TryResolveAvatarKey(key, out var normalized, out var label, out var description))
+            return NotFound(new { error = $"Неизвестная специальность: {key}" });
+
+        var (files, error) = await avatars!.GenerateAsync(normalized, label, description,
+            body?.Prompt, body?.Count, UserId, Models.SpendInitiators.Human, UserId);
+        if (error is not null) return BadRequest(new { error });
+        return Ok(new { candidates = files });
+    }
+
+    public record SelectSpecialtyAvatarRequest(string? File);
+
+    // Выбрать кандидата как аватар специальности
+    [HttpPost("{key}/avatar/select")]
+    [Authorize(Roles = "admin")]
+    public IActionResult SelectAvatar(string key, [FromBody] SelectSpecialtyAvatarRequest? body)
+    {
+        if (AvatarUnavailable() is { } unavailable) return unavailable;
+        if (!TryResolveAvatarKey(key, out var normalized, out _, out _))
+            return NotFound(new { error = $"Неизвестная специальность: {key}" });
+
+        var result = avatars!.Select(normalized, body?.File ?? "");
+        // Кандидата нет — 404 (как у выбора кандидата персоны), отказ записи — 400
+        if (!result.Found) return NotFound(new { error = result.Error });
+        if (result.Error is not null) return BadRequest(new { error = result.Error });
+        return Ok(AvatarStateDto(result.State));
+    }
+
+    // Сброс к штатной картинке: состояние снимается, файлы специальности удаляются
+    [HttpPost("{key}/avatar/reset")]
+    [Authorize(Roles = "admin")]
+    public IActionResult ResetAvatar(string key)
+    {
+        if (AvatarUnavailable() is { } unavailable) return unavailable;
+        if (!TryResolveAvatarKey(key, out var normalized, out _, out _))
+            return NotFound(new { error = $"Неизвестная специальность: {key}" });
+
+        avatars!.Reset(normalized);
+        return Ok(new { key = normalized, custom = false });
     }
 
     // Валидация записи по §2 разреза. Ключ — шаблон и не встроенный; подпись 1–60 и не

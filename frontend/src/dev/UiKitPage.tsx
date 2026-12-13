@@ -79,6 +79,7 @@ import { FormatKitSection } from './FormatKitSection';
 import { ComposerActionRowKitSection } from './ComposerActionRowKitSection';
 import { LocalGpuQueueKitSection } from './LocalGpuQueueKitSection';
 import { PluginKitSection } from './PluginKitSection';
+import { PersonaDisplayKitSection } from './PersonaDisplayKitSection';
 
 // Опции переключателя темы: ключи — значения ThemeMode, лейблы на русском.
 const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
@@ -295,6 +296,11 @@ export function UiKitPage() {
             {/* Примитивы — поля (TextField / TextArea / IconField / Field) */}
             <div id="sec-fields" style={{ scrollMarginTop: STICKY_OFFSET }}>
               <FieldsSection />
+            </div>
+
+            {/* Секция «Персоны» — подпись, номер и аватар из общих примитивов */}
+            <div id="sec-persona-display" style={{ scrollMarginTop: STICKY_OFFSET }}>
+              <PersonaDisplayKitSection />
             </div>
 
             {/* Секция «Типографика» — FS × FONT */}

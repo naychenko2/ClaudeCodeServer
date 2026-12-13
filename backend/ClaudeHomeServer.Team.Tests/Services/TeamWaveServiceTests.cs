@@ -1229,6 +1229,192 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         after.Acceptance.Should().Equal(before, "допись маркера правит описание, Acceptance не трогает");
     }
 
+    // ─── Трассировка «требование → шаг» (разрез «требования фичи и сходимость» §1, шаг 2B) ───
+    // Встроенный планировщик: связь под-задачи на требования эпика (acceptance в JSON плана)
+    // доходит до Create step-задачи (критерии с Covers) и артефакта плана (PlannedStep.Acceptance).
+
+    // План на две под-задачи ОДНОЙ волны с разными требованиями (встроенный планировщик).
+    private const string TracePlannerAnswer = """
+        {"summary":"Два шага с требованиями","subtasks":[
+          {"title":"Бэкенд","goal":"г","executorPersonaId":"__BACKEND__","executorRationale":"бэк",
+           "files":[],"wave":1,"doneCriteria":"д","acceptance":["R1"]},
+          {"title":"Фронт","goal":"г","executorPersonaId":"__FRONTEND__","executorRationale":"фронт",
+           "files":[],"wave":1,"doneCriteria":"д","acceptance":["R2"]}]}
+        """;
+
+    private string TraceAnswer(Persona backend, Persona frontend) => TracePlannerAnswer
+        .Replace("__BACKEND__", backend.Id).Replace("__FRONTEND__", frontend.Id);
+
+    [Fact]
+    public async Task ВолнаНесётСвязиПланаВStepЗадачиИАртефакт()
+    {
+        var (session, _, plan, _, _) = await MakeFeatureStabAsync("wave-trace-embedded",
+            acceptance: [new("R1", "первое"), new("R2", "второе")],
+            plannerAnswer: TraceAnswer);
+        var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        created.Should().HaveCount(2, "обе под-задачи в волне 1");
+
+        // Step-задача несёт Covers: на каждый R — один критерий, id/текст как у эпика
+        // (единый источник истины), Covers=[свой id] — маркер как у автокритериев финала.
+        var first = created.Single(t => t.StepRef == plan.Subtasks[0].Id);
+        first.Acceptance.Select(c => c.Id).Should().Equal("R1");
+        first.Acceptance[0].Text.Should().Be("первое");
+        first.Acceptance[0].Covers.Should().Equal("R1");
+        var second = created.Single(t => t.StepRef == plan.Subtasks[1].Id);
+        second.Acceptance.Single().Id.Should().Be("R2");
+        second.Acceptance.Single().Covers.Should().Equal("R2");
+
+        // Артефакт плана: связи сохранены (PlannedStep.Acceptance), привязка к StepRef, не к позиции
+        var artifact = _tasks.GetByProject(session.ProjectId!).Single(t => t.Role == TaskRoles.Plan);
+        artifact.PlanSteps!.Should().HaveCount(2);
+        artifact.PlanSteps![0].StepRef.Should().Be(plan.Subtasks[0].Id);
+        artifact.PlanSteps![0].Acceptance.Should().Equal("R1");
+        artifact.PlanSteps![1].StepRef.Should().Be(plan.Subtasks[1].Id);
+        artifact.PlanSteps![1].Acceptance.Should().Equal("R2");
+    }
+
+    [Fact]
+    public async Task НевалиднаяСсылкаТрассировки_ВолнаОтклоненаБезЗаписи()
+    {
+        // Планировщик выдумал id требования (или R удалён из эпика после планирования):
+        // сверка до первой записи — штатный отказ волны, без частичной записи.
+        var (session, _, plan, _, _) = await MakeFeatureStabAsync("wave-trace-dangling",
+            acceptance: [new("R1", "первое")],
+            plannerAnswer: (b, f) => TraceAnswer(b, f).Replace("\"R2\"", "\"R9\""));
+        var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        created.Should().BeEmpty("невалидная ссылка — штатный отказ волны");
+        var inStore = _tasks.GetByProject(session.ProjectId!);
+        inStore.Should().NotContain(t => t.Role == TaskRoles.Step,
+            "step-задач нет — отказ до раздачи");
+        inStore.Should().NotContain(t => t.Role == TaskRoles.Plan,
+            "артефакта плана нет — отказ до любой записи");
+    }
+
+    [Fact]
+    public async Task ПовторныйRunIPerevychadcha_SokhranyayutIdTekstICovers()
+    {
+        var (session, _, plan, _, _) = await MakeFeatureStabAsync("wave-trace-reissue",
+            acceptance: [new("R1", "первое"), new("R2", "второе")],
+            plannerAnswer: TraceAnswer);
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        first.Should().HaveCount(2);
+        static (string Ref, string Title, string Covers) Snapshot(TaskItem t) =>
+            (t.StepRef!, t.Title, string.Join(",", t.Acceptance.SelectMany(c => c.Covers ?? [])));
+        var before = first.ToDictionary(t => t.Id, Snapshot);
+
+        // Повторная раздача той же версии: волна пуста (под-задачи розданы), задачи целы —
+        // id (StepRef), текст и Covers сохранены, дублей нет.
+        var repeat = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        repeat.Should().BeEmpty("повторный Run той же версии не создаёт дублей");
+        foreach (var t in first)
+        {
+            var live = _tasks.GetById(t.Id)!;
+            Snapshot(live).Should().Be(before[t.Id],
+                "повторная раздача не пересоздаёт задачи: id, текст и Covers сохранены");
+        }
+
+        // Перевыдача после провала: Update дописывает только описание — связи нетронуты.
+        var failed = _tasks.MarkClaudeResult(first[0].Id, "error")!;
+        await _sut.OnTaskFailedAsync(failed);
+        var after = _tasks.GetById(first[0].Id)!;
+        after.Description.Should().Contain("Повторная попытка", "путь отработал: перевыдача дописала описание");
+        Snapshot(after).Should().Be(before[first[0].Id],
+            "перевыдача правит описание, id/текст/Covers сохранены");
+    }
+
+    // Конкурентность (разрез §Конкурентность, шаг 2B): два Run одной версии — один шаг
+    // по ключу плана и stepRef; поздний СТАРЫЙ план после новой версии не меняет связи.
+    // Барьер — без задержек. Мутация «снятие проверки версии» (гард plan.Version < t.PlanVersion
+    // в StartWaveCoreAsync) краснит вторую часть: поздний старый план раздался бы и записал
+    // свои ссылки (артефакт + step-задачи старой версии).
+    [Fact]
+    public async Task ParallelPlanCovers()
+    {
+        var (session, _, plan, backend, _) = await MakeFeatureStabAsync("parallel-covers",
+            acceptance: [new("R1", "первое"), new("R2", "второе")],
+            plannerAnswer: TraceAnswer);
+
+        // Часть A: два параллельных Run одной версии. Барьер: каждый Run входит в раздачу
+        // только когда второй готов — семафор волны сериализует, второй находит план розданным.
+        var goA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var goB = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<IReadOnlyList<TaskItem>> RunA()
+        {
+            goB.SetResult();
+            await goA.Task;
+            return await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        }
+        async Task<IReadOnlyList<TaskItem>> RunB()
+        {
+            goA.SetResult();
+            await goB.Task;
+            return await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        }
+        var results = await Task.WhenAll(RunA(), RunB());
+        var (a, b) = (results[0], results[1]);
+        var all = new List<TaskItem>([.. a, .. b]);
+        all.Should().HaveCount(2, "два Run одной версии — один шаг по ключу плана и stepRef");
+        all.Select(t => t.StepRef).Distinct().Should().HaveCount(2);
+        all.Select(t => t.Id).Distinct().Should().HaveCount(2);
+        all.Single(t => t.StepRef == plan.Subtasks[0].Id).Acceptance
+            .Select(c => c.Covers!.Single()).Should().Equal("R1");
+        all.Single(t => t.StepRef == plan.Subtasks[1].Id).Acceptance
+            .Select(c => c.Covers!.Single()).Should().Equal("R2");
+
+        // Часть B: новая версия v2 роздана (свои ссылки), затем поздний Run СТАРОГО плана
+        // (Version=1, никогда не раздавался): волна держится гардом версий — связи не меняются.
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t =>
+        {
+            t.PlanVersion = 2;
+            t.ApprovedPlanVersion = 2;
+            return true;
+        });
+        var planV2 = new TeamImplementPlan
+        {
+            Id = Guid.NewGuid().ToString(),
+            Request = plan.Request,
+            Summary = plan.Summary,
+            Version = 2,
+            Approved = true,
+            Subtasks =
+            [
+                new TeamImplementSubtask
+                {
+                    Id = "V2-1", Title = "Шаг v2", Wave = 1,
+                    ExecutorPersonaId = backend.Id, ExecutorRationale = "р",
+                    Acceptance = ["R2"],
+                },
+            ],
+        };
+        var v2 = await _sut.StartWaveAsync(session, planV2, TeamWaveTrigger.UserCommand);
+        v2.Should().HaveCount(1, "v2 подтверждён и роздан");
+        var stepsBefore = _tasks.GetByProject(session.ProjectId!).Count(t => t.Role == TaskRoles.Step);
+
+        var planOld = new TeamImplementPlan
+        {
+            Id = Guid.NewGuid().ToString(),
+            Request = plan.Request,
+            Summary = plan.Summary,
+            Version = 1,
+            Approved = true,
+            Subtasks =
+            [
+                new TeamImplementSubtask
+                {
+                    Id = "OLD-1", Title = "Старый шаг", Wave = 1,
+                    ExecutorPersonaId = backend.Id, ExecutorRationale = "р",
+                    Acceptance = ["R1"],
+                },
+            ],
+        };
+        var late = await _sut.StartWaveAsync(session, planOld, TeamWaveTrigger.UserCommand);
+        late.Should().BeEmpty("старая версия после новой — волна держится гардом версий");
+        _tasks.GetByProject(session.ProjectId!).Count(t => t.Role == TaskRoles.Step)
+            .Should().Be(stepsBefore, "поздний старый план не записал step-задач");
+        _tasks.GetById(v2[0].Id)!.Acceptance.Single().Covers.Should().Equal(new[] { "R2" },
+            "связи задачи новой версии не подменены");
+    }
+
     [Fact]
     public async Task RespondEscalation_EditRest_ВозвращаетШтабВИнтервьюДляПерепланирования()
     {
@@ -1793,7 +1979,8 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     // «занятой» штаб: при Working сводка закрытия волны уходит в очередь, а не запускает
     // РЕАЛЬНЫЙ ход CLI (тот же приём, что у MakeRunningStabAsync).
     private async Task<(Session Session, TaskItem Epic, TeamImplementPlan Plan, Persona Backend, Persona Frontend)>
-        MakeFeatureStabAsync(string name, bool legacyRoute = false, List<AcceptanceCriterion>? acceptance = null)
+        MakeFeatureStabAsync(string name, bool legacyRoute = false, List<AcceptanceCriterion>? acceptance = null,
+            Func<Persona, Persona, string>? plannerAnswer = null)
     {
         var (session, backend, frontend) = await MakeStabAsync(name);
         // acceptance — требования фичи эпика (R1…Rn, разрез «требования фичи и сходимость»):
@@ -1805,7 +1992,10 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         // (прежнее поведение). Маршрут подтверждён ДО первой раздачи — волна не перетирает.
         if (legacyRoute) ConfirmLegacyTeamRoute(epic.Id);
         ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
-        _fx.PlannerAnswer = $$"""
+        // plannerAnswer — ФАБРИКА ответа встроенного планировщика для тестов трассировки (2B):
+        // под-задачи с полем acceptance; id персон планового ответа известны только здесь, поэтому
+        // аргумент — Func(backend, frontend). По умолчанию — прежний ответ двух волн (старые тесты целы).
+        _fx.PlannerAnswer = plannerAnswer?.Invoke(backend, frontend) ?? $$"""
             {"summary":"Экспорт задач в CSV","subtasks":[
               {"title":"Эндпоинт экспорта","goal":"GET /api/tasks/export",
                "executorPersonaId":"{{backend.Id}}","executorRationale":"Серверная часть — его зона",

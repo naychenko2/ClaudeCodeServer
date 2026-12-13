@@ -465,10 +465,19 @@ const VERIFICATION_SCHEMA = {
 // Критерии приёмки и свидетельства. Парные AcceptanceSchema/EvidenceSchema http-ветки TasksToolset.cs.
 const ACCEPTANCE_SCHEMA = {
   type: 'array',
-  description: 'Критерии приёмки {id?, text}: заменяют список целиком; исполнитель их не меняет; пустой id — c1, c2…',
+  description: 'Критерии приёмки {id?, text, covers?}: заменяют список целиком; исполнитель их не меняет; пустой id — c1, c2…',
   items: {
     type: 'object',
     required: ['text'],
+    // Трассировка «требование → критерий» (разрез §1, шаг 2B): только схема — covers едут
+    // прозрачно внутри acceptance-массива; паритет вложенных схем держит TasksToolsetParityTests.
+    properties: {
+      covers: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'id требований фичи (R1…Rn из Acceptance эпика), которые закрывает критерий; только внутри фичи',
+      },
+    },
   },
 };
 

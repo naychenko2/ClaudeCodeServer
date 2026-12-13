@@ -129,8 +129,17 @@ internal sealed class TeamPlanService
         var empty = new TeamPlanningService.Result(null, TeamPlanningService.Failure.Failed, null, 0, 0, TimeSpan.Zero);
         await _coordinator.BroadcastTeamPlanningStartedAsync(sessionId, empty, plannerPersonaId);
 
+        // Доступные требования фичи (разрез «требования фичи и сходимость» §1, шаг 2B):
+        // Acceptance эпика (R1…Rn) — планировщик отмечает под-задачи полем acceptance,
+        // связи не извлекаются из свободного текста. Нет эпика или требований — планировщик
+        // работает как раньше (блок требований в промпт не входит).
+        IReadOnlyList<(string Id, string Text)>? requirements = null;
+        if (_tasks is not null && session.TeamImplement is { FeatureId: { } reqFeatureId }
+            && _tasks.GetById(reqFeatureId) is { } reqEpic && reqEpic.Acceptance.Count > 0)
+            requirements = [.. reqEpic.Acceptance.Select(c => (c.Id, c.Text))];
+
         var planning = await _planning.CreatePlanAsync(session, ownerId, request, projectHint, ct,
-            previous, feedback);
+            previous, feedback, requirements);
         if (planning.Plan is null)
         {
             // Событие «планировщик закончил» с отказом — фронт снимет спиннер и покажет

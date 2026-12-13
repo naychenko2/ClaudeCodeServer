@@ -471,4 +471,210 @@ public class TasksAcceptanceGateTests : IClassFixture<TestWebApplicationFactory>
         denied.Should().BeTrue(denyText);
         denyText.Should().Contain("acceptance");
     }
+
+    // ─── Шаг 2B: covers и planSteps[].acceptance через двери MCP ───
+    // (разрез «требования фичи и сходимость» §1: трассировка «требование → критерий/шаг»;
+    // схемы статичны, неизвестный R отклоняется, complete связи не стирает)
+
+    [Fact]
+    public async Task Mcp_СхемыCreateUpdate_СодержатCoversКритериевИAcceptanceШагов()
+    {
+        // Схемы — часть сигнатуры запуска CLI: covers/acceptance объявлены у acceptance и
+        // planSteps в tasks_create и tasks_update (вложенные свойства; состав инструментов
+        // и лимиты описаний держит McpToolsetStabilityTests)
+        var tools = ClaudeHomeServer.Services.Mcp.Http.TasksToolset.ProjectChatTools
+            .Where(t => t.Name is "tasks_create" or "tasks_update")
+            .ToList();
+        tools.Should().HaveCount(2, "сверяются обе двери записи");
+        foreach (var tool in tools)
+        {
+            var props = tool.InputSchema["properties"]!.AsObject();
+            var covers = props["acceptance"]!.AsObject()["items"]!.AsObject()["properties"]!["covers"]!.AsObject();
+            covers["type"]!.GetValue<string>().Should().Be("array");
+            covers["items"]!["type"]!.GetValue<string>().Should().Be("string",
+                "covers — список id требований эпика (R1…Rn)");
+            var stepAcceptance = props["planSteps"]!.AsObject()["items"]!.AsObject()["properties"]!["acceptance"]!.AsObject();
+            stepAcceptance["type"]!.GetValue<string>().Should().Be("array");
+            stepAcceptance["items"]!["type"]!.GetValue<string>().Should().Be("string");
+        }
+    }
+
+    [Fact]
+    public async Task Mcp_CoversИAcceptanceШагов_ЗаписьИЧтение_ВозвращаютИсходныеR()
+    {
+        var sessionId = await CreateSessionAsync();
+        var epicId = await CreateEpicWithRequirementsAsync(sessionId);
+
+        // Запись 1: критерий с covers (acceptance[].covers)
+        var (stepText, stepErr) = await CallToolAsync(sessionId, "tasks_create", new
+        {
+            title = "Шаг с покрытием",
+            featureId = epicId,
+            role = "step",
+            acceptance = new[] { new { id = "c1", text = "критерий", covers = new[] { "R1", "R2" } } },
+        });
+        stepErr.Should().BeFalse(stepText);
+        var stepId = JsonSerializer.Deserialize<JsonElement>(stepText).GetProperty("id").GetString()!;
+
+        // Чтение после записи: исходные R — и в ответе создания, и в полной карточке
+        JsonSerializer.Deserialize<JsonElement>(stepText).GetProperty("acceptance")[0]
+            .GetProperty("covers").EnumerateArray().Select(x => x.GetString())
+            .Should().Equal(new[] { "R1", "R2" }, "ответ создания возвращает covers как записали");
+        (await GetTaskAsync(stepId)).GetProperty("acceptance")[0]
+            .GetProperty("covers").EnumerateArray().Select(x => x.GetString())
+            .Should().Equal(new[] { "R1", "R2" }, "чтение после записи возвращает исходные R");
+
+        // Запись 2: planSteps[].acceptance — связи шагов плана на требования эпика
+        var (planText, planErr) = await CallToolAsync(sessionId, "tasks_create", new
+        {
+            title = "План шагов",
+            featureId = epicId,
+            role = "plan",
+            planSteps = new[]
+            {
+                new { stepRef = "B1", title = "Бэкенд", lane = "back", acceptance = new[] { "R1" } },
+                new { stepRef = "F1", title = "Фронт", lane = "front", acceptance = new[] { "R2" } },
+            },
+        });
+        planErr.Should().BeFalse(planText);
+        var planId = JsonSerializer.Deserialize<JsonElement>(planText).GetProperty("id").GetString()!;
+        var planSteps = (await GetTaskAsync(planId)).GetProperty("planSteps").EnumerateArray().ToList();
+        planSteps.Should().HaveCount(2, "порядок шагов сохранён, привязка — по stepRef");
+        planSteps[0].GetProperty("stepRef").GetString().Should().Be("B1");
+        planSteps[0].GetProperty("acceptance").EnumerateArray().Select(x => x.GetString()).Should().Equal("R1");
+        planSteps[1].GetProperty("stepRef").GetString().Should().Be("F1");
+        planSteps[1].GetProperty("acceptance").EnumerateArray().Select(x => x.GetString()).Should().Equal("R2");
+
+        // Чтение после второй записи (update): связи шагов не потеряны
+        var (updText, updErr) = await CallToolAsync(sessionId, "tasks_update", new
+        {
+            id = planId,
+            title = "План шагов (правка)",
+        });
+        updErr.Should().BeFalse(updText);
+        (await GetTaskAsync(planId)).GetProperty("planSteps").EnumerateArray().ToList()
+            .Should().HaveCount(2, "правка заголовка не трогает связи шагов");
+    }
+
+    [Fact]
+    public async Task Mcp_НеизвестныйR_ОтклоняетсяКритериямиИШагамиПлана_БезЗаписи()
+    {
+        var sessionId = await CreateSessionAsync();
+        var epicId = await CreateEpicWithRequirementsAsync(sessionId);
+
+        // covers с неизвестным R — отказ TaskManager.ValidateCovers (путь критериев)
+        var (denyText, denied) = await CallToolAsync(sessionId, "tasks_create", new
+        {
+            title = "Шаг с чужим R",
+            featureId = epicId,
+            role = "step",
+            acceptance = new[] { new { id = "c1", text = "критерий", covers = new[] { "R9" } } },
+        });
+        denied.Should().BeTrue(denyText);
+        denyText.Should().Contain("R9", "в отказе названо неизвестное требование");
+
+        // planSteps.acceptance с неизвестным R — отказ сверки на двери (путь шагов плана)
+        var (denyText2, denied2) = await CallToolAsync(sessionId, "tasks_create", new
+        {
+            title = "План с чужим R",
+            featureId = epicId,
+            role = "plan",
+            planSteps = new[] { new { stepRef = "B1", title = "шаг", acceptance = new[] { "R9" } } },
+        });
+        denied2.Should().BeTrue(denyText2);
+        denyText2.Should().Contain("R9");
+
+        // Ссылки без фичи — отказ (трассировка только внутри фичи)
+        var (denyText3, denied3) = await CallToolAsync(sessionId, "tasks_create", new
+        {
+            title = "План без фичи",
+            role = "plan",
+            planSteps = new[] { new { stepRef = "B1", title = "шаг", acceptance = new[] { "R1" } } },
+        });
+        denied3.Should().BeTrue(denyText3);
+        denyText3.Should().Contain("featureId");
+
+        // Update: невалидная ссылка отклоняется, ХРАНИМОЕ не меняется (без частичной записи)
+        var (planText, planErr) = await CallToolAsync(sessionId, "tasks_create", new
+        {
+            title = "План со связями",
+            featureId = epicId,
+            role = "plan",
+            planSteps = new[] { new { stepRef = "B1", title = "шаг", acceptance = new[] { "R1" } } },
+        });
+        planErr.Should().BeFalse(planText);
+        var planId = JsonSerializer.Deserialize<JsonElement>(planText).GetProperty("id").GetString()!;
+
+        var (updDeny, updDenied) = await CallToolAsync(sessionId, "tasks_update", new
+        {
+            id = planId,
+            planSteps = new[] { new { stepRef = "B1", title = "шаг", acceptance = new[] { "R9" } } },
+        });
+        updDenied.Should().BeTrue(updDeny);
+        updDeny.Should().Contain("R9");
+        (await GetTaskAsync(planId)).GetProperty("planSteps")[0]
+            .GetProperty("acceptance").EnumerateArray().Select(x => x.GetString())
+            .Should().Equal(new[] { "R1" }, "отказ не оставил частичной записи");
+    }
+
+    [Fact]
+    public async Task Mcp_Complete_НеСтираетСвязи()
+    {
+        var sessionId = await CreateSessionAsync();
+        var epicId = await CreateEpicWithRequirementsAsync(sessionId);
+        var (stepText, stepErr) = await CallToolAsync(sessionId, "tasks_create", new
+        {
+            title = "Шаг со связями",
+            featureId = epicId,
+            role = "step",
+            acceptance = new[] { new { id = "c1", text = "критерий", covers = new[] { "R1" } } },
+        });
+        stepErr.Should().BeFalse(stepText);
+        var id = JsonSerializer.Deserialize<JsonElement>(stepText).GetProperty("id").GetString()!;
+
+        // tasks_complete не принимает acceptance — список и связи переживают закрытие
+        var (okText, okErr) = await CallToolAsync(sessionId, "tasks_complete", new
+        {
+            id,
+            evidence = new[] { new { criterionId = "c1", how = "прогон", result = "зелёный" } },
+        });
+        okErr.Should().BeFalse(okText);
+        var closed = JsonSerializer.Deserialize<JsonElement>(okText);
+        closed.GetProperty("status").GetString().Should().Be("done");
+        // Ответ complete короткий — связи читаем из полной карточки после закрытия
+        (await GetTaskAsync(id)).GetProperty("acceptance")[0].GetProperty("covers")
+            .EnumerateArray().Select(x => x.GetString()).Should().Equal(new[] { "R1" });
+    }
+
+    [Fact]
+    public async Task Mcp_BезСсылок_ФорматПрежний()
+    {
+        var sessionId = await CreateSessionAsync();
+        var epicId = await CreateEpicWithRequirementsAsync(sessionId);
+
+        // Критерий без covers: поле в ответе отсутствует (WhenWritingNull — формат прежний)
+        var (stepText, stepErr) = await CallToolAsync(sessionId, "tasks_create", new
+        {
+            title = "Шаг без ссылок",
+            featureId = epicId,
+            role = "step",
+            acceptance = new[] { new { id = "c1", text = "критерий" } },
+        });
+        stepErr.Should().BeFalse(stepText);
+        var criterion = JsonSerializer.Deserialize<JsonElement>(stepText).GetProperty("acceptance")[0];
+        criterion.TryGetProperty("covers", out _).Should().BeFalse("критерий без трассировки — covers не сериализуется");
+
+        // Шаг плана без acceptance: поле у шага отсутствует
+        var (planText, planErr) = await CallToolAsync(sessionId, "tasks_create", new
+        {
+            title = "План без ссылок",
+            featureId = epicId,
+            role = "plan",
+            planSteps = new[] { new { stepRef = "B1", title = "шаг" } },
+        });
+        planErr.Should().BeFalse(planText);
+        var step = JsonSerializer.Deserialize<JsonElement>(planText).GetProperty("planSteps")[0];
+        step.TryGetProperty("acceptance", out _).Should().BeFalse("шаг без ссылок — acceptance не сериализуется");
+        step.GetProperty("stepRef").GetString().Should().Be("B1");
+    }
 }

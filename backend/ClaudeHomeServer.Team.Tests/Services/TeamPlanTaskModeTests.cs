@@ -167,8 +167,9 @@ public class TeamPlanTaskModeTests : IDisposable
         return _tasks.GetById(task.Id)!;
     }
 
-    private static PlannedStep Step(string stepRef, string title, string? lane = null) =>
-        new() { StepRef = stepRef, Title = title, Lane = lane };
+    private static PlannedStep Step(string stepRef, string title, string? lane = null,
+        List<string>? acceptance = null) =>
+        new() { StepRef = stepRef, Title = title, Lane = lane, Acceptance = acceptance };
 
     private List<T> Sent<T>() where T : ServerMessage =>
         _broadcaster.Session.Select(t => t.Message).OfType<T>().ToList();
@@ -244,6 +245,82 @@ public class TeamPlanTaskModeTests : IDisposable
         // Маркер адаптера в описании plan-задачи — «одна карточка на задачу».
         _tasks.GetById(planTask.Id)!.Description.Should()
             .Contain(TaskManager.PlanTaskMarker(planTask.Id));
+    }
+
+    // === Трассировка шагов плана (разрез «требования фичи и сходимость» §1, шаг 2B) ===
+    // Задачный план: связи шагов на требования эпика (PlannedStep.Acceptance, R1…Rn) едут
+    // в карточку (под-задачи с Id=StepRef) и далее — до Create step-задач волны.
+    // Привязка к StepRef, а не к позиции: перестановка шагов не меняет соответствие.
+
+    [Fact]
+    public async Task TaskРежим_ТрассировкаШаговЕдетВСвязкахПоStepRef()
+    {
+        var (session, epic, _, _) = await MakeTaskModeStabAsync("trace-card");
+        // Шаги в plan-задаче в обратном порядке (F1 первым): соответствие R держится на StepRef.
+        var planTask = MakePlanTask(session, epic,
+            Step("F1", "Фронтенд-шаг", "front", ["R2"]),
+            Step("S1", "Бэкенд-шаг", "back", ["R1"]));
+
+        CompletePlanTask(planTask);
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(planTask.Id)!);
+
+        var plan = PublishedPlan(session.Id)!;
+        var byRef = plan.Subtasks.ToDictionary(s => s.Id, StringComparer.Ordinal);
+        byRef.Should().HaveCount(2);
+        byRef["S1"].Title.Should().Be("Бэкенд-шаг");
+        byRef["S1"].Acceptance.Should().Equal(new[] { "R1" }, "перестановка шагов не меняет соответствие");
+        byRef["F1"].Title.Should().Be("Фронтенд-шаг");
+        byRef["F1"].Acceptance.Should().Equal("R2");
+    }
+
+    [Fact]
+    public async Task TaskРежим_БезСсылокШагиКакРаньше()
+    {
+        // Фича без ссылок у шагов: под-задачи карточки без трассировки (Acceptance=null) —
+        // «без ссылок прежний результат».
+        var (session, epic, _, _) = await MakeTaskModeStabAsync("trace-none");
+        var planTask = MakePlanTask(session, epic,
+            Step("S1", "Бэкенд-шаг", "back"),
+            Step("S2", "Фронтенд-шаг", "front"));
+
+        CompletePlanTask(planTask);
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(planTask.Id)!);
+
+        var plan = PublishedPlan(session.Id)!;
+        plan.Subtasks.Should().OnlyContain(s => s.Acceptance == null,
+            "шаг плана без acceptance — у под-задачи нет трассировки");
+    }
+
+    [Fact]
+    public async Task TaskРежим_ВолнаНесётСвязиШаговПланаВStepЗадачи()
+    {
+        var (session, epic, _, _) = await MakeTaskModeStabAsync("trace-wave");
+        // Эпик с требованиями: текст критерия step-задачи — из эпика (единый источник истины).
+        _tasks.Update(epic.Id, new UpdateTaskRequest(
+            Acceptance: [new AcceptanceCriterion("R1", "первое"), new AcceptanceCriterion("R2", "второе")]));
+        var planTask = MakePlanTask(session, epic,
+            Step("S1", "Бэкенд-шаг", "back", ["R1"]),
+            Step("S2", "Фронтенд-шаг", "front", ["R2"]));
+        CompletePlanTask(planTask);
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(planTask.Id)!);
+        var card = Sent<TeamPlanMessage>().Last(m => !m.Resolved);
+
+        // «Запустить» по карточке — волна раздаётся по шагам плана.
+        var ran = await _sessions.RespondTeamPlanAsync(session.Id, card.PlanId,
+            TeamPlanDecision.Run, userId: UserId);
+        ran.Should().NotBeNull();
+
+        var steps = _tasks.GetBySourceSession(session.Id)
+            .Where(t => t.Role == TaskRoles.Step).ToList();
+        steps.Should().HaveCount(2, "волна роздана по шагам плана");
+        // Step-задача несёт Covers: на каждый R — критерий с id/текстом эпика и Covers=[свой id].
+        var s1 = steps.Single(t => t.StepRef == "S1");
+        s1.Acceptance.Select(c => c.Id).Should().Equal("R1");
+        s1.Acceptance[0].Text.Should().Be("первое");
+        s1.Acceptance[0].Covers.Should().Equal("R1");
+        var s2 = steps.Single(t => t.StepRef == "S2");
+        s2.Acceptance.Single().Id.Should().Be("R2");
+        s2.Acceptance.Single().Covers.Should().Equal("R2");
     }
 
     // === P2-6 пункт 3: повторная доставка завершения — без второй карточки ===

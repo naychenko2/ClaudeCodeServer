@@ -393,6 +393,10 @@ public sealed class TasksToolset(
                 if (FeatureOwnerGate.DeniedForCreate(access, TurnActorId(session.Id, context.OwnerId),
                         context.OwnerId, targetProjectId, req) is { } featureDenied)
                     return Deny($"{featureDenied} ({FeatureOwnerGate.ErrorCode})");
+                // Сверка ссылок planSteps[].acceptance с эпиком (разрез §1, шаг 2B):
+                // невалидная ссылка — отказ 400 до первой записи (см. PlanStepLinksDenied)
+                if (PlanStepLinksDenied(tasks, req.FeatureId, planSteps, context.OwnerId) is { } linksDenied)
+                    return Deny(linksDenied);
                 TaskItem created;
                 try
                 {
@@ -659,6 +663,13 @@ public sealed class TasksToolset(
                 if (FeatureOwnerGate.Denied(access, TurnActorId(session.Id, context.OwnerId), existing, req)
                     is { } featureDenied)
                     return Deny($"{featureDenied} ({FeatureOwnerGate.ErrorCode})");
+                // Сверка ссылок planSteps[].acceptance с эпиком (разрез §1, шаг 2B). Эффективная
+                // фича: req её меняет, иначе действует существующая; "" — снятие (семантика как
+                // у TaskManager: пустая строка = очистить featureId)
+                var linksFeatureId = req.FeatureId is null ? existing.FeatureId
+                    : req.FeatureId.Trim().Length == 0 ? null : req.FeatureId.Trim();
+                if (PlanStepLinksDenied(tasks, linksFeatureId, planSteps, context.OwnerId) is { } linksDenied)
+                    return Deny(linksDenied);
                 TaskItem updated;
                 try
                 {
@@ -1646,23 +1657,53 @@ public sealed class TasksToolset(
         {
             // null — ключа нет (не менять); прочее (объект/строка/число) — кривой вход
             if (arguments["planSteps"] is null) return null;
-            throw new InvalidOperationException("planSteps: ожидался массив шагов {stepRef, title, lane}.");
+            throw new InvalidOperationException("planSteps: ожидался массив шагов {stepRef, title, lane, kind, acceptance}.");
         }
         var result = new List<PlannedStep>();
         foreach (var node in arr)
         {
             // Не-объект в массиве (строка/число/null) — отказ, а не тихий пропуск (major 4)
             if (node is not JsonObject obj)
-                throw new InvalidOperationException("planSteps: каждый шаг — объект {stepRef, title, lane}.");
+                throw new InvalidOperationException("planSteps: каждый шаг — объект {stepRef, title, lane, kind, acceptance}.");
             result.Add(new PlannedStep
             {
                 StepRef = StringArg(obj, "stepRef"),
                 Title = StringArg(obj, "title"),
                 Lane = OptionalArg(obj, "lane"),
                 Kind = OptionalArg(obj, "kind"),
+                // Трассировка (разрез «требования фичи и сходимость» §1, шаг 2B): id требований
+                // эпика (R1…Rn), которые step закрывает. Пустой массив — null (связей нет).
+                // Сверка ссылок с эпиком — на двери (PlanStepLinksDenied) до записи.
+                Acceptance = LabelsArg(obj, "acceptance") is { Count: > 0 } acc ? acc : null,
             });
         }
         return result;
+    }
+
+    // Сверка ссылок planSteps[].acceptance с эпиком (разрез «требования фичи и сходимость»
+    // §1, шаг 2B): id требований (R1…Rn) меряются на MCP-двери ДО первой записи —
+    // невалидная ссылка (нет featureId, эпик не найден, чужой владелец, неизвестный R)
+    // — штатный отказ 400 (Deny), без частичной записи. Ссылки критериев acceptance
+    // сверяет TaskManager.ValidateCovers на всех дверях; ссылки шагов плана — новое поле
+    // шага 2B, их меряет дверь (здесь) и раздача волны (TeamWaveService — до артефакта
+    // и step-задач). Семантика отказов повторяет ValidateCovers.
+    private static string? PlanStepLinksDenied(TaskManager tasks, string? featureId,
+        List<PlannedStep>? steps, string ownerId)
+    {
+        if (steps is null || !steps.Any(s => s.Acceptance is { Count: > 0 })) return null;
+        if (featureId is null)
+            return "planSteps.acceptance (покрытие) доступен только задачам внутри фичи: featureId не задан.";
+        if (tasks.GetById(featureId) is not { } epic)
+            return $"planSteps.acceptance: фича не найдена — задача-эпик «{featureId}» не существует.";
+        if (epic.OwnerId != ownerId)
+            return "planSteps.acceptance: эпик принадлежит другому владельцу.";
+        var known = epic.Acceptance.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var s in steps)
+            foreach (var r in s.Acceptance ?? [])
+                if (!known.Contains(r))
+                    return $"planSteps.acceptance: неизвестное требование «{r}» (шаг «{s.StepRef}»): "
+                        + "у эпика нет такого критерия приёмки.";
+        return null;
     }
 
     private static List<CreateSubtaskRequest>? SubtasksArg(JsonObject arguments) =>
@@ -1725,11 +1766,16 @@ public sealed class TasksToolset(
             NullableIntArg(est, "expectedSteps")).Normalize().NullIfEmpty();
     }
 
-    // Критерии приёмки: [{id?, text}]; id пустой — присвоит TaskManager. null — ключа нет, не менять
+    // Критерии приёмки: [{id?, text, covers?}]; id пустой — присвоит TaskManager. covers — id
+    // требований фичи (Acceptance-критерии эпика, R1…Rn), которые критерий закрывает
+    // (разрез «требования фичи и сходимость» §1, шаг 2B): сверка с эпиком — TaskManager.
+    // ValidateCovers (неизвестный/чужой R — отказ 400 до записи). Пустой массив covers —
+    // NormalizeCovers сводит в null (критерий без трассировки). null — ключа нет, не менять
     private static List<AcceptanceCriterion>? AcceptanceArg(JsonObject arguments) =>
         arguments["acceptance"] is not JsonArray arr ? null
             : arr.OfType<JsonObject>()
-                .Select(o => new AcceptanceCriterion(OptionalArg(o, "id") ?? "", OptionalArg(o, "text") ?? ""))
+                .Select(o => new AcceptanceCriterion(OptionalArg(o, "id") ?? "", OptionalArg(o, "text") ?? "",
+                    LabelsArg(o, "covers")))
                 .ToList();
 
     // Свидетельства: [{criterionId, how, result}]; null — ключа нет, не менять
@@ -2281,11 +2327,24 @@ public sealed class TasksToolset(
     private static JsonObject AcceptanceSchema() => new()
     {
         ["type"] = "array",
-        ["description"] = "Критерии приёмки {id?, text}: заменяют список целиком; исполнитель их не меняет; пустой id — c1, c2…",
+        ["description"] = "Критерии приёмки {id?, text, covers?}: заменяют список целиком; исполнитель их не меняет; пустой id — c1, c2…",
         ["items"] = new JsonObject
         {
             ["type"] = "object",
             ["required"] = new JsonArray { "text" },
+            ["properties"] = new JsonObject
+            {
+                // Трассировка «требование → критерий» (разрез «требования фичи и сходимость» §1,
+                // шаг 2B): только внутри фичи, неизвестный R отклоняется TaskManager.ValidateCovers
+                // (отказ 400 до записи). Вложенные описания в сумму лимита стека не входят —
+                // верхнее описание acceptance стоит у лимита (McpToolsetStabilityTests).
+                ["covers"] = new JsonObject
+                {
+                    ["type"] = "array",
+                    ["items"] = new JsonObject { ["type"] = "string" },
+                    ["description"] = "id требований фичи (R1…Rn из Acceptance эпика), которые закрывает критерий; только внутри фичи",
+                },
+            },
         },
     };
 
@@ -2391,11 +2450,20 @@ public sealed class TasksToolset(
                     ["type"] = "string",
                     ["enum"] = new JsonArray("step", "review", "qa", "final"),
                 },
+                // Трассировка шага (разрез «требования фичи и сходимость» §1, шаг 2B): id
+                // требований эпика, которые step закрывает. Сверка с эпиком — PlanStepLinksDenied
+                // на двери (неизвестный R — отказ 400 до записи).
+                ["acceptance"] = new JsonObject
+                {
+                    ["type"] = "array",
+                    ["items"] = new JsonObject { ["type"] = "string" },
+                    ["description"] = "id требований фичи (R1…Rn из Acceptance эпика), которые step закрывает; только внутри фичи",
+                },
             },
         },
         // Инструкция (минор 7, паритет со stdio-веткой mcp/tasks-server/index.js): планировщик
         // заполняет planSteps, а доработка (role=rework) обязана ссылаться на review/qa/final.
-        ["description"] = "Шаги плана (role=plan): stepRef уникален; kind step (по умолчанию, в знаменателе) | review/qa/final (не шаг). rework обязан ссылаться на review/qa/final через reviewOf, иначе 400",
+        ["description"] = "Шаги плана (role=plan): stepRef уникален; kind step (по умолчанию, в знаменателе) | review/qa/final (не шаг); acceptance — id требований эпика (R1…Rn), которые step закрывает. rework обязан ссылаться на review/qa/final через reviewOf, иначе 400",
     };
 
     private static McpToolSchema Tool(string name, string description, JsonObject schema) =>

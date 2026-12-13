@@ -170,10 +170,15 @@ public class TeamPlanningService(
     // фронтовая фронтендеру. Отсюда и жёсткий контракт ответа: только JSON.
     // feedback — правка человека к текущему плану («Изменить план»): план пересобирается
     // именно под неё; без previous она смысла не имеет и игнорируется.
+    // requirements — доступные требования фичи (разрез «требования фичи и сходимость» §1,
+    // шаг 2B): Acceptance эпика (R1…Rn). Планировщик отмечает под-задачи полем acceptance
+    // (id требований) — связи передаются ДАННЫМИ и не извлекаются из свободного текста.
+    // Пусто/null — блок в промпте отсутствует, контракт ответа прежний.
     // (Параметр budget снят вместе с бюджетом итерации — фича «Снять бюджетные лимиты»,
     // 12.12.2026: планировщик не режет план под потолки, которых больше нет.)
     public static string BuildPlannerPrompt(string request, IReadOnlyList<TeamCandidateCard> cards,
-        string? projectHint = null, TeamImplementPlan? previous = null, string? feedback = null)
+        string? projectHint = null, TeamImplementPlan? previous = null, string? feedback = null,
+        IReadOnlyList<(string Id, string Text)>? requirements = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine("Ты планировщик командной реализации. Разбей задачу на под-задачи и раздай их " +
@@ -182,6 +187,15 @@ public class TeamPlanningService(
         sb.AppendLine("ЗАДАЧА:");
         sb.AppendLine(request.Trim());
         sb.AppendLine();
+        // Требования фичи (R1…Rn) — отдельным блоком рядом с задачей: под-задачи отмечают
+        // Coverage полем acceptance, и список требований планировщик должен видеть дословно.
+        if (requirements is { Count: > 0 })
+        {
+            sb.AppendLine("ТРЕБОВАНИЯ ФИЧИ (критерии приёмки эпика):");
+            foreach (var (id, text) in requirements)
+                sb.AppendLine($"- {id}: {text.Trim()}");
+            sb.AppendLine();
+        }
         if (!string.IsNullOrWhiteSpace(projectHint))
         {
             sb.AppendLine($"ПРОЕКТ: {projectHint.Trim()}");
@@ -225,6 +239,12 @@ public class TeamPlanningService(
                       "дизайн — дизайнеру, тесты — тестировщику. Не раздавай по кругу.");
         sb.AppendLine($"4. Волны: wave=1 идёт первой, зависимые части — в следующие волны. Под-задач не больше {MaxSubtasks}.");
         sb.AppendLine("5. files — файлы/папки во владении под-задачи; doneCriteria — как проверить, что готово.");
+        // Правило трассировки (разрез §1, шаг 2B) — только когда у фичи есть требования:
+        // без них поле acceptance планировщику не заполнять (прежний контракт ответа).
+        if (requirements is { Count: > 0 })
+            sb.AppendLine("5a. acceptance — id требований фичи (ТОЛЬКО из списка выше), которые под-задача " +
+                          "закрывает: лишь те, что закрывает по правду, без выдуманных id. " +
+                          "Под-задача не закрывает ни одного — оставь поле пустым.");
         sb.AppendLine("6. assumptions — что ты додумал за человека: неочевидные решения, принятые без его ответа. " +
                       "Он утверждает их вместе с планом, поэтому пиши по делу и без воды. Нечего додумывать — пустой список.");
         sb.AppendLine("6a. НИКАКИХ плейсхолдеров и шаблонных скобок вроде «<файл-1 в корне проекта>», " +
@@ -247,7 +267,7 @@ public class TeamPlanningService(
                           "(добавлено, убрано, переехало в другую волну, сменился исполнитель).");
         sb.AppendLine();
         sb.AppendLine("Ответь ТОЛЬКО JSON-объектом без пояснений и без markdown-обёртки:");
-        sb.AppendLine(previous is null
+        var template = previous is null
             ? """
             {"summary":"одна строка что делаем","intent":"замысел на 3-5 строк","assumptions":[""],
              "subtasks":[{"title":"","goal":"","executorPersonaId":"","executorRationale":"",
@@ -257,7 +277,13 @@ public class TeamPlanningService(
             {"summary":"одна строка что делаем","intent":"замысел на 3-5 строк","assumptions":[""],"changes":[""],
              "subtasks":[{"title":"","goal":"","executorPersonaId":"","executorRationale":"",
                           "files":[""],"wave":1,"doneCriteria":""}]}
-            """);
+            """;
+        // Форма ответа с требованиями фичи (разрез §1, шаг 2B): у под-задачи появляется поле
+        // acceptance — id требований (R1…), которые она закрывает. Замена единичная (хвост
+        // под-задачи), остальная форма не разъезжается с прежним контрактом.
+        if (requirements is { Count: > 0 })
+            template = template.Replace("\"doneCriteria\":\"\"}", "\"doneCriteria\":\"\",\"acceptance\":[\"R1\"]}");
+        sb.AppendLine(template);
         sb.Append("По-русски.");
         return sb.ToString();
     }
@@ -272,7 +298,11 @@ public class TeamPlanningService(
         // строится vN — из неё берётся блок «Что изменилось».
         TeamImplementPlan? previous = null,
         // Правка человека к плану («Изменить план»): план пересобирается под неё.
-        string? feedback = null)
+        string? feedback = null,
+        // Требования фичи (разрез «требования фичи и сходимость» §1, шаг 2B): Acceptance
+        // эпика (R1…Rn) — уходят планировщику блоком, под-задачи отмечают coverage полем
+        // acceptance. null/пусто — планирование как раньше (связей нет).
+        IReadOnlyList<(string Id, string Text)>? requirements = null)
     {
         var promptChars = 0;
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -286,7 +316,7 @@ public class TeamPlanningService(
 
         var planner = ResolvePlanner(session, ownerId, candidates);
         var cards = candidates.Select(p => BuildCard(p, registry)).ToList();
-        var prompt = BuildPlannerPrompt(request, cards, projectHint, previous, feedback);
+        var prompt = BuildPlannerPrompt(request, cards, projectHint, previous, feedback, requirements);
         promptChars = prompt.Length;
 
         var actionKey = LocalActionCatalog.TeamImplementPlan;
@@ -427,6 +457,11 @@ public class TeamPlanningService(
                     Files = ReadStringArray(e, "files"),
                     Wave = ReadWave(e),
                     DoneCriteria = ReadString(e, "doneCriteria")?.Trim() ?? "",
+                    // Трассировка (разрез «требования фичи и сходимость» §1, шаг 2B): acceptance
+                    // читается ТОЛЬКО из структурированного поля — связи не извлекаются из
+                    // свободного текста (doneCriteria/goal). Пустой список — null (связей нет).
+                    // Сверка id с эпиком — на раздаче волны (TeamWaveService), до первой записи.
+                    Acceptance = ReadStringArray(e, "acceptance") is { Count: > 0 } acc ? acc : null,
                 });
                 if (plan.Subtasks.Count >= MaxSubtasks) break;
             }

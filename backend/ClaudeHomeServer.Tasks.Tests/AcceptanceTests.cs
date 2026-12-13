@@ -1301,6 +1301,39 @@ public class AcceptanceTests : IDisposable
             .Should().Be("первое, но другой смысл", "снимок пересобран по свежему эпику");
     }
 
+    [Theory]
+    [InlineData("step")]
+    [InlineData("review")]
+    public void ПереоткрытаяНеФинальнаяКарточка_НовыеКритерииПрименяются(string role)
+    {
+        // Доработка 7 (дельта-ревью 9a22d903, returned/contract): guard иммутабельной пары
+        // опирался на reopeningFinal, который вычисляется только для ФИНАЛА (finalEpic) —
+        // у не-финальной карточки он всегда false, и guard сводился к «карточка была Done»,
+        // даже когда этим же запросом карточка из Done выходила. Сценарий: закрытый шаг
+        // (критерий c1 «критерий», свидетельство по нему) переоткрывают на доработку и
+        // правят критерий ОДНИМ запросом (Status: Todo, Acceptance с новым текстом) — так
+        // шлёт MCP-клиент, поля целиком. До фикса task.Acceptance не перезаписывалась и
+        // ветка пересборки свидетельств пропускалась — правка ТЕРЯЛАСЬ молча, без 400.
+        // После фикса: guard проверяет, что статус ОСТАЁТСЯ Done — карточка, вышедшая из
+        // Done, не под замком: критерии применяются, устаревшие свидетельства по старому
+        // тексту отбрасываются. Мутация «вернуть условие wasDone && !reopeningFinal»
+        // красит тест: Expected "исправленный критерий" ... but "критерий".
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var card = _sut.Create(null, "u", new CreateTaskRequest("карточка", FeatureId: epic.Id,
+            Role: role, Acceptance: [new("c1", "критерий")]));
+        _sut.Update(card.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Evidence: [Ev("c1")]));
+
+        var reopened = _sut.Update(card.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Todo,
+            Acceptance: [new("c1", "исправленный критерий")]))!;
+
+        reopened.Status.Should().Be(TaskItemStatus.Todo);
+        reopened.Acceptance.Single().Text
+            .Should().Be("исправленный критерий", "переоткрытие и правка критерия одним запросом применяются вместе");
+        reopened.Evidence.Should().BeEmpty("устаревшее свидетельство по старому тексту отброшено при пересборке");
+    }
+
     [Fact]
     public async Task Гонка_ПравкаREпикаИЗаписьEvidenceЭпика_СвидетельствоПоСтаромуТекстуНеВыживает()
     {

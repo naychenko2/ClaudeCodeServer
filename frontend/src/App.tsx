@@ -45,6 +45,7 @@ import { dropProjectFromCache, onProjectIconBackfilled } from './features/projec
 import { loadWorkspaceState } from './lib/workspaceState'
 import { navPush, navReplace, parseHash, getNav, NAV_CHANGE_EVENT, type NavSnapshot } from './lib/nav'
 import { pendingChatOnPop, encodePendingChat } from './lib/pendingProjectChat'
+import { beginSelfNav, consumeSelfNav } from './lib/selfNav'
 import { requestOpenModelsSpend } from './lib/modelProvidersNav'
 import { api } from './lib/api'
 import { notificationTargetUrl } from './swPush'
@@ -373,8 +374,11 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPop)
   }, [])
   const closeIntro = () => {
-    if ((window.history.state as { introOverlay?: boolean } | null)?.introOverlay) window.history.back()
-    else setIntroCtx(null)
+    // M2-E2д-3: собственный обход — маркер: popstate не должен отменять незавершённый вход
+    if ((window.history.state as { introOverlay?: boolean } | null)?.introOverlay) {
+      beginSelfNav()
+      window.history.back()
+    } else setIntroCtx(null)
   }
 
   // Уход в раздел из «глубокого» места (открытый проект, заметка, файл, задача, персона,
@@ -774,8 +778,17 @@ export default function App() {
       // он был бы потребован при следующем монтаже воркспейса проекта и воскресил
       // отменённый переход. Билет чужой пары (перезаписанный другим писателем) не
       // трогаем: это более свежее намерение.
+      // M2-E2д-3 (R-M2-E2д): отмена срабатывает только на обход ПОЛЬЗОВАТЕЛЯ.
+      // Собственный history.back() приложения (закрытие страницы фичи, размонтирование
+      // DocsPanel/GitCommitView/диалога, overlay «Что нового»/знакомства) тоже
+      // приносит popstate — отменять на них вход значило бы молча проглатывать клик,
+      // начавший вход (контракт lib/openChat.ts:9-11). Собственный обход помечен до
+      // вызова (beginSelfNav), первый popstate его потребляет (consumeSelfNav) —
+      // остальная часть onPop (восстановление снимка) не тронута, пользовательский
+      // «назад» и дальше побеждает.
+      const selfNav = consumeSelfNav()
       const entry = projectChatEntryRef.current
-      if (entry) {
+      if (entry && !selfNav) {
         projectChatEntryRef.current = null
         if (sessionStorage.getItem('cc_pending_project_chat') === `${entry.pid}|${entry.chatId}`) {
           sessionStorage.removeItem('cc_pending_project_chat')
@@ -1851,8 +1864,11 @@ export default function App() {
           // Overlay вписан в history — закрытие крестиком идёт через Back, чтобы не копить
           // запись #/history (иначе следующий Back открыл бы overlay заново)
           onClose={() => {
-            if ((window.history.state as { historyOverlay?: boolean } | null)?.historyOverlay) window.history.back()
-            else setHistoryOpen(false)
+            // M2-E2д-3: собственный обход — маркер: popstate не должен отменять незавершённый вход
+            if ((window.history.state as { historyOverlay?: boolean } | null)?.historyOverlay) {
+              beginSelfNav()
+              window.history.back()
+            } else setHistoryOpen(false)
           }}
         />
       )}

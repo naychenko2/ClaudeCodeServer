@@ -38,6 +38,7 @@ import { IntroDoneStrip } from '../features/projects/IntroDoneStrip';
 import { hasPendingOpen, subscribeModelProvidersNav } from '../lib/modelProvidersNav';
 import { joinProject, leaveProject, onMessage, onReconnected } from '../lib/signalr';
 import { readStoredUserId } from '../lib/offline';
+import { beginSelfNav } from '../lib/selfNav';
 import { loadWorkspaceState, saveWorkspaceState, loadFileFullscreenPref, saveFileFullscreenPref, isLeftTab, LEFT_TABS, type LeftTab } from '../lib/workspaceState';
 import { api, type PluginInfo, type PluginPanelView } from '../lib/api';
 import { chatNeighborForArchive } from '../lib/chatUpdate';
@@ -3046,6 +3047,7 @@ const windowWidth = useWindowWidth();
     if (target.kind === 'chat' && target.chatId === activeSessionRef.current?.id) {
       setOpenFeatureId(null);
       setFeatureOpenedAt(0);
+      beginSelfNav(); // M2-E2д-3: собственный обход — popstate не отменяет незавершённый вход
       window.history.back();
       return;
     }
@@ -3058,6 +3060,7 @@ const windowWidth = useWindowWidth();
       if (prev && prev.screen === 'project' && prev.project?.id === project.id && !prev.feature) {
         setOpenFeatureId(null);
         setFeatureOpenedAt(0);
+        beginSelfNav(); // M2-E2д-3: собственный обход — popstate не отменяет незавершённый вход
         window.history.back();
         return;
       }

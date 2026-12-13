@@ -9,6 +9,7 @@ import {
 } from '../lib/git';
 import { C, FONT, FS, MODAL_W, R, SP, Z } from '../lib/design';
 import { COMMIT_HASH } from '../lib/tabStack';
+import { beginSelfNav } from '../lib/selfNav';
 import { showToast } from '../lib/toast';
 import { plural } from '../lib/plural';
 import { DiffView } from './DiffView';
@@ -679,6 +680,7 @@ export function MobileCommitScreen({ project, onClose, onCommitted }: {
       window.removeEventListener('hashchange', onHash);
       if (window.location.hash === COMMIT_HASH) {
         selfNavRef.current = true;
+        beginSelfNav(); // M2-E2д-3: собственный обход — popstate не отменяет незавершённый вход
         window.history.back();
       }
     };

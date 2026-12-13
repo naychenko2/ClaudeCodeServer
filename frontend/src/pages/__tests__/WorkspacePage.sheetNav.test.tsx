@@ -14,6 +14,10 @@
 //    (тот же предикат состава, что у каталога шторки — workspaceKeysFor).
 // П6д (R-П6 major 2): 5) чат из досье, открытого ПОВЕРХ документа, — центр в чате,
 //    doc-оверлей снят (уход из досье чистит и mobileDoc).
+// M2-W2D (хвост 61ccb7fd): 6) задача и коммит из досье ПОВЕРХ документа — те же
+//    оверлеи сняты (фикс чинил все три ухода, кейс был только для чата).
+// M2-W2Dд (блокер 1, ревью 7dec647d): 7) «В чат (вложением)» проведён к хосту —
+//    DocMobileScreen получает onAttachToChat, вложение доезжает чипом в композер.
 // Мутации, красящие кейсы: убрать setPanelSheetOpen(false) из любого из трёх путей —
 // шторка остаётся поверх, кейс краснеет; снять блок возврата из backFromChat или
 // backFromTask — после «назад» шторка не возвращается. П1д2: убрать активацию из
@@ -26,11 +30,14 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, createElement } from 'react';
 import type { Project, Session, Task } from '../../types';
 import { setAllSubsystems, SUBSYSTEMS } from '../../lib/subsystems';
+import { REVEAL_PANEL_EVENT } from '../../lib/subsystems/registry';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../../components/chat/__tests__/fakeDom';
 import { __test as sessionsListTest } from '../../lib/sessionsList';
 import { setPanelSheet } from '../../lib/panelSheetState';
 // Z-1: сидинг состава контекста чата (чип-ссылка — вход в handleOpenReader на мобиле)
 import { applyContextUpdated } from '../../lib/chatContext';
+import { __test as chatReturnTest, findReturnTicket } from '../../lib/chatReturn';
+import { setOnline } from '../../lib/offline';
 
 // ── localStorage / sessionStorage: их читают модули при импорте (workspaceState,
 //     panelStackState, taskFilters), до module-level кода теста ──
@@ -60,7 +67,7 @@ const { store, sstore } = vi.hoisted(() => {
 // ── Записывающие заглушки тел панелей шторки: рисуют кнопку, зовущую переданный
 //     обработчик (сами тела панелей — не предмет теста, важна проводка) ──
 const sheetStubs = vi.hoisted(() => ({
-  reg: { dossier: null as any, terminal: null as any, preview: null as any, terminalView: null as any, previewView: null as any },
+  reg: { dossier: null as any, terminal: null as any, preview: null as any, terminalView: null as any, previewView: null as any, hygieneCtx: null as any, docScreen: null as any },
 }));
 vi.mock('../workspace/DossierHistoryPanel', async () => {
   const React = await import('react');
@@ -74,12 +81,15 @@ vi.mock('../workspace/DossierHistoryPanel', async () => {
       ]);
     },
     // П6: мобильный экран паспортов — тот же записывающий стаб (тестируется
-    // проводка обработчиков, а не тело экрана)
+    // проводка обработчиков, а не тело экрана). M2-W2D: «Показать изменения» —
+    // третий уход из досье (коммит), кейсы «поверх документа» проверяют его
+    // проводку наравне с чатом и задачей
     DossierMobileScreen: (p: any) => {
       sheetStubs.reg.dossier = p;
       return React.createElement('div', { 'data-testid': 'dossier-stub' }, [
         React.createElement('button', { key: 'c', onClick: () => p.onOpenChat('chatDossier') }, 'Открыть чат'),
         React.createElement('button', { key: 't', onClick: () => p.onOpenTask('taskD') }, 'Открыть задачу'),
+        React.createElement('button', { key: 'm', onClick: () => p.onOpenCommit('abc1237de', 'docs/a.md') }, 'Показать изменения'),
       ]);
     },
   };
@@ -87,8 +97,10 @@ vi.mock('../workspace/DossierHistoryPanel', async () => {
 // П6д (R-П6 major 2): экраны документа — записывающие стабы проводки.
 // DocsMobileList — кнопка открытия документа (openDocScreen), DocMobileScreen —
 // оверлей с кнопкой «История решений по файлу» (openDossierScreen). Сами экраны
-// тестируются в DocMobile.hash.test; здесь важен факт: уход из досье, открытого
-// ПОВЕРХ документа, снимает и документ (mobileDoc)
+// тестируются в DocMobile.hash.test и DocsKnowledgeMobile.test; здесь важны факты:
+// уход из досье, открытого ПОВЕРХ документа, снимает и документ (mobileDoc), и
+// хост передаёт DocMobileScreen onAttachToChat (M2-W2Dд, блокер 1) — пропсы
+// записываются в sheetStubs.reg.docScreen
 vi.mock('../workspace/DocsPanel', async () => {
   const React = await import('react');
   return {
@@ -97,9 +109,16 @@ vi.mock('../workspace/DocsPanel', async () => {
     DocsMobileList: (p: any) => React.createElement('div', { 'data-testid': 'docs-list-stub' }, [
       React.createElement('button', { key: 'd', onClick: () => p.onOpenDoc('docs/a.md') }, 'Открыть док'),
     ]),
-    DocMobileScreen: (p: any) => React.createElement('div', { 'data-testid': 'doc-overlay-stub' }, [
-      React.createElement('button', { key: 'l', onClick: () => p.onOpenDossiers(p.path) }, 'История решений по файлу'),
-    ]),
+    DocMobileScreen: (p: any) => {
+      sheetStubs.reg.docScreen = p;
+      return React.createElement('div', { 'data-testid': 'doc-overlay-stub' }, [
+        React.createElement('button', { key: 'l', onClick: () => p.onOpenDossiers(p.path) }, 'История решений по файлу'),
+        // «В чат (вложением)»: пункт меню экрана рисуется только при пропсе
+        // onAttachToChat; кнопка зовёт записанный обработчик хоста — проверяется
+        // ПРОВОДКА, а не тело экрана (тело — DocsKnowledgeMobile.test)
+        React.createElement('button', { key: 'a', onClick: () => p.onAttachToChat?.(p.path) }, 'Вложить в чат'),
+      ]);
+    },
   };
 });
 vi.mock('../workspace/panels', async () => {
@@ -234,6 +253,14 @@ vi.mock('../../lib/api', () => {
       });
       if (prop === 'projects') return ns({ list: () => Promise.resolve([]), backgroundTileUrl: () => '' });
       if (prop === 'personas') return ns({ list: () => Promise.resolve([]) });
+      // Q0д: FileViewer читает список заметок (useNotesByFile → reloadNotes) —
+      // пустой массив, не null: deep(null) вернул бы null в стор, и
+      // groupNotesByFile упал бы при ре-рендере живого FileViewer (emit
+      // после reloadNotes дёргает подписчиков)
+      if (prop === 'notes') return ns({
+        list: () => Promise.resolve([]),
+        folders: () => Promise.resolve([]),
+      });
       if (prop === 'knowledge') return ns({ getStatus: () => Promise.resolve({ datasetId: null, documents: [], total: 0 }) });
       if (prop === 'skills') return ns({ list: () => Promise.resolve(null) });
       if (prop === 'watchdogs') return ns({ snapshot: () => Promise.resolve({ sessions: [], projects: [] }) });
@@ -293,13 +320,38 @@ vi.mock('../../hooks/useProjectServices', async () => {
     },
   };
 });
-// Реестр слотов: без реального модуля «Архитектура» (не предмет теста)
+// Реестр слотов: без реального модуля «Архитектура» (не предмет теста).
+// M2-S0: вклад слота (workspace-panel-def) — из мутабельного массива: кейсы
+// пути 11 подкладывают вклад «Гигиены», по умолчанию вкладов нет (как прежде)
+const slotDefs = vi.hoisted(() => ({ value: [] as any[] }));
 vi.mock('../../lib/subsystems/registry', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../lib/subsystems/registry')>();
   return {
     ...orig,
-    useSlot: () => [],
+    useSlot: () => slotDefs.value,
     useSlotItem: () => null,
+  };
+});
+// M2-S0 (путь 13, K1): списком плагинов владеет сам тест — стор-заглушка,
+// строки plugin:* в каталоге строятся из него через deps резолвера
+const pluginsStub = vi.hoisted(() => ({ plugins: [] as any[] }));
+vi.mock('../../features/plugins', async () => {
+  const React = await import('react');
+  const { Plug } = await import('lucide-react');
+  return {
+    __esModule: true,
+    PluginFrame: () => React.createElement('div', { 'data-testid': 'plugin-frame-stub' }),
+    PluginPanelsSwitcher: () => React.createElement('div', { 'data-testid': 'plug-switcher-stub' }),
+    useHasInstalledPlugins: () => pluginsStub.plugins.length > 0,
+    useInstalledPlugins: () => ({ plugins: pluginsStub.plugins }),
+    panelDisplayName: (_pl: any, panel: any) => panel?.title ?? 'plugin',
+    pluginDisplayName: (_pl: any) => 'plugin',
+    pluginIconFor: () => Plug,
+    humanizeId: (s: string) => s,
+    PluginsProjectSection: () => null,
+    ConsentDialog: () => null,
+    isNetPermission: () => false, netHostOf: () => '', secretNameOf: () => '',
+    permissionLabel: () => '', NET_PERMISSION_WARNING: '',
   };
 });
 // DesktopWorkspace — заглушка (тест живёт на 360, десктопная ветка не монтируется;
@@ -355,7 +407,7 @@ function clickByLabel(container: any, label: string): (() => void) | null {
   return hit;
 }
 
-async function mountAdult(width = 360, leftTab: 'sessions' | 'tasks' = 'sessions') {
+async function mountAdult(width = 360, leftTab: 'sessions' | 'tasks' | 'plugins' = 'sessions') {
   const win = (globalThis as any);
   win.window.innerWidth = width;
   win.window.innerHeight = 800;
@@ -378,6 +430,22 @@ function sheetInBody(): any {
   return findNodeByAttr((globalThis as any).document.body as any, 'aria-label', 'Панели проекта');
 }
 
+// Центр виден (mobileView ≠ 'sidebar')? — инлайн-style контейнера центра.
+// Q0д (дефект 1): «назад» с файла из чата оставляет центр В ЧАТЕ, а не прячет
+// его обзором проекта (display:none при mobileView='sidebar')
+function centerVisible(container: any): boolean {
+  const center = findNodeByAttr(container, 'data-testid', 'workspace-center-container');
+  expect(center, 'контейнер центра не отрисован').not.toBeNull();
+  const style = (reactProps(center!) as { style?: { display?: string } }).style;
+  return style?.display === 'flex';
+}
+
+// Клик по кнопке-обработчику через react-пропсы (PressableArea/<button> вешают
+// onClick). async-активный: handleClose у FileViewer — async (проверка правок)
+async function clickProps(node: any): Promise<void> {
+  await act(async () => { (reactProps(node) as { onClick?: () => void }).onClick!(); });
+}
+
 // Путь «Панели → Все панели → <строка>»: кнопка шторки → рельса → каталог → панель
 function openPanelViaCatalog(container: any, panelTitle: string): void {
   const panelsBtn = findNodeByAttr(container as any, 'aria-label', 'Панели');
@@ -397,6 +465,22 @@ function openPanelViaCatalog(container: any, panelTitle: string): void {
 // «Назад» чата на мобиле — IconButton «Назад к списку» шапки чата (ChatHeaderBar)
 function chatBackButton(scope: any): any {
   return findNodeByAttr(scope, 'title', 'Назад к списку');
+}
+
+// Все узлы по атрибуту (счётчик слоёв шторки: «два REVEAL подряд — один слой»)
+function collectByAttr(scope: any, attr: string, value: string): any[] {
+  const out: any[] = [];
+  const walk = (x: any): void => {
+    if (x.nodeType === 1 && x.getAttribute(attr) === value) out.push(x);
+    for (const c of x.childNodes ?? []) walk(c);
+  };
+  walk(scope);
+  return out;
+}
+
+// Запрос показа панели от подсистемы (путь 9): событие несёт ключ и чат
+function revealPanel(key: string, sessionId?: string): void {
+  act(() => { (globalThis as any).window.dispatchEvent(new CustomEvent(REVEAL_PANEL_EVENT, { detail: { key, sessionId } })); });
 }
 
 describe('WorkspacePage: шторка панелей закрывается при уходе (П1д, R-П1 major 1)', () => {
@@ -429,6 +513,9 @@ describe('WorkspacePage: шторка панелей закрывается пр
     win.Image = class { set src(_v: string) {} onload: any; onerror: any; width = 0; height = 0; };
     if (!win.document.documentElement) win.document.documentElement = { style: { setProperty: () => {}, removeProperty: () => {} } };
     store.clear(); sstore.clear();
+    // Билеты возврата (Q0д): стор модульный — чистим между кейсами, иначе билет
+    // предыдущего кейса меняет ветку backFromFile следующего
+    chatReturnTest.clearAll();
     mockSessions.length = 0; mockSessions.push(chatK, chatDossier);
     mockTasks.length = 0; mockTasks.push(taskD);
     sessionsListTest.reset();
@@ -437,8 +524,12 @@ describe('WorkspacePage: шторка панелей закрывается пр
     sheetStubs.reg.preview = null;
     sheetStubs.reg.terminalView = null;
     sheetStubs.reg.previewView = null;
+    sheetStubs.reg.hygieneCtx = null;
+    sheetStubs.reg.docScreen = null;
     svcState.services = [{ id: 'svc1', name: 'Dev-сервер', status: 'running', projectId: 'p1d' } as any];
     setAllSubsystems(SUBSET);
+    slotDefs.value = [];
+    pluginsStub.plugins = [];
   });
   afterEach(() => { vi.useRealTimers(); uninstallFakeDom(); vi.restoreAllMocks(); });
 
@@ -549,6 +640,103 @@ describe('WorkspacePage: шторка панелей закрывается пр
     } finally { root.unmount(); }
   });
 
+  // M2-W2D (хвост 61ccb7fd на базе 5cfd2898b): фикс П6д чинил все три ухода
+  // (WorkspacePage.tsx:3796-3798), но кейс был только для чата — за задачами и
+  // коммитом проверки не было. Мутация: убрать setMobileDoc(null) из onOpenTask — кейс
+  // краснеет на «doc-оверлей остался поверх карточки задачи»; из onOpenCommit —
+  // на «doc-оверлей остался поверх просмотра коммита»
+  it('задача из досье при открытом документе: карточка в центре, оверлеев нет', async () => {
+    const { root, container } = await mountAdult(360, 'tasks');
+    try {
+      openPanelViaCatalog(container, 'Документация');
+      const openDoc = clickByLabel((globalThis as any).document.body, 'Открыть док');
+      expect(openDoc, 'кнопки «Открыть док» в списке документов нет').not.toBeNull();
+      act(() => { openDoc!(); });
+      expect(findNodeByAttr(container as any, 'data-testid', 'doc-overlay-stub'), 'doc-оверлей не открылся').not.toBeNull();
+      const toDossier = clickByLabel(container, 'История решений по файлу');
+      expect(toDossier, 'кнопки «История решений по файлу» нет').not.toBeNull();
+      act(() => { toDossier!(); });
+      const open = clickByLabel(container, 'Открыть задачу');
+      expect(open, 'кнопки «Открыть задачу» на экране досье нет').not.toBeNull();
+      act(() => { open!(); });
+      await act(async () => { vi.advanceTimersByTime(100); });
+      // Оверлеев нет: документ и досье сняты — центр под ними не остаётся
+      expect(findNodeByAttr(container as any, 'data-testid', 'doc-overlay-stub'), 'doc-оверлей остался поверх карточки задачи').toBeNull();
+      expect(findNodeByAttr(container as any, 'data-testid', 'dossier-stub'), 'оверлей досье остался поверх карточки задачи').toBeNull();
+      // Карточка задачи в центре: back «Назад к списку» (тот же признак, что в кейсе пути 2)
+      const close = findNodeByAttr(container as any, 'aria-label', 'Назад к списку');
+      expect(close, 'карточки задачи с кнопкой «назад» нет').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  it('коммит из досье при открытом документе: просмотр коммита в центре, оверлеев нет', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      openPanelViaCatalog(container, 'Документация');
+      const openDoc = clickByLabel((globalThis as any).document.body, 'Открыть док');
+      expect(openDoc, 'кнопки «Открыть док» в списке документов нет').not.toBeNull();
+      act(() => { openDoc!(); });
+      expect(findNodeByAttr(container as any, 'data-testid', 'doc-overlay-stub'), 'doc-оверлей не открылся').not.toBeNull();
+      const toDossier = clickByLabel(container, 'История решений по файлу');
+      expect(toDossier, 'кнопки «История решений по файлу» нет').not.toBeNull();
+      act(() => { toDossier!(); });
+      const open = clickByLabel(container, 'Показать изменения');
+      expect(open, 'кнопки «Показать изменения» на экране досье нет').not.toBeNull();
+      act(() => { open!(); });
+      await act(async () => { vi.advanceTimersByTime(100); });
+      // Оверлеев нет: документ и досье сняты
+      expect(findNodeByAttr(container as any, 'data-testid', 'doc-overlay-stub'), 'doc-оверлей остался поверх просмотра коммита').toBeNull();
+      expect(findNodeByAttr(container as any, 'data-testid', 'dossier-stub'), 'оверлей досье остался поверх просмотра коммита').toBeNull();
+      // Просмотр коммита в центре: GitCommitView смонтирован (шапка с «Закрыть»)
+      const close = findNodeByAttr(container as any, 'title', 'Закрыть');
+      expect(close, 'просмотра коммита с кнопкой «Закрыть» нет').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // M2-W2Dд (блокер 1, ревью 7dec647d): «В чат (вложением)» в мобильном документе
+  // достижим, только если хост передаёт onAttachToChat в DocMobileScreen — пункт
+  // меню рисуется лишь при этом пропсе. Старая проба передавала проп экрану
+  // НАПРЯМУЮ и маскировала отсутствие проводки в единственном продакшн-вызове
+  // WorkspacePage; здесь проводка проверяется живьём: каталог → документ →
+  // записанный обработчик хоста → чип вложения в композере чата. Мутация: снять
+  // onAttachToChat={handleAttachToChat} с вызова в хосте — кейс краснеет на
+  // «хост не передал onAttachToChat»
+  it('документ: «В чат (вложением)» проведён к хосту — вложение появляется в композере', async () => {
+    // Среда по умолчанию офлайн: navigator.onLine в node — undefined
+    // (lib/offline.ts:143), реальные request() при маунте (chatContext, talkDiag)
+    // падают и confirmOffline роняют флаг, Composer рисует заглушку
+    // «Отправка недоступна офлайн» (Composer.tsx:3004) — чипов вложения там не
+    // будет. Связь поднимаем ПОСЛЕ маунта (до него те запросы роняют флаг),
+    // в finally опускаем обратно (false эквивалентен исходному falsy для
+    // потребителей isOnline)
+    const { root, container } = await mountAdult();
+    act(() => { setOnline(true); });
+    try {
+      openPanelViaCatalog(container, 'Документация');
+      const openDoc = clickByLabel((globalThis as any).document.body, 'Открыть док');
+      expect(openDoc, 'кнопки «Открыть док» в списке документов нет').not.toBeNull();
+      act(() => { openDoc!(); });
+      const overlay = findNodeByAttr(container as any, 'data-testid', 'doc-overlay-stub');
+      expect(overlay, 'doc-оверлей не открылся').not.toBeNull();
+      expect(sheetStubs.reg.docScreen, 'DocMobileScreen не смонтирован').not.toBeNull();
+      expect(
+        typeof sheetStubs.reg.docScreen.onAttachToChat,
+        'хост не передал onAttachToChat документу — пункт меню недостижим',
+      ).toBe('function');
+      const attach = clickByLabel(overlay, 'Вложить в чат');
+      expect(attach, 'кнопки вложения в doc-оверлее нет').not.toBeNull();
+      act(() => { attach!(); });
+      await act(async () => { vi.advanceTimersByTime(100); });
+      // обработчик хоста записал в attachedFiles: ChatPanel/Composer дорисовали
+      // чип вложения (ChipX — aria-label «Убрать вложение <имя файла>»)
+      const chip = findNodeByAttr(container as any, 'aria-label', 'Убрать вложение a.md');
+      expect(chip, 'чипа вложения a.md в композере нет').not.toBeNull();
+    } finally {
+      root.unmount();
+      setOnline(false);
+    }
+  });
+
   // Критерий c1, путь 3а: terminal.onSelect (П1д2, R-П1д major): уход из шторки в
   // инструмент обязан показать этот инструмент — активация (activeTerminalId='t1')
   // и ToolsPaneView в центре (leftTab 'tools'), а не пустой чат-вью
@@ -640,6 +828,95 @@ describe('WorkspacePage: шторка панелей закрывается пр
       expect(sheetInBody(), 'системный «назад» не вернул шторку «Файлы» (М-1)').not.toBeNull();
       expect(clickByLabel(sheetInBody(), 'Открыть файл'),
         'шторка вернулась не на панель «Файлы»').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // ═════ Q0д (доработка 2118bebd): билет, «назад» в чат и плашка экрана файла ═════
+
+  // Дефект 3 (критерий c2): путь «шторка → файл» выдаёт билет возврата тому же
+  // чату, что и уход из ленты, — через ChatPanel.issueReturnRef (ctx.requestReturn,
+  // проп issueReturnSink), без нового механизма. Дефект 1: «К списку файлов»
+  // возвращает В ЧАТ (центр виден), а не на обзор проекта. Дефект 2: плашка
+  // смонтирована на экране файла при живом билете.
+  // Мутации, красящие кейсы: убрать выдачу из ctx.requestReturn — «билета нет»;
+  // убрать cameFromChat из backFromFile — центр «none» вместо «flex».
+  it('Q0д: шторка → файл выдаёт билет, «назад» возвращает в чат, не в обзор', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      setPanelSheet('p1d', { panel: 'files', height: 'full', folder: null });
+      // «Панели» из шапки ЧАТА (последняя кнопка: шапка чата ниже в DOM)
+      const btns = collectByAttr(container as any, 'aria-label', 'Панели');
+      expect(btns.length, 'кнопки «Панели» нет').toBeGreaterThanOrEqual(1);
+      act(() => { (reactProps(btns[btns.length - 1]) as { onClick?: () => void }).onClick!(); });
+      expect(sheetInBody(), 'шторка не открылась после «Панели»').not.toBeNull();
+      const openFile = clickByLabel(sheetInBody(), 'Открыть файл');
+      expect(openFile, 'кнопки «Открыть файл» в панели «Файлы» шторки нет').not.toBeNull();
+      act(() => { openFile!(); });
+      // Билет выдан путём шторки: тот же чат, проектная область
+      const t = findReturnTicket('chatK');
+      expect(t, 'путь «шторка → файл» не выдал билет возврата').not.toBeNull();
+      expect(t!.scope).toBe('project:p1d');
+      expect(t!.source).toBe('project');
+      // Плашка на экране файла: билет живой — ReturnToChatChip рисуется
+      expect(findNodeByAttr(container as any, 'data-testid', 'return-to-chat-chip'),
+        'плашки «Вернуться в чат» на экране файла нет').not.toBeNull();
+      // «К списку файлов»: шторка вернулась, центр — ЧАТ (не обзор)
+      const back = findNodeByAttr(container as any, 'aria-label', 'К списку файлов');
+      expect(back, 'кнопки «К списку файлов» на экране файла нет').not.toBeNull();
+      await clickProps(back);
+      expect(sheetInBody(), '«К списку файлов» не вернул шторку').not.toBeNull();
+      expect(centerVisible(container), '«назад» увёл в обзор, а не в чат').toBe(true);
+    } finally { root.unmount(); }
+  });
+
+  // Дефект 1, обратная сторона: уход ИЗ ОБЗОРА (чата за шторкой нет) — билета
+  // нет, плашки нет; «назад» с файла ведёт в обзор (центр скрыт) — прежнее
+  // поведение сохранено. Мутация: снять гейт из ctx.requestReturn (билет
+  // выдаётся и из обзора) — «билет не выдан» краснеет.
+  it('Q0д: файл из обзора — без билета и плашки, «назад» — в обзор', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      setPanelSheet('p1d', { panel: 'files', height: 'full', folder: null });
+      // «Панели» из шапки ПРОЕКТА (первая кнопка — обзор впереди)
+      const panelsBtn = findNodeByAttr(container as any, 'aria-label', 'Панели');
+      expect(panelsBtn, 'кнопки «Панели» в шапке телефона нет').not.toBeNull();
+      act(() => { (reactProps(panelsBtn!) as { onClick?: () => void }).onClick!(); });
+      expect(sheetInBody(), 'шторка не открылась').not.toBeNull();
+      const openFile = clickByLabel(sheetInBody(), 'Открыть файл');
+      expect(openFile, 'кнопки «Открыть файл» в панели «Файлы» шторки нет').not.toBeNull();
+      act(() => { openFile!(); });
+      expect(findReturnTicket('chatK'), 'уход из обзора не должен выдавать билет').toBeNull();
+      expect(findNodeByAttr(container as any, 'data-testid', 'return-to-chat-chip'),
+        'без билета плашки нет').toBeNull();
+      const back = findNodeByAttr(container as any, 'aria-label', 'К списку файлов');
+      expect(back, 'кнопки «К списку файлов» на экране файла нет').not.toBeNull();
+      await clickProps(back);
+      expect(sheetInBody(), 'шторка должна вернуться').not.toBeNull();
+      expect(centerVisible(container), 'возврат с файла обзора должен вести в обзор').toBe(false);
+    } finally { root.unmount(); }
+  });
+
+  // Дефект 2 (критерий c3): тап по плашке — В ЧАТ напрямую, мимо шторки
+  // (panelSheetReturn гасится: шторка не перекрывает возврат). Мутация: поставить
+  // колбэком backFromFile — «плашка не перекрывает шторкой» краснеет.
+  it('Q0д: тап по плашке — в чат напрямую, шторка не мешает', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      setPanelSheet('p1d', { panel: 'files', height: 'full', folder: null });
+      const btns = collectByAttr(container as any, 'aria-label', 'Панели');
+      act(() => { (reactProps(btns[btns.length - 1]) as { onClick?: () => void }).onClick!(); });
+      const openFile = clickByLabel(sheetInBody(), 'Открыть файл');
+      expect(openFile, 'кнопки «Открыть файл» в панели «Файлы» шторки нет').not.toBeNull();
+      act(() => { openFile!(); });
+      expect(findReturnTicket('chatK'), 'билета нет — плашка не показалась бы').not.toBeNull();
+      const chip = findNodeByAttr(container as any, 'data-testid', 'return-to-chat-chip');
+      expect(chip, 'плашки на экране файла нет').not.toBeNull();
+      await clickProps(chip);
+      // Экран файла снят, шторка НЕ вернулась (путь плашки её обходит), центр — чат
+      expect(findNodeByAttr(container as any, 'aria-label', 'К списку файлов'),
+        'экран файла не закрылся').toBeNull();
+      expect(sheetInBody(), 'плашка не должна перекрывать возврат шторкой').toBeNull();
+      expect(centerVisible(container), 'плашка не вернула в чат').toBe(true);
     } finally { root.unmount(); }
   });
 
@@ -813,6 +1090,183 @@ describe('WorkspacePage: шторка панелей закрывается пр
       expect(text.includes('Изменения'), '«Изменения» показана при выключенном git').toBe(false);
       expect(text.includes('Файлы'), '«Файлы» пропали — они вне гейта подсистем').toBe(true);
       expect(text.includes('Документы'), '«Документы» пропали — они вне гейта подсистем').toBe(true);
+    } finally { root.unmount(); }
+  });
+
+  // ═════ M2-S0 · единый допуск, шторка и события (пути 1–5, 9–14, c1/c3) ═════
+
+  // Путь 4 + c1: каталог строится резолвером (K1) — строка без тела не
+  // заканчивается заглушкой, а ключа без тела в каталоге нет вовсе. notes
+  // включён в SUBSET, но мобильного тела не имеет (придёт W1P).
+  // Мутация «вернуть default-ветку switch со заглушкой» красит кейс.
+  it('путь 4: в каталоге нет заглушки «Панель на компьютере» и ключей без тела', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      const panelsBtn = findNodeByAttr(container as any, 'aria-label', 'Панели');
+      act(() => { (reactProps(panelsBtn!) as { onClick?: () => void }).onClick!(); });
+      const all = findNodeByAttr((globalThis as any).document.body as any, 'aria-label', 'Все панели');
+      act(() => { (reactProps(all!) as { onClick?: () => void }).onClick!(); });
+      const sheet = sheetInBody();
+      expect(sheet, 'шторки нет').not.toBeNull();
+      const bodyText = textNodes((globalThis as any).document.body as never).join(' ');
+      expect(bodyText.includes('Панель на компьютере'), 'заглушка вернулась в каталог').toBe(false);
+      const sheetText = textNodes(sheet as never).join(' ');
+      expect(sheetText.includes('Заметки'), 'ключ без тела (notes) попал в каталог').toBe(false);
+      expect(sheetText.includes('Эфир'), 'ключ без тела (video) попал в каталог').toBe(false);
+      // Строки с телами на месте (K1↔K2 в живом рендере)
+      expect(sheetText.includes('Файлы')).toBe(true);
+      expect(sheetText.includes('Изменения')).toBe(true);
+      expect(sheetText.includes('Задачи')).toBe(true);
+    } finally { root.unmount(); }
+  });
+
+  // Путь 5 (K4): сохранённый ключ, которого нет в разрешённом наборе,
+  // откатывается на первый разрешённый — шторка открывается на «Файлах»,
+  // а не на пустом теле. Мутация «снять проверку набора в resolveSheetPanel»
+  // красит кейс: шторка встаёт на notes с пустым телом.
+  it('путь 5: недействительный сохранённый ключ откатывается на первый разрешённый', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      // 'notes' — ключ прежнего каталога (заглушка), в новом наборе его нет
+      setPanelSheet('p1d', { panel: 'notes', height: 'full', folder: null });
+      const panelsBtn = findNodeByAttr(container as any, 'aria-label', 'Панели');
+      act(() => { (reactProps(panelsBtn!) as { onClick?: () => void }).onClick!(); });
+      expect(sheetInBody(), 'шторка не открылась').not.toBeNull();
+      expect(findNodeByAttr((globalThis as any).document.body as any, 'data-testid', 'files-stub'),
+        'откат на первый разрешённый («Файлы») не сработал').not.toBeNull();
+      expect(textNodes((globalThis as any).document.body as never).join(' ').includes('Панель на компьютере')).toBe(false);
+    } finally { root.unmount(); }
+  });
+
+  // Пути 9/10 (K6): внешний REVEAL на мобиле ведёт шторка; ОДИН слушатель —
+  // два запроса подряд дают один слой; ContextSheet своих слёв не поднимает.
+  // Мутация «оставить слушателю ContextSheet» красит кейс на data-context-sheet.
+  it('пути 9/10: REVEAL открывает шторку; два подряд — один слой; ContextSheet уступил', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      revealPanel('files');
+      expect(sheetInBody(), 'REVEAL "files" не открыл шторку на мобиле').not.toBeNull();
+      expect(findNodeByAttr((globalThis as any).document.body as any, 'data-testid', 'files-stub'),
+        'шторка встала не на «Файлы»').not.toBeNull();
+      // Второй показ подряд — тот же слой, не второй
+      revealPanel('tasks');
+      expect(collectByAttr((globalThis as any).document.body as any, 'aria-label', 'Панели проекта').length,
+        'два REVEAL подряд дали два слоя').toBe(1);
+      // Ключ сессионной панели: свой чат — шторка на «Контексте»
+      revealPanel('chatContext', 'chatK');
+      expect(collectByAttr((globalThis as any).document.body as any, 'aria-label', 'Панели проекта').length).toBe(1);
+      // K6: узкий хост ContextSheet не поднял свой слой поверх
+      expect(findNodeByAttr((globalThis as any).document.body as any, 'data-context-sheet', ''),
+        'ContextSheet поднял свой слой — два слушателя').toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // c3 (scopeRace) на живом рендере: поздний запрос сессионной панели ЧУЖОГО
+  // чата шторку не открывает — 0 чужих тел. Свой чат — открывает.
+  // Мутация «снять сверку sessionId в ensureMobilePanel» красит первый кейс.
+  it('scopeRace: REVEAL чужой сессии шторку не открывает, свой — открывает', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      revealPanel('chatContext', 'otherChat');
+      expect(sheetInBody(), 'чужая сессионная панель открыла шторку').toBeNull();
+      revealPanel('chatContext', 'chatK');
+      expect(sheetInBody(), 'своя сессионная панель не открыла шторку').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // Путь 1 (Ч4 + K3): «Панели» шапки ЧАТА — рельса чата: «Контекст» на месте
+  // «Команды». Кнопок «Панели» две (шапка проекта и шапка чата) — чат ниже в DOM.
+  it('путь 1: «Панели» из чата — рельса чата: Контекст есть, Команды нет', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      const btns = collectByAttr(container as any, 'aria-label', 'Панели');
+      expect(btns.length, 'кнопки «Панели» чата нет').toBeGreaterThanOrEqual(1);
+      act(() => { (reactProps(btns[btns.length - 1]) as { onClick?: () => void }).onClick!(); });
+      const sheet = sheetInBody();
+      expect(sheet, 'шторка из чата не открылась').not.toBeNull();
+      expect(findNodeByAttr(sheet, 'aria-label', 'Контекст'), 'рельса чата без «Контекста»').not.toBeNull();
+      expect(findNodeByAttr(sheet, 'aria-label', 'Команда'), 'рельса чата с «Командой» — не чатная').toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // Путь 3: «Все» в карточке «Панели проекта» обзора открывает каталог
+  it('путь 3: «Все» из обзора открывает каталог «Все панели»', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      const all = clickByLabel(container as any, 'Все');
+      expect(all, 'кнопки «Все» в карточке обзора нет').not.toBeNull();
+      act(() => { all!(); });
+      const sheet = sheetInBody();
+      expect(sheet, 'каталог не открылся').not.toBeNull();
+      expect(textNodes(sheet as never).join(' ').includes('Все панели')).toBe(true);
+    } finally { root.unmount(); }
+  });
+
+  // Путь 11: строка каталога «Гигиена» ведёт В ту же модалку, что и меню
+  // «⋯ Ещё» (прежние модалки не меняются; K2 presentation: 'modal').
+  // Мутация «страница модалки → тело шторки» красит кейс.
+  it('путь 11: «Гигиена» из каталога открывает прежнюю модалку', async () => {
+    slotDefs.value = [{
+      name: 'hygiene',
+      action: { isAvailable: () => true },
+      render: (ctx: any) => {
+        sheetStubs.reg.hygieneCtx = ctx;
+        return createElement('div', { 'data-testid': 'hygiene-modal-stub' });
+      },
+    }];
+    const { root, container } = await mountAdult();
+    try {
+      openPanelViaCatalog(container, 'Гигиена');
+      const modal = findNodeByAttr(container as any, 'data-testid', 'hygiene-modal-stub');
+      expect(modal, 'модалка «Гигиены» не открылась из каталога').not.toBeNull();
+      // Тот же контекст слота, что у модалки меню «⋯»: проект, мобайл, onClose
+      expect(sheetStubs.reg.hygieneCtx.projectId).toBe('p1d');
+      expect(sheetStubs.reg.hygieneCtx.isMobile).toBe(true);
+      expect(typeof sheetStubs.reg.hygieneCtx.onClose).toBe('function');
+    } finally { root.unmount(); }
+  });
+
+  // Путь 13: каталог получает по строке на разрешённую панель плагина (K1),
+  // тап ведёт в тело шторки (PluginFrame — изолированная карточка). Вкладка
+  // «Плагины» прежних входов не тронута (её ветка — child-сайдбар/десктоп;
+  // дифф S0 её не меняет).
+  it('путь 13: строка plugin:* в каталоге открывает карточку плагина', async () => {
+    pluginsStub.plugins = [{
+      id: 'acme/x', name: 'X', enabled: true,
+      contributes: { panels: [{ id: 'main', title: 'Main' }] },
+    }];
+    const { root, container } = await mountAdult();
+    try {
+      // Строка панели плагина в каталоге: тап ведёт в тело шторки (PluginFrame)
+      openPanelViaCatalog(container, 'Main');
+      expect(findNodeByAttr((globalThis as any).document.body as any, 'data-testid', 'plugin-frame-stub'),
+        'строка плагина не открыла карточку').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // Путь 14: git-события строки контекста (cc-open-changes-tab) на мобиле
+  // открывают ШТОРКУ на «Изменениях» — тот же билет возврата (панель хранится
+  // по области). Десктопный путь (вкладка сайдбара) не тронут.
+  it('путь 14: cc-open-changes-tab открывает шторку на «Изменения»', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      act(() => {
+        (globalThis as any).window.dispatchEvent(
+          new CustomEvent('cc-open-changes-tab', { detail: { projectId: 'p1d' } }),
+        );
+      });
+      const sheet = sheetInBody();
+      expect(sheet, 'шторка на «Изменения» не открылась').not.toBeNull();
+      // Заголовок общей шапки — имя панели «Изменения»
+      const h2s = (sheet as any).querySelectorAll('h2') as any[];
+      expect(textNodes(h2s[0]).join('')).toBe('Изменения');
+      // Чужой проект событие не касается
+      act(() => {
+        (globalThis as any).window.dispatchEvent(
+          new CustomEvent('cc-open-changes-tab', { detail: { projectId: 'other' } }),
+        );
+      });
+      expect(sheetInBody(), 'шторка обязана остаться на месте').not.toBeNull();
     } finally { root.unmount(); }
   });
 });

@@ -6,7 +6,7 @@
 // пропсами (контент панелек тоже собирается там); HubHeader и диалоги тоже там.
 import { useState, useRef, useEffect, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
 import { Plus, MessageCircle } from 'lucide-react';
-import type { Project, Session, Task, SkillInfo, AgentInfo, ChangedBySession, SessionContextEntry } from '../../types';
+import type { Project, ProjectSubject, Session, Task, SkillInfo, AgentInfo, ChangedBySession, SessionContextEntry } from '../../types';
 import { C, FONT, ISLAND, SP, R, CHAT_COLUMN_W, SPLASH_W } from '../../lib/design';
 import { useCenterOffset } from '../../lib/centerOffset';
 import { Button, Island } from '../../components/ui';
@@ -63,6 +63,11 @@ interface Props {
   onSessionUpdated: (s: Session) => void;
   // Освежение DTO проекта после действий карточки каркаса (D2) — до ChatPanel
   onProjectUpdated?: (p: Project) => void;
+  // M2-B3д-5 (блокер 1): ответ replace реестра тем — до списка чатов и шапки.
+  // Владелец (WorkspacePage) ведёт его в prop проекта: реестр у обоих входов
+  // десктопа не отстаёт, и следующий PUT не перестроит серверный реестр
+  // без темы, созданной в списке
+  onSubjectsChanged?: (fresh: ProjectSubject[]) => void;
   // Полный список сессий проекта → WorkspacePage (N1): тот же колбэк, что у мобильной
   // раскладки. Без него на десктопе sessions пуст.
   onSessionsListChanged?: (sessions: Session[]) => void;
@@ -383,7 +388,7 @@ export function DesktopWorkspace(p: Props) {
     />
   ) : (
     <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bgWhite }}>
-      <SessionList project={p.project} activeSession={p.activeSession} onSelect={handleSelectSession} onSessionUpdated={p.onSessionUpdated} onSessionsListChanged={p.onSessionsListChanged} onCleared={p.onClearSession} isMobile={false} workflowRunningFor={p.workflowRunningFor} onAddToWall={wallOn ? handleAddToWall : undefined} />
+      <SessionList project={p.project} activeSession={p.activeSession} onSelect={handleSelectSession} onSessionUpdated={p.onSessionUpdated} onSessionsListChanged={p.onSessionsListChanged} onCleared={p.onClearSession} isMobile={false} workflowRunningFor={p.workflowRunningFor} onAddToWall={wallOn ? handleAddToWall : undefined} onSubjectsChanged={p.onSubjectsChanged} />
     </div>
   );
 
@@ -433,6 +438,8 @@ export function DesktopWorkspace(p: Props) {
       <ChatContextBar
         projectId={p.project.id} sessionId={p.activeSession!.id} variant="tabs"
         active={contextActive} onOpen={openContextEntry}
+        // Читатель общего проекта: только чтение (M2-W2M)
+        readOnly={p.project.myRole === 'reader'}
       />
     </div>
   ) : null;
@@ -447,6 +454,8 @@ export function DesktopWorkspace(p: Props) {
     <ChatContextBar
       projectId={p.project.id} sessionId={p.activeSession!.id} variant="chips"
       onOpen={openContextEntry} isTablet={p.isTablet}
+      // Читатель общего проекта: только чтение (M2-W2M)
+      readOnly={p.project.myRole === 'reader'}
     />
   ) : null;
 
@@ -458,7 +467,7 @@ export function DesktopWorkspace(p: Props) {
       // центр отдан одному режиму целиком, и карточка доклада откроет детали модалкой
       onOpenTaskAside={p.isTablet ? undefined : p.onOpenTaskAside}
       pendingMessage={p.pendingMessage} onPendingMessageSent={p.onPendingMessageSent}
-      onSessionUpdated={p.onSessionUpdated} onProjectUpdated={p.onProjectUpdated} isMobile={false} onWorkflowRunning={p.onWorkflowRunning}
+      onSessionUpdated={p.onSessionUpdated} onProjectUpdated={p.onProjectUpdated} onSubjectsChanged={p.onSubjectsChanged} isMobile={false} onWorkflowRunning={p.onWorkflowRunning}
       skills={p.skills} agents={p.agents}
       attachedFiles={p.attachedFiles} onAttachedFilesChange={p.onAttachedFilesChange}
       headerIsland={headerIsland}

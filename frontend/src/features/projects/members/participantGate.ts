@@ -52,7 +52,7 @@ export function participantSendTitle(_gate: Extract<ParticipantComposerGate, { b
 export const CHAT_WRITE_DENIED = 'Только владелец и редактор проекта';
 export const CHAT_DELETE_DENIED = 'Общий чат удаляет только владелец проекта';
 
-// Переименовать/архивировать/AI-переименовать/теги: отказан только читателю
+// Переименовать/архивировать/AI-переименовать/теги/тему чата: отказан только читателю
 export function chatWriteDeniedReason(project: Pick<Project, 'myRole'> | null | undefined): string | null {
   return project?.myRole === 'reader' ? CHAT_WRITE_DENIED : null;
 }
@@ -86,17 +86,19 @@ export function ownerSettingsDeniedReason(project: Pick<Project, 'myRole'> | nul
   return isParticipant(project) ? OWNER_SETTINGS_DENIED : null;
 }
 
-// Единый диспетчер для петель шапки (ряд, «⋯», runAction): rename/archive/tags — гейт
-// записи, delete — право владельца (свой приватный чат — его автора), срок/мьют/досье —
+// Единый диспетчер для петель шапки (ряд, «⋯», runAction): rename/archive/tags/subject —
+// гейт записи, delete — право владельца (свой приватный чат — его автора), срок/мьют/досье —
 // настройки владельца. Пункты, которые ничего не пишут в чате («Закрепить», «На стену»),
-// правило не трогает
+// правило не трогает. «Тема» (M2-B3д, блокер 1) — ЗАПИСЬ: PUT реестра и PUT переноса
+// (ChatSubjectsController.cs:38,54) требуют Right=Write, читателю бэк отвечает 403
+// (ProjectAccess.cs:129) — фронт не обещает того, чего бэк не делает
 export function chatActionDeniedReason(
   key: string,
   project: Pick<Project, 'myRole'> | null | undefined,
   chat: Pick<Session, 'createdByUserId' | 'privateToUserId'> | null | undefined,
   myUserId: string | null | undefined,
 ): string | null {
-  if (key === 'rename' || key === 'archive' || key === 'tags') return chatWriteDeniedReason(project);
+  if (key === 'rename' || key === 'archive' || key === 'tags' || key === 'subject') return chatWriteDeniedReason(project);
   if (key === 'delete') return chatDeleteDeniedReason(project, chat, myUserId);
   if (key === 'expiry' || key === 'notify' || key === 'dossier' || key === 'wiki') return ownerSettingsDeniedReason(project);
   return null;

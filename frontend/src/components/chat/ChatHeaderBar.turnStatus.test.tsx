@@ -790,9 +790,12 @@ describe('«Шторка»: подробности хода — в сущест�
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     stubHistoryLocation();
     const h = header({ isMobile: true, onBack: () => {}, isWaiting: true, items: [userMsg, toolUse('t1')] });
-    // Ч1: в шапке статус-подзаголовок «думает · 0:00», старого индикатора нет
+    // Ч1: в шапке статус-подзаголовок «думает · 0:00», старого индикатора нет.
+    // M2-B3: короткий статус стал входом в подробности — у строки есть подпись
+    // «Подробности статуса» (тап открывает шторку «Контекст и расход»)
     expect(findAll(h.container, 'chat-mobile-turn').length).toBe(1);
-    expect(findAll(h.container, 'chat-mobile-turn')[0].getAttribute('title')).toBeFalsy();
+    expect(findAll(h.container, 'chat-mobile-turn')[0].getAttribute('aria-label'),
+      'короткий статус — вход в подробности статуса').toContain('Подробности статуса');
     openSheet(h.container);
     const notes = turnNotes();
     expect(notes.length, 'строка подробностей в шторке ровно одна').toBe(1);

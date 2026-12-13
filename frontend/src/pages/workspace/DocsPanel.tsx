@@ -24,6 +24,9 @@ import { Button, ConfirmDialog, Dot, EmptyState, FileTypeTile, IconButton, IconS
 import { MobileSheet } from '../../components/ui/MobileSheet';
 import { DocPropChip, docsSectionHeadStyle } from '../../features/docs/DocsProps';
 import { badgeKeyOf, badgeOf, propDotColor, typeOf } from '../../lib/docsTypes';
+// Роли и двери записи (contentRights): мобильное управление документом прячет от
+// читателя то, чем он не вправе писать, — тот же приём, что у «Файлов» (S2c-F4b)
+import { canWriteContent } from '../../features/projects/members/contentRights';
 import { DocsScopeDialog } from './DocsScopeDialog';
 import { DocsTypesDialog } from './DocsTypesDialog';
 import { DocsCreateDialog } from './DocsCreateDialog';
@@ -2654,6 +2657,33 @@ function topFolderOf(path: string): string {
   return i < 0 ? '' : path.slice(0, i);
 }
 
+// Строка мобильного меню/выбора: цель 48 (на 360 требуется ≥40 — та же мера, что
+// у строк оглавления 44, с запасом). Иконка и подпись в одну строку, подпись
+// не обрывается пословно — ellipsis
+function MobileMenuRow({ icon, label, onPress }: {
+  icon: ReactNode;
+  label: string;
+  onPress: () => void;
+}) {
+  return (
+    <PressableArea
+      onPress={onPress}
+      aria-label={label}
+      style={{
+        display: 'flex', alignItems: 'center', gap: SP.sm, minHeight: 48, width: '100%',
+        padding: `0 ${SP.md}px`, boxSizing: 'border-box',
+        borderBottom: `1px solid ${C.borderLight}`,
+      }}
+    >
+      <span style={{ color: C.textSecondary, display: 'flex', flexShrink: 0 }}>{icon}</span>
+      <span style={{
+        flex: 1, minWidth: 0, fontSize: FS.md, color: C.textHeading,
+        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      }}>{label}</span>
+    </PressableArea>
+  );
+}
+
 interface MobileListProps {
   project: Project;
   // Первая строка панели: экран «История решений»
@@ -2784,15 +2814,55 @@ interface MobileDocScreenProps {
   // Ссылка ведёт на другой документ — вызывающий меняет path (маршрут экрана
   // следует за path, прямой записи hash здесь нет: она сбилась бы со стеклом)
   onNavigate?: (path: string) => void;
+  // «В чат (вложением)»: пункт меню виден только когда вызывающий умеет прикрепить
+  // (десктопный аналог — иконка «Документ в чат — вложением» у строки)
+  onAttachToChat?: (path: string) => void;
 }
 
-export function DocMobileScreen({ project, path, onBack, onOpenDossiers, onOpenFile, onNavigate }: MobileDocScreenProps) {
+export function DocMobileScreen({ project, path, onBack, onOpenDossiers, onOpenFile, onNavigate, onAttachToChat }: MobileDocScreenProps) {
   const [doc, setDoc] = useState<DocDetail | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
   const [tocOpen, setTocOpen] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const headings = useHeadings(bodyRef, doc?.content);
+
+  // ── Управление документом на телефоне (M2-W2D, proposal.md:79 «меню создания,
+  // правки, типов, областей, переносов и вложения по правам»): меню под «⋮».
+  // Пункты записи зависят от роли (contentRights): читателю закрытые ПРЯЧЕТ, а не
+  // отключает — как у «Файлов» (S2c-F4b). Область (папки, типы) запрашивается лениво
+  // при открытии меню: экрану для чтения она не нужна, лишний запрос — шум
+  const canCreateDocs = canWriteContent(project, 'file.create');
+  const canRenameDocs = canWriteContent(project, 'file.rename');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [createKind, setCreateKind] = useState<'doc' | 'section' | null>(null);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [movePickerOpen, setMovePickerOpen] = useState(false);
+  // Цель переноса: null — диалог закрыт, '' — корень репозитория (отличать обязательно)
+  const [moveTarget, setMoveTarget] = useState<string | null>(null);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [scopeInfo, setScopeInfo] = useState<DocsScopeInfo | null>(null);
+  const scopeAskedRef = useRef(false);
+
+  const ensureScope = useCallback(() => {
+    if (scopeAskedRef.current) return;
+    scopeAskedRef.current = true;
+    api.docs.scope(project.id)
+      .then(s => setScopeInfo(s))
+      .catch(() => { scopeAskedRef.current = false; }); // не спросилось — можно повторить
+  }, [project.id]);
+
+  // Куда документ переехал после переименования/переноса: вызывающий меняет path
+  // (экран перерендеривается на месте, hash перезаписывается — как при переходе
+  // по ссылке; map moved чинит пути, сдвинувшиеся вместе с разделом). Свежий индекс
+  // применяется сразу — knownDocs и entry пересчитываются от него, — и поверх
+  // перепрашивается (блокер 3)
+  const followMove = (res: { path: string; moved?: Record<string, string>; index?: DocEntry[] }) => {
+    if (res.index) setIndex(res.index);
+    const next = res.moved?.[path] ?? res.path;
+    if (next && next !== path) onNavigate?.(next);
+    refreshIndex();
+  };
 
   // Маршрут: пока экран открыт, hash — #/doc/{path} (таббар гасит shouldHideTabbar
   // в App по hashchange). Внешняя смена hash (кнопка «назад» браузера) закрывает
@@ -2866,10 +2936,37 @@ export function DocMobileScreen({ project, path, onBack, onOpenDossiers, onOpenF
       .catch(() => { if (!cancelled) setIndex([]); });
     return () => { cancelled = true; };
   }, [project.id]);
+  // Индекс после записей (M2-W2Dд, блокер 3): разовый индекс устаревает после
+  // create/rename/move — ссылка на свежий документ уходила в кодовый просмотрщик,
+  // а диалоги переноса/переименования теряли семантику раздела (entry ищется в
+  // индексе). Образец — десктоп (applyRename: setIndex(res.index) + loadIndex()):
+  // ответ rename/move несёт свежий индекс, create перепрашивает. Сбой перепрашива
+  // экран не ломает: остаётся прежний индекс
+  const refreshIndex = useCallback(() => {
+    api.docs.index(project.id)
+      .then(list => setIndex(list))
+      .catch(() => { /* прежний индекс лучше пустого */ });
+  }, [project.id]);
   const knownDocs = useMemo(
     () => new Set((index ?? []).map(d => d.path.toLowerCase())),
     [index],
   );
+
+  // Запись текущего документа в индексе: sectionFolder нужен диалогу переноса
+  // и переименования (раздел переезжает парой со всем поддеревом)
+  const entry = useMemo(() => (index ?? []).find(d => d.path === path) ?? null, [index, path]);
+
+  // Цели переноса: корень репозитория плюс существующие папки области. Текущая
+  // папка исключена — перенос в неё себя же ничего не меняет
+  const moveTargets = useMemo(() => {
+    const out: { folder: string; label: string }[] = [{ folder: '', label: 'Корень репозитория' }];
+    const current = folderOf(path);
+    for (const c of scopeInfo?.folderCandidates ?? []) {
+      if (!c.exists || c.path === current) continue;
+      out.push({ folder: c.path, label: c.path });
+    }
+    return out;
+  }, [scopeInfo, path]);
 
   // Ссылка в тексте: документ — переходим на месте (вызывающий меняет path,
   // маршрут следует за ним), файл кода — в просмотрщик (шторку документов
@@ -2952,13 +3049,169 @@ export function DocMobileScreen({ project, path, onBack, onOpenDossiers, onOpenF
           onClick={() => onOpenDossiers(path)}>
           <Lightbulb size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
         </IconButton>
-        <IconButton isMobile size="md" tone="muted" ariaLabel="Оглавление" aria-haspopup="true"
-          expanded={tocOpen} active={tocOpen} onClick={() => setTocOpen(true)}>
+        {/* «⋮» — меню документа: оглавление, а у редактора ещё управление (M2-W2D).
+            Оглавление переехало первой строкой меню — кнопка осталась на том же месте */}
+        <IconButton isMobile size="md" tone="muted" ariaLabel="Меню документа" title="Меню документа" aria-haspopup="true"
+          expanded={menuOpen} active={menuOpen} onClick={() => { ensureScope(); setMenuOpen(true); }}>
           <MoreVertical size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
         </IconButton>
       </div>
 
       {body}
+
+      {/* Меню документа: оглавление — всем; создание/правка/перенос — по двери
+          записи роли (читателю строк нет вовсе); «в чат» — когда вызывающий умеет
+          прикреплять; типы и области — справка по настройке, только чтение */}
+      {menuOpen && (
+        <MobileSheet onClose={() => setMenuOpen(false)} defaultHeight="half" title="Меню" ariaLabel="Меню документа">
+          <div style={{ paddingBottom: 'calc(8px + env(safe-area-inset-bottom))' }}>
+            <MobileMenuRow
+              icon={<List size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+              label="Оглавление"
+              onPress={() => { setMenuOpen(false); setTocOpen(true); }}
+            />
+            {canCreateDocs && (
+              <>
+                <MobileMenuRow
+                  icon={<Plus size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+                  label="Создать документ"
+                  onPress={() => { setMenuOpen(false); setCreateKind('doc'); }}
+                />
+                <MobileMenuRow
+                  icon={<FolderTree size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+                  label="Создать раздел"
+                  onPress={() => { setMenuOpen(false); setCreateKind('section'); }}
+                />
+              </>
+            )}
+            {canRenameDocs && (
+              <>
+                <MobileMenuRow
+                  icon={<PenLine size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+                  label="Переименовать"
+                  onPress={() => { setMenuOpen(false); setRenameOpen(true); }}
+                />
+                <MobileMenuRow
+                  icon={<FolderCog size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+                  label="Перенести"
+                  onPress={() => { setMenuOpen(false); setMovePickerOpen(true); }}
+                />
+              </>
+            )}
+            {onAttachToChat && (
+              <MobileMenuRow
+                icon={<MessageSquarePlus size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+                label="В чат (вложением)"
+                onPress={() => { setMenuOpen(false); onAttachToChat(path); }}
+              />
+            )}
+            <MobileMenuRow
+              icon={<Tags size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+              label="Типы и области"
+              onPress={() => { setMenuOpen(false); setInfoOpen(true); }}
+            />
+          </div>
+        </MobileSheet>
+      )}
+
+      {/* Создание: общий диалог панели — в папке текущего документа (пустая строка —
+          корень). Созданный документ открывается на месте, как переход по ссылке */}
+      {createKind && (
+        <DocsCreateDialog
+          projectId={project.id}
+          folder={folderOf(path)}
+          kind={createKind}
+          onClose={() => setCreateKind(null)}
+          // Индекс перепрашиваем: в созданном документе ссылки и диалоги должны
+          // знать про новую пару «страница + раздел» (блокер 3; как у десктопа)
+          onCreated={p => { setCreateKind(null); refreshIndex(); onNavigate?.(p); }}
+        />
+      )}
+
+      {/* Правка имени файла: диалог хранит ввод при отказе и не дублирует тап */}
+      {renameOpen && (
+        <DocsRenameDialog
+          projectId={project.id}
+          path={path}
+          title={doc?.title ?? path}
+          sectionFolder={entry?.sectionFolder ?? null}
+          onClose={() => setRenameOpen(false)}
+          onRenamed={res => { setRenameOpen(false); followMove(res); }}
+        />
+      )}
+
+      {/* Перенос: сначала папка (цели области), затем подтверждение — тот же
+          диалог, что у перетаскивания на десктопе */}
+      {movePickerOpen && (
+        <MobileSheet onClose={() => setMovePickerOpen(false)} defaultHeight="half" title="Перенести в" ariaLabel="Папка назначения переноса">
+          <div style={{ paddingBottom: 'calc(8px + env(safe-area-inset-bottom))' }}>
+            {scopeInfo === null ? (
+              <p style={{ padding: `${SP.sm}px ${SP.md}px`, fontSize: FS.sm, color: C.textMuted }}>Загружаю папки…</p>
+            ) : (
+              moveTargets.map(t => (
+                <MobileMenuRow
+                  key={t.folder || '__root__'}
+                  icon={<Folder size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+                  label={t.label}
+                  onPress={() => { setMovePickerOpen(false); setMoveTarget(t.folder); }}
+                />
+              ))
+            )}
+          </div>
+        </MobileSheet>
+      )}
+      {moveTarget !== null && (
+        <DocsMoveDialog
+          projectId={project.id}
+          doc={entry ?? { path, title: doc?.title ?? path, modified: '', size: 0, headings: [] }}
+          targetFolder={moveTarget}
+          targetLabel={moveTarget || 'корень репозитория'}
+          onClose={() => setMoveTarget(null)}
+          onMoved={res => { setMoveTarget(null); followMove(res); }}
+        />
+      )}
+
+      {/* Типы и области — справка по настройке корпуса: что вообще описано схемой
+          типов и какие папки входят в область. Только чтение: правки настроек —
+          на десктопе (DocsScopeDialog/DocsTypesDialog) */}
+      {infoOpen && (
+        <MobileSheet onClose={() => setInfoOpen(false)} defaultHeight="half" title="Типы и области" ariaLabel="Типы и области документа">
+          <div style={{ padding: `0 0 calc(8px + env(safe-area-inset-bottom))` }}>
+            {scopeInfo === null ? (
+              <p style={{ padding: `${SP.sm}px ${SP.md}px`, fontSize: FS.sm, color: C.textMuted }}>Загружаю настройку…</p>
+            ) : (
+              <>
+                <p style={{ padding: `${SP.sm}px ${SP.md}px ${SP.xxs}px`, fontSize: FS.xs, fontWeight: 700, letterSpacing: 0.5, textTransform: 'uppercase', color: C.textSecondary }}>
+                  Типы документов
+                </p>
+                {(scopeInfo.docTypes ?? []).length === 0 ? (
+                  <p style={{ padding: `0 ${SP.md}px ${SP.sm}px`, fontSize: FS.sm, color: C.textMuted }}>Схема типов не заведена</p>
+                ) : (scopeInfo.docTypes ?? []).map(t => (
+                  <div key={t.id} style={{ padding: `${SP.xs}px ${SP.md}px`, fontSize: FS.md, color: C.textHeading }}>
+                    {t.title}
+                    {t.folders.length > 0 && (
+                      <span style={{ marginLeft: SP.xs, fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.mono }}>
+                        {t.folders.join(', ')}
+                      </span>
+                    )}
+                  </div>
+                ))}
+                <p style={{ padding: `${SP.sm}px ${SP.md}px ${SP.xxs}px`, fontSize: FS.xs, fontWeight: 700, letterSpacing: 0.5, textTransform: 'uppercase', color: C.textSecondary }}>
+                  Области (папки)
+                </p>
+                {(scopeInfo.folderCandidates ?? []).filter(c => c.exists).length === 0 ? (
+                  <p style={{ padding: `0 ${SP.md}px ${SP.sm}px`, fontSize: FS.sm, color: C.textMuted }}>Папок в области нет — только файлы корня</p>
+                ) : (scopeInfo.folderCandidates ?? []).filter(c => c.exists).map(c => (
+                  <div key={c.path} style={{ padding: `${SP.xs}px ${SP.md}px`, fontSize: FS.md, color: C.textHeading, fontFamily: FONT.mono }}>
+                    {c.path}/
+                    <span style={{ marginLeft: SP.xs, fontSize: FS.xs, color: C.textMuted }}>{docCountWord(c.count)}</span>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        </MobileSheet>
+      )}
 
       {/* Оглавление — в «⋮» (волна реализации П6): тап — прокрутка к разделу.
           Строки не TocRow: у него цель 22px (плотная десктопная строка), на телефоне

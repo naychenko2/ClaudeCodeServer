@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState, useRef } from 'rea
 import { canCreateChats, chatActionDeniedReason, isNotChatAuthorError } from '../features/projects/members/participantGate';
 import { isSharedProject } from '../features/projects/members/messageAuthor';
 import { FilterX, ChevronUp, ChevronDown, ChevronRight, MessageCircle, MessageSquare, Archive, CheckCircle2, Sparkles } from 'lucide-react';
-import type { Project, ProjectSubject, ProjectTag, Session } from '../types';
+import type { Project, ProjectSubject, ProjectSubjectEdit, ProjectTag, Session } from '../types';
 import type { FeatureIndexFeature } from '../types/featureIndex';
 import { api } from '../lib/api';
 import { idbGet } from '../lib/idb';
@@ -13,8 +13,9 @@ import { chatNeighborForArchive } from '../lib/chatUpdate';
 import { onMessage, onReconnected } from '../lib/signalr';
 import { useOnline } from '../hooks/useOnline';
 import { useHoverWarm } from '../hooks/useSession';
-import { C, FONT, FS, GROUP_COLORS, MODAL_W, R, SHADOW, SP } from '../lib/design';
-import { Modal, ModalActions, Button, IconButton } from './ui';
+import { C, FONT, FS, GROUP_COLORS, R, SHADOW, SP } from '../lib/design';
+import { Button, IconButton } from './ui';
+import { ChatDeleteDialog } from './chat/ChatDeleteDialog';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 import { ChatGroupHeader } from './ChatGroupHeader';
 import { FeatureGroupHeader } from './FeatureGroupHeader';
@@ -25,8 +26,8 @@ import {
   subjectHint, subjectOf,
 } from './ChatSubjects';
 import {
-  addEdits, moveEdits, needsRegistryReload, onSubjectRunFinished, overlayPendingMoves, prunePendingMoves, removeEdits, renameEdits,
-  startSubjectRun, takeFreshPoll, useSubjectRun, type PendingSubjectMove,
+  addEdits, createdSubjectOrThrow, moveEdits, needsRegistryReload, onSubjectRunFinished, overlayPendingMoves, prunePendingMoves, removeEdits, renameEdits,
+  replaceSubjectsSerial, rememberSubjectRegistry, startSubjectRun, subjectRegistryWriteGen, subjectsWriteInFlight, takeFreshPoll, useSubjectRun, type PendingSubjectMove,
 } from '../lib/chatSubjects';
 import { usePersonas, usePersonasVersion } from '../lib/personas';
 import { createChatWithContextPersona, useMe } from '../lib/defaultPersona';
@@ -128,6 +129,12 @@ interface Props {
   // владельцу (WorkspacePage) обновить project.tagRegistry. Не задан — SessionList
   // держит реестр сам (optimistic state поверх props)
   onTagsReorder?: (registry: ProjectTag[]) => void;
+  // M2-B3д-5 (блокер 1): ответ replace реестра тем — владельцу. Prop проекта у
+  // других входов (шапка, сегмент) обновляется тем же путём, что и у тегов: иначе
+  // создание из списка оставляло шапку от устаревшего prop, и её PUT перестраивал
+  // серверный реестр (ProjectManager.ReplaceSubjects) без темы, созданной в списке.
+  // Не задан — владелец реестра не узнаёт (список на Стене: свой стор)
+  onSubjectsChanged?: (fresh: ProjectSubject[]) => void;
   // «На стену»: пункт в меню карточки; в ПЛОСКОМ режиме карточки ещё и
   // перетаскиваются на док стены (в Иерархии нативный drag сломал бы dnd-kit вложения).
   // Не задан — механики нет (мобила, флаг выключен).
@@ -194,7 +201,7 @@ export function reportNewChatError(e: unknown): void {
   showToast('Новый чат', e instanceof Error ? e.message : 'Не удалось создать чат');
 }
 
-export function SessionList({ project, activeSession, onSelect, onSessionUpdated, onSessionsChanged, onSessionsListChanged, onCleared, onActiveDeleted, isMobile = false, workflowRunningFor, onTagsReorder, onAddToWall }: Props) {
+export function SessionList({ project, activeSession, onSelect, onSessionUpdated, onSessionsChanged, onSessionsListChanged, onCleared, onActiveDeleted, isMobile = false, workflowRunningFor, onTagsReorder, onAddToWall, onSubjectsChanged }: Props) {
   // «Сохранить в заметки» доступно только при включённой подсистеме заметок — иначе
   // кнопка/пункт в ChatCard уйдёт в архив не сохранённой, а карточка не получит
   // ссылку SummaryNoteId (часть пункта меню «Сохранить в заметки» в ChatCard).
@@ -216,6 +223,10 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // держат чаты старого, и память свёрнутых веток нового проекта чистилась бы по ним
   const [loadedProjectId, setLoadedProjectId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Session | null>(null);
+  // Удаление в полёте: спиннер кнопки и замок от двойного тапа (M2-B3 — подтверждение
+  // вводом имени, запрос один на подтверждение)
+  const deleteBusyRef = useRef(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   // Карточка под курсором — на ней показываем действия (на тач-устройствах hover нет, там действия видны всегда)
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   // Раскрытая свайпом карточка (мобильная раскладка) — как в глобальном ChatList:
@@ -340,11 +351,21 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   const subjectsGenRef = useRef(0);
   // PUT реестра в полёте: его ответ и есть свежий реестр, перечитывание ему не нужно
   const subjectsPutsRef = useRef(0);
+  // Перечитывание не спорит с записью через очередь (M2-B3д-5): ответ GET, ушедший
+  // до полёта PUT, старее общего источника очереди и не затирает его (remember).
+  // Поколение записей снимается при отправке GET (M2-B3д-6, блокер): медленный
+  // ответ, пришедший после PUT другого входа, экран обновить может, а базой
+  // следующей записи — нет
   const reloadSubjects = () => {
-    if (subjectsPutsRef.current > 0) return;
+    if (subjectsPutsRef.current > 0 || subjectsWriteInFlight(project.id)) return;
     const gen = ++subjectsGenRef.current;
+    const sentGen = subjectRegistryWriteGen(project.id);
     api.projects.subjects.list(project.id)
-      .then(r => { if (gen === subjectsGenRef.current) setSubjects(r); })
+      .then(r => {
+        if (gen !== subjectsGenRef.current) return;
+        setSubjects(r);
+        rememberSubjectRegistry(project.id, r, sentGen);
+      })
       .catch(() => {});
   };
   // Эффекты ниже живут на весь project.id — зовут свежую версию через ref
@@ -404,15 +425,23 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // правка темы модели переводит её в human — ✦ снимаем сразу
   // Отказ (400 «Тема не найдена», дубль) значит, что локальный реестр разошёлся с
   // сервером — после отката перечитываем его
-  const persistSubjects = (optimistic: ProjectSubject[], edits: Parameters<typeof api.projects.subjects.replace>[1]) => {
+  // PUT уходит через очередь проекта (M2-B3д-5, блокер 3): база правок строится
+  // buildEdits в момент отправки по общему источнику — ответу предыдущей записи
+  // через очередь (вдруг между кликом и отправкой ответил PUT другого входа).
+  // localBase — локальный реестр отрисовки, для первой операции в сессии
+  const persistSubjects = (optimistic: ProjectSubject[], buildEdits: (base: ProjectSubject[]) => ProjectSubjectEdit[]) => {
     const prev = subjects;
     const gen = ++subjectsGenRef.current;
     subjectsPutsRef.current++;
     setSubjects(optimistic);
-    return api.projects.subjects.replace(project.id, edits)
+    return replaceSubjectsSerial(project.id, buildEdits, subjects)
       .then(fresh => {
         subjectsPutsRef.current--;
         if (gen === subjectsGenRef.current) setSubjects(fresh);
+        // M2-B3д-5 (блокер 1): ответ уходит владельцу — prop проекта обновляется у
+        // всех входов (шапка, сегмент): следующий PUT не перестроит серверный
+        // реестр без темы, созданной здесь из списка
+        onSubjectsChanged?.(fresh);
         return fresh;
       })
       .catch((e: unknown) => {
@@ -424,7 +453,8 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
       });
   };
   const doRenameSubject = (t: ProjectSubject, name: string) =>
-    persistSubjects(subjects.map(s => (s.id === t.id ? { ...s, name, createdBy: 'human' as const } : s)), renameEdits(subjects, t.id, name))
+    persistSubjects(subjects.map(s => (s.id === t.id ? { ...s, name, createdBy: 'human' as const } : s)),
+      base => renameEdits(base, t.id, name))
       .then(() => undefined);
   const doMoveSubject = (t: ProjectSubject, dir: -1 | 1) => {
     const edits = moveEdits(subjects, t.id, dir);
@@ -433,10 +463,17 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
     persistSubjects(subjects.map(s => {
       const order = orderOf.get(s.id) ?? s.order;
       return order === s.order ? s : { ...s, order, createdBy: 'human' as const };
-    }), edits).catch(() => {});
+    }), base => {
+      // База отправки могла измениться (ответ PUT другого входа): перестановка
+      // считается от неё; на чужом краю перестановка невозможна — отказ с тостом
+      const fresh = moveEdits(base, t.id, dir);
+      if (!fresh) throw new Error('Порядок тем изменился — обновите список');
+      return fresh;
+    }).catch(() => {});
   };
   const doDeleteSubject = (t: ProjectSubject) =>
-    persistSubjects(subjects.filter(s => s.id !== t.id), removeEdits(subjects, t.id)).then(() => undefined).catch(() => {});
+    persistSubjects(subjects.filter(s => s.id !== t.id), base => removeEdits(base, t.id))
+      .then(() => undefined).catch(() => {});
 
   // Перенос чата: оптимистично в список (и владельцу), ответ — сессия с сервера. Пока PUT
   // в полёте, опрос не возвращает старую тему (pendingMovesRef); отказ (тему снесла
@@ -445,6 +482,13 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
     const patch: PendingSubjectMove['patch'] = 'release' in body
       ? { subjectId: null, subjectSource: null }
       : { subjectId: body.subjectId, subjectSource: 'human' };
+    // Двойной тап — одна запись (M2-B3): тот же перенос того же чата уже в полёте.
+    // Другой выбор не гасится: он замещает полёт, и гард own() ниже останавливает
+    // ответ ушедшего заказа — его поздний ответ строку не меняет
+    const prev = pendingMovesRef.current.get(s.id);
+    if (prev && prev.settledAt == null
+      && prev.patch.subjectId === patch.subjectId
+      && prev.patch.subjectSource === patch.subjectSource) return;
     const optimistic: Session = { ...s, ...patch };
     const move: PendingSubjectMove = { patch };
     pendingMovesRef.current.set(s.id, move);
@@ -464,14 +508,22 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
         reloadSubjects();
       });
   };
-  // Новая тема из выбора: заводится и сразу принимает чат
-  const createSubjectFor = (s: Session, name: string) => {
-    persistSubjects(subjects, addEdits(subjects, name))
-      .then(fresh => {
-        const created = fresh.find(t => t.name.trim().toLowerCase() === name.trim().toLowerCase());
-        if (created) moveChatSubject(s, { subjectId: created.id });
-      })
-      .catch(() => {});
+  // Новая тема из выбора: заводится и сразу принимает чат. Отказ НЕ гасим
+  // (M2-B3д-2, блокер 2): промис уходит телу выбора — оно покажет тост с серверным
+  // текстом и сохранит ввод; выбор закрывается только успехом (тот же контракт,
+  // что у сегмента и шапки). persistSubjects при отказе сам откатывает реестр.
+  // Соответствие созданной темы — по id из результата replace, не по дословному
+  // имени (M2-B3д-3, блокер К4): серверный санитайзер перерисовывает имя
+  // («Работа!» → «Работа»), find по имени не находил тему — чат оставался на
+  // месте, а выбор закрывался «успехом»; при отсутствии соответствия
+  // createdSubjectOrThrow бросает — выбор не закрывается и ввод не теряется.
+  // База (M2-B3д-5, блокер 3): строится в момент отправки по общему источнику
+  // очереди; соответствие созданной темы считается от ТОЙ ЖЕ базы (baseUsed),
+  // а не от отрисовочной копии клика — её стёр бы ответ PUT другого входа
+  const createSubjectFor = (s: Session, name: string): Promise<unknown> => {
+    let baseUsed: ProjectSubject[] = subjects;
+    return persistSubjects(subjects, base => { baseUsed = base; return addEdits(base, name); })
+      .then(fresh => { moveChatSubject(s, { subjectId: createdSubjectOrThrow(fresh, baseUsed).id }); });
   };
 
   useEffect(() => { if (loaded) onSessionsChanged?.(sessions.length); }, [loaded, sessions.length, onSessionsChanged]);
@@ -1479,7 +1531,9 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
         onDelete={() => setDeleteTarget(s)}
         tags={chatTagsSorted(s, registry).map(name => ({ name, color: tagColor(registry, name) }))}
         onAssignTags={online ? anchor => setTagMenu(prev => prev?.sessionId === s.id ? null : { sessionId: s.id, anchor }) : undefined}
-        // Тема — у корня ветки: у вложенного чата пункта нет; офлайн — тоже нет
+        // Тема — у корня ветки: у вложенного чата пункта нет; офлайн — тоже нет.
+        // Роль фильтрует единый гейт: читателю пункт выключен с причиной
+        // (subjectDeniedReason — тот же chatActionDeniedReason, что у шапки и сегмента)
         onPickSubject={online && rootOf(s).id === s.id
           ? anchor => setSubjectMenu(prev => prev?.sessionId === s.id ? null : { sessionId: s.id, anchor })
           : undefined}
@@ -1508,6 +1562,8 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
         notifyDeniedReason={chatActionDeniedReason('notify', project, s, myUserId)}
         dossierDeniedReason={chatActionDeniedReason('dossier', project, s, myUserId)}
         expiryDeniedReason={chatActionDeniedReason('expiry', project, s, myUserId)}
+        // «Тема» — запись (M2-B3д-2, блокер 1): тот же диспетчер, что у шапки и сегмента
+        subjectDeniedReason={chatActionDeniedReason('subject', project, s, myUserId)}
         onSaveAsNote={online && notesOn ? () => handleSaveAsNote(s) : undefined}
         swipeOpen={openSwipeId === s.id}
         onSwipeToggle={open => setOpenSwipeId(open ? s.id : null)}
@@ -1761,7 +1817,8 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
           registry={subjects}
           onClose={() => setSubjectMenu(null)}
           onPick={id => { setSubjectMenu(null); moveChatSubject(subjectTarget, { subjectId: id }); }}
-          onCreate={name => { setSubjectMenu(null); createSubjectFor(subjectTarget, name); }}
+          // Закрытие — только успехом: на отказе выбор остаётся открытым с вводом
+          onCreate={name => createSubjectFor(subjectTarget, name).then(() => { setSubjectMenu(null); })}
           onRelease={() => { setSubjectMenu(null); moveChatSubject(subjectTarget, { release: true }); }}
         />
       )}
@@ -1783,23 +1840,18 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
       )}
 
       {deleteTarget && (
-        <Modal
-          title="Удалить чат?"
-          width={MODAL_W.confirm}
-          onClose={() => setDeleteTarget(null)}
-          subtitle={
-            <>
-              Чат «<strong style={{ color: C.textPrimary, fontWeight: 600 }}>{deleteTarget.name ?? 'Новый чат'}</strong>» будет удалён без возможности восстановления.
-            </>
-          }
-          footer={
-            <ModalActions
-              confirmLabel="Удалить"
-              confirmVariant="danger"
-              onConfirm={handleDelete}
-              onCancel={() => setDeleteTarget(null)}
-            />
-          }
+        // M2-B3: удаление — подтверждение вводом имени (ChatDeleteDialog, одно на
+        // все входы: список, шапка, мобильный сегмент)
+        <ChatDeleteDialog
+          displayName={deleteTarget.name ?? 'Новый чат'}
+          busy={deleteBusy}
+          onConfirm={async () => {
+            if (deleteBusyRef.current) return; // двойной тап — один запрос
+            deleteBusyRef.current = true;
+            setDeleteBusy(true);
+            try { await handleDelete(); } finally { deleteBusyRef.current = false; setDeleteBusy(false); }
+          }}
+          onCancel={() => { if (!deleteBusy) setDeleteTarget(null); }}
         />
       )}
     </div>

@@ -6,9 +6,9 @@
 // остаются в сторе нити и уходят чипом со следующим сообщением.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Check, Download, Eye, Save } from 'lucide-react';
+import { Check, Download, Eye, Save, Trash2 } from 'lucide-react';
 import {
-  Button, Chip, ConfirmDialog, Field, Modal, ModalActions, TextField, C, FS, R, SP, ICON_SIZE, ICON_STROKE, showToast, useIsMobile,
+  Button, Chip, ConfirmDialog, Field, Modal, ModalActions, SegmentedControl, TextField, C, FS, R, SP, ICON_SIZE, ICON_STROKE, showToast, useIsMobile,
 } from 'aihome_shell/kit';
 import { imageEditorApi, type ImageTransformBase, type ImageTransformOp, type ImageEncodeSpec, type ImageEncodeFormat } from '../api';
 import { AdjustPanel } from '../AdjustPanel';
@@ -18,12 +18,13 @@ import { FaceOverlay, FaceSearchScrim, type FaceLabel } from '../FaceOverlay';
 import { FaceSwapBar } from '../FaceSwapBar';
 import { FaceSwapPanel } from '../FaceSwapPanel';
 import { faceSwapView, launchFailure, clearFailures, clearFaceChange, parseFacesChangedBody, hasAssignments, faceTargetFromAssignments, faceQuoteChip, overlayTap, refusalFaces, assignmentRefusals, FS_TEXT, type NoticeSpec, type FaceUi } from '../faceSwapView';
-import { MarksTools, MobileToolbar } from '../EditorSections';
+import { MarksTools, MobileToolbar, SectionHint } from '../EditorSections';
 import { QuickActions } from '../PanelSections';
 import { isPersonalScope } from '../scope';
 import { useCharacters } from '../characters/useCharacters';
 import { SaveAsDialog } from '../SaveAsDialog';
-import { QUICK_ACTIONS, quickOffered, quickUsesOwnModel, type OutpaintRatio, type QuickAction } from '../editorInputs';
+import { OUTPAINT_RATIOS, QUICK_ACTIONS, quickOffered, quickUsesOwnModel, type OutpaintRatio, type QuickAction } from '../editorInputs';
+import { aspectLabel } from '../context/format';
 import { hasMaskMark, type Mark, type Tool } from '../marks';
 import { defaultStem, nameStem } from '../saveAs';
 import { splitPath } from '../format';
@@ -101,6 +102,21 @@ export function EditorModal({ projectId, sessionId, threadId, versionId = null, 
   const [saveAs, setSaveAs] = useState(false);
   const [saving, setSaving] = useState(false);
   const [transforming, setTransforming] = useState(false);
+  // Сравнение версий на мобильном холсте (макет #media «Сравнить»): состояние только экрана —
+  // сравнение читает версии стора, ничего не пишет на сервер и не запускает
+  const [compare, setCompare] = useState(false);
+  const [comparePick, setComparePick] = useState<string | null>(null);
+  // imageRace: поколение экрана — растёт при смене нити или открытой версии (A→B); состояние
+  // сравнения привязано к экрану. Запоздалые результаты старого поколения не применяются
+  const genRef = useRef(0);
+  useEffect(() => {
+    genRef.current++;
+    setCompare(false);
+    setComparePick(null);
+  }, [threadId, versionId]);
+  // imageRace: замок по нити и действию — пока правка/запуск в полёте, второй тап того же
+  // действия сливается, а не дублирует запрос
+  const inflight = useRef(new Map<string, Promise<void>>());
   const { status } = useJobStatus(projectId, thread?.pendingJobId ?? null);
   const catalog = useCatalog(projectId);
   const prefs = usePrefs(projectId);
@@ -196,6 +212,9 @@ export function EditorModal({ projectId, sessionId, threadId, versionId = null, 
   // Правка открытой не текущей версии: сначала она становится текущей
   const ensureCurrent = async () => (isCurrent || !viewed ? true : continueFrom(projectId, sessionId, thread, viewed.id));
   const fresh = () => getThreadsState(sessionId).threads.find(t => t.id === thread.id) ?? thread;
+  // Проверка области (imageRace): нить всё ещё в сторе ТЕКУЩЕЙ области (ключ области + чат).
+  // Если store-событие забрало нить, запоздалая правка/запуск никуда не пишут
+  const stillOwned = () => getThreadsState(sessionId).threads.some(t => t.id === thread.id);
 
   const setMarks = (ms: Mark[]) => {
     if (ms.length && !isCurrent) void ensureCurrent();
@@ -217,18 +236,33 @@ export function EditorModal({ projectId, sessionId, threadId, versionId = null, 
     ? { stepId: viewedStep } : baseFile ? { path: baseFile } : null;
   const runTransform = async (ops: ImageTransformOp[], encode: ImageEncodeSpec | null) => {
     if (!transformBase) return;
+    // imageRace: замок по нити и действию — повторный тап «Применить» в полёте правки
+    // сливается, а не пишет второй шаг
+    const lockKey = `${thread.id}:transform`;
+    if (inflight.current.has(lockKey)) return;
+    const gen = genRef.current;
     setTransforming(true);
-    try {
-      if (!(await ensureCurrent())) return;
-      const r = await api.transform(projectId, { base: transformBase, ops, encode });
-      if (r.stepId) await applyStep(projectId, sessionId, fresh(), r.stepId);
-      setThreadMarks(thread.id, [], null);
-      setCrop(null);
-    } catch (e) {
-      showToast(`Правка не выполнена: ${(e as Error).message}`, '', 'error');
-    } finally {
-      setTransforming(false);
-    }
+    const run = (async () => {
+      try {
+        if (!(await ensureCurrent())) return;
+        if (!stillOwned()) return;
+        const r = await api.transform(projectId, { base: transformBase, ops, encode });
+        // После ожидания сверяем поколение и область: поздний шаг A не ложится на версию B
+        // и не пишется, если нить забрали из стора текущей области
+        if (genRef.current !== gen) return;
+        if (!stillOwned()) return;
+        if (r.stepId) await applyStep(projectId, sessionId, fresh(), r.stepId);
+        setThreadMarks(thread.id, [], null);
+        setCrop(null);
+      } catch (e) {
+        showToast(`Правка не выполнена: ${(e as Error).message}`, '', 'error');
+      } finally {
+        setTransforming(false);
+        inflight.current.delete(lockKey);
+      }
+    })();
+    inflight.current.set(lockKey, run);
+    await run;
   };
 
   // Умеет ли поставщик полосы действие — по каталогу, до котировки и запуска
@@ -248,12 +282,33 @@ export function EditorModal({ projectId, sessionId, threadId, versionId = null, 
     const r = availability(a);
     return r && !r.route && quickBlock(a) === r.reason ? r.fallback : null;
   };
-  // Быстрое действие запускает генерацию и закрывает попап: версии лягут в ленту внизу
+  // Быстрое действие запускает генерацию и закрывает попап: версии лягут в ленту внизу.
+  // imageRace: замок по нити и действию (два тапа — один запуск), проверка области и сверка
+  // поколения после ожидания: запоздалый A после A→B интерфейс B не трогает
   const runQuick = async (a: QuickAction, provider?: string) => {
-    if (!(await ensureCurrent())) return;
-    const ok = await launchThread(projectId, sessionId, fresh(), a === 'outpaint' ? { kind: a, ratio } : { kind: a }, provider ? { provider } : undefined);
-    if (ok && quickUsesOwnModel(a)) showToast('Улучшаем лица — один вариант', '', 'info');
-    if (ok && !legacy) closeEditor();
+    const lockKey = `${thread.id}:${a}:${provider ?? ''}`;
+    if (inflight.current.has(lockKey)) return;
+    const gen = genRef.current;
+    const run = (async () => {
+      try {
+        if (!(await ensureCurrent())) return;
+        // Проверка области: после ожидания нить всё ещё в сторе текущей области
+        if (!stillOwned()) return;
+        const ok = await launchThread(projectId, sessionId, fresh(), a === 'outpaint' ? { kind: a, ratio } : { kind: a }, provider ? { provider } : undefined);
+        // Поколение: человек уже переключился на другую версию — запуск свой, но окно B
+        // не закрываем и не показываем уведомление по его результату
+        if (genRef.current !== gen) return;
+        if (ok && quickUsesOwnModel(a)) showToast('Улучшаем лица — один вариант', '', 'info');
+        if (ok && !legacy) closeEditor();
+      } catch (e) {
+        // Отказ уже показан launchThread-ом; этот catch — страховка от необработанного исключения
+        showToast(`Генерация не запущена: ${(e as Error).message}`, '', 'error');
+      } finally {
+        inflight.current.delete(lockKey);
+      }
+    })();
+    inflight.current.set(lockKey, run);
+    await run;
   };
 
   const save = async () => { setSaving(true); await saveToProject(projectId, sessionId, thread, viewedStep); setSaving(false); };
@@ -335,6 +390,49 @@ export function EditorModal({ projectId, sessionId, threadId, versionId = null, 
     } finally {
       setFaceUi(u => ({ ...u, submitting: false }));
     }
+  };
+
+  // ── Сравнение версий (мобила, макет #media «Сравнить») ──
+  // compareOn: сравнение занимает холст; в режимах подстановки/обрезки/предпросмотра не
+  // мешает. Выбор — только просмотр: ни записей в стор, ни запросов к серверу
+  const compareable = !legacy && versionsOf(thread).filter(v => versionHasImage(thread, v)).length > 1;
+  const comparePicks = versionsOf(thread).filter(v => v.id !== ORIGIN && versionHasImage(thread, v));
+  const compareOn = compare && compareable && !faceSwapMode && !crop && !preview;
+  const compareOrigin = compareOn ? findVersion(thread, ORIGIN) : null;
+  const comparePickVersion = compareOn
+    ? findVersion(thread, comparePick) ?? (viewed && viewed.id !== ORIGIN && versionHasImage(thread, viewed) ? viewed : comparePicks[0] ?? null)
+    : null;
+  const compareView = compareOrigin && comparePickVersion && compareOrigin.id !== comparePickVersion.id ? (
+    <div data-compare-view="" style={{ display: 'flex', gap: SP.sm, flex: 1, minHeight: 0, padding: SP.sm, boxSizing: 'border-box' }}>
+      {(
+        [
+          ['origin', compareOrigin],
+          ['pick', comparePickVersion],
+        ] as const
+      ).map(([slot, v]) => {
+        const vsrc = versionSrc(projectId, thread, v);
+        return (
+          <div key={slot} data-compare-pane={slot} style={{
+            flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: SP.xs,
+            background: C.bgPanel, border: `1px solid ${C.borderLight}`, borderRadius: R.md,
+            padding: SP.xs, overflow: 'hidden',
+          }}>
+            {/* Оригинал и выбранная версия различимы: подпись и картинка (порядок макета) */}
+            <span style={{ fontSize: FS.xs, fontWeight: 600, color: C.textHeading, textAlign: 'center' }}>
+              {versionName(v)}{v.id === thread.currentVersionId ? ' · в работе' : ''}
+            </span>
+            {vsrc
+              ? <img src={vsrc} alt={versionName(v)} style={{ flex: 1, minHeight: 0, width: '100%', objectFit: 'contain', display: 'block' }} />
+              : <span style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: FS.sm, color: C.textMuted }}>Картинки нет</span>}
+          </div>
+        );
+      })}
+    </div>
+  ) : null;
+  const toggleCompare = () => {
+    if (compare) { setCompare(false); return; }
+    setComparePick(viewed && viewed.id !== ORIGIN && versionHasImage(thread, viewed) ? viewed.id : comparePicks[0]?.id ?? null);
+    setCompare(true);
   };
 
   const canvas = shownSrc ? (
@@ -438,6 +536,23 @@ export function EditorModal({ projectId, sessionId, threadId, versionId = null, 
           <MarksTools tool={tool} onTool={setTool} marksCount={marks.length} onClear={() => setMarks([])} disabled={!!preview || !!crop} />
         </Section>
       )}
+      {/* Мобила: формат виден и выбирается (макет #media «Формат»): пропорции дорисовки —
+          тот же выбор `ratio`, что у быстрых действий; правка размер не меняет —
+          исходник остаётся в версиях, формат и вес берутся из ответа картинки */}
+      {mobile && hasImage && (
+        <Section title="Формат" meta={dims ? `исходник ${aspectLabel(dims.w, dims.h)}` : undefined}>
+          <div data-format-section="" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
+              <span style={{ fontSize: FS.xs, color: C.textMuted }}>Пропорции дорисовки (для «Дорисовать за края»)</span>
+              <SegmentedControl value={ratio} onChange={v => setRatio(v)} options={OUTPAINT_RATIOS.map(r => ({ value: r, label: r }))} />
+            </div>
+            <SectionHint>
+              Правка и «Убрать фон» размер не меняют{sourceInfo?.format ? ` (сейчас ${sourceInfo.format})` : ''} — как у исходника;
+              обрезка — рамкой на холсте. Исходник останется в версиях.
+            </SectionHint>
+          </div>
+        </Section>
+      )}
       <Section title="Быстрые действия" meta="сразу, без промпта">
         <QuickActions actions={quickActions} blockReason={quickBlock} fallback={quickFallback} ratio={ratio} onRatio={setRatio}
           onRun={(a, provider) => { void runQuick(a, provider); }} />
@@ -466,6 +581,22 @@ export function EditorModal({ projectId, sessionId, threadId, versionId = null, 
               </Chip>
             ))}
           </div>
+          {/* Мобила: сравнение версий (макет #media «Сравнить») — оригинал и выбранная
+              версия, две подписанные панели на холсте; выбор — только просмотр */}
+          {mobile && compareable && !faceSwapMode && !crop && !preview && (
+            <div data-compare-row="" style={{ display: 'flex', flexWrap: 'wrap', gap: SP.xs, alignItems: 'center' }}>
+              <Button size="sm" variant={compareOn ? 'ghostAccent' : 'ghostFilled'} dataTestId="compare-toggle"
+                onClick={toggleCompare}>
+                {compareOn ? 'К картинке' : 'Сравнить'}
+              </Button>
+              {compareOn && comparePicks.map(v => (
+                <Button key={v.id} size="sm" pill variant={comparePick === v.id ? 'ghostAccent' : 'ghostFilled'}
+                  dataTestId={`compare-pick-${v.id}`} onClick={() => setComparePick(v.id)}>
+                  {versionShort(v)}
+                </Button>
+              ))}
+            </div>
+          )}
         </Section>
       )}
       {legacy && chain.length > 0 && (
@@ -521,6 +652,11 @@ export function EditorModal({ projectId, sessionId, threadId, versionId = null, 
                   : 'Пометки уйдут со следующим сообщением — в режиме «Картинка» или агенту'}
               </span>
             )}
+            {/* Видимое назначение сохранения (макет #media «Сохранить в…»): до нажатия видно,
+                куда ляжет файл — проект и его папка либо «Личное»; ключ области у модалки */}
+            <span data-save-scope="" style={{ marginRight: 'auto', fontSize: FS.xs, color: C.textMuted }}>
+              {personal ? `Куда: в «Личное» · ${folder}/` : `Куда: в проект · ${folder ? `${folder}/` : 'корень проекта'}`}
+            </span>
             {personal && (
               <Button size="sm" variant="secondary" leftIcon={ic(Download)} disabled={!src || !hasImage || transforming}
                 onClick={() => { if (src) void download(src, mime => (viewed ? downloadName(thread, viewed, mime) : threadName(thread))); }}>
@@ -538,9 +674,30 @@ export function EditorModal({ projectId, sessionId, threadId, versionId = null, 
         {/* Телефон: холст фиксированной высоты, секции ниже прокручиваются вместе с телом окна */}
         <div style={{ display: 'flex', flexDirection: mobile ? 'column' : 'row', flex: mobile ? (faceSwapMode ? '1 0 auto' : 'none') : 1, minHeight: 0 }}>
           <div style={{
-            display: 'flex', background: C.bgInset, minWidth: 0,
+            display: 'flex', background: C.bgInset, minWidth: 0, position: 'relative',
             ...(mobile ? { height: 360, flexShrink: 0 } : { flex: 1, minHeight: 0 }),
-          }}>{canvas}</div>
+          }}>
+            {compareView ?? canvas}
+            {/* Явные пометки на мобильном холсте (макет #media «Пометки · N»): счётчик и очистка
+                на виду всё время редактирования, включая сравнение; цели — ≥40 (Button mobile) */}
+            {mobile && hasImage && (
+              <div data-marks-bar="" style={{ position: 'absolute', top: SP.sm, right: SP.sm, display: 'flex', alignItems: 'center', gap: SP.xxs, zIndex: 2 }}>
+                <span data-marks-count="" style={{
+                  display: 'inline-flex', alignItems: 'center', minHeight: 32, padding: `0 ${SP.sm}px`,
+                  borderRadius: R.max, background: C.bgPanel, border: `1px solid ${C.borderLight}`,
+                  color: C.textSecondary, fontSize: FS.xs, fontWeight: 600,
+                }}>
+                  Пометки · {marks.length}
+                </span>
+                <Button size="sm" variant="secondary" dataTestId="marks-clear" disabled={!marks.length}
+                  title="Очистить пометки" ariaLabel="Очистить пометки"
+                  leftIcon={<Trash2 size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
+                  onClick={() => setMarks([])}>
+                  Очистить
+                </Button>
+              </div>
+            )}
+          </div>
           {side}
         </div>
       </Modal>

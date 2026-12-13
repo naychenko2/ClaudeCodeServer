@@ -140,9 +140,16 @@ public class ProjectCapabilitiesGuardTests
         ["backend/ClaudeHomeServer.Core/Services/Execution/IsolationOptions.cs"] = (1, "LLM-провайдер"),
         // Ценовой класс провайдера (/api/models): локальный LLM-провайдер → бесплатно.
         ["backend/ClaudeHomeServer/Services/ModelCatalogService.cs"] = (1, "LLM-провайдер"),
+        // F1 (вынос providerKeyOf в modelCatalog, 748eba9d3): чтение isLocal провайдера
+        // из каталога (capability движка) — тот же класс «чужой смысл», что isLocal
+        // в models.ts ниже; к локальности проекта не относится.
+        ["frontend/src/lib/modelCatalog.ts"] = (1, "LLM-провайдер"),
         // Фронт: признак локальности LLM-провайдера (isLocal в capabilities провайдера)
-        // — про провайдера, не про локальность проекта.
-        ["frontend/src/lib/models.ts"] = (1, "LLM-провайдер"),
+        // — про провайдера, не про локальность проекта. B4 фичи «Запрещённые провайдеры
+        // в локальных проектах» добавил второе: комментарий localProjectCatalogId —
+        // «не deviceId и не isLocal движка» (локальность проекта решает матрица
+        // capabilities, host='device'), упоминание чужих смыслов, не проверка.
+        ["frontend/src/lib/models.ts"] = (2, "LLM-провайдер"),
         ["frontend/src/lib/spendSources.ts"] = (6, "LLM-провайдер"),
         // Фича «одна карточка провайдера» (spend-provider-card) добавила четыре вхождения:
         // ценовые подписи и карточки строятся по caps.isLocal провайдера, не по проекту.

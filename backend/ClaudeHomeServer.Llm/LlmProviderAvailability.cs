@@ -50,10 +50,10 @@ public class LlmProviderAvailability(LlmProviderRegistry providers, ClaudeSubscr
     // включая ненастроенных (available=false — легальное значение строки), а запрещённая
     // строка в локальном ответе УДАЛЯЕТСЯ целиком (решение 12.12), не помечается.
     // Регистр ключа не важен: реестр хранит ключи в OrdinalIgnoreCase-словаре (GetByKey).
-    // В серверных проектах флаг не действует (локальность проекта — ADR-016, проект,
-    // привязанный к устройству). Не смешивать с признаком локального провайдера
-    // (LlmProviderConfig): там — где жив движок провайдера, здесь — в каких проектах
-    // он запрещён. Два независимых признака.
+    // В серверных проектах флаг не действует (локальный проект — Project.DeviceId != null,
+    // ADR-016). Не смешивать с IsLocal (признак LLM-провайдера, LlmProviderConfig): там —
+    // где жив движок провайдера, здесь — в каких проектах он запрещён. Два независимых
+    // признака.
     public bool IsHiddenInProject(string? providerKey, bool isLocalProject) =>
         isLocalProject && providers.GetByKey(providerKey) is { HiddenInLocalProjects: true };
 

@@ -1837,6 +1837,14 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         _teamDecision.RespondTeamPlanAsync(sessionId, planId, decision, subtaskId,
             executorPersonaId, userId, feedback);
 
+    // SA1: продолжение после согласования плана версии N — ОДНА функция на обе двери
+    // (хаб «Запустить» и REST-дверь «Согласовать»); тело в TeamDecisionService.
+    // Обёртка — существующий доступ Main → Services/Team (как RespondTeamPlanAsync выше):
+    // TasksController (та же сборка) зовёт её, новый шов не заводится.
+    internal Task<PlanContinuation> ContinueAfterPlanApprovedAsync(string sessionId,
+        string planTaskId, int version, string? actorUserId) =>
+        _teamDecision.ContinueAfterPlanApprovedAsync(sessionId, planTaskId, version, actorUserId);
+
     // Гасим устаревшую карточку и объясняем человеку, почему решение по ней не сработало.
     // Тело — в TeamPlanService (волна В). Обёртка сохранена ради сигнатуры и единого
     // канала: RespondTeamPlanAsync вызывает её в той же ветке, что и раньше.
@@ -2789,8 +2797,22 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     bool ITeamRunState.TryClaimTeamPlanning(string sessionId) =>
         _teamRunState.TryClaimTeamPlanning(sessionId);
 
+    // AR1 (пункт б): метка видимого отказа маркера работы по ключу чат+стадия —
+    // реализация в SessionStore (образец — TryClaimTeamPlanning выше), фасад делегирует.
+    bool ITeamRunState.TryNotifyMarkerRejection(string sessionId, TeamImplementStage stage) =>
+        _teamRunState.TryNotifyMarkerRejection(sessionId, stage);
+
     bool ITeamRunState.RollbackTeamPlanningClaim(string sessionId) =>
         _teamRunState.RollbackTeamPlanningClaim(sessionId);
+
+    // SA1: резерв «раздача волны карточки {planId} версии N начата» — делегирование тому же
+    // SessionStore (ключ карточка+версия, R-SA1 B1; образцы — клейма тишины и входа в
+    // планирование выше).
+    bool ITeamRunState.TryClaimTeamWave(string sessionId, string planId, int version) =>
+        _teamRunState.TryClaimTeamWave(sessionId, planId, version);
+
+    bool ITeamRunState.RollbackTeamWaveClaim(string sessionId, string planId, int version) =>
+        _teamRunState.RollbackTeamWaveClaim(sessionId, planId, version);
 
     bool ITeamNotifier.IsSessionBusy(string sessionId)
     {

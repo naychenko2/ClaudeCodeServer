@@ -126,6 +126,19 @@ describe('TeamPlanView — блок «Замысел» и ссылка на по
     const html = render(card({}, { resolved: true, approved: false }));
     expect(html).toContain('План отменён');
   });
+
+  // SA3 (п. 3): решение по плану пришло через REST (StageResultCard, stage-decision) —
+  // сервер гасит карточку переизданием team_plan с resolved=true, approved=true
+  // (TeamDecisionService.ContinueAfterPlanApprovedCoreAsync). Вторая карточка плана в
+  // чате обязана показаться РЕШЁННОЙ: без кнопки «Запустить» и без плашки
+  // «на подтверждении» — повторное согласование той же версии не предлагают.
+  it('карточка, решённая через REST (resolved && approved) — показана решённой, без «Запустить»', () => {
+    const html = render(card({}, { resolved: true, approved: true }));
+    expect(html).toContain('План запущен');
+    expect(html).not.toContain('Запустить');
+    expect(html).not.toContain('Изменить план');
+    expect(html).not.toContain('на подтверждении');
+  });
 });
 
 // Переключатель «Текстом/Схемой»: схема детерминированная,

@@ -38,7 +38,7 @@ import {
 } from './format';
 import { useHygieneSnapshot } from './useHygieneSnapshot';
 import { useHygieneScan } from './useHygieneScan';
-import type { HygieneCleanResult, HygienePlan, HygienePassRecord, HygieneSnapshot, HygieneTreeEntry } from './types';
+import type { HygieneCleanResult, HygienePassRecord, HygienePlan, HygienePlanScope, HygieneSnapshot, HygieneTreeEntry } from './types';
 
 // Моноширинные числа (объёмы, счётчики)
 const mono: CSSProperties = { fontFamily: FONT.mono, fontSize: FS.sm, color: C.textSecondary };
@@ -148,6 +148,14 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
   const scan = useHygieneScan();
   const [busyPlan, setBusyPlan] = useState(false);
   const [busyClean, setBusyClean] = useState(false);
+  // Пустой план (0 объектов): диалог с пустым списком не открывается, вместо
+  // него честная строка под кнопкой (дефект 05541a60, фронт-часть)
+  const [emptyPlan, setEmptyPlan] = useState(false);
+  // Охват последнего ответа /plan (ревью 8686bf6c, п.3): сервер отдаёт scope
+  // только в ответе, до первого ответа охват неизвестен — подсказка ожидания
+  // не утверждает его зря. Хранится между вызовами: план опирается на тот же
+  // конфиг (OnlyProjects/selectedIds), что и предыдущий.
+  const [planScope, setPlanScope] = useState<HygienePlanScope | null>(null);
   // Раскрытые проекты (внутри раскрытия «Проекты и причины»)
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // Четыре раскрытия первого экрана: все свёрнуты при открытии панели
@@ -182,8 +190,15 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
   const doPlan = async (thenClean: boolean): Promise<void> => {
     setBusyPlan(true);
     setActionError(null);
+    setEmptyPlan(false);
     try {
       const p = await hygieneApi.plan();
+      setPlanScope(p.scope ?? null);
+      // Пустой план — не диалог с пустым списком: честно говорим, что удалять
+      // нечего (дефект 05541a60). Гейт — только для чистки: у «Показать план
+      // уборки» пустой список и раньше показывал диалог с честной строкой
+      // «Кандидатов нет — чистить нечего» (ревью 8686bf6c, п.4)
+      if (thenClean && p.items.length === 0) { setEmptyPlan(true); return; }
       if (thenClean) { setAllScopeAck(false); setCleanDialog(p); } else setPlanDialog(p);
     } catch (e) {
       const err = e as { body?: { detail?: string }; message?: string } | null;
@@ -473,12 +488,16 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
               <RefreshCw size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
               {scanning ? 'Сканируем…' : 'Сканировать'}
             </Button>
+            {/* Видимая загрузка построения плана (дефект «Почистить не даёт отклика»):
+                пока POST /plan в полёте, кнопка — со спиннером и текстом ожидания */}
             <Button
-              variant="ghost" size={isMobile ? 'md' : 'sm'} disabled={busyPlan}
+              variant="ghost" size={isMobile ? 'md' : 'sm'} loading={busyPlan}
               onClick={() => { void doPlan(false); }}
             >
-              <FlaskConical size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
-              Показать план уборки
+              {/* Иконку на время loading не рисуем: кнопка со спиннером (Button loading)
+                  показывала бы сразу спиннер и иконку — ревью 05541a60 минор 5 */}
+              {!busyPlan && <FlaskConical size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
+              {busyPlan ? 'Составляю план…' : 'Показать план уборки'}
             </Button>
             {/* Опасное действие — отдельный блок через воздух. Подпись подчиняется
                 контракту бэка: ручная чистка работает только при Mode=On, поэтому
@@ -493,16 +512,43 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
               }}>
                 Опасное действие
               </span>
+              {/* Отклик на долгом /plan (дефект 05541a60): пока план составляется,
+                  кнопка в состоянии загрузки — «нажал» видно, а не «ничего не
+                  происходит»; та же загрузка на время чистки (кнопка за
+                  диалогом — там loading несёт ModalActions). busyPlan из disabled
+                  убран: Button сам блокируется при loading */}
               <Button
                 variant="danger" size={isMobile ? 'md' : 'sm'} fullWidth
-                disabled={busyPlan || busyClean || scanning || !cleanAllowed}
+                loading={busyPlan || busyClean}
+                disabled={busyClean || scanning || !cleanAllowed}
                 title={cleanAllowed ? undefined
                   : snapshot.mode === 'DryRun' ? 'В сухом прогоне удаления нет' : 'Уборка выключена'}
                 dataTestId="hygiene-clean-btn"
                 onClick={() => { if (cleanAllowed) void doPlan(true); }}
               >
-                Почистить
+                {busyClean ? 'Чищу…' : busyPlan ? 'Составляю план…' : 'Почистить'}
               </Button>
+              {busyPlan && (
+                // Охват из ответа /plan (ревью 8686bf6c, п.3): «по всем
+                // проектам» — только когда сервер сказал scope.kind='all';
+                // до первого ответа охват не называем. План строится по
+                // снимку инвентаря, а не полным обходом — «ищу по парку»
+                // здесь было бы неправдой
+                <span data-testid="hygiene-plan-busy-hint" style={{ fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.4 }}>
+                  Готовлю план по снимку инвентаря
+                  {planScope?.kind === 'all' ? ' по всем проектам'
+                    : planScope?.kind === 'whitelist' ? ' в белом списке проектов'
+                    : planScope?.kind === 'selected' ? ' в выбранных проектах'
+                    : ''}…
+                </span>
+              )}
+              {emptyPlan && (
+                // Сервер причину пустого плана не сообщает (ревью 8686bf6c,
+                // п.2): текст не приписывает ему «перепроверку»
+                <span data-testid="hygiene-empty-plan" style={{ fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.4 }}>
+                  Кандидатов нет — удалять нечего
+                </span>
+              )}
               <span style={{ fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.4 }}>
                 {cleanAllowed
                   ? 'Ручная чистка удалит только то, что прошло перепроверку. Ветки останутся — удаляются рабочие каталоги.'
@@ -870,11 +916,21 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
             />
           }
         >
-          {/* Объём в диалоге не показываем: план (POST /plan) несёт пути и решения,
-              но не размеры — врать цифрой нельзя */}
-          <div style={{ fontSize: FS.sm, color: C.textSecondary }}>
-            {cleanDialog.items.length} деревьев
+          {/* Объём (ревью 05541a60 минор 4): оценка «≈» показывается только когда план
+              построен по снимку инвентаря (source ≠ 'collect') — панельный снимок при этом
+              есть; при плане полным обходом оценка из снимка была бы «≈ 0 Б» при непустом
+              плане. Число объектов — из самого плана */}
+          <div data-testid="hygiene-clean-volume" style={{ fontSize: FS.sm, color: C.textSecondary }}>
+            {cleanDialog.items.length} {cleanDialog.items.length === 1 ? 'дерево' : 'деревьев'}
+            {cleanDialog.source !== 'collect' && snapshot ? ` · ≈ ${formatBytes(plan.bytes)}` : ''}
           </div>
+          {/* Возраст снимка (ревью 05541a60 минор 6): человек видит, по какому снимку
+              построен план — решения на нём заморожены на момент скана */}
+          {cleanDialog.source === 'snapshot' && cleanDialog.scannedAt && (
+            <div data-testid="hygiene-clean-snapshot-age" style={{ fontSize: FS.xs, color: C.textMuted, marginTop: SP.xs }}>
+              План по снимку инвентаря от {formatWhen(cleanDialog.scannedAt)}
+            </div>
+          )}
           {/* Охват плана (хвост R-S17-д, п.1): план может идти по всему парку —
               человек видит это до чистки, а не после */}
           {cleanDialog.scope && (
@@ -936,8 +992,18 @@ export function HygienePanel({ isMobile }: { isMobile: boolean }) {
           onClose={() => setCleanResult(null)}
           footer={<Button variant="primary" size="md" onClick={() => setCleanResult(null)}>Закрыть</Button>}
         >
+          {/* Честный итог (дефект «Почистить… молчит»): если не удалено ничего —
+              прямая строка «Ничего не удалено», а не нули в счётчиках; cleaned —
+              очищенные артефакты (дерево живо), поле могло не прийти — Optional */}
+          {cleanResult.removed.length === 0 && (cleanResult.cleaned ?? []).length === 0 && (
+            <div data-testid="hygiene-clean-nothing" style={{
+              fontSize: FS.sm, color: C.warningText, marginBottom: SP.sm,
+            }}>
+              Ничего не удалено — все объекты пропущены перед сносом{cleanResult.aborted ? '' : ' (причины ниже)'}
+            </div>
+          )}
           <div style={{ fontSize: FS.base, color: C.textPrimary }}>
-            Удалено {cleanResult.removed.length} ·{' '}
+            Удалено {cleanResult.removed.length} · очищено {(cleanResult.cleaned ?? []).length} ·{' '}
             <span style={{ ...mono, color: C.successText }}>освобождено {formatBytes(cleanResult.freedBytes)}</span> ·{' '}
             пропущено {cleanResult.skipped.length}
           </div>

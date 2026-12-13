@@ -1604,8 +1604,9 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         {
             handed = p;
             var fid = s.TeamImplement!.FeatureId!;
-            CreateStep(s.ProjectId!, fid, s.Id, p.Subtasks[0].Title);
-            return Task.CompletedTask;
+            // R-SA1 M1: хук отдаёт ФАКТИЧЕСКИ созданные задачи волны (пустой список
+            // означал бы «волна ничего не раздала»).
+            return Task.FromResult<IReadOnlyList<TaskItem>>([CreateStep(s.ProjectId!, fid, s.Id, p.Subtasks[0].Title)]);
         };
         // Вводная человека: классификация работой открыла новую итерацию (бюджет и счёт волн
         // с нуля — M6: сброс по маркеру, а не по приёму сообщения)
@@ -1650,7 +1651,7 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         SetAdditionalPlannerAnswer(backend);
         await _sut.SetTeamImplementAutoAsync(session.Id, autoWaves: false, userId: TestUserId);
         var started = false;
-        _sut.TeamHandlers.WaveStarter = (_, _, _) => { started = true; return Task.CompletedTask; };
+        _sut.TeamHandlers.WaveStarter = (_, _, _) => { started = true; return Task.FromResult<IReadOnlyList<TaskItem>>([]); };
 
         await _sut.HandleTeamTurnEndAsync(session.Id, "<team:work>добавить выгрузку в XLSX</team>", failed: false);
 
@@ -1666,7 +1667,7 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
     {
         var (session, _, _) = await MakeIdleStabAsync("ti-talk");
         var started = false;
-        _sut.TeamHandlers.WaveStarter = (_, _, _) => { started = true; return Task.CompletedTask; };
+        _sut.TeamHandlers.WaveStarter = (_, _, _) => { started = true; return Task.FromResult<IReadOnlyList<TaskItem>>([]); };
 
         await _sut.HandleTeamTurnEndAsync(session.Id,
             "Киру выбрал планировщик: фронтовая часть — её зона.", failed: false);
@@ -1774,7 +1775,7 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
     {
         var (session, backend, _) = await MakeIdleStabAsync("ti-additional-stop");
         SetAdditionalPlannerAnswer(backend);
-        _sut.TeamHandlers.WaveStarter = (_, _, _) => Task.CompletedTask;
+        _sut.TeamHandlers.WaveStarter = (_, _, _) => Task.FromResult<IReadOnlyList<TaskItem>>([]);
         SetTeamTurnFromHuman(GetEntry(session.Id), true);
         await _sut.HandleTeamTurnEndAsync(session.Id, "<team:work>добавить XLSX</team>", failed: false);
         var info = Sent<TeamEscalationMessage>().Last();
@@ -1804,7 +1805,7 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
     {
         var (session, backend, _) = await MakeIdleStabAsync("ti-additional-stop-twice");
         SetAdditionalPlannerAnswer(backend);
-        _sut.TeamHandlers.WaveStarter = (_, _, _) => Task.CompletedTask;
+        _sut.TeamHandlers.WaveStarter = (_, _, _) => Task.FromResult<IReadOnlyList<TaskItem>>([]);
         SetTeamTurnFromHuman(GetEntry(session.Id), true);
         await _sut.HandleTeamTurnEndAsync(session.Id, "<team:work>добавить XLSX</team>", failed: false);
         var info = Sent<TeamEscalationMessage>().Last();
@@ -1995,8 +1996,7 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         _sut.TeamHandlers.WaveStarter = (s, p, _) =>
         {
             var fid = s.TeamImplement!.FeatureId!;
-            CreateStep(s.ProjectId!, fid, s.Id, "шаг волны");
-            return Task.CompletedTask;
+            return Task.FromResult<IReadOnlyList<TaskItem>>([CreateStep(s.ProjectId!, fid, s.Id, "шаг волны")]);
         };
         await _sut.HandleTeamTurnEndAsync(session.Id, "<team:work>экспорт</team>", failed: false);
         var planId = Sent<TeamPlanMessage>().Last().PlanId;
@@ -2076,7 +2076,7 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         await _sut.HandleTeamTurnEndAsync(session.Id,
             "<escalate:clarify>неясен формат</escalate>", failed: false);
         var started = false;
-        _sut.TeamHandlers.WaveStarter = (_, _, _) => { started = true; return Task.CompletedTask; };
+        _sut.TeamHandlers.WaveStarter = (_, _, _) => { started = true; return Task.FromResult<IReadOnlyList<TaskItem>>([]); };
         _plannerAnswer = $$"""
             {"summary":"Экспорт в XLSX","assumptions":["формат — XLSX, как в соседнем модуле"],
              "changes":["CSV заменён на XLSX","под-задача про кнопку убрана"],
@@ -2111,7 +2111,7 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         var (session, plan, _) = await MakeStabWithPlanAndStarterAsync("ti-edit-plan");
         SetReplannedPlannerAnswer(GetAnyPersona(session), "ревью убрано из плана");
         var started = false;
-        _sut.TeamHandlers.WaveStarter = (_, _, _) => { started = true; return Task.CompletedTask; };
+        _sut.TeamHandlers.WaveStarter = (_, _, _) => { started = true; return Task.FromResult<IReadOnlyList<TaskItem>>([]); };
 
         var updated = await _sut.RespondTeamPlanAsync(session.Id, plan.Id, TeamPlanDecision.Edit,
             feedback: "убери ревью из плана", userId: TestUserId);
@@ -2152,7 +2152,7 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         await _sut.RespondTeamPlanAsync(session.Id, plan.Id, TeamPlanDecision.Edit,
             feedback: "убери ревью", userId: TestUserId);
         var started = false;
-        _sut.TeamHandlers.WaveStarter = (_, _, _) => { started = true; return Task.CompletedTask; };
+        _sut.TeamHandlers.WaveStarter = (_, _, _) => { started = true; return Task.FromResult<IReadOnlyList<TaskItem>>([]); };
 
         var result = await _sut.RespondTeamPlanAsync(session.Id, plan.Id, TeamPlanDecision.Run,
             userId: TestUserId);
@@ -2409,7 +2409,7 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
             .SupersededBy.Should().Be(2, "устаревшая карточка помечена версией-заменой");
         await _sut.HandleTeamTurnEndAsync(session.Id, "<team:work>экспорт, но в XLSX</team>", failed: false);
         var started = false;
-        _sut.TeamHandlers.WaveStarter = (_, _, _) => { started = true; return Task.CompletedTask; };
+        _sut.TeamHandlers.WaveStarter = (_, _, _) => { started = true; return Task.FromResult<IReadOnlyList<TaskItem>>([]); };
 
         var result = await _sut.RespondTeamPlanAsync(session.Id, stale, TeamPlanDecision.Run,
             userId: TestUserId);
@@ -2724,7 +2724,7 @@ public class SessionManagerTeamLoopTests : SessionManagerTestBase
         var (session, backend, _) = await MakeIdleStabAsync("ti-agent-input");
         SetAdditionalPlannerAnswer(backend);
         var started = false;
-        _sut.TeamHandlers.WaveStarter = (_, _, _) => { started = true; return Task.CompletedTask; };
+        _sut.TeamHandlers.WaveStarter = (_, _, _) => { started = true; return Task.FromResult<IReadOnlyList<TaskItem>>([]); };
         // Ход агента: флаг «вводная от человека» не выставлен (по умолчанию false)
 
         await _sut.HandleTeamTurnEndAsync(session.Id, "<team:work>добавить выгрузку в XLSX</team>", failed: false);

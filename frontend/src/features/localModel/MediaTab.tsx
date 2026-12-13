@@ -177,6 +177,23 @@ function HeavyBadge() {
   );
 }
 
+// === Бейдж «Площадка» (М7ф) ===
+// Прогон поставлен медиа-шлюзом площадки (row.gateway): GPU держит не наш ComfyUI,
+// а стенд поставщика. Форма та же, что у «тяжёлой», тон — информационный
+// (пара C.info/C.infoBg, как у бейджей DossierHistoryPanel и specialRules)
+function GatewayBadge() {
+  return (
+    <span style={{
+      flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 3,
+      background: C.infoBg, color: C.info, borderRadius: R.max,
+      padding: `1px ${SP.xs}px`, fontSize: 10.5, fontWeight: 700, whiteSpace: 'nowrap',
+    }}>
+      <Server size={11} strokeWidth={ICON_STROKE} />
+      Площадка
+    </span>
+  );
+}
+
 // === «Сейчас считается» ===
 // Строка задачи: плитка вида, операция (FS.sm 600 C.textHeading, многоточие),
 // бейдж «тяжёлая», чат (свой — название, чужой — «Чат другого пользователя»),
@@ -203,6 +220,7 @@ function RunningRow({ r, isMobile, onOpen }: { r: MediaRunning; isMobile: boolea
             overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           }}>{r.op}</b>
           {r.heavy && <HeavyBadge />}
+          {r.gateway === true && <GatewayBadge />}
         </span>
         <span style={{
           display: 'block', fontSize: FS.xs, color: C.textMuted,
@@ -358,6 +376,7 @@ function QueueRow({ q, isMobile, onOpen }: { q: MediaQueue; isMobile: boolean; o
             overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           }}>{queueJobLabel(q)}</b>
           {q.heavy && <HeavyBadge />}
+          {q.gateway === true && <GatewayBadge />}
         </span>
         <span style={{
           display: 'block', fontSize: FS.xs, color: C.textMuted,

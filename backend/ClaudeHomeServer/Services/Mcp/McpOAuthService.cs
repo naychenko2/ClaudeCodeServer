@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using ClaudeHomeServer.Models;
@@ -28,6 +29,14 @@ public class McpOAuthException(string message, McpOAuthFailure failure = McpOAut
     : Exception(message)
 {
     public McpOAuthFailure Failure { get; } = failure;
+
+    /// <summary>
+    /// HTTP-код отказа провайдера, если отказ пришёл ответом сервера (token endpoint,
+    /// DCR). null — сетевой сбой, таймаут или разбор ответа. По нему отрицательный кэш
+    /// refresh делит провалы: 4xx — провайдер отверг сам refresh-токен (invalid_grant),
+    /// до нового входа не повторяем; 5xx и остальное — временный сбой, короткий backoff.
+    /// </summary>
+    internal int? HttpStatus { get; init; }
 }
 
 /// <summary>
@@ -92,6 +101,28 @@ public class McpOAuthService(
     // Один рефреш на (владелец, сервер): параллельные ходы иначе сожгут refresh-токен
     // друг друга — часть серверов выдаёт его одноразовым
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _refreshGates = new(StringComparer.Ordinal);
+
+    // Отрицательный кэш провалов refresh-токена (прод-инцидент 2026-12-11, Higgsfield:
+    // отозванный refresh-токен давал ~300 запросов к clerk.higgsfield.ai в час, и каждый
+    // вызов сериализовался на _refreshGates — открытие чата p95 12 с, GET …/state p50 2.8 с).
+    // Ключ тот же, что у _refreshGates: (ownerId, record.Id). Только в памяти: рестарт
+    // снимает кэш — после него один запрос на отпечаток уйдёт в сеть, это честная цена
+    // рестарта против получаса шторма.
+    private readonly ConcurrentDictionary<string, RefreshFailure> _refreshFailures = new(StringComparer.Ordinal);
+
+    // Backoff временных отказов refresh (сеть/5xx/таймаут): длинный, чтобы гасить шторм
+    // вызовов, короткий, чтобы восстанавливаться своим ходом без нового входа. Мёртвый
+    // (4xx) refresh окном не связан — он мёртв, пока refresh-токен в секрете не сменится.
+    internal TimeSpan RefreshFailureBackoff = TimeSpan.FromSeconds(60);
+
+    // Шов для тестов: backoff проверяется подстановкой часов, а не реальным ожиданием
+    // (тот же паттерн, что у DiscoveryTimeout — internal-поле с дефолтом продукта).
+    internal Func<DateTime> Clock = () => DateTime.UtcNow;
+
+    // Запомненный провал refresh-токена. Отпечаток — SHA-256 токена, не сам токен
+    // (секрет в память/лог не кладём); At — момент записи провала; Fatal — провайдер
+    // отверг сам refresh-токен (4xx): до нового входа повторять нечего.
+    private sealed record RefreshFailure(string Fingerprint, DateTime At, bool Fatal);
 
     private sealed record Pending(
         string OwnerId, string ServerId, string Verifier, string RedirectUri,
@@ -319,7 +350,16 @@ public class McpOAuthService(
         if (!NeedsRefresh(ownerId, record, out var entry))
             return entry is null ? MarkNeedsAuth(ownerId, record, "Сервер не авторизован — нужен вход") : record;
 
-        var gate = _refreshGates.GetOrAdd(ownerId + "\n" + record.Id, _ => new SemaphoreSlim(1, 1));
+        var gateKey = ownerId + "\n" + record.Id;
+
+        // Быстрый путь ДО замка: провал refresh-токена уже запомнен — не становимся в
+        // очередь семафора и не идём в сеть (прод-инцидент 2026-12-11: мёртвый refresh
+        // Higgsfield — каждый вызов делал HTTP-запрос ~0.3–0.4 с и сериализовался
+        // на _refreshGates). Под замком та же проверка повторится — на случай гонки.
+        if (entry?.RefreshToken is { Length: > 0 } blockedToken && RefreshBlocked(gateKey, blockedToken))
+            return MarkNeedsAuth(ownerId, record, "Не удалось обновить токен — нужен вход");
+
+        var gate = _refreshGates.GetOrAdd(gateKey, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
         try
         {
@@ -334,6 +374,11 @@ public class McpOAuthService(
             if (oauth.TokenEndpoint is not { Length: > 0 } tokenEndpoint
                 || oauth.ClientId is not { Length: > 0 } clientId)
                 return MarkNeedsAuth(ownerId, current, "Настройки OAuth неполны — нужен вход");
+
+            // Под замком — та же проверка кэша: пока ждали очередь, соседний ход мог
+            // зафиксировать тот же провал
+            if (RefreshBlocked(gateKey, refreshToken))
+                return MarkNeedsAuth(ownerId, current, "Не удалось обновить токен — нужен вход");
 
             var form = new Dictionary<string, string>
             {
@@ -353,7 +398,8 @@ public class McpOAuthService(
             }
             catch (McpOAuthException ex)
             {
-                log.LogWarning("Токен MCP-сервера «{Key}» не обновился: {Error}", current.Key, ex.Message);
+                // Запоминаем провал: следующие вызовы не будут повторять поход в сеть
+                RecordRefreshFailure(gateKey, current, refreshToken, ex);
                 return MarkNeedsAuth(ownerId, current, "Не удалось обновить токен — нужен вход");
             }
         }
@@ -395,6 +441,44 @@ public class McpOAuthService(
         statuses.RecordAuthFailure(ownerId, record.Key, error);
         return null;
     }
+
+    // Блокировка провала refresh-токена: быстрый путь до замка и повтор под замком.
+    // Блок привязан к отпечатку refresh-токена, который лежит в секрете СЕЙЧАС: новый
+    // вход (StoreTokens) меняет токен — отпечаток другой, блок снят сам собой. Мёртвый
+    // (4xx) refresh в сеть не пускаем вовсе; временный сбой — только внутри backoff-окна
+    // (полуинтервал: ровно на границе попытка уже разрешена).
+    private bool RefreshBlocked(string gateKey, string refreshToken)
+    {
+        if (!_refreshFailures.TryGetValue(gateKey, out var failure)) return false;
+        if (!string.Equals(failure.Fingerprint, RefreshFingerprint(refreshToken), StringComparison.Ordinal))
+            return false;
+        return failure.Fatal || Clock() - failure.At < RefreshFailureBackoff;
+    }
+
+    // Запись провала refresh-токена. В журнал — одно предупреждение на отпечаток,
+    // а не на каждый вызов: повторами журнал забивается ровно так же, как штормом
+    // запросов (прод-инцидент 2026-12-11 — ~300 «не обновился» в час).
+    private void RecordRefreshFailure(string gateKey, McpServerRecord record,
+        string refreshToken, McpOAuthException ex)
+    {
+        var fingerprint = RefreshFingerprint(refreshToken);
+        var alreadyKnown = _refreshFailures.TryGetValue(gateKey, out var previous)
+                           && previous.Fingerprint == fingerprint;
+        var fatal = ex.HttpStatus is >= 400 and < 500;
+        _refreshFailures[gateKey] = new RefreshFailure(fingerprint, Clock(), fatal);
+        if (alreadyKnown) return;
+
+        var pause = fatal
+            ? ". Повторные обновления отключены до нового входа"
+            : $". Повторим через {RefreshFailureBackoff.TotalSeconds:0} с";
+        log.LogWarning("Токен MCP-сервера «{Key}» не обновился: {Error}{Pause}",
+            record.Key, ex.Message, pause);
+    }
+
+    // Отпечаток refresh-токена: SHA-256, а не сам токен — секрет в память и логи
+    // не кладём; отпечаток необратим и для сверки «тот же ли токен» хватает.
+    private static string RefreshFingerprint(string refreshToken) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(refreshToken)));
 
     // ── discovery ────────────────────────────────────────────────────────────────────
 
@@ -639,8 +723,11 @@ public class McpOAuthService(
         {
             var body = await response.Content.ReadAsStringAsync(ct);
             if (!response.IsSuccessStatusCode)
+                // Код отказа несём в исключении: 4xx — провайдер отверг сам refresh-токен
+                // (отрицательный кэш блокирует повторы до нового входа), 5xx — временный сбой
                 throw new McpOAuthException(
-                    $"Сервер отказал в выдаче токена ({(int)response.StatusCode}): {ErrorFrom(body)}");
+                    $"Сервер отказал в выдаче токена ({(int)response.StatusCode}): {ErrorFrom(body)}")
+                { HttpStatus = (int)response.StatusCode };
             try
             {
                 using var document = JsonDocument.Parse(body);
@@ -684,6 +771,12 @@ public class McpOAuthService(
     // на старте CLI, и без смены сигнатуры живой процесс остался бы со старым токеном.
     private McpServerRecord StoreTokens(string ownerId, McpServerRecord record, TokenResponse token)
     {
+        // Новая пара токенов — новый вход или удачный refresh: отрицательный кэш провалов
+        // refresh-токена утратил силу. Чистим запись и при том же refresh-токене
+        // (провайдер вправе выдать прежний при повторном входе): отпечаток не сменился,
+        // и блок мёртвого refresh остался бы навсегда.
+        _refreshFailures.TryRemove(ownerId + "\n" + record.Id, out _);
+
         var oauth = record.Auth.OAuth ?? new McpOAuthConfig();
         var tokenRef = secrets.SetEntry(ownerId, new McpSecretEntry
         {

@@ -983,6 +983,319 @@ public class TeamBlockerResolveTests : IDisposable
         await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
+    // ─── AR1 (пункт а): кнопка «Разрешить» по карточке PlanDeviation ───
+    //
+    // Инцидент (чат фичи 95956633): после «Разрешить» координатор доложил
+    // «перепланирование запущено», а плана не было — серверного входа в перепланирование
+    // нет, всё зависело от маркера <team:work> координатора. Теперь: без активной волны
+    // «Разрешить» входит в перепланирование на сервере (путь editRest); при активной
+    // волне — как раньше (текстовый ход). Чат держим «занятым»: служебные ходы встают
+    // в очередь (GetPending), а не уходят в реальный CLI — текст читаем оттуда.
+
+    private async Task<TeamEscalation> PublishPlanDeviationCardAsync(Session stab)
+    {
+        var card = new TeamEscalation
+        {
+            Kind = TeamEscalationKind.PlanDeviation,
+            Title = "Работа выходит за план",
+            Details = "исполнитель отклонился от плана",
+            Actions = TeamEscalationActions.For(TeamEscalationKind.PlanDeviation),
+        };
+        await ((ITeamHistoryStore)_sessions).PublishTeamEscalationAsync(stab.Id, card);
+        return card;
+    }
+
+    // Чат-штаб без волны и без плана: фаза сбрасывается в None (стадия Idle) — как
+    // в TeamPlanOnceTests, свежий режим стартует в фазе Interview.
+    private async Task<Session> MakeIdleStabAsync(string name)
+    {
+        var (stab, _) = await MakeStabAsync(name);
+        ((ITeamRunState)_sessions).WithTeamState(stab.Id, t =>
+        {
+            t.Phase = TeamImplementPhase.None;
+            return true;
+        });
+        _sessions.GetById(stab.Id)!.Status = SessionStatus.Working;
+        return stab;
+    }
+
+    // I1: «Разрешить» без активной волны (рознанных незакрытых step-задач — 0)
+    // входит в перепланирование на сервере — путь editRest: фаза Interview,
+    // карточка NeedsClarification, ход координатору с просьбой задать вопросы.
+    // Мутация «убрать ветку allow» → красный: карточка не поднята, фазы нет,
+    // в очереди ход «Продолжай с этого места» вместо интервью.
+    [Fact]
+    public async Task Разрешить_БезАктивнойВолны_ВходитВПерепланирование()
+    {
+        var stab = await MakeIdleStabAsync("allow-replan");
+        ReadStage(stab).Should().Be(TeamImplementStage.Idle, "arrange: волны нет, фаза сброшена");
+        var card = await PublishPlanDeviationCardAsync(stab);
+
+        var ok = await _sessions.RespondTeamEscalationAsync(stab.Id, card.Id, "allow", userId: UserId);
+
+        ok.Should().BeTrue();
+        (await _sessions.ListOpenEscalationsAsync(stab.Id))
+            .Should().ContainSingle(c => c.Kind == TeamEscalationKind.NeedsClarification,
+                "серверный вход в перепланирование поднимает карточку уточнений сам");
+        _sessions.GetById(stab.Id)!.TeamImplement!.Phase
+            .Should().Be(TeamImplementPhase.Interview, "перепланирование начинается с интервью");
+        var turns = _sessions.GetPending(stab.Id).Select(m => m.Text).ToList();
+        turns.Should().Contain(t => t.Contains("человек разрешил выход за план"),
+            "координатору уходит ход с причиной возврата в интервью");
+        turns.Should().NotContain(t => t.Contains("Продолжай с этого места"),
+            "перепланирование заменяет общий ход-решение, а не дублирует его");
+    }
+
+    // Активная волна (рознанная незакрытая step-задача): «Разрешить» ведёт себя как
+    // раньше — текстовый ход в общем хвосте, перепланирование не начинается.
+    // Мутация «снять проверку HasOpenWave» → красный: вместо «Продолжай»
+    // появляется вход в интервью.
+    [Fact]
+    public async Task Разрешить_ПриАктивнойВолнеКакРаьше_ТекстовыйХод()
+    {
+        var stab = await MakeIdleStabAsync("allow-active-wave");
+        var epic = _tasks.GetById(stab.TeamImplement!.FeatureId!)!;
+        // Незакрытая step-задача фичи, привязанная к штабу — активная волна
+        // (единый читатель: ReadWave видит её как открытый уровень).
+        var step = _tasks.Create(stab.ProjectId, UserId, new CreateTaskRequest(
+            Title: "Шаг волны", Role: TaskRoles.Step, FeatureId: epic.Id,
+            SourceSessionId: stab.Id, CreatedByHuman: false));
+        TeamStageReader.ReadWave(stab.Id, stab.TeamImplement, _tasks)
+            .HasOpenWave.Should().BeTrue("arrange: волна активна");
+        var card = await PublishPlanDeviationCardAsync(stab);
+
+        var ok = await _sessions.RespondTeamEscalationAsync(stab.Id, card.Id, "allow", userId: UserId);
+
+        ok.Should().BeTrue();
+        _sessions.GetById(stab.Id)!.TeamImplement!.Phase.Should().NotBe(TeamImplementPhase.Interview,
+            "в волне перепланирование не начинается — исполнитель разрешён выйти за план");
+        (await _sessions.ListOpenEscalationsAsync(stab.Id))
+            .Should().BeEmpty("карточка погашена, ничего нового не поднято");
+        _sessions.GetPending(stab.Id).Select(m => m.Text)
+            .Should().Contain(t => t.Contains("Продолжай с этого места"),
+                "общий хвост: координатор получает текстовый ход-решение, как и раньше");
+    }
+
+    // I2/c3: два ОДНОВРЕМЕННЫХ allow по одной карточке — CAS ResolveEscalationAsync
+    // пропускает один: ровно один true, один false; EnterInterviewAsync (его видимые
+    // следствия — карточка уточнений и ход) отработан ровно один раз.
+    // Мутация «пропускать повтор по карточке» → красный: два входа, два хода.
+    [Fact]
+    public async Task Разрешить_ПараллельныеВызовы_ОдинВходОдинОтказ()
+    {
+        var stab = await MakeIdleStabAsync("allow-race");
+        var card = await PublishPlanDeviationCardAsync(stab);
+
+        var results = await Task.WhenAll(
+            _sessions.RespondTeamEscalationAsync(stab.Id, card.Id, "allow", userId: UserId),
+            _sessions.RespondTeamEscalationAsync(stab.Id, card.Id, "allow", userId: UserId));
+
+        results.Should().BeEquivalentTo(new[] { true, false },
+            "CAS по карточке: один вызов выиграл, второй отклонён");
+        (await _sessions.ListOpenEscalationsAsync(stab.Id))
+            .Should().ContainSingle(c => c.Kind == TeamEscalationKind.NeedsClarification,
+                "вход в перепланирование ровно один");
+        _sessions.GetPending(stab.Id).Select(m => m.Text)
+            .Should().ContainSingle(t => t.Contains("человек разрешил выход за план"),
+                "ход координатору один: повторного входа нет");
+    }
+
+    // I2: карточку погасило сообщение человека (ExtinguishedByMessage) — клик по ней
+    // после гашения отклоняется, вход в перепланирование не выполняется.
+    [Fact]
+    public async Task Разрешить_ПослеГашенияКарточкиСообщением_Отклонён()
+    {
+        var stab = await MakeIdleStabAsync("allow-extinguished");
+        var card = await PublishPlanDeviationCardAsync(stab);
+
+        // Сообщение человека гасит текстовую карточку штатным путём (S5).
+        var method = typeof(SessionManager).GetMethod("ResumeTeamFromDecisionOnUserInput",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var entryDict = MakeSessionEntryDict();
+        var resume = method.Invoke(_sessions, [stab.Id, entryDict[stab.Id]!]);
+        await (resume as Task ?? throw new InvalidOperationException("ожидался Task"));
+
+        var ok = await _sessions.RespondTeamEscalationAsync(stab.Id, card.Id, "allow", userId: UserId);
+
+        ok.Should().BeFalse("карточку уже погасило сообщение — решение не записывается");
+        (await _sessions.ListOpenEscalationsAsync(stab.Id)).Should().BeEmpty(
+            "устаревший клик не поднимает перепланирование");
+        _sessions.GetPending(stab.Id).Should().BeEmpty("ни одного хода координатору");
+    }
+
+    // I1: остановленный штаб — входа в перепланирование нет (гард маркера всё равно
+    // не принял бы), но и тишина недопустима: видимая причина тем же служебным ходом.
+    // Мутация «вход не блокировать по Stopped» → красный: фаза уйдёт в Interview.
+    [Fact]
+    public async Task Разрешить_ПриОстановленномШтабе_ВидимаяПричинаБезВхода()
+    {
+        var stab = await MakeIdleStabAsync("allow-stopped");
+        ((ITeamRunState)_sessions).WithTeamState(stab.Id, t => { t.Stopped = true; return true; });
+        var card = await PublishPlanDeviationCardAsync(stab);
+
+        var ok = await _sessions.RespondTeamEscalationAsync(stab.Id, card.Id, "allow", userId: UserId);
+
+        ok.Should().BeTrue("решение по карточке записано");
+        _sessions.GetById(stab.Id)!.TeamImplement!.Phase.Should().NotBe(TeamImplementPhase.Interview,
+            "остановленный штаб в перепланирование не входим");
+        var turns = _sessions.GetPending(stab.Id).Select(m => m.Text).ToList();
+        turns.Should().Contain(t => t.Contains("штаб остановлен") && t.Contains("Перепланирование не начато"),
+            "человек видит причину, а не тишину");
+    }
+
+    // I1: исчерпанный бюджет не блокирует вход в интервью (если дальше бюджет режет —
+    // штатная карточка BudgetExhausted, здесь её нет и подавлять нечего).
+    [Fact]
+    public async Task Разрешить_ПриИсчерпанномБюджете_ВходРазрешён()
+    {
+        var stab = await MakeIdleStabAsync("allow-budget");
+        ((ITeamRunState)_sessions).WithTeamState(stab.Id, t =>
+        {
+            t.Budget.MaxRuns = 0;
+            return true;
+        });
+        var card = await PublishPlanDeviationCardAsync(stab);
+
+        var ok = await _sessions.RespondTeamEscalationAsync(stab.Id, card.Id, "allow", userId: UserId);
+
+        ok.Should().BeTrue();
+        _sessions.GetById(stab.Id)!.TeamImplement!.Phase
+            .Should().Be(TeamImplementPhase.Interview, "бюджет не препятствует входу в интервью");
+    }
+
+    // c4: сценарий инцидента — бюджет задач исчерпан, все шаги старой волны сняты
+    // (закрыты, как их закрывает drop): «Разрешить» обязан дать РОВНО ОДИН из трёх
+    // исходов (интервью / карточка BudgetExhausted / служебный ход с причиной), не ноль.
+    // Мутация «убрать ветку allow» → красный: исход ноль — тишина инцидента.
+    [Fact]
+    public async Task СценарийИнцидента_БюджетИсчерпан_ВолнаСнята_Allow_РовноОдинИзТрёх()
+    {
+        var stab = await MakeIdleStabAsync("incident-scenario");
+        // Шаг старой волны снят (drop закрывает задачу тем же Done) — волна закрыта,
+        // читатель волн (ReadWave) не видит открытых step-задач.
+        var step = _tasks.Create(stab.ProjectId, UserId, new CreateTaskRequest(
+            Title: "Шаг старой волны", Role: TaskRoles.Step, FeatureId: stab.TeamImplement!.FeatureId,
+            SourceSessionId: stab.Id, CreatedByHuman: false));
+        _tasks.Update(step.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        TeamStageReader.ReadWave(stab.Id, stab.TeamImplement, _tasks)
+            .HasOpenWave.Should().BeFalse("arrange: волна снята и закрыта");
+        // Бюджет задач исчерпан
+        ((ITeamRunState)_sessions).WithTeamState(stab.Id, t =>
+        {
+            t.Budget.TasksUsed = t.Budget.MaxTasks;
+            return true;
+        });
+        var card = await PublishPlanDeviationCardAsync(stab);
+
+        var ok = await _sessions.RespondTeamEscalationAsync(stab.Id, card.Id, "allow", userId: UserId);
+
+        ok.Should().BeTrue();
+        var interview = ReadStage(stab) == TeamImplementStage.Interview;
+        var budgetCard = (await _sessions.ListOpenEscalationsAsync(stab.Id))
+            .Any(c => c.Kind == TeamEscalationKind.BudgetExhausted);
+        var reasonTurn = _sessions.GetPending(stab.Id)
+            .Any(m => m.Text.Contains("Перепланирование не начато"));
+        var outcomes = (int)(interview ? 1 : 0) + (budgetCard ? 1 : 0) + (reasonTurn ? 1 : 0);
+        outcomes.Should().Be(1,
+            "ровно одно из трёх (интервью / карточка бюджета / ход с причиной), не ноль: " +
+            $"интервью={interview}, карточкаБюджета={budgetCard}, ходСПричиной={reasonTurn}");
+    }
+
+    // I1 (обязательный пункт R-AR1): закрытая волна + нерозданный остаток плана
+    // (под-задача без TaskId) — «Разрешить» НЕ входит в перепланирование: эту форму
+    // (закрытая волна + остаток) обслуживают раздача и гейт, предикат у них общий —
+    // WaveStartPendingAfterDecision. Иначе текущий план погасился бы как заменённый,
+    // а остаток потерялся. Первый вызов штатной кнопки: решение записано (true),
+    // фаза НЕ Interview, карточки NeedsClarification нет.
+    // Мутация «restPending = false» (TeamDecisionService.cs:1081-1082) → красный:
+    // ветка уходит в перепланирование, фаза становится Interview.
+    [Fact]
+    public async Task Разрешить_ЗакрытаяВолнаСНерозданнымОстатком_НеВходитВПерепланирование()
+    {
+        var stab = await MakeIdleStabAsync("allow-rest-pending");
+        var epic = _tasks.GetById(stab.TeamImplement!.FeatureId!)!;
+        // Закрытая волна: единственная step-задача Done (так её закрывает drop) —
+        // ReadWave даёт WaveNumber=1, HasOpenWave=false.
+        var step = _tasks.Create(stab.ProjectId, UserId, new CreateTaskRequest(
+            Title: "Шаг закрытой волны", Role: TaskRoles.Step, FeatureId: epic.Id,
+            SourceSessionId: stab.Id, CreatedByHuman: false));
+        _tasks.Update(step.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        // План с нерозданным остатком: первая под-задача роздана (та самая закрытая
+        // задача), вторая ещё не создана (TaskId == null).
+        var plan = new TeamImplementPlan
+        {
+            Request = "Тест нерозданного остатка",
+            Subtasks =
+            [
+                new TeamImplementSubtask { Title = "Первый шаг", Wave = 1, TaskId = step.Id },
+                new TeamImplementSubtask { Title = "Второй шаг", Wave = 2 },
+            ],
+        };
+        await ((ITeamHistoryStore)_sessions).SavePlanCardAsync(stab.Id,
+            new PlanCardWriteRequest(plan, Resolved: false, Approved: null, SupersededBy: null));
+        ((ITeamRunState)_sessions).WithTeamState(stab.Id, t => { t.PlanCardId = plan.Id; return true; });
+
+        // Arrange: форма предиката, на котором стоит проверяемая ветка
+        var waveNow = TeamStageReader.ReadWave(stab.Id, stab.TeamImplement, _tasks);
+        waveNow.HasOpenWave.Should().BeFalse("arrange: волна закрыта");
+        waveNow.WaveNumber.Should().Be(1, "arrange: одна закрытая step-задача");
+        (await ((ITeamHistoryStore)_sessions).GetTeamPlanAsync(stab.Id, plan.Id))
+            .Should().NotBeNull("план сохранён в истории и перечитывается по PlanCardId");
+        TeamDecisionService.WaveStartPendingAfterDecision(plan, waveNow)
+            .Should().BeTrue("arrange: форма проверяемой ветки собрана");
+
+        var card = await PublishPlanDeviationCardAsync(stab);
+
+        var ok = await _sessions.RespondTeamEscalationAsync(stab.Id, card.Id, "allow", userId: UserId);
+
+        ok.Should().BeTrue("решение по карточке записано (CAS)");
+        _sessions.GetById(stab.Id)!.TeamImplement!.Phase.Should().NotBe(TeamImplementPhase.Interview,
+            "закрытая волна с нерозданным остатком — форма раздачи и гейта, не перепланирование: " +
+            "вход здесь погасил бы текущий план как заменённый и потерял остаток");
+        (await _sessions.ListOpenEscalationsAsync(stab.Id))
+            .Should().NotContain(c => c.Kind == TeamEscalationKind.NeedsClarification,
+            "вход в перепланирование поднял бы карточку уточнений, а форма не под него");
+    }
+
+    // I2: интервью уже идёт — повторный вход не поднимает вторую карточку и второй ход
+    // (идемпотентность alreadyInterview в EnterInterviewAsync).
+    [Fact]
+    public async Task Разрешить_ВУжеИдущемИнтервью_ВторогоВходаНет()
+    {
+        var (stab, _) = await MakeStabAsync("allow-interview-running");
+        // Фаза не сбрасываем: свежий режим стартует в Interview — интервью уже идёт.
+        _sessions.GetById(stab.Id)!.Status = SessionStatus.Working;
+        var card = await PublishPlanDeviationCardAsync(stab);
+
+        var ok = await _sessions.RespondTeamEscalationAsync(stab.Id, card.Id, "allow", userId: UserId);
+
+        ok.Should().BeTrue();
+        (await _sessions.ListOpenEscalationsAsync(stab.Id)).Should().BeEmpty(
+            "уже в интервью: ни второй карточки уточнений, ни карточки от клика");
+        _sessions.GetPending(stab.Id).Should().BeEmpty(
+            "уже в интервью: координатор не получает второй ход");
+    }
+
+    // I2: планирование уже идёт (planningInFlight) — «Разрешить» не входит в
+    // перепланирование поверх планировщика: общий хвост с текстовым ходом.
+    [Fact]
+    public async Task Разрешить_ВИдущемПланировании_ОбычныйХвост()
+    {
+        var stab = await MakeIdleStabAsync("allow-planning");
+        ((ITeamRunState)_sessions).SetPlanningInFlight(stab.Id, true);
+        var card = await PublishPlanDeviationCardAsync(stab);
+
+        var ok = await _sessions.RespondTeamEscalationAsync(stab.Id, card.Id, "allow", userId: UserId);
+
+        ok.Should().BeTrue();
+        _sessions.GetById(stab.Id)!.TeamImplement!.Phase.Should().NotBe(TeamImplementPhase.Interview,
+            "вход в интервью поверх идущего планирования — дубль");
+        _sessions.GetPending(stab.Id).Select(m => m.Text)
+            .Should().Contain(t => t.Contains("Продолжай с этого места"),
+                "общий хвост: координатору уходит обычный ход-решение");
+        ((ITeamRunState)_sessions).SetPlanningInFlight(stab.Id, false);
+    }
+
     // R-Ф-2.48 (минор 2): гейт на рассылке закрытой карточки — единственном живом await
     // TryResolveBlockerByFactAsync для активного чата (TeamDecisionService.cs:848 →
     // SessionStore.cs:907 → ToSession).

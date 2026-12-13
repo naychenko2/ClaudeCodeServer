@@ -7,8 +7,9 @@ namespace ClaudeHomeServer.Services.Images.LocalMedia;
 // (data/local-media-provider.json) НА КАЖДЫЙ вызов — смена режима не требует рестарта.
 // comfy → локальный ComfyUI, gateway → медиа-шлюз, off → недоступно.
 //
-// Звук и видео сюда не ходят: ILocalAudioMedia/ILocalVideoMedia получают КОНКРЕТНЫЙ
-// LocalImageMediaAdapter и в режиме не comfy видят Available=false. FacePose/DetectFaces —
+// Звук сюда не ходит: ILocalAudioMedia получает КОНКРЕТНЫЙ LocalImageMediaAdapter и в
+// режиме не comfy видит Available=false. Видео — свой маршрутизатор LocalVideoMediaRouter
+// (М4): comfy → локальный адаптер, gateway → RemoteVideoMediaAdapter. FacePose/DetectFaces —
 // только comfy, иначе «не поддерживается».
 //
 // Режим читается снимком один раз на вызов: переключение посреди запроса не даёт NRE —

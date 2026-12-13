@@ -44,6 +44,10 @@ export interface MediaGatewayStandLoad {
 export interface MediaGatewayInstallationsResponse {
   installations: MediaGatewayInstallation[];
   stand: MediaGatewayStandLoad;
+  // М7ф: какие виды медиа шлюз РЕАЛЬНО исполняет в этом процессе (wire-типы
+  // протокола: image/video/audio). Optional: старый бэк поле не отдаёт — фронт
+  // трактует отсутствие как «только image», как раньше
+  servedKinds?: string[];
 }
 
 export interface MediaGatewayInstallation {

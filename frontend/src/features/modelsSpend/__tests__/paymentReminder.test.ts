@@ -5,6 +5,7 @@ import {
   visibleDue, worstTone, REMINDER_CACHE_TTL_MS, type ReminderCache,
 } from '../paymentReminder';
 import type { PlanForecastDto, PlansResponse, ReminderDue } from '../../spend/types';
+import { MOBILE_MAX, TABLET_MAX } from '../../../lib/breakpoints';
 
 // Каркас полосы-напоминания (макет spend-payment-reminder.md §3–§5, §8): чистые
 // функции — отбор видимых строк, тон, дословность текстов §5, разбор и свежесть кэша,
@@ -236,19 +237,20 @@ describe('barLayout — раскладка по ширине (§7)', () => {
     expect(barLayout(1280)).toEqual({ twoLine: false, confirmLabel: 'Оплачено — новый период', ghostAsIcon: false, confirmFullWidth: false });
   });
 
-  it('700 — одна строка, короткая «Оплачено», текстовый ghost', () => {
-    expect(barLayout(700)).toEqual({ twoLine: false, confirmLabel: 'Оплачено', ghostAsIcon: false, confirmFullWidth: false });
+  it('планшетная полоса — одна строка, короткая «Оплачено», текстовый ghost', () => {
+    expect(barLayout(MOBILE_MAX + 1)).toEqual({ twoLine: false, confirmLabel: 'Оплачено', ghostAsIcon: false, confirmFullWidth: false });
+    expect(barLayout(TABLET_MAX)).toEqual({ twoLine: false, confirmLabel: 'Оплачено', ghostAsIcon: false, confirmFullWidth: false });
   });
 
   it('360 — две строки, кнопка на всю ширину, ghost — квадратная иконка', () => {
     expect(barLayout(360)).toEqual({ twoLine: true, confirmLabel: 'Оплачено', ghostAsIcon: true, confirmFullWidth: true });
   });
 
-  it('границы ровно по макету: 600/601 и 1199/1200', () => {
-    expect(barLayout(600).twoLine).toBe(true);
-    expect(barLayout(601).twoLine).toBe(false);
-    expect(barLayout(1199).confirmLabel).toBe('Оплачено');
-    expect(barLayout(1200).confirmLabel).toBe('Оплачено — новый период');
+  it('границы — по токенам раскладки оболочки: MOBILE_MAX/MOBILE_MAX+1 и TABLET_MAX/TABLET_MAX+1', () => {
+    expect(barLayout(MOBILE_MAX).twoLine).toBe(true);
+    expect(barLayout(MOBILE_MAX + 1).twoLine).toBe(false);
+    expect(barLayout(TABLET_MAX).confirmLabel).toBe('Оплачено');
+    expect(barLayout(TABLET_MAX + 1).confirmLabel).toBe('Оплачено — новый период');
   });
 });
 

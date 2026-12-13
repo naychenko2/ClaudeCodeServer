@@ -26,7 +26,7 @@ import { Modal } from '../../components/ui/Modal';
 import { PillSwitch } from '../../components/ui/PillSwitch';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { ICON_STROKE } from '../../components/ui/icons';
-import { useIsMobile, useWindowWidth } from '../../lib/breakpoints';
+import { useIsMobile, useWindowWidth, TABLET_WIDE_MIN } from '../../lib/breakpoints';
 import { ensurePersonasLoaded, usePersonas, bumpPersonas } from '../../lib/personas';
 import { useMe } from '../../lib/defaultPersona';
 import { personaLabel } from '../../lib/personaDisplay';
@@ -110,8 +110,10 @@ export function PersonasStudio({
   const isMobileDetected = useIsMobile();
   const isMobile = isMobileProp ?? isMobileDetected;
   const width = useWindowWidth();
-  // 1000 — нижняя граница полноценной двухколоночной работы (боковая колонка в потоке).
-  const wide = !isMobile && width >= 1000;
+  // Нижняя граница полноценной двухколоночной работы (боковая колонка в потоке) —
+  // токен TABLET_WIDE_MIN из breakpoints: у студии нет собственного порога
+  // (значение не изменилось, было 1000 — хардкод сведён к токену).
+  const wide = !isMobile && width >= TABLET_WIDE_MIN;
 
   const allPersonas = usePersonas();
   const me = useMe();

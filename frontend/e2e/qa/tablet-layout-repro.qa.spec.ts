@@ -5,14 +5,21 @@ import { resolve } from 'node:path';
 import { api, collectConsoleErrors, login, type Api } from './helpers';
 
 // Воспроизведение дефекта «на планшете иногда desktop, иногда mobile» на стенде
-// (задача 0f24d10d). Собирает матрицу «стенд × ширина × порядок переходов → раскладка».
+// (задача 0f24d10d) и регрессия после фикса порога (волна 7 задачи 6c89b10f).
+// Собирает матрицу «стенд × ширина × порядок переходов → раскладка».
 //
 // Стенд может быть прод-бандлом :80 (пароль неизвестен — токен подписываем секретом
 // data/jwt-secret.txt тем же HMAC, что JwtService) или дев-стендом из worktree
 // (токен через штатный login). Различие — по PLAYWRIGHT_BASE_URL.
 //
+// Порог оболочки на стендах разный: :80 — старый бандл master (MOBILE_MAX = 600),
+// dev — кандидат 5e159d3f7 (MOBILE_MAX = 640). Спек порог НЕ хардкодит: тест F
+// находит фактическую точку переключения по видимому таббару, поэтому один и тот же
+// прогон даёт и «до» (:80), и «после» (dev).
+//
 // Маркеры раскладки (не CSS-догадки, а видимые элементы):
-//   shellMobile  — нижний таббар `nav[aria-label="Разделы"]` (App монтирует только при ≤600);
+//   shellMobile  — нижний таббар `nav[aria-label="Разделы"]` (App монтирует только при
+//                  ширине ≤ MOBILE_MAX — 600 на :80, 640 на dev);
 //   студия персон: рейл `aside[aria-label="Каталог персон"]`, визитка `[data-testid="profile-studio"]`,
 //                  мобильный возврат `[aria-label="Назад к списку"]`;
 //   специальности: каталог `[data-testid="specialty-row"]`, карточка `section[aria-label="Карточка специальности"]`,
@@ -64,9 +71,17 @@ function note(row: Row): void {
   console.log('MATRIX ' + JSON.stringify(row));
 }
 
-// Ширины: телефоны, граница 600/601, складной Z Fold (сложен ~380–400, развёрнут 673–832),
-// границы планшета 999/1000 и полного десктопа 1199/1200.
-const WIDTHS = [360, 390, 400, 500, 599, 600, 601, 673, 700, 735, 780, 800, 832, 900, 999, 1000, 1024, 1199, 1200, 1280];
+// Ширины: телефоны, полоса Fold 8 (570–620), обе стороны старого (600) и нового (640)
+// порога, Fold 7 (673), границы планшета 999/1000 и полного десктопа 1199/1200.
+const WIDTHS = [360, 400, 500, 570, 600, 620, 639, 640, 641, 660, 673, 700, 800, 900, 999, 1000, 1024, 1280];
+
+// Ширины переходов: мобильная зона нового порога (620, 640), выше порога (660, 673)
+// и десктоп (800, 1024). На :80 при 620 и 640 раскладка ещё десктопная — это и есть «до».
+const TRANSITION_WIDTHS = [620, 640, 660, 673, 800, 1024];
+
+// Полоса поиска фактического порога оболочки (шаг 5 px): от 560 до 680 покрывает
+// обе возможные границы — 600 на :80 и 640 на dev.
+const BOUNDARY_WIDTHS = [560, 580, 590, 595, 600, 601, 605, 610, 615, 620, 625, 630, 635, 639, 640, 641, 645, 650, 660, 673, 680];
 
 let token: string;
 let client: Api;
@@ -131,6 +146,31 @@ async function errorCount(page: Page): Promise<number> {
   return ((page as unknown as { __errors?: string[] }).__errors ?? []).length;
 }
 
+// Выбор персоны из каталога с учётом мобильной оболочки: на мобиле студия — два
+// экрана (деталь вытесняет список), поэтому сначала возвращаемся к списку кнопкой
+// «Назад к списку». Возвращает false, если строки каталога так и не видно.
+async function pickPersona(page: Page, index: number): Promise<boolean> {
+  const row = page.locator('aside[aria-label="Каталог персон"] button[data-persona-id]').nth(index);
+  if (!(await row.isVisible().catch(() => false))) {
+    const back = page.locator('[aria-label="Назад к списку"]');
+    if (await back.isVisible().catch(() => false)) {
+      await back.click();
+      await page.waitForTimeout(300);
+    }
+  }
+  if (!(await row.isVisible().catch(() => false))) return false;
+  await row.click();
+  await page.waitForTimeout(300);
+  return true;
+}
+
+// Кнопка входа в правку персоны — «Открыть студию персоны» (PersonaProfile.tsx:179):
+// контейнер [data-testid="profile-studio"] кликать целиком нельзя, на мобиле его центр
+// не совпадает с кнопкой.
+function editButton(page: Page) {
+  return page.getByRole('button', { name: 'Открыть студию персоны' }).first();
+}
+
 test.describe.configure({ mode: 'serial' });
 
 // Секреты известных стендов: прод (/srv/ccs/data) и хост-дев (/home/an/qa-real-data-2026-11).
@@ -189,23 +229,22 @@ test('A. Матрица первичной загрузки: ширина × р�
 
 test('B. Переходы на планшетной ширине: обычный вход → правка → возврат', async ({ browser }) => {
   test.setTimeout(600_000);
-  for (const w of [673, 800, 1024]) {
+  for (const w of TRANSITION_WIDTHS) {
     const page = await openAt(browser, w, '#/personas');
-    // 1) обычный вход
-    const first = page.locator('aside[aria-label="Каталог персон"] button[data-persona-id]').first();
-    await expect(first).toBeVisible({ timeout: 20_000 });
+    // 1) обычный вход: каталог
+    await expect(page.locator('aside[aria-label="Каталог персон"] button[data-persona-id]').first()).toBeVisible({ timeout: 20_000 });
     note(await measure(page, { scenario: 'B', step: '1 обычный вход (список)' }));
-    await first.click();
-    await page.waitForTimeout(300);
+    // 2) выбрана персона (визитка)
+    await pickPersona(page, 0);
     note(await measure(page, { scenario: 'B', step: '2 выбрана персона (визитка)' }));
-    // 2) режим редактирования
-    const edit = page.locator('[data-testid="profile-studio"]');
+    // 3) режим редактирования — кнопка «Открыть студию персоны»
+    const edit = editButton(page);
     if (await edit.isVisible().catch(() => false)) {
       await edit.click();
       await page.waitForTimeout(400);
       note(await measure(page, { scenario: 'B', step: '3 режим редактирования' }));
       await shot(page, `B-edit-${w}`);
-      // 3) возврат из правки: «Отмена» формы (PersonaForm)
+      // 4) возврат из правки: «Отмена» формы (PersonaForm)
       const cancel = page.getByRole('button', { name: 'Отменить', exact: true }).first();
       if (await cancel.isVisible().catch(() => false)) {
         await cancel.click();
@@ -218,11 +257,8 @@ test('B. Переходы на планшетной ширине: обычный
     } else {
       note(await measure(page, { scenario: 'B', step: '3 режим редактирования: НЕТ КНОПКИ' }));
     }
-    // 4) обычный переход после возврата: другая персона
-    const rowsLoc = page.locator('aside[aria-label="Каталог персон"] button[data-persona-id]');
-    if (await rowsLoc.count() > 1) {
-      await rowsLoc.nth(1).click();
-      await page.waitForTimeout(300);
+    // 5) обычный переход после возврата: другая персона (на мобиле — через список)
+    if (await pickPersona(page, 1)) {
       note(await measure(page, { scenario: 'B', step: '5 обычный переход к другой персоне' }));
       await shot(page, `B-next-${w}`);
     }
@@ -232,15 +268,13 @@ test('B. Переходы на планшетной ширине: обычный
 
 test('C. Переходы на планшетной ширине: вход через правку → возврат → обычный переход', async ({ browser }) => {
   test.setTimeout(600_000);
-  for (const w of [673, 800, 1024]) {
+  for (const w of TRANSITION_WIDTHS) {
     const page = await openAt(browser, w, '#/personas');
-    const first = page.locator('aside[aria-label="Каталог персон"] button[data-persona-id]').first();
-    await expect(first).toBeVisible({ timeout: 20_000 });
-    await first.click();
-    await page.waitForTimeout(300);
+    await expect(page.locator('aside[aria-label="Каталог персон"] button[data-persona-id]').first()).toBeVisible({ timeout: 20_000 });
+    await pickPersona(page, 0);
     // 1) вход через правку
-    const edit = page.locator('[data-testid="profile-studio"]');
-    await expect(edit).toBeVisible();
+    const edit = editButton(page);
+    await expect(edit).toBeVisible({ timeout: 10_000 });
     await edit.click();
     await page.waitForTimeout(400);
     note(await measure(page, { scenario: 'C', step: '1 вход через правку' }));
@@ -249,12 +283,8 @@ test('C. Переходы на планшетной ширине: вход че�
     else await page.goBack();
     await page.waitForTimeout(400);
     note(await measure(page, { scenario: 'C', step: '2 возврат из правки' }));
-    // 2) обычный переход: назад к списку и выбор другой персоны
-    const rowsLoc = page.locator('aside[aria-label="Каталог персон"] button[data-persona-id]');
-    const second = rowsLoc.nth(1);
-    if (await second.isVisible().catch(() => false)) {
-      await second.click();
-      await page.waitForTimeout(300);
+    // 2) обычный переход: другая персона (на мобиле — через «Назад к списку»)
+    if (await pickPersona(page, 1)) {
       note(await measure(page, { scenario: 'C', step: '3 обычный переход' }));
       await shot(page, `C-next-${w}`);
     }
@@ -278,7 +308,7 @@ test('D. Живой resize (складка): 800 → 400 → 800 и внутри
   await page.waitForTimeout(500);
   note(await measure(page, { scenario: 'D', step: '3 resize 400→800' }));
   // правка + resize
-  const edit = page.locator('[data-testid="profile-studio"]');
+  const edit = editButton(page);
   if (await edit.isVisible().catch(() => false)) {
     await edit.click();
     await page.waitForTimeout(400);
@@ -299,31 +329,50 @@ test('D. Живой resize (складка): 800 → 400 → 800 и внутри
   await page.context().close();
 });
 
-test('F. Точная граница 600 и согласованность источников ширины', async ({ browser }) => {
-  test.setTimeout(300_000);
-  // Раскладка переключается ровно на 600; смотрим полосу 580…620 шагом 5.
+test('F. Фактический порог оболочки и согласованность источников ширины', async ({ browser }) => {
+  test.setTimeout(600_000);
+  // Порог НЕ хардкодим: на :80 бандл master с MOBILE_MAX = 600, на dev — кандидат
+  // 5e159d3f7 с 640. Сканируем полосу и находим точку переключения по видимому таббару.
   // Заодно сверяем три источника ширины на одной странице:
   //   innerWidth (его читает useWindowWidth), clientWidth и matchMedia (его читает useIsMobile).
   // Если innerWidth и clientWidth расходятся на ширину классического скроллбара, то
   // HubHeader (isMobile→MQ, isTablet→innerWidth) в этой полосе получает смешанное состояние.
-  for (let w = 580; w <= 620; w += 5) {
+  const scan: Row[] = [];
+  for (const w of BOUNDARY_WIDTHS) {
     const page = await openAt(browser, w, '#/specialties');
     await expect(page.locator('[data-testid="specialty-row"]').first()).toBeVisible({ timeout: 20_000 });
     const src = await page.evaluate(() => ({
       innerWidth: window.innerWidth,
       clientWidth: document.documentElement.clientWidth,
-      mqMobile: window.matchMedia('(max-width: 600px)').matches,
+      mq600: window.matchMedia('(max-width: 600px)').matches,
+      mq640: window.matchMedia('(max-width: 640px)').matches,
       scrollH: document.documentElement.scrollHeight,
       clientH: document.documentElement.clientHeight,
     }));
     const shellMobile = await page.locator('nav[aria-label="Разделы"]').count() > 0;
-    note({
+    scan.push({
       scenario: 'F', step: `ширина ${w}`, width: w, shellMobile,
-      innerWidth: src.innerWidth, clientWidth: src.clientWidth, mqMobile: src.mqMobile,
+      innerWidth: src.innerWidth, clientWidth: src.clientWidth,
+      mq600: src.mq600, mq640: src.mq640,
       scrollOverflow: src.scrollH > src.clientH,
-      mixedHeader: src.mqMobile !== (src.innerWidth <= 600),
     });
     await page.context().close();
+  }
+  const mobileWidths = scan.filter(r => r.shellMobile === true).map(r => r.width as number);
+  const threshold = mobileWidths.length ? Math.max(...mobileWidths) : null;
+  // Фактический порог обязан быть одним из двух известных бандлов: 600 на :80
+  // (master до фикса) или 640 на dev (кандидат 5e159d3f7). Любое третье значение —
+  // дрейф порога между кодом и стендом, и его надо увидеть, а не проглотить.
+  expect([600, 640], 'порог оболочки стенда — 600 (:80) или 640 (dev-кандидат)').toContain(threshold);
+  for (const r of scan) {
+    // Источник, с которым должна согласовываться оболочка: matchMedia того порога,
+    // что фактически наблюдался (600 или 640).
+    const mq = threshold === 600 ? r.mq600 : threshold === 640 ? r.mq640 : null;
+    const mixedHeader = mq === null ? null : r.shellMobile !== mq;
+    note({ ...r, detectedThreshold: threshold, mixedHeader });
+    // Оболочка и matchMedia одного и того же порога не должны расходиться ни на одной
+    // ширине полосы: это и есть проверка «источники ширины согласованы».
+    expect(mixedHeader, `ширина ${r.width}: оболочка расходится с matchMedia порога ${threshold}`).toBe(false);
   }
 });
 

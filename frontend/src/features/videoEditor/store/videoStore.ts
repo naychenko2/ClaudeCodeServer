@@ -594,7 +594,11 @@ export async function cancelBuild(scope: string, sessionId: string, path: string
     const b = await videoApi.cancelBuild(scope, sessionId, path);
     const k = filmKey(sessionId, path);
     const cur = _films.get(k);
-    if (cur?.state) _films.set(k, { ...cur, state: { ...cur.state, build: b } });
+    if (cur?.state) {
+      // videoRace: запись поднимает поколение — запоздалое чтение статус отмены не затирает
+      filmTouch(k);
+      _films.set(k, { ...cur, state: { ...cur.state, build: b } });
+    }
     emit();
   } catch (e) {
     showToast(errorText(e), '', 'error');

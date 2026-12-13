@@ -23,7 +23,7 @@ import { saveTargetFor } from '../film/model';
 import { startSceneSave } from '../feed/SceneCard';
 import { saveScene, selectFilmByHuman, selectSceneByHuman } from '../scene/actions';
 import {
-  __applyThreads, __resetVideoStore, __setFilm, buildFilm, clearAgentFrame, ensureVideoThreads, getAgentFrames, getFailure, getFilm, getFocusedScene, getJobsOf, handleEvent, mutate,
+  __applyThreads, __resetVideoStore, __setFilm, buildFilm, cancelBuild, clearAgentFrame, ensureVideoThreads, getAgentFrames, getFailure, getFilm, getFocusedScene, getJobsOf, handleEvent, mutate,
   patchFilm, sceneDraftKey, loadFilm, jobFraction,
 } from './videoStore';
 
@@ -443,5 +443,21 @@ describe('videoRace: чтение фильма и правки за время �
     expect(await pb).toEqual({ ok: true, code: null, text: '' });
     // Статус сборки не откатывается запоздалым ответом
     expect(getFilm('c1', FILM_PATH).state?.build?.progress).toBe(0.5);
+  });
+
+  it('отмена сборки в полёте чтения: поздний ответ не возвращает старый прогресс и не затирает статус отмены', async () => {
+    __setFilm('c1', FILM_PATH, film({ build: { state: 'running', progress: 0.4 } }));
+    const respond = heldRead();
+    const p = loadFilm('p1', 'c1', FILM_PATH, true); // force-чтение в полёте (например, после retry-таймера)
+    // Человек жмёт отмену сборки, пока чтение ещё не ответило
+    vi.spyOn(videoApi, 'cancelBuild').mockResolvedValue({ state: 'cancelled', progress: 0.4 });
+    await cancelBuild('p1', 'c1', FILM_PATH);
+    expect(getFilm('c1', FILM_PATH).state?.build?.state).toBe('cancelled');
+    // Поздний ответ чтения приходит со старым снимком и старым прогрессом
+    respond(film({ revision: 'stale', build: { state: 'running', progress: 0.4 } }));
+    await p;
+    // Статус отмены остаётся, старый прогресс сборки не возвращается
+    expect(getFilm('c1', FILM_PATH).state?.build?.state).toBe('cancelled');
+    expect(getFilm('c1', FILM_PATH).state?.revision).toBe('9f2c');
   });
 });

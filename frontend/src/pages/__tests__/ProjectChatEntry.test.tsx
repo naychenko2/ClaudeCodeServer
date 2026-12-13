@@ -432,7 +432,7 @@ const sheetCtx = await import('../../components/chat/ContextSheet');
 const returnStore = await import('../../lib/chatReturn');
 const drafts = await import('../../lib/drafts');
 const { getNav } = await import('../../lib/nav');
-const { beginSelfNav } = await import('../../lib/selfNav');
+const { beginSelfNav, resetSelfNav } = await import('../../lib/selfNav');
 const store = (globalThis as any).__test_store as Map<string, string>;
 const sstore = (globalThis as any).__test_sstore as Map<string, string>;
 
@@ -586,6 +586,9 @@ beforeEach(() => {
   m.projectsDeferred = null;
   m.createChatCalls = 0;
   m.createSessionCalls = 0;
+  // M2-E2д-5 (проверка 3c687256, канд. 11): стек маркеров живёт на модуль —
+  // осиротевший маркер одного кейса не должен протекать в следующий
+  resetSelfNav();
   stubs.chatPanel = null;
   stubs.files = 0;
   stubs.context = 0;
@@ -1154,6 +1157,64 @@ describe('M2-E2 · projectEntryRace: два тапа и запоздалый о�
     expect(getNav()?.chatId, 'чат открыт полётом B').toBe('chatP2');
     expect(pushCount - pushBeforeBack, 'записей истории ровно одна (B)').toBe(1);
     expect(store.get('cc_open_chat') ?? null, 'проектный чат не пишет личную подмену').toBeNull();
+  });
+
+  // M2-E2д-5 (проверка 3c687256, канд. 10): кейс проходит через РЕАЛЬНУЮ точку
+  // компонента — закрытие мобильного экрана ридера в окне полёта (размонтирование
+  // экрана и есть его собственный back(): ReaderMobileScreen.tsx — cleanup с
+  // beginSelfNav + history.back), а не beginSelfNav() напрямую. Мутация: убрать
+  // beginSelfNav() из ReaderMobileScreen → popstate посчитается пользовательским
+  // «назад»: указатель и билет отменятся, запоздалый .then отбросится — кейс
+  // краснеет на «собственный обход билет не отменяет» (и на доведении клика).
+  it('E2д-5: закрытие экрана ридера (собственный back) в полёте не отменяет вход', async () => {
+    await mountApp();
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/project/p1/chat/chatP1' } }));
+    });
+    await flush();
+    expect(getNav()?.screen, 'обычный переход состоялся').toBe('project');
+    // Список «полетел» с этого момента: вход в чат p2 ждёт ответа
+    let resolveReaderClose: ((v: unknown[]) => void) | null = null;
+    m.projectsDeferred = {
+      promise: new Promise<unknown[]>(res => { resolveReaderClose = res; }),
+      resolve: () => {},
+    };
+    act(() => {
+      win().dispatchEvent(new CustomEvent('cc-open-url', { detail: { url: '#/project/p2/chat/chatP2' } }));
+    });
+    await flush();
+    expect(sstore.get('cc_pending_project_chat'), 'билет pending выдан').toBe('p2|chatP2');
+    // Реальная точка: экран ридера на mount пушит свой адрес #/reader/{url}
+    const { ReaderMobileScreen } = await import('../../pages/workspace/reader/ReaderMobileScreen');
+    const reader = mount(createElement(ReaderMobileScreen, {
+      state: {
+        open: true, loading: true, url: 'https://example.com/read', mode: null,
+        iframeUnavailable: false, page: null, error: null, canGoBack: false,
+        expanded: false, bannerDismissed: false,
+      },
+      actions: {
+        openUrl: () => { }, follow: () => { }, back: () => { }, retry: () => { },
+        openInBrowser: () => { }, toggleExpand: () => { }, dismissBanner: () => { },
+        toggleMode: () => { }, onIframeLoad: () => { }, closeReader: () => { },
+      },
+      onClose: () => { },
+    }));
+    expect(win().location.hash, 'экран открыт — адрес его').toBe('#/reader/' + encodeURIComponent('https://example.com/read'));
+    let readerUnmounted = false;
+    try {
+      // Закрытие = размонтирование: собственный back() экрана с маркером
+      act(() => { reader.root.unmount(); });
+      readerUnmounted = true;
+      await flush();
+      expect(sstore.get('cc_pending_project_chat'), 'собственный обход билет не отменяет').toBe('p2|chatP2');
+      // Запоздалый ответ приходит — клик не проглочен: чат открывается
+      resolveReaderClose?.([projectP1, projectP2]);
+      await flush();
+      expect(getNav()?.project?.id, 'клик доведён до открытия').toBe('p2');
+      expect(getNav()?.chatId, 'и до самого чата').toBe('chatP2');
+    } finally {
+      if (!readerUnmounted) act(() => { reader.root.unmount(); });
+    }
   });
 });
 

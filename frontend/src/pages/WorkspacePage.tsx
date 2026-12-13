@@ -3113,7 +3113,7 @@ const windowWidth = useWindowWidth();
     if (target.kind === 'chat' && target.chatId === activeSessionRef.current?.id) {
       setOpenFeatureId(null);
       setFeatureOpenedAt(0);
-      beginSelfNav(); // M2-E2д-3: собственный обход — popstate не отменяет незавершённый вход
+      beginSelfNav(window.location.hash); // M2-E2д-3: собственный обход — popstate не отменяет незавершённый вход
       window.history.back();
       return;
     }
@@ -3126,7 +3126,7 @@ const windowWidth = useWindowWidth();
       if (prev && prev.screen === 'project' && prev.project?.id === project.id && !prev.feature) {
         setOpenFeatureId(null);
         setFeatureOpenedAt(0);
-        beginSelfNav(); // M2-E2д-3: собственный обход — popstate не отменяет незавершённый вход
+        beginSelfNav(window.location.hash); // M2-E2д-3: собственный обход — popstate не отменяет незавершённый вход
         window.history.back();
         return;
       }

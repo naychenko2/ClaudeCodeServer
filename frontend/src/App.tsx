@@ -413,7 +413,7 @@ export default function App() {
       // back() уже в пути (повторный клик до popstate) — второго шага не даём
       if (introClosingRef.current) return
       introClosingRef.current = true
-      beginSelfNav()
+      beginSelfNav(window.location.hash)
       window.history.back()
     } else {
       setIntroCtx(null)
@@ -840,10 +840,12 @@ export default function App() {
       // DocsPanel/GitCommitView/диалога, overlay «Что нового»/знакомства) тоже
       // приносит popstate — отменять на них вход значило бы молча проглатывать клик,
       // начавший вход (контракт lib/openChat.ts:9-11). Собственный обход помечен до
-      // вызова (beginSelfNav), первый popstate его потребляет (consumeSelfNav) —
-      // остальная часть onPop (восстановление снимка) не тронута, пользовательский
-      // «назад» и дальше побеждает.
-      const selfNav = consumeSelfNav()
+      // вызова (beginSelfNav с адресом, который покидает), popstate потребляется
+      // сверкой текущего адреса (consumeSelfNav): пришедший на том же адресе —
+      // не свой обход (M2-E2д-5, см. lib/selfNav.ts) — остальная часть onPop
+      // (восстановление снимка) не тронута, пользовательский «назад» и дальше
+      // побеждает.
+      const selfNav = consumeSelfNav(window.location.hash)
       const entry = projectChatEntryRef.current
       if (entry && !selfNav) {
         projectChatEntryRef.current = null
@@ -1953,7 +1955,7 @@ export default function App() {
               // back() уже в пути (повторный клик до popstate) — второго шага не даём
               if (historyClosingRef.current) return
               historyClosingRef.current = true
-              beginSelfNav()
+              beginSelfNav(window.location.hash)
               window.history.back()
             } else setHistoryOpen(false)
           }}

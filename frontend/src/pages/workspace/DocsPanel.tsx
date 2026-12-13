@@ -2902,7 +2902,7 @@ export function DocMobileScreen({ project, path, onBack, onOpenDossiers, onOpenF
       const target = `${DOC_HASH_PREFIX}${encodeURIComponent(pathRef.current)}`;
       if (window.location.hash === target) {
         selfNavRef.current = true;
-        beginSelfNav(); // M2-E2д-3: собственный обход — popstate не отменяет незавершённый вход
+        beginSelfNav(window.location.hash); // M2-E2д-3: собственный обход — popstate не отменяет незавершённый вход
         window.history.back();
       }
     };

@@ -149,7 +149,6 @@ const STAGE_TEXT_METRICS = () => {
   if (!drawer) return null;
   const heading = [...drawer.querySelectorAll('div')]
     .find(el => (el.textContent ?? '').trim() === 'Тексты этапа') as HTMLElement | undefined;
-  const block = heading?.parentElement as HTMLElement | undefined;
   const labels = [...drawer.querySelectorAll('label')]
     .filter(l => ['Исполнителю при постановке', 'Оркестратору после доклада'].includes((l.textContent ?? '').trim()))
     .map(l => ({

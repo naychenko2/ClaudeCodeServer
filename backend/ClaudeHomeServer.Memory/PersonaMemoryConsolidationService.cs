@@ -24,14 +24,18 @@ public sealed class PersonaMemoryConsolidationService : BackgroundService
     private readonly Llm.ICheapTextRunner _cheap;
     private readonly IConfiguration _config;
     private readonly ILogger<PersonaMemoryConsolidationService> _log;
+    private readonly IProjectManager? _projects;
 
     // Заявки «пора консолидировать» (personaId → ownerId) — ставит autolearn при переполнении
     private readonly ConcurrentDictionary<string, string> _pending = new();
 
+    // projects (B5, фича «Запрещённые провайдеры в локальных проектах») — опциональный стор
+    // проектов: по нему выставляется признак локального проекта в вызов раннера. Без него
+    // (ручная сборка в тестах) поведение как до фичи.
     public PersonaMemoryConsolidationService(PersonaMemoryService memory, IPersonaResolver personas,
         IPersonaLookup personaLookup,
         Llm.ICheapTextRunner cheap, IConfiguration config,
-        ILogger<PersonaMemoryConsolidationService> log)
+        ILogger<PersonaMemoryConsolidationService> log, IProjectManager? projects = null)
     {
         _memory = memory;
         _personas = personas;
@@ -39,6 +43,7 @@ public sealed class PersonaMemoryConsolidationService : BackgroundService
         _cheap = cheap;
         _config = config;
         _log = log;
+        _projects = projects;
     }
 
     private int MaxEntries => int.TryParse(_config["Persona:MemoryMaxEntries"], out var v) ? v : 150;
@@ -114,9 +119,15 @@ public sealed class PersonaMemoryConsolidationService : BackgroundService
         var entries = _memory.List(persona.OwnerId, persona.Id, null);
         if (entries.Count <= SoftLimit) return;   // софт-порог: мало записей — не трогаем
 
-        // Шаг 1: LLM-merge (невалидный/пустой ответ = no-op)
+        // Шаг 1: LLM-merge (невалидный/пустой ответ = no-op). B5: реплики локального проекта
+        // — шаг запрещённого провайдера в цепочке пропускается
+        var localProject = _projects is not null
+            && PersonaZone.OwnProjectId(persona) is { } pid
+            && _projects.GetById(pid) is { } project
+            && ProjectCapabilities.IsDeviceBound(project);
         var raw = await _cheap.RunAsync(Llm.LocalActionCatalog.PersonaMemoryConsolidate,
-            BuildPrompt(entries), _config["Notes:AiModel"] ?? "haiku", persona.OwnerId, ct: ct);
+            BuildPrompt(entries), _config["Notes:AiModel"] ?? "haiku", persona.OwnerId,
+            jsonFormat: null, localProject: localProject, ct: ct);
         var ops = FilterOps(ParseOps(raw), entries);
         var merged = ops.Count > 0 ? _memory.ApplyConsolidation(persona.OwnerId, persona.Id, ops) : 0;
 

@@ -26,6 +26,7 @@ import { groupExecutorRows, rowPriceShort, EXECUTOR_GROUP_LABEL, type ExecutorRo
 import { AnswerBySheet, type AnswerBySheetProps } from './AnswerBySheet';
 import { ModelIcon } from '../ComposerModelPicker';
 import { modelNameFor, useModels } from '../../lib/models';
+import { staleCatalogSelection } from '../../lib/modelCatalog';
 
 export const ROW_H = 30;
 export const ROW_H_MOBILE = 32;
@@ -827,9 +828,17 @@ export function MobileModelChip({ model, answerBy }: MobileModelChipProps) {
   // Короткое имя модели — из того же источника, что и кнопка композера с меню пикера
   // (modelNameFor: Name каталога, фолбэк modelLabel): чип и меню называют модель
   // одинаково — «Opus», а не DisplayName «Сильная» (репро d0274363, R-МОБ-2-д).
-  // Без модели — «Модель» (как плашка десктопа)
+  // Без модели — «Модель» (как плашка десктопа).
+  // Проекция локального проекта (F1): строки чипа — только из неё; сохранённая модель
+  // вне проекции (запрещена или ещё грузится) подписывается нейтрально — имя чата не
+  // показывается, сам выбор не меняется («старый выбор», OldSelection)
   const models = useModels();
-  const shortName = modelNameFor(model, models);
+  const catalog = answerBy.catalog ?? null;
+  const rows = catalog ? catalog.models : models;
+  // «Старый выбор» — общий хелпер modelCatalog (тот же, что у меню пикера), не инлайн-копия
+  const shortName = staleCatalogSelection(catalog, model)
+    ? 'Модель'
+    : modelNameFor(model, rows);
 
   return (
     <>

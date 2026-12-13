@@ -710,6 +710,16 @@ public class ChatSettings
     /// <summary>Ключ провайдера модели (сравнение провайдеров — тот же свод, что в SetPersona).</summary>
     internal string ProviderKey(string? model) => _llmProviders.ProviderKey(model);
 
+    // ── Проектный допуск явного выбора (B3) ─────────────────────────────────────────────
+    // Точка правила — ProviderMigration.EnsureProjectAdmission (единый предикат B1); здесь
+    // только делегаты: ChatCreation зовёт проверку через настройки (прямой зависимости от
+    // роли миграции у фабрики создания нет), UpdateAsync — через свою же _providerMigration.
+    internal void EnsureProjectAdmission(string? projectId, string? providerKey)
+        => _providerMigration.EnsureProjectAdmission(projectId, providerKey);
+
+    internal void EnsureExplicitModelAllowed(string? projectId, string? model)
+        => _providerMigration.EnsureExplicitModelAllowed(projectId, model);
+
     // Запомнить заметку-итог сессии (SessionSummaryService) — для обновления при повторной генерации
     public void SetSummaryNoteId(string sessionId, string noteId)
     {
@@ -1046,6 +1056,14 @@ public class ChatSettings
             // занимается MigrateProviderAsync.
             var newProvKey = _llmProviders.ResolveByModel(effectiveNew)?.Key;
             var curProvKey = _llmProviders.ResolveByModel(effectiveCur)?.Key;
+            // B3: явный выбор модели спрашивает предикат допуска B1 ДО любой записи — включая
+            // повторный выбор ТОГО ЖЕ ключа (чат и так на запрещённом провайдере: повторный
+            // выбор — тоже выбор запрещённой цели, а не «нечего менять») и псевдонимы (ключ
+            // резолвится из эффективной модели: CanonicalizeModel выше, ResolveByModel здесь).
+            // Серверный проект и «По умолчанию» (ключ пуст) — флаг не действует, проверка
+            // проходит; сама миграция при смене провайдера спрашивает предикат ещё раз
+            // (MigrateProviderAsync) — прямой вызов эндпоинта защищён там же.
+            _providerMigration.EnsureProjectAdmission(entry.Info.ProjectId, newProvKey);
             var migrated = false;
             if (newProvKey != curProvKey)
             {

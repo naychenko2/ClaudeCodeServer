@@ -28,6 +28,12 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
     // W3-B7: допуск персоны превью — одна точка «персона → область» (ResolvePersona);
     // null — fail-closed: чужая/несуществующая персона не резолвится (404)
     IProjectAccess? access = null,
+    // B4: проектный каталог (?projectId=) — проект по id для проверки локальности
+    // (ProjectCapabilities.IsDeviceBound). 404 на несуществующий/чужой projectId стоит
+    // ЗА ШВОМ access (access.Resolve выше): null шва projects означает лишь, что
+    // локальность проекта не считается и каталог отдаётся как глобальный, тихо —
+    // fail-closed на доступе держит гейт access, а не шов проектов
+    ProjectManager? projects = null,
     // B1a: реестр специальностей-данных — превью принимает ключ-строку наравне с ключом
     // каталога; null (без вертикали Llm) — только встроенный каталог
     ISpecialtyRegistry? registry = null) : ControllerBase
@@ -48,8 +54,31 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
     // assignments — УЖЕ РЕЗОЛВНУТЫЕ модели агентных мест (null = решает CLI): по ним пикеры
     // подписывают пункт «По умолчанию (<модель>)», не зная про слоты и оверрайды.
     [HttpGet]
-    public async Task<IActionResult> Get(CancellationToken ct)
+    [ProjectCapability(ProjectCapabilityArea.Platform)] // проекция каталога по проекту не трогает файлов (сторож G1)
+    public async Task<IActionResult> Get([FromQuery] string? projectId, CancellationToken ct)
     {
+        // B4 (фича «Запрещённые провайдеры в локальных проектах»): проектный каталог.
+        // Без projectId — прежний глобальный контракт. С projectId — проекция этого
+        // проекта: доступ и право Read проверяются по серверу (IProjectAccess: «чужое»
+        // и «несуществующее» неотличимы — 404, глобальный каталог при отказе не
+        // выдаётся), локальность — только ProjectCapabilities.IsDeviceBound (ADR-016).
+        // В локальном проекте провайдеры с флагом HiddenInLocalProjects (единая точка
+        // флага — LlmProviderAvailability.IsHiddenInProject) УБИРАЮТСЯ из трёх выходов:
+        // строки providers, списка models и назначений — запрещённое назначение
+        // заменяется null, а не подбирается другая модель (каталог не второй источник
+        // выбора, пропуск в ходу — B2). Серверный проект — ответ равен глобальному.
+        // Проекция — НОВЫЕ структуры поверх снимка на запрос: общий кэш каталога
+        // (ModelCatalogService) и сторы слотов немутируемы и не переписываются
+        // (CatalogRace: поздний ответ не получает чужой снимок).
+        var localProject = false;
+        if (!string.IsNullOrWhiteSpace(projectId))
+        {
+            if (access?.Resolve(UserId, projectId, ProjectRight.Read) is null)
+                return NotFound(new { error = "Проект не найден" });
+            var project = projects?.GetById(projectId);
+            localProject = project is not null && ProjectCapabilities.IsDeviceBound(project);
+        }
+
         var caps = new Dictionary<string, LlmCapabilities>
         {
             // Класс провайдера — правилом Core (SpendCostTiers): claude → дорого.
@@ -67,6 +96,10 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
         // фронт по нему узнаёт, что провайдер локальный, даже если его ключ
         // фронту неизвестен.
         foreach (var p in providers.All)
+        {
+            // B4: в локальном проекте запрещённая строка убирается ЦЕЛИКОМ (решение
+            // 12.12 — не помечать available=false): значения разрешённых строк не меняются.
+            if (localProject && availability.IsHiddenInProject(p.Key, isLocalProject: true)) continue;
             caps[p.Key] = LlmProviderRegistry.CapabilitiesOf(p) with
             {
                 CostTier = catalog.CostTierOf(p),
@@ -75,6 +108,7 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
                 // группу недоступного провайдера.
                 Available = availability.IsAvailable(p.Key),
             };
+        }
 
         var resolved = new Dictionary<string, string?>
         {
@@ -82,8 +116,26 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
             [LocalActionCatalog.ChatPersona] = assignments.Resolve(LocalActionCatalog.ChatPersona, ownerId: UserId),
             [LocalActionCatalog.TasksExecutor] = assignments.Resolve(LocalActionCatalog.TasksExecutor, ownerId: UserId),
         };
+        if (localProject)
+            foreach (var key in resolved.Keys)
+                // Запрещённое назначение — null («решает CLI»), не подбор другой модели:
+                // слот-стор не переписывается, подмена на время ответа (CatalogRace).
+                // Display-ограничение: нерезолвленный id модели ProviderKey относит к fallback
+                // «claude» (LlmProviderRegistry.ProviderKey), атрибуции провайдеру у такого
+                // значения нет — флаг запрета на него не ложится и оно остаётся в ответе как
+                // есть. Боевая дорога — запуск хода (шаг B2): резолв цепочки отсекает
+                // запрещённого провайдера до старта, проекция каталога — показ, не запуск.
+                if (resolved[key] is { } assigned
+                    && availability.IsHiddenInProject(providers.ProviderKey(assigned), isLocalProject: true))
+                    resolved[key] = null;
 
-        return Ok(new { models = await catalog.GetModelsAsync(ct), providers = caps, assignments = resolved });
+        var models = await catalog.GetModelsAsync(ct);
+        if (localProject)
+            // Проекция — НОВЫЙ список поверх снимка на запрос: порядок разрешённых
+            // строк сохраняется, общий кэш ModelCatalogService не затрагивается
+            models = models.Where(m => !availability.IsHiddenInProject(m.Provider, isLocalProject: true)).ToList();
+
+        return Ok(new { models, providers = caps, assignments = resolved });
     }
 
     // Версия claude CLI хоста и последняя вышедшая (сторож ClaudeCliUpdateWatcher) — строка

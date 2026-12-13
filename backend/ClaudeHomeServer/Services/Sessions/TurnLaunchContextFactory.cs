@@ -322,6 +322,10 @@ internal sealed class TurnLaunchContextFactory
             PluginDirSource: childGate.IsChild(ownerId) ? null : _pluginDirSource,
             // Рамка хода для подборки (S2a-4): вердикт читает сам ClaudeSession через этот шов
             Project: project,
+            // Локальность проекта (ADR-016) — булом, не Project: вертикаль Llm по этому
+            // признаку включает проектный допуск провайдеров (HiddenInLocalProjects, B2).
+            // Проверка локальности — только через ProjectCapabilities.IsDeviceBound (сторож G10)
+            IsLocalProject: project is not null && ProjectCapabilities.IsDeviceBound(project),
             FrameSource: _store,
             // И2: признак «ход ребёнка» живёт в контексте запуска и читается на каждом ходу
             // Политика берётся из гейта билдера (он обязателен), а не отдельной опциональной зависимостью

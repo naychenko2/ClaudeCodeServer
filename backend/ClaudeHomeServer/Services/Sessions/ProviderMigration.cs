@@ -17,8 +17,11 @@ namespace ClaudeHomeServer.Services.Sessions;
 // сам конструктор internal: Lazy<ITeamNotifier> — internal-тип (ITeamNotifier не публичный),
 // а публичная конструктор-сигнатура с ним краснеет по той же CS0051. Обход фасада закрывает
 // сторож формы ядра (правило 4).
-// Зависимости (6): store, route, providers, pool, шов Lazy<ITeamNotifier>, IChildModeGate
-// (живой маршрут предмета ребёнка, добавлен в Т2e2) плюс логгер. В таблице S3-0 их шесть
+// Зависимости (8): store, route, providers, pool, шов Lazy<ITeamNotifier>, IChildModeGate
+// (живой маршрут предмета ребёнка, добавлен в Т2e2), ProjectManager (локальность проекта —
+// ProjectCapabilities.IsDeviceBound, B3) плюс логгер; единый предикат допуска B1
+// (LlmProviderAvailability) — опциональный параметр (тестовые контейнеры без слоя Llm
+// его не держат: без предиката проверок допуска нет). В таблице S3-0 их шесть
 // (с history) — в перенесённых телах история не встречается: шестая здесь — детский шлюз,
 // а не история.
 public sealed class ProviderMigration
@@ -27,6 +30,13 @@ public sealed class ProviderMigration
     private readonly CliRoute _route;
     private readonly LlmProviderRegistry _llmProviders;
     private readonly ClaudeSubscriptionPool _subscriptionPool;
+    // Локальность проекта чата (B3): флаг HiddenInLocalProjects действует только у проектов,
+    // привязанных к устройству (ADR-016)
+    private readonly ProjectManager _projects;
+    // Единый предикат допуска B1 (LlmProviderAvailability.IsAllowedInProject): пути записи
+    // спрашивают его явно (хвост ревью B2, канд.9) — правило в потребителях не дублируется.
+    // null (тестовые контейнеры без слоя Llm) — проверок допуска нет, старое поведение.
+    private readonly LlmProviderAvailability? _availability;
     // Шов «миграция → штаб»: при смене провайдера посреди план-фазы без поддержки «План»
     // штаб возвращает чат из стадии. Рекурсия через фасад (ITeamNotifier реализует
     // SessionManager) — названа ленивым швом (S3-0 §3, S3-6 переклюет на владельца).
@@ -39,17 +49,58 @@ public sealed class ProviderMigration
         CliRoute route,
         LlmProviderRegistry llmProviders,
         ClaudeSubscriptionPool subscriptionPool,
+        ProjectManager projects,
         Lazy<ITeamNotifier> teamNotifier,
         IChildModeGate childGate,
-        ILogger<ProviderMigration> log)
+        ILogger<ProviderMigration> log,
+        LlmProviderAvailability? availability = null)
     {
         _store = store;
         _route = route;
         _llmProviders = llmProviders;
         _subscriptionPool = subscriptionPool;
+        _projects = projects;
         _teamNotifier = teamNotifier;
         _childGate = childGate;
         _log = log;
+        _availability = availability;
+    }
+
+    // ── Проектный допуск явного выбора (B3, фича «Запрещённые провайдеры в локальных проектах») ──
+    // Инвариант: запрещённую цель нельзя выбрать или предложить. ЕДИНЫЙ предикат —
+    // LlmProviderAvailability.IsAllowedInProject (B1); правило в потребителях не дублируется.
+    // Спрашивается здесь явно (хвост ревью B2, канд.9): проверка Enabled у MigrateProviderAsync
+    // (:120) про запрет ничего не знает.
+    //
+    // Проверяется ТОЛЬКО ключ реестра (сторонний провайдер): у ключей вне реестра (подписки
+    // пула Claude, родной Claude) флага нет. Серверный проект — флаг не действует (ADR-016):
+    // локальность берётся из проекта чата/цели через ProjectCapabilities.IsDeviceBound.
+    // «Не настроен» (Enabled=false) — не этот отказ: его держат существующие стражи, здесь
+    // ловится ровно ЗАПРЕТ настройки. Отказ — InvalidOperationException → 400 на REST и
+    // ошибка инструмента у MCP (ловят контроллеры и WorkspaceToolset).
+    internal void EnsureProjectAdmission(string? projectId, string? providerKey)
+    {
+        if (_availability is null) return; // предиката нет (тесты/без DI) — проверок допуска нет
+        if (string.IsNullOrWhiteSpace(providerKey)) return;
+        if (_llmProviders.GetByKey(providerKey) is not { Enabled: true } provider) return;
+        if (string.IsNullOrWhiteSpace(projectId)
+            || _projects.GetById(projectId) is not { } project
+            || !ProjectCapabilities.IsDeviceBound(project)) return;
+        if (_availability.IsAllowedInProject(provider.Key, isLocalProject: true)) return;
+        throw new InvalidOperationException(
+            $"Провайдер «{(string.IsNullOrWhiteSpace(provider.DisplayName) ? provider.Key : provider.DisplayName)}» "
+            + "запрещён в локальных проектах — выберите другого провайдера");
+    }
+
+    // Явная модель создания чата (REST/MCP): нормализуется так же, как цель миграции
+    // (CanonicalizeModel + ResolveByModel — алиас резолвится в ключ провайдера), и допуск
+    // спрашивается по резолвнутому ключу. Модель «по назначению места» (null/пусто) — не
+    // явный выбор, не проверяется: запуск хода прикрывает B2 (блоки (0)/(а1)/(б)/(в) адаптера).
+    internal void EnsureExplicitModelAllowed(string? projectId, string? model)
+    {
+        if (string.IsNullOrWhiteSpace(model)) return;
+        var canonical = _llmProviders.CanonicalizeModel(model.Trim());
+        EnsureProjectAdmission(projectId, _llmProviders.ResolveByModel(canonical)?.Key);
     }
 
     // «Переезжать некуда»: по СЫРЫМ полям чата (Info.Model → Info.Provider) цель совпала с
@@ -88,7 +139,17 @@ public sealed class ProviderMigration
                 Utilization: _subscriptionPool.EffectiveUtilization(s.Key)))
             .Where(o => !string.IsNullOrEmpty(o.Model));
 
+        // B3: в локальном проекте запрещённые провайдеры НЕ предлагаются (инвариант «нельзя
+        // выбрать ИЛИ предложить») — тот же единый предикат B1. Аккаунты пула не проверяются:
+        // флаг — свойство провайдера реестра, у подписок его нет. Все предложения отфильтрованы
+        // — карточка не рассылается (options.Count == 0): 0 пустых предложений.
+        var offerProjectIsLocal = _availability is not null
+            && !string.IsNullOrWhiteSpace(entry.Info.ProjectId)
+            && _projects.GetById(entry.Info.ProjectId!) is { } offerProject
+            && ProjectCapabilities.IsDeviceBound(offerProject);
         var providerOptions = _llmProviders.Enabled
+            .Where(p => !offerProjectIsLocal
+                || _availability!.IsAllowedInProject(p.Key, isLocalProject: true))
             .Select(p => new ProviderFallbackOption(p.Key,
                 string.IsNullOrWhiteSpace(p.DisplayName) ? p.Key : p.DisplayName,
                 p.Models.FirstOrDefault()?.Id ?? ""))
@@ -108,8 +169,26 @@ public sealed class ProviderMigration
     // model = null — «По умолчанию» из настроек чата, когда назначение места модель не даёт:
     // переезжаем на родной Claude, ничего не закрепляя. Эндпоинт migrate-provider пустую
     // модель по-прежнему не принимает — проверка живёт у него.
+    // Две одновременные смены чата — строго по одной (тот же приём, что у ChildRepinGate):
+    // проверка актуальной цели и запись полей происходят в ОДНОЙ секции — параллельная
+    // смена не оставляет частичной записи и не смешивает поля (B3, приёмка «секция записи»;
+    // тест WriteRace). Миграции редки и пользовательские — глобальная последовательность
+    // здесь не узкое место.
+    private static readonly SemaphoreSlim MigrateGate = new(1, 1);
+
     public async Task<Session> MigrateProviderAsync(string sessionId, string ownerId, string? model,
         string? subscriptionKey = null)
+    {
+        await MigrateGate.WaitAsync();
+        try
+        {
+            return await MigrateProviderCoreAsync(sessionId, ownerId, model, subscriptionKey);
+        }
+        finally { MigrateGate.Release(); }
+    }
+
+    private async Task<Session> MigrateProviderCoreAsync(string sessionId, string ownerId, string? model,
+        string? subscriptionKey)
     {
         if (_store.GetOwned(sessionId, ownerId) is null || !_store.Sessions.TryGetValue(sessionId, out var entry))
             throw new KeyNotFoundException("Чат не найден");
@@ -169,6 +248,13 @@ public sealed class ProviderMigration
                 targetKey = target.Key;
             }
         }
+
+        // B3: явная цель спрашивает предикат допуска B1 ДО любых записей (перенос транскрипта,
+        // поля чата) — запрещённая цель не мигрируется, отказ 400 без частичной записи
+        // (хвост ревью B2, канд.9: проверка :120 смотрит только Enabled). Цель — аккаунт пула
+        // (target == null) или ключ вне реестра: флага нет, проверок нет. Запрет приоритетнее
+        // «уже на этом провайдере»: повторный выбор запрещённой цели — тот же выбор цели.
+        EnsureProjectAdmission(entry.Info.ProjectId, target?.Key);
 
         if (string.Equals(targetKey, currentKey, StringComparison.OrdinalIgnoreCase))
             throw new ProviderUnchangedException();

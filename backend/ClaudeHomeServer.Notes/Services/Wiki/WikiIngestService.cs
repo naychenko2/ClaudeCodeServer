@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Prompts;
 using ClaudeHomeServer.Services.Spheres;
@@ -180,6 +182,10 @@ public sealed class WikiIngestService
     private readonly ICheapTextRunner _llm;
     private readonly ISphereDirectory _spheres;
     private readonly WikiApplyService _apply;
+    // B5 (фича «Запрещённые провайдеры в локальных проектах»): проектный контекст заявки —
+    // Home «projects/{id}»; по нему раннер пропускает шаг запрещённого провайдера в локальном
+    // проекте. null — проектный реестр не подан, поведение как до фичи.
+    private readonly IProjectManager? _projects;
     // Точка (б) J-J4: проход судьи после заявки, вернувшей awaiting_human. Форма — та же, что у
     // точки (а) в WikiNightlyService: точка запуска проверяется без настоящей облачной модели.
     // null (тест без судьи) — судья не зовётся, поведение заявки прежнее.
@@ -192,8 +198,9 @@ public sealed class WikiIngestService
     private readonly Dictionary<string, Task<IngestResult>> _inFlight = new();
 
     public WikiIngestService(ICheapTextRunner llm, ISphereDirectory spheres, WikiApplyService apply,
-        IConfiguration config, TimeProvider? time = null, WikiJudgeSweep? judge = null)
-        : this(llm, spheres, apply, config, time, ToJudgeSweep(judge))
+        IConfiguration config, TimeProvider? time = null, WikiJudgeSweep? judge = null,
+        IProjectManager? projects = null)
+        : this(llm, spheres, apply, config, time, ToJudgeSweep(judge), projects)
     {
     }
 
@@ -201,13 +208,15 @@ public sealed class WikiIngestService
     // точки (а) в WikiNightlyService). null — судья не зовётся, поведение заявки прежнее.
     internal WikiIngestService(ICheapTextRunner llm, ISphereDirectory spheres, WikiApplyService apply,
         IConfiguration config, TimeProvider? time,
-        Func<string, string, CancellationToken, Task<WikiJudgeSweep.JudgeSweepResult>>? judge)
+        Func<string, string, CancellationToken, Task<WikiJudgeSweep.JudgeSweepResult>>? judge,
+        IProjectManager? projects = null)
     {
         _time = time ?? TimeProvider.System;
         _llm = llm;
         _spheres = spheres;
         _apply = apply;
         _judge = judge;
+        _projects = projects;
         // Каталог данных — как у всех сервисов вертикали (тот же корень, что у Хранителя).
         var dataPath = config["DataPath"] ?? Path.Combine(AppContext.BaseDirectory, "data", "projects.json");
         _dataDir = Path.GetDirectoryName(Path.GetFullPath(dataPath))!;
@@ -351,6 +360,14 @@ public sealed class WikiIngestService
     {
         // 1. Раздел назначения — дом источника (код, не модель).
         var decision = WikiSourceHome.Decide(request.Home, request.Target);
+        // B5 (фича «Запрещённые провайдеры в локальных проектах»): projectId несёт Home
+        // («projects/{id}»), а не отдельное поле заявки — вычисляю признак локального проекта
+        // здесь, по скоупу вики. Серверный проект / личный дом / нет реестра → false
+        // (поведение как до фичи).
+        var localProject = request.Home is { } homeKey
+            && WikiSections.TryProjectId(homeKey, out var homeProjectId)
+            && _projects?.GetById(homeProjectId) is { } homeProject
+            && ProjectCapabilities.IsDeviceBound(homeProject);
         if (decision.SectionKey is not { Length: > 0 } sectionKey)
             return Rejected(decision.Reason ?? "дом источника не задаёт раздел");
         if (sectionKey == WikiSections.Personal)
@@ -443,7 +460,7 @@ public sealed class WikiIngestService
             var promptS = WikiKeeperPrompts.Synth(
                 request.SourceText, sectionIndex, WikiKeeperPrompts.NewNonce(), existingPages,
                 WikiPage.MinQuoteLength, WikiPage.MaxQuoteLength);
-            var answerS = await CallModelAsync(promptS, ownerId, "синтез", usage, ct, actionKey, engine);
+            var answerS = await CallModelAsync(promptS, ownerId, "синтез", usage, ct, actionKey, engine, localProject: localProject);
             if (answerS.Reason is not null)
                 return RejectedUsed(answerS.Reason);
             var plan = ParseSynthPlan(answerS.Text!, out var nothingS, out var modelReasonS, out var parseErrorS);
@@ -475,7 +492,7 @@ public sealed class WikiIngestService
                     + "outcome again.\n\n"
                     + promptS;
                 var answerE = await CallModelAsync(
-                    emptySectionPrompt, ownerId, "пустой раздел", usage, ct, actionKey, engine);
+                    emptySectionPrompt, ownerId, "пустой раздел", usage, ct, actionKey, engine, localProject: localProject);
                 if (answerE.Reason is not null)
                     // Сбой самого повторного вызова — не отказ модели: она могла не зваться ни
                     // разу (тот же инвариант WN-4, catch в CallModelAsync). Причина сбоя
@@ -546,7 +563,7 @@ public sealed class WikiIngestService
                     + "outcome if the window leaves nothing worth writing.\nISSUES:\n"
                     + string.Join("\n", issues.Select(r => "- " + r)) + "\n\n"
                     + promptS;
-                var answerR = await CallModelAsync(repairPrompt, ownerId, "ремонт плана", usage, ct, actionKey, engine);
+                var answerR = await CallModelAsync(repairPrompt, ownerId, "ремонт плана", usage, ct, actionKey, engine, localProject: localProject);
                 if (answerR.Reason is not null)
                     return WithSectionIssues(RejectedUsed(answerR.Reason), verdict, request.Ref);
                 var planR = ParseSynthPlan(answerR.Text!, out var nothingR, out var modelReasonR, out var parseErrorR);
@@ -940,8 +957,13 @@ public sealed class WikiIngestService
     /// Токены вызова — в аккумулятор разбора (usage=null — нераспознанный
     /// формат метрик — переживаем: это разрешено контрактом шва).</summary>
     private async Task<ModelAnswer> CallModelAsync(string prompt, string ownerId, string passName,
-        UsageAccumulator usage, CancellationToken ct, string? actionKey, string? engine)
+        UsageAccumulator usage, CancellationToken ct, string? actionKey, string? engine,
+        bool localProject = false)
     {
+        // B5 (фича «Запрещённые провайдеры в локальных проектах»): признак локального проекта
+        // заявки — в ветках маршрута места: noCloud (ночь локалью) и облачном. Ветка viaEngine
+        // признак НЕ передаёт: там назван движок (RunOnLocalEngineDetailedAsync), ни выбора
+        // маршрута, ни запрещённого провайдера до него не достучаться.
         // Решение Андрея 02.11: ночной разбор не уходит в облако. Ночь идёт через цепочку без
         // финального claude-шага при локальном маршруте (RunLocalOrChosenDetailedAsync):
         // падение/недоступность локали посреди вызова — отказ вызова, а не уход в Tier/облако.
@@ -995,7 +1017,8 @@ public sealed class WikiIngestService
             else if (noCloud)
             {
                 var viaLocal = await _llm.RunLocalOrChosenDetailedAsync(
-                    LocalActionCatalog.WikiNightly, prompt, ownerId, jsonFormat: SynthPlanSchema, ct: ct);
+                    LocalActionCatalog.WikiNightly, prompt, ownerId, jsonFormat: SynthPlanSchema,
+                    localProject: localProject, ct: ct);
                 if (viaLocal is null)
                     // Мёртвый локальный движок даёт null БЕЗ исключения (CheapTextRunner: движок
                     // не готов или не ответил → (null, null), облачного шага нет) — ниже это
@@ -1012,7 +1035,8 @@ public sealed class WikiIngestService
             {
                 var result = await _llm.RunDetailedAsync(
                     actionKey ?? LocalActionCatalog.WikiIngest, prompt,
-                    fallbackModel: null, ownerId, jsonFormat: SynthPlanSchema, ct: ct);
+                    fallbackModel: null, ownerId, timeout: null, maxTokens: null,
+                    jsonFormat: SynthPlanSchema, localProject: localProject, ct: ct);
                 text = result.Text;
                 used = result.Usage;
             }

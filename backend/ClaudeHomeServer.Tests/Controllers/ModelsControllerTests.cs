@@ -1106,4 +1106,216 @@ public class ModelsControllerTests : IClassFixture<TestWebApplicationFactory>
         (await member.GetAsync($"/api/models/preview?sessionId={chatId}&personaId={memberPersonaId}")).StatusCode
             .Should().Be(HttpStatusCode.NotFound, "чип сабагента на чужом приватном чате не раскрывает его");
     }
+
+    // --- B4: проектный каталог GET /api/models?projectId= (фича «Запрещённые
+    // провайдеры в локальных проектах»): локальный проект — запрещённый провайдер
+    // убран из providers/models, запрещённое назначение — null; серверный и запрос
+    // без параметра — прежний контракт; параллельные проекции независимы.
+
+    // Тестовый стенд: acme запрещён в локальных проектах (B1-флаг HiddenInLocalProjects),
+    // glm — разрешённый контроль. Опрос CLI и API провайдеров каталог не делает —
+    // TestWebApplicationFactory выключает их по умолчанию (Fallback + модели конфига).
+    private static TestWebApplicationFactory HiddenProviderFactory() => new()
+    {
+        ExtraConfig =
+        {
+            ["LlmProviders:acme:DisplayName"] = "Акм",
+            ["LlmProviders:acme:ApiKey"] = "acme-key",
+            ["LlmProviders:acme:AnthropicBaseUrl"] = "https://acme.example.com/anthropic",
+            ["LlmProviders:acme:HiddenInLocalProjects"] = "true",
+            ["LlmProviders:acme:Models:0:Id"] = "acme-model",
+            ["LlmProviders:glm:DisplayName"] = "Глм",
+            ["LlmProviders:glm:ApiKey"] = "glm-key",
+            ["LlmProviders:glm:AnthropicBaseUrl"] = "https://glm.example.com/anthropic",
+            ["LlmProviders:glm:Models:0:Id"] = "glm-5.2",
+        },
+    };
+
+    // Локальный проект — через ProjectManager.CreateLocal (ставит DeviceId —
+    // ProjectCapabilities.IsDeviceBound; образец — ProjectAdmissionWritePathsTests)
+    private static string LocalProjectId(TestWebApplicationFactory factory, string suffix)
+    {
+        var owner = factory.Services.GetRequiredService<UserStore>().GetAll()
+            .Single(u => u.Username == TestWebApplicationFactory.TestUsername).Id;
+        return factory.Services.GetRequiredService<ProjectManager>()
+            .CreateLocal("LOC-" + suffix, "/home/dev/proj-" + suffix, owner, "dev-1").Id;
+    }
+
+    private static string ServerProjectId(TestWebApplicationFactory factory, string suffix)
+    {
+        var owner = factory.Services.GetRequiredService<UserStore>().GetAll()
+            .Single(u => u.Username == TestWebApplicationFactory.TestUsername).Id;
+        var dir = Path.Combine(factory.TempDir, "srv_" + suffix + "_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        return factory.Services.GetRequiredService<ProjectManager>()
+            .Create("SRV-" + suffix, dir, owner, "test-user").Id;
+    }
+
+    // Записей проверяемого провайдера в списке models (счётчики c3: 0/1/1)
+    private static int ProviderModelEntries(JsonElement body, string providerKey) =>
+        body.GetProperty("models").EnumerateArray()
+            .Count(m => m.GetProperty("provider").GetString() == providerKey);
+
+    private static (string Value, string? Provider) ModelKey(JsonElement m) =>
+        (m.GetProperty("value").GetString()!, m.TryGetProperty("provider", out var p) ? p.GetString() : null);
+
+    // c1: локальный запрос — 200; запрещённая строка providers убрана ЦЕЛИКОМ
+    // (не available=false); available разрешённых строк не изменился
+    [Fact]
+    public async Task ProjectProviders_ЛокальныйПроект_ЗапрещённаяСтрокаУбранаЦеликом()
+    {
+        using var factory = HiddenProviderFactory();
+        var client = factory.CreateAuthenticatedClient();
+        var projectId = LocalProjectId(factory, "pp");
+
+        var resp = await client.GetAsync($"/api/models?projectId={projectId}");
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = JsonSerializer.Deserialize<JsonElement>(await resp.Content.ReadAsStringAsync());
+        var providers = body.GetProperty("providers");
+
+        providers.TryGetProperty("acme", out _).Should().BeFalse(
+            "запрещённый провайдер в ответе отсутствует вовсе (решение 12.12)");
+        providers.GetProperty("glm").GetProperty("available").GetBoolean().Should().BeTrue(
+            "available разрешённых строк не изменился");
+        providers.TryGetProperty("claude", out _).Should().BeTrue(
+            "строка claude сохраняется — флага у неё нет");
+    }
+
+    // c1: список models — моделей запрещённого провайдера 0; разрешённые сохранены
+    // в прежнем порядке (локальный список = глобальный минус запрещённый провайдер)
+    [Fact]
+    public async Task ProjectModels_ЛокальныйПроект_НетМоделейЗапрещённогоПровайдера()
+    {
+        using var factory = HiddenProviderFactory();
+        var client = factory.CreateAuthenticatedClient();
+        var projectId = LocalProjectId(factory, "pm");
+
+        var local = D(await client.GetAsync($"/api/models?projectId={projectId}"));
+        var global = D(await client.GetAsync("/api/models"));
+
+        var localModels = local.GetProperty("models").EnumerateArray().ToList();
+        localModels.Should().NotContain(m => m.GetProperty("provider").GetString() == "acme",
+            "модели запрещённого провайдера в локальном ответе — 0");
+        localModels.Select(ModelKey).Should().Equal(
+            global.GetProperty("models").EnumerateArray().Select(ModelKey)
+                .Where(k => k.Provider != "acme"),
+            "порядок разрешённых строк сохранён");
+    }
+
+    // c1: назначения — запрещённое назначение заменяется null («решает CLI»),
+    // не другой моделью; стор слотов проекцией не переписывается
+    [Fact]
+    public async Task ProjectAssignments_ЛокальныйПроект_ЗапрещённоеНазначениеСтановитсяNull()
+    {
+        using var factory = HiddenProviderFactory();
+        var client = factory.CreateAuthenticatedClient();
+        var projectId = LocalProjectId(factory, "pa");
+
+        // Личный слот strong владельца — запрещённая модель: глобальный Resolve
+        // (chat-new) возвращает именно её
+        (await client.PutAsJsonAsync("/api/me/model-tiers",
+            new { strong = "acme-model", medium = "", weak = "" })).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var local = D(await client.GetAsync($"/api/models?projectId={projectId}"));
+        local.GetProperty("assignments").GetProperty("chat-new").ValueKind
+            .Should().Be(JsonValueKind.Null, "запрещённое назначение заменяется null, а не подбором модели");
+
+        // Глобальный ответ не тронут: подмена живёт только на время ответа
+        var glob = D(await client.GetAsync("/api/models"));
+        glob.GetProperty("assignments").GetProperty("chat-new").GetString().Should().Be("acme-model");
+    }
+
+    // Позитивный контроль обнуления: назначение РАЗРЕШЁННОГО провайдера в локальном
+    // ответе сохраняется как есть — обнуление только по флагу запрета. Без него
+    // выживает мутация «обнулять все назначения безусловно» (условие IsHiddenInProject
+    // в ModelsController убрано): негативная и позитивная половины проверяются вместе.
+    [Fact]
+    public async Task ProjectAssignments_ЛокальныйПроект_РазрешённоеНазначениеСохраняется()
+    {
+        using var factory = HiddenProviderFactory();
+        var client = factory.CreateAuthenticatedClient();
+        var projectId = LocalProjectId(factory, "pa-ok");
+
+        // Личный слот strong владельца — модель РАЗРЕШЁННОГО провайдера
+        (await client.PutAsJsonAsync("/api/me/model-tiers",
+            new { strong = "glm-5.2", medium = "", weak = "" })).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var local = D(await client.GetAsync($"/api/models?projectId={projectId}"));
+        local.GetProperty("assignments").GetProperty("chat-new").GetString().Should().Be("glm-5.2",
+            "разрешённое назначение в локальном ответе сохраняется как есть");
+
+        // Глобальный ответ — то же значение: локальная проекция ничего не переписала
+        var glob = D(await client.GetAsync("/api/models"));
+        glob.GetProperty("assignments").GetProperty("chat-new").GetString().Should().Be("glm-5.2");
+    }
+
+    // c2: запрос без параметра и доступный серверный проект — исходный контракт
+    // и порядок; чужой без доступа и неизвестный projectId — 404 без каталога
+    [Fact]
+    public async Task GlobalCatalog_БезПараметраИСерверныйПроект_ПрежнийКонтракт()
+    {
+        using var factory = HiddenProviderFactory();
+        var admin = factory.CreateAuthenticatedClient();
+        var user = factory.CreateAuthenticatedClient(
+            TestWebApplicationFactory.SecondUsername, TestWebApplicationFactory.SecondPassword);
+
+        var global = D(await admin.GetAsync("/api/models"));
+        global.GetProperty("providers").TryGetProperty("acme", out _).Should().BeTrue(
+            "глобальный контракт: запрещённый провайдер виден (флаг действует только локально)");
+
+        // Серверный проект: providers, models и assignments байт-в-байт с глобальным —
+        // флаг не действует ни на один из трёх выходов
+        var srvId = ServerProjectId(factory, "gc");
+        var server = D(await admin.GetAsync($"/api/models?projectId={srvId}"));
+        server.GetProperty("providers").GetRawText().Should().Be(global.GetProperty("providers").GetRawText());
+        server.GetProperty("models").GetRawText().Should().Be(global.GetProperty("models").GetRawText());
+        server.GetProperty("assignments").GetRawText().Should().Be(global.GetProperty("assignments").GetRawText());
+
+        // Чужой проект: 404 — «чужое» и «несуществующее» неотличимы, каталог не выдаётся
+        var dir = Path.Combine(factory.TempDir, "alien_gc");
+        Directory.CreateDirectory(dir);
+        var alienId = D(await user.PostAsJsonAsync("/api/projects",
+            new { name = "Чужой", rootPath = dir })).GetProperty("id").GetString()!;
+        var refused = await admin.GetAsync($"/api/models?projectId={alienId}");
+        refused.StatusCode.Should().Be(HttpStatusCode.NotFound, "чужой проект неотличим от несуществующего");
+        (await refused.Content.ReadAsStringAsync()).Should().NotContain("models",
+            "отказ доступа не выдаёт каталог");
+
+        // Неизвестный projectId — 404
+        (await admin.GetAsync("/api/models?projectId=no-such-project")).StatusCode
+            .Should().Be(HttpStatusCode.NotFound);
+    }
+
+    // c3: CatalogRace — одновременные локальный и серверный запросы с ОДНИМ исходным
+    // кэшем, затем повторный глобальный: записей проверяемого провайдера 0, 1 и 1.
+    // Проекция — независимый список: общий кэш каталога не портится, поздний ответ
+    // не получает чужой снимок.
+    [Fact]
+    public async Task CatalogRace_ПараллельныеЗапросы_ПроекцииНезависимы()
+    {
+        using var factory = HiddenProviderFactory();
+        var client = factory.CreateAuthenticatedClient();
+        var localId = LocalProjectId(factory, "cr-l");
+        var srvId = ServerProjectId(factory, "cr-s");
+
+        // Тот же исходный кэш: прогрев глобального каталога (общий ModelCatalogService)
+        var warm = D(await client.GetAsync("/api/models"));
+        ProviderModelEntries(warm, "acme").Should().Be(1);
+
+        // Параллельные локальный и серверный запросы — один кэш, две проекции
+        var localTask = client.GetAsync($"/api/models?projectId={localId}");
+        var serverTask = client.GetAsync($"/api/models?projectId={srvId}");
+        await Task.WhenAll(localTask, serverTask);
+        var local = D(await localTask);
+        var server = D(await serverTask);
+
+        ProviderModelEntries(local, "acme").Should().Be(0, "локальная проекция: запрещённый провайдер — 0 записей");
+        ProviderModelEntries(server, "acme").Should().Be(1, "серверный запрос: провайдер виден");
+        ProviderModelEntries(warm, "acme").Should().Be(1);
+
+        // Поздний глобальный запрос: кэш цел — проекция общие структуры не трогала
+        var after = D(await client.GetAsync("/api/models"));
+        ProviderModelEntries(after, "acme").Should().Be(1,
+            "глобальный ответ после гонки по-прежнему содержит провайдера");
+    }
 }

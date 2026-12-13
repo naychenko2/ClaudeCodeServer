@@ -16,6 +16,8 @@ import {
 import { useActionVisibility } from '../hooks/useActionVisibility';
 import { ComposerModelPicker } from './ComposerModelPicker';
 import { USAGE } from '../lib/models';
+// Проективный каталог пикера модели (F1) — type-only: рантайм-связь не нужна
+import type { ModelCatalog } from '../lib/modelCatalog';
 import { TeamDrawer, TeamSheetMobile } from '../features/team/TeamDrawer';
 import {
   DEFAULT_TEAM_SETTINGS, buildTeamTurnText, teamMechanic,
@@ -123,6 +125,9 @@ export interface ComposerProps {
   // Выбор модели прямо в полосе контролов (слева от собеседника). Провайдер любой —
   // смену провайдера у начатого чата родитель проводит миграцией, см. chatStarted.
   model?: string | null;
+  // Проекция каталога ЛОКАЛЬНОГО проекта (F1): пикер модели читает строки и подписи
+  // только из неё. Не передаётся — глобальный каталог (личный чат, серверный проект)
+  modelCatalog?: ModelCatalog | null;
   onModelChange?: (model: string) => void;
   chatStarted?: boolean;
   // Усилие рассуждения (--effort). Родитель не передаёт onEffortChange, если провайдер
@@ -705,6 +710,7 @@ function AdultComposer({
   canPickCompanion,
   companionLocked,
   model,
+  modelCatalog = null,
   onModelChange,
   chatStarted,
   effort,
@@ -3373,6 +3379,8 @@ function AdultComposer({
             <ComposerModelPicker
               value={model}
               onChange={onModelChange}
+              // F1: проекция каталога локального проекта (null — глобальный каталог)
+              catalog={modelCatalog}
               participant={isMember}
               started={chatStarted}
               isMobile={isMobile}

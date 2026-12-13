@@ -24,6 +24,8 @@ public class PersonaAskServiceTests
         public int Calls;
         public string? Prompt;
         public string? Model;
+        // B5: признаки локального проекта, дошедшие до раннера (перегруз с localProject)
+        public List<bool> LocalProjectFlags = [];
 
         public string? NormalizeModel(string? model) => model;
 
@@ -37,6 +39,14 @@ public class PersonaAskServiceTests
             Prompt = prompt;
             Model = model;
             return Task.FromResult("ответ персоны");
+        }
+
+        // Перегруз с признаком (B5): PersonaAskService зовёт его — фиксируем значение
+        public Task<string> RunAsync(string prompt, string? model, TimeSpan? timeout,
+            CancellationToken ct, string? ownerId, string? effort, string? label, bool localProject)
+        {
+            LocalProjectFlags.Add(localProject);
+            return RunAsync(prompt, model, timeout, ct, ownerId, effort, label);
         }
 
         public Task<OneShotResult> RunDetailedAsync(string prompt, string? model = null,
@@ -167,6 +177,39 @@ public class PersonaAskServiceTests
         fake.Model.Should().Be("glm-4.7");
         fake.Prompt.Should().Contain("## Калибровка");
         fake.Prompt.Should().NotContain("## Прагматизм");
+    }
+
+    // B5 (фича «Запрещённые провайдеры в локальных проектах»): persona_ask из контекста
+    // локального проекта — признак доезжает до раннера (там модель запрещённого провайдера
+    // деградирует в дефолт CLI, OneShotClaudeRunner.DegradeHiddenProviderModel). Серверный
+    // вызов без признака ведёт себя как до фичи: до раннера уходит false.
+    [Fact]
+    public async Task ПризнакЛокальногоПроекта_ДоезжаетДоРаннера()
+    {
+        var fake = new CapturingOneShot();
+        using var factory = new TestWebApplicationFactory
+        {
+            ExtraServices = s =>
+            {
+                s.RemoveAll<IOneShotRunner>();
+                s.AddSingleton<IOneShotRunner>(fake);
+            }
+        };
+        var svc = factory.Services.GetRequiredService<PersonaAskService>();
+        var persona = new Persona
+        {
+            OwnerId = "owner-42", Name = "Тест", Handle = "local-b5-test", MemoryEnabled = false,
+        };
+
+        await svc.AskAsync("owner-42", persona, "Как дела?", context: null,
+            ct: default, callerIsPrivate: false, localProject: true);
+        fake.LocalProjectFlags.Should().ContainSingle().Which.Should().BeTrue(
+            "контекст из локального проекта — вызов не должен достигать запрещённого провайдера");
+
+        await svc.AskAsync("owner-42", persona, "Как дела?", context: null,
+            ct: default, callerIsPrivate: false);
+        fake.LocalProjectFlags.Should().HaveCount(2);
+        fake.LocalProjectFlags[1].Should().BeFalse("серверный проект — дефолт, поведение как до фичи");
     }
 
     // --- Сквозная цепочка persona_ask (MCP CallAsync → AskAsync → LearnFromConsultation) ---

@@ -15,6 +15,9 @@ import type { AgentInfo, Persona } from '../../types';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { showToast } from '../../lib/toast';
 import type { UsageKey } from '../../lib/models';
+// Проекция каталога локального проекта (F1) — type-only импорт: тесты шторки мокают
+// lib/models фиксированным набором, рантайм-связь не нужна
+import type { ModelCatalog } from '../../lib/modelCatalog';
 import { conflictContext } from '../../lib/chatContext/api';
 import { acceptConflict, failureText, refreshChatContext, useChatContext } from '../../lib/chatContext/store';
 import { getKindApi } from '../../lib/chatContext/registry';
@@ -61,6 +64,9 @@ export interface AnswerBySheetProps {
   // Участник общего проекта: модель выбирает владелец, строки выключены
   participant?: boolean;
   usage?: UsageKey;
+  // Проекция каталога ЛОКАЛЬНОГО проекта (F1): вкладка «Модель» — только из неё,
+  // глобальные варианты не подставляются. null — чат вне проекции (глобальный каталог)
+  catalog?: ModelCatalog | null;
   onClose: () => void;
 }
 
@@ -214,6 +220,7 @@ export function AnswerBySheet(props: AnswerBySheetProps) {
               started={props.started}
               participant={props.participant}
               usage={props.usage}
+              catalog={props.catalog}
             />
             {props.onEffortChange && (
               <div style={{ marginTop: SP.md }}>

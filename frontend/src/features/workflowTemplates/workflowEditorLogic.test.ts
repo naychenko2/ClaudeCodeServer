@@ -5,6 +5,7 @@ import {
   canWriteProjectTemplates, splitEntries, toolbarSubtitle, conflictTitle, errorsHeading, errorSummaryItems, entryMetaMap, pluralRu, newTemplateDraft, takeComposition, saveAsNew, discardChanges, canSave, failureAfterEdit, itemMetaLine, draftMetaLine,
 } from './workflowEditorLogic';
 import { STAGE_ROLES } from './workflowTemplateModel';
+import { buildPreviewRequest, createReportHintPreviewRunner } from './reportHintPreview';
 import type { WorkflowTemplate } from './types';
 
 const tpl = (over: Partial<WorkflowTemplate> = {}): WorkflowTemplate => ({
@@ -435,5 +436,54 @@ describe('Р-Ф-2.39: привязка ошибок к строке по адр�
     const srv = errorSummaryItems(draft, failure);
     expect(srv.find(i => i.text === 'этап «qa» (b): ошибка')?.stageIndex).toBe(1);
     expect(srv.find(i => i.text === 'этап «qa (b)»: другая')?.stageIndex).toBe(0);
+  });
+});
+
+// Подсказка оркестратору после доклада (фича 446f75cc): снимок «грязного» ловит правку
+// одного поля, нормализация перед отправкой зеркалит стор, предпросмотр снимок не трогает.
+describe('подсказка оркестратору: снимок и нормализация', () => {
+  const withHint = (hint: string | null, prompt = 'x'): WorkflowTemplate =>
+    tpl({ stages: [{ role: 'step', presence: 'on', prompt, onReportPrompt: hint }] });
+
+  it('изменение одного onReportPrompt даёт «изменено»; возврат к тому же тексту снимает', () => {
+    expect(templateSnapshot(withHint('сверь снимки'))).not.toBe(templateSnapshot(withHint('сверь что-то ещё')));
+    expect(templateSnapshot(withHint('сверь снимки'))).toBe(templateSnapshot(withHint('сверь снимки')));
+  });
+
+  it('пустое после обрезки равно «не задано»: очистка поля, где и так ничего не было, не «грязнит»', () => {
+    expect(templateSnapshot(withHint(null))).toBe(templateSnapshot(withHint('')));
+    expect(templateSnapshot(withHint('   '))).toBe(templateSnapshot(withHint(null)));
+    // а вот очистка заполненного поля — правка: «грязно»
+    expect(templateSnapshot(withHint(null))).not.toBe(templateSnapshot(withHint('текст')));
+  });
+
+  it('исходный Prompt не меняется: правка подсказки трогает только своё поле', () => {
+    const t = withHint('подсказка', 'оригинал');
+    const edited = tpl({ stages: [{ ...t.stages[0]!, onReportPrompt: 'новая подсказка' }] });
+    expect(edited.stages[0]!.prompt).toBe('оригинал');
+    expect(templateSnapshot(edited)).not.toBe(templateSnapshot(t));
+  });
+
+  it('перед отправкой подсказка триммится; пустая и из пробелов → null; соседнее поле цело', () => {
+    const t = normalizeForSave(tpl({ stages: [
+      { role: 'step', presence: 'on', prompt: '  правила ', onReportPrompt: '  сверь текст  ' },
+      { role: 'qa', presence: 'on', onReportPrompt: '   ' },
+      { role: 'final', presence: 'on' },
+    ] }));
+    expect(t.stages.map(s => s.onReportPrompt)).toEqual(['сверь текст', null, null]);
+    // исходный Prompt не тронут (нормализация подсказки его не задевает)
+    expect(t.stages[0]!.prompt).toBe('  правила ');
+  });
+
+  it('предпросмотр не меняет снимок: запрос и ответ раннера не трогают черновик', async () => {
+    const draft = withHint('сверь текст');
+    const before = templateSnapshot(draft);
+    const runner = createReportHintPreviewRunner(async () => ({ text: 'какая-то подсказка' }), () => {});
+    runner.note('k1');
+    runner.run(buildPreviewRequest(draft.stages[0]!, 'done'));
+    await new Promise<void>(r => setTimeout(r, 0));
+    expect(runner.view()).toEqual({ status: 'ready', text: 'какая-то подсказка' });
+    expect(templateSnapshot(draft)).toBe(before);
+    expect(canSave(draft)).toBe(true);
   });
 });

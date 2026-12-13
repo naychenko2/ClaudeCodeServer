@@ -1,13 +1,15 @@
 // Поля настройки этапа (F24, макет templates-editor.html T51–T61): имя, «после», присутствие,
-// исполнитель, промпт, модели по уровням, уровень по умолчанию, права, порог и действие при молчании.
+// исполнитель, «тексты этапа» (исполнителю при постановке; оркестратору после доклада и
+// предпросмотр — фича 446f75cc, макет stage-texts-v1), модели по уровням, уровень по
+// умолчанию, права, порог и действие при молчании.
 // Интерактивные этапы (разрез d605d245 §2.1, макет templates-editor-interview.html): у ролей
 // interview|plan|design — «Результат этапа» (Show/Approval) и у plan — «План ведёт» (executor).
 // Состояний черновика не держит (кроме набираемого текста id/«+ Инструмент» и режима исполнителя):
 // правка идёт через onChange родителя. Оболочка (шторка/экран) — в WorkflowStageSettings.
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
-import { C, FONT, FS, R, SP } from '../../lib/design';
+import { C, FIELD, FONT, FS, R, SP } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { Button, Checkbox, Chip, EffortPicker, Field, InlineSegmented, PillSwitch, Select, TextArea, TextField, Toggle } from '../../components/ui';
 import { RoutePicker } from '../../components/RoutePicker';
@@ -18,10 +20,18 @@ import { useIsMobile } from '../../lib/breakpoints';
 import { specialtyOf } from '../../lib/specialties';
 import type { Persona } from '../personas/types';
 import type { SpecialtyCatalogEntry } from '../specialties/types';
-import { GATES_ROLES, PROMPT_LIMIT, STALL_POLICIES, STALL_RANGE_ERROR, TITLE_LIMIT, stallInRange, titleRequired } from './workflowTemplateModel';
+import {
+  GATES_ROLES, ON_REPORT_PROMPT_LIMIT, ON_REPORT_PROMPT_RECOMMENDED, PROMPT_LIMIT,
+  STALL_POLICIES, STALL_RANGE_ERROR, TITLE_LIMIT, stallInRange, titleRequired,
+} from './workflowTemplateModel';
 import { listOrNull, presenceEditable } from './workflowEditorLogic';
 import { afterOptions, normalizeStages } from './workflowGraphModel';
 import { NON_SKIPPABLE_HINT, STAGE_ROLE_LABEL } from './WorkflowStageRow';
+import {
+  DEFAULT_PREVIEW_SAMPLE, PREVIEW_SAMPLES, buildPreviewRequest, createReportHintPreviewRunner,
+  type ReportHintPreviewRunner, type ReportHintSample,
+} from './reportHintPreview';
+import { workflowTemplatesApi } from './api';
 import type { WorkflowStage, WorkflowStagePresence } from './types';
 
 const PRESENCE_OPTIONS: { value: WorkflowStagePresence; label: string }[] = [
@@ -85,7 +95,6 @@ export function StageFields({
   const isMobile = useIsMobile();
   const fixed = !presenceEditable(stage.role);
   const label = STAGE_ROLE_LABEL[stage.role] ?? stage.role;
-  const prompt = stage.prompt ?? '';
   const titleLen = (stage.title ?? '').trim().length;
   const titleNeeded = titleRequired(stages, index);
   const patch = (p: Partial<WorkflowStage>) => onChange({ ...stage, ...p });
@@ -174,31 +183,22 @@ export function StageFields({
 
       <ExecutorField stage={stage} specialties={specialties} personas={personas} readOnly={readOnly} patch={patch} />
 
-      <Field
-        label="Промпт этапа"
-        error={prompt.length > PROMPT_LIMIT
-          ? `Длиннее ${PROMPT_LIMIT} символов на ${prompt.length - PROMPT_LIMIT} — сократите или вынесите чек-лист в умение исполнителя.`
-          : undefined}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
-          <div style={{ ...hintStyle, display: 'flex', gap: SP.sm, alignItems: 'baseline' }}>
-            <span style={{ flex: 1, minWidth: 0 }}>Добавляется секцией <span style={{ fontFamily: FONT.mono }}>## ЭТАП</span> после правил — заменить или вырезать правила нельзя</span>
-            <span data-prompt-counter="" style={{ fontFamily: FONT.mono, flexShrink: 0, color: prompt.length > PROMPT_LIMIT ? C.dangerText : C.textMuted }}>
-              {prompt.length} / {PROMPT_LIMIT}
-            </span>
+      {/* «Тексты этапа» (фича 446f75cc, макет stage-texts-v1): у этапа два адресата.
+          У merge второго текста и предпросмотра нет — остаётся одно прежнее поле.
+          Место под флаг требований из bab8d2b0 — отдельной строкой НАД заголовком;
+          флага в ветке ещё нет, пустую строку не оставляем. */}
+      {stage.role === 'merge' ? (
+        <PromptField stage={stage} readOnly={readOnly} patch={patch} />
+      ) : (
+        <>
+          <div style={{ fontFamily: FONT.sans, fontSize: FS.lg, fontWeight: 600, color: C.textHeading }}>
+            Тексты этапа
           </div>
-          <TextArea
-            value={prompt}
-            onChange={v => patch({ prompt: v })}
-            readOnly={readOnly}
-            autoGrow
-            minHeight={80}
-            maxHeight={320}
-            placeholder="Что добавить к правилам этого этапа"
-            style={prompt.length > PROMPT_LIMIT ? { border: `1px solid ${C.dangerBorder}` } : undefined}
-          />
-        </div>
-      </Field>
+          <PromptField stage={stage} readOnly={readOnly} patch={patch} />
+          <OnReportPromptField stage={stage} readOnly={readOnly} patch={patch} />
+          <ReportHintPreview stage={stage} />
+        </>
+      )}
 
       <ModelCells stage={stage} readOnly={readOnly} patch={patch} />
 
@@ -231,6 +231,195 @@ export function StageFields({
 }
 
 type Patch = (p: Partial<WorkflowStage>) => void;
+
+// «Исполнителю при постановке» (прежнее «Промпт этапа», переименовано в фиче 446f75cc):
+// доптест этапа ДОБАВЛЯЕТСЯ к правилам хода, заменить или вырезать их не может.
+function PromptField({ stage, readOnly, patch }: {
+  stage: WorkflowStage; readOnly: boolean; patch: Patch;
+}): React.ReactElement {
+  const prompt = stage.prompt ?? '';
+  return (
+    <Field
+      label="Исполнителю при постановке"
+      error={prompt.length > PROMPT_LIMIT
+        ? `Длиннее ${PROMPT_LIMIT} символов на ${prompt.length - PROMPT_LIMIT} — сократите или вынесите чек-лист в умение исполнителя.`
+        : undefined}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
+        <div style={{ ...hintStyle, display: 'flex', flexWrap: 'wrap', gap: SP.sm, alignItems: 'baseline' }}>
+          <span style={{ flex: 1, minWidth: 0 }}>Текст появится после правил в разделе «Этап». Правила останутся в силе</span>
+          <span data-prompt-counter="" style={{ fontFamily: FONT.mono, flexShrink: 0, color: prompt.length > PROMPT_LIMIT ? C.dangerText : C.textMuted }}>
+            {prompt.length} / {PROMPT_LIMIT}
+          </span>
+        </div>
+        <TextArea
+          value={prompt}
+          onChange={v => patch({ prompt: v })}
+          readOnly={readOnly}
+          autoGrow
+          minHeight={80}
+          maxHeight={320}
+          placeholder="Что добавить к правилам этого этапа"
+          ariaLabel="Исполнителю при постановке"
+          style={prompt.length > PROMPT_LIMIT ? { border: `1px solid ${C.dangerBorder}` } : undefined}
+        />
+      </div>
+    </Field>
+  );
+}
+
+// «Оркестратору после доклада» (фича 446f75cc): что сверить перед следующим действием.
+// Длина считается после обрезки краёв — так же, как у серверного Normalize и stageErrors
+// (одни пробелы — «0 / 600»). Выше 500 — предупреждение (сохранить можно), выше 600 —
+// ошибка: сохранение и просмотр заблокированы, ввод при этом не обрезается.
+function OnReportPromptField({ stage, readOnly, patch }: {
+  stage: WorkflowStage; readOnly: boolean; patch: Patch;
+}): React.ReactElement {
+  const raw = stage.onReportPrompt ?? '';
+  const len = raw.trim().length;
+  const over = len > ON_REPORT_PROMPT_LIMIT;
+  const warn = !over && len > ON_REPORT_PROMPT_RECOMMENDED
+    ? len === ON_REPORT_PROMPT_LIMIT
+      ? 'Достигнут лимит. Сохранить можно.'
+      : `Лучше уложиться в ${ON_REPORT_PROMPT_RECOMMENDED} знаков. Сохранить можно.`
+    : null;
+  return (
+    <Field
+      label="Оркестратору после доклада"
+      error={over
+        ? `Сократите текст до ${ON_REPORT_PROMPT_LIMIT} знаков. Лишних знаков: ${len - ON_REPORT_PROMPT_LIMIT}.`
+        : undefined}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
+        <div style={{ ...hintStyle, display: 'flex', flexWrap: 'wrap', gap: SP.sm, alignItems: 'baseline' }}>
+          <span style={{ flex: 1, minWidth: 0 }}>Что сверить перед следующим действием? Рекомендуем 300–500 знаков. Если оставить поле пустым, останется стандартная подсказка</span>
+          <span data-on-report-counter="" style={{ fontFamily: FONT.mono, flexShrink: 0, color: over ? C.dangerText : warn ? C.warningText : C.textMuted }}>
+            {len} / {ON_REPORT_PROMPT_LIMIT}
+          </span>
+        </div>
+        <TextArea
+          value={raw}
+          onChange={v => patch({ onReportPrompt: v })}
+          readOnly={readOnly}
+          autoGrow
+          minHeight={80}
+          maxHeight={320}
+          placeholder="Например, какие доказательства проверить…"
+          ariaLabel="Оркестратору после доклада"
+          invalid={over}
+          style={over ? { border: `1px solid ${C.dangerBorder}` } : undefined}
+        />
+        {/* Об изменении состояния и пересечении порога объяняем, а не о каждом символе:
+            сам счётчик — не живая область. */}
+        {warn && (
+          <span aria-live="polite" style={{ fontSize: FS.xs, color: C.warningText }}>{warn}</span>
+        )}
+      </div>
+    </Field>
+  );
+}
+
+// Результат предпросмотра: read-only блок с текстом сервера. Выводится ЦЕЛИКОМ простым
+// текстом, без разбора (переносится и строка, и длинный идентификатор): клиент текст не
+// собирает и не парсит — заглушек и своих генераторов у него нет (И11).
+export function ReportHintPreviewResult({ text, fieldEmpty }: {
+  text: string; fieldEmpty: boolean;
+}): React.ReactElement {
+  const isMobile = useIsMobile();
+  return (
+    <div style={{
+      display: 'flex', flexDirection: 'column', gap: SP.sm, minWidth: 0,
+      background: isMobile ? C.bgPanel : C.bgMain,
+      borderRadius: R.xl, padding: SP.md,
+      fontSize: FS.base, color: C.textPrimary,
+      whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+    }}>
+      <span style={{ fontSize: FS.sm, fontWeight: 600, color: C.textSecondary }}>
+        Пример для оркестратора · Только чтение
+      </span>
+      {fieldEmpty && (
+        <span style={{ fontSize: FS.sm, color: C.textMuted }}>Поле пустое. Ниже — стандартная подсказка</span>
+      )}
+      <span>{text}</span>
+    </div>
+  );
+}
+
+// «Пример исхода» + «Предпросмотр» (фича 446f75cc): выбор примера-исхода и запрос к
+// серверному предпросмотру. Конкурентность держит раннер (reportHintPreview.ts):
+// повторный клик при загрузке не шлёт второй запрос; при смене шаблона, этапа, текста
+// или примера ответ сбрасывается, и применяется только последняя версия запроса текущего
+// черновика — включая ошибки. Предпросмотр не меняет шаблон: patch не вызывается,
+// сохранение и снимок «грязного» не задевает. В режиме чтения просмотр примера разрешён —
+// он только читает.
+function ReportHintPreview({ stage }: { stage: WorkflowStage }): React.ReactElement {
+  const isMobile = useIsMobile();
+  const [sample, setSample] = useState<ReportHintSample>(DEFAULT_PREVIEW_SAMPLE);
+  const [, setTick] = useState(0);
+  const runnerRef = useRef<ReportHintPreviewRunner | null>(null);
+  if (!runnerRef.current) {
+    runnerRef.current = createReportHintPreviewRunner(
+      req => workflowTemplatesApi.reportHintPreview(req),
+      () => setTick(t => t + 1),
+    );
+  }
+  const runner = runnerRef.current;
+  // Ключ черновика = всё, что входит в тело запроса, плюс пример. note() идемпотентен на
+  // том же ключе: сброс происходит только при настоящем изменении.
+  const draftKey = JSON.stringify([stage.id, stage.role, stage.title, stage.lane, stage.onReportPrompt ?? '', sample]);
+  runner.note(draftKey);
+  const view = runner.view();
+  const overLimit = (stage.onReportPrompt ?? '').trim().length > ON_REPORT_PROMPT_LIMIT;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, minWidth: 0 }}>
+      <span style={{ fontSize: FS.sm, fontWeight: 600, color: C.textSecondary }}>Пример исхода</span>
+      {/* Десктоп: выбор и кнопка рядом под общей подписью; мобильная: друг под другом
+          во всю ширину, цель от FIELD.heightMobile (44). */}
+      <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: SP.sm, alignItems: isMobile ? 'stretch' : 'flex-end' }}>
+        <div style={{ flex: isMobile ? undefined : 1, minWidth: 0 }}>
+          <Select<ReportHintSample>
+            value={sample}
+            onChange={v => { if (v) setSample(v); }}
+            options={PREVIEW_SAMPLES.map(o => ({ value: o.value, label: o.label }))}
+            title="Пример исхода для предпросмотра"
+            ariaLabel="Пример исхода"
+          />
+        </div>
+        <Button
+          variant="secondary"
+          size="md"
+          loading={view.status === 'loading'}
+          // Текст сверх 600 — просмотр запрещён до сокращения (как сохранение): кнопка
+          // остаётся в фокусе, подсказка объясняет причину.
+          ariaDisabled={overLimit || undefined}
+          title={overLimit ? `Сократите текст до ${ON_REPORT_PROMPT_LIMIT} знаков` : undefined}
+          style={isMobile ? { minHeight: FIELD.heightMobile, width: '100%' } : undefined}
+          onClick={() => { if (!overLimit) runner.run(buildPreviewRequest(stage, sample)); }}
+        >
+          Предпросмотр
+        </Button>
+      </div>
+      {/* Смену состояния (загрузка → результат/отказ) объявляем живым region'ом. */}
+      <div aria-live="polite" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, minWidth: 0 }}>
+        {view.status === 'idle' && (
+          <span style={{ fontSize: FS.xs, color: C.textMuted }}>Выберите исход и нажмите «Предпросмотр». Задача не создастся.</span>
+        )}
+        {view.status === 'loading' && (
+          <span style={{ fontSize: FS.xs, color: C.textMuted }}>Готовим пример…</span>
+        )}
+        {view.status === 'failed' && (
+          <span style={{ fontSize: FS.xs, color: C.dangerText }}>Не удалось загрузить пример. Нажмите «Предпросмотр» ещё раз.</span>
+        )}
+        {view.status === 'ready' && (
+          <ReportHintPreviewResult
+            text={view.text}
+            fieldEmpty={(stage.onReportPrompt ?? '').trim() === ''}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
 
 // «После этапов»: выбранные — чипы с «×», добавление — выпадающий «+ Этап» из ещё не выбранных.
 function AfterField({ stage, stages, index, readOnly, patch }: {

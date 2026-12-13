@@ -67,6 +67,18 @@ describe('F21: плашки и футер', () => {
     expect(footer({ dirty: false })).toMatch(/<button[^>]*disabled[^>]*>(<[^>]*>)*Отменить<\/button>/);
   });
 
+  // Фича 446f75cc: подсказка оркестратору дольше 600 блокирует «Сохранить» (canSave),
+  // ровно 600 — не блокирует.
+  it('подсказка 601: «Сохранить» отключена; 600 — доступна', () => {
+    const stageWith = (n: number) => ({ role: 'step' as const, presence: 'on' as const, onReportPrompt: 'а'.repeat(n) });
+    const t601: WorkflowTemplate = { id: 'a', name: 'A', version: 1, stages: [stageWith(601)] };
+    const t600: WorkflowTemplate = { id: 'a', name: 'A', version: 1, stages: [stageWith(600)] };
+    expect(canSave(t601)).toBe(false);
+    const disabled = /<button[^>]*disabled[^>]*>(<[^>]*>)*Сохранить<\/button>/;
+    expect(footer({ canSave: canSave(t601) })).toMatch(disabled);
+    expect(footer({ canSave: canSave(t600) })).not.toMatch(disabled);
+  });
+
   it('«Отменить» откатывает к снимку: копия без общих этапов', () => {
     const saved: WorkflowTemplate = { id: 'a', name: 'A', version: 1, stages: [{ role: 'step', presence: 'on', prompt: 'x' }] };
     const edited = { ...saved, name: 'B', stages: [{ ...saved.stages[0], prompt: 'y' }] };

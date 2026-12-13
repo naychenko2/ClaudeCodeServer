@@ -116,6 +116,10 @@ export function templateSnapshot(t: WorkflowTemplate): string {
       // полей снимок не заметил бы переключение и «Сохранить» осталось бы серым.
       show: s.show ?? null, approval: s.approval ?? null, executor: s.executor ?? null,
       specialty: s.specialty ?? null, personaId: s.personaId ?? null,
+      // Подсказка оркестратору (фича 446f75cc): правка поля делает форму «грязной» — без
+      // этого ключа «Сохранить» осталось бы серым. Пустое после обрезки приравнено к «не
+      // задано» (null): затирание поля, в котором и так ничего не было, «грязью» не считается.
+      onReportPrompt: (s.onReportPrompt ?? '').trim() === '' ? null : s.onReportPrompt,
       prompt: s.prompt ?? '', tierStrong: s.tierStrong ?? null, tierMedium: s.tierMedium ?? null,
       tierWeak: s.tierWeak ?? null, defaultTier: s.defaultTier ?? null, disallowedTools: s.disallowedTools ?? null,
       // Ячейки effort этапа (пара «модель + усилие»): без них правка пикера усилия
@@ -212,6 +216,9 @@ export function normalizeForSave(tpl: WorkflowTemplate): WorkflowTemplate {
       ...s,
       stallMinutes: s.stallMinutes ?? null,
       title: (s.title ?? '').trim() || null,
+      // Та же нормализация подсказки оркестратору, что у стора (WorkflowTemplateStore.Normalize):
+      // края обрезаются, пустая строка или строка из одних пробелов → null (поле не пишется).
+      onReportPrompt: (s.onReportPrompt ?? '').trim() || null,
     })),
   };
 }

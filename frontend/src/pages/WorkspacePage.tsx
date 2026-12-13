@@ -98,7 +98,10 @@ import { useGitState, ensureGit, loadGitBranches, loadUnpushedLog, setActiveSess
 import { useExternalPreviewLinksState, ensureExternalPreviewLinks } from '../hooks/useExternalPreviewLinks';
 import { plural } from '../lib/plural';
 import { applyContextUpdated, loadChatContext, setActiveChatForContext } from '../lib/chatContext';
-import { ensurePersonasLoaded, setPersonasChildMode } from '../lib/personas';
+import { ensurePersonasLoaded, setPersonasChildMode, usePersonas } from '../lib/personas';
+import { isGlobalPersona, isProjectTeam } from '../lib/personaZone';
+import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
+import { noteCompanionSwitchIn } from '../hooks/useSession';
 import { createChatWithContextPersona, type ProjectChatContext } from '../lib/defaultPersona';
 import { chatToRestore, createLatestGuard, encodePendingChat, parsePendingChat } from '../lib/pendingProjectChat';
 import { afterChatSwitcherClosed } from '../features/home/chatSwitcherHistory';
@@ -964,6 +967,17 @@ export function WorkspacePage({ project, onProjectUpdated, onSubjectsChanged, on
     { kind: 'project', project, session: activeSession, fromChat: true, childSurface },
     mobilePanelDeps,
   ), [project, activeSession, childSurface, mobilePanelDeps]);
+  // Сессионные тела W1C (План/Агенты/Персона в реестре K2): данные ХОСТА —
+  // артефакты подписки и собеседники явного выбора (у тела второй подписки
+  // нет, контракт mobileBodies/session.tsx). Тот же useSession, что у
+  // ChatPanel: сессия одна, подписки делятся (useSession.ts:864).
+  const sessionArtifacts = useSessionArtifacts(activeSession?.id ?? null, project.id, project.rootPath, null);
+  // Собеседники «Персоны»: команда проекта + глобальные персоны (контракт W1C)
+  const allPersonas = usePersonas();
+  const sessionPersonas = useMemo(
+    () => allPersonas.filter(p => isProjectTeam(p, project.id) || isGlobalPersona(p)),
+    [allPersonas, project.id],
+  );
   // Зеркало наборов для колбэков: openPanelSheet — useCallback([project.id]),
   // актуальные наборы читает через ref (тот же приём, что у tabSwitchRef)
   const sheetEntriesRef = useRef<{ project: MobilePanelEntry[]; chat: MobilePanelEntry[] }>({ project: [], chat: [] });
@@ -1626,6 +1640,19 @@ const windowWidth = useWindowWidth();
   const renderSheetPanelBody = (key: string): ReactNode => {
     const ctx: MobileBodyCtx = {
       project, session: activeSession, auth,
+      // Сессионные тела (W1C): данные ХОСТА — артефакты и собеседники; выбор
+      // собеседника применяет хозяин тем же обновлением, что и ChatPanel.
+      // onGoToTurn не передаётся: у ChatPanel нет публичного API прокрутки к
+      // ходу агента, а менять его задачей запрещено — тап по агенту закрывает
+      // шторку и оставляет пользователя в чате (closeSheet внутри тела, БЕЗ
+      // флага возврата: перехода не было — M2-W3д, пункт 1)
+      sessionArtifacts, sessionPersonas,
+      onSessionUpdated: handleSessionUpdated,
+      // Разделитель смены и заморозка автора при выборе собеседника из панели
+      // (M2-W3д, пункт 3): тот же стор, что читает лента ChatPanel
+      onCompanionSwitch: (label, prevPersonaId) => {
+        if (activeSession) noteCompanionSwitchIn(activeSession.id, label, prevPersonaId);
+      },
       openFile, openCommitFile, fileFullscreen, isTablet,
       indexedFileNames, indexingFiles, indexingFolders,
       selectedTaskId, projectBoard, projectGroupTab, setProjectGroupTab,

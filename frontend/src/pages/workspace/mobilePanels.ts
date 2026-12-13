@@ -65,11 +65,15 @@ export interface MobilePanelDeps {
 }
 
 // Ключи с СТАТИЧНЫМ мобильным телом (реестр mobilePanelBodies.tsx). У ключа
-// вне трёх нижних таблиц строки в мобильном наборе нет: нет тела — нет строки
-// (notes, video и т.п. придут отдельными шагами волн W1 строкой реестра).
+// вне трёх нижних таблиц строки в мобильном наборе нет: нет тела — нет строки.
+// M2-W3: подключены швы W1 — notes (W1P, mobileBodies/project), video (W1V,
+// mobileBodies/broadcast) и сессионные plan/agents/context (W1C,
+// mobileBodies/session — одно тело на обе области: проектную ветку рисует
+// реестр K2, личную — хост ChatsPage).
 export const MOBILE_BODY_KEYS: readonly string[] = [
   'files', 'tasks', 'changes', 'team', 'skills', 'graph', 'arch', 'knowledge', 'docs',
-  'dossiers', 'chatContext', 'terminal', 'preview', PROJECT_SHEET_TOOLS,
+  'dossiers', 'chatContext', 'terminal', 'preview', 'notes', 'video',
+  'plan', 'agents', 'context', PROJECT_SHEET_TOOLS,
 ];
 
 // Ключи-модалки: тело — прежняя модалка меню «⋯ Ещё» (тот же гейт isAvailable).
@@ -78,7 +82,9 @@ export const MOBILE_MODAL_KEYS: readonly string[] = ['localModel', 'hygiene'];
 
 // Ключи-вклады слота: тело рисует подсистема через def.render (как
 // ContextSheet.LibrarySheet), доступность — у вклада (isAvailable).
-export const MOBILE_SLOT_KEYS: readonly string[] = ['characters', 'voices'];
+// «Звук из Личного» (W1L): вклад audioEditor (isAvailable: projectId === null),
+// в наборе только личной области — проектного ключа у него нет.
+export const MOBILE_SLOT_KEYS: readonly string[] = ['characters', 'voices', 'personal-sound'];
 
 // Сессионные ключи: панель принадлежит чату. В store (panelSheetState) они
 // пишутся с sessionId; в другом чате не восстанавливаются.
@@ -181,8 +187,8 @@ function projectEntries(scope: Extract<MobilePanelScope, { kind: 'project' }>, d
 // рисует оболочка (ContextPanelHost, ChatsPage.tsx:784-790 — вклад у него нет и
 // из перечня вкладов он исключён намеренно), plan/agents/context — сессионные
 // панели. Вклада у них нет, defAvailable для них false — доступность личной
-// области у них берётся НЕ из вклада, а из реестра тел (тело личных панелей
-// придёт в W1): нет тела — нет строки.
+// области у них берётся НЕ из вклада, а из реестра тел (W1C подключён:
+// mobileBodies/session — тело одно на обе области): нет тела — нет строки.
 const PERSONAL_CHAT_PANEL_KEYS: readonly string[] = ['chatContext', ...SESSION_KEYS];
 
 // Личная область: CHAT_RIGHT_KEYS с chatPanelDefAllowed, «Файлы» — личная папка
@@ -251,3 +257,34 @@ export function resolveSheetPanel(
 let sheetHostActive = false;
 export function setMobileSheetHost(active: boolean): void { sheetHostActive = active; }
 export function mobileSheetHostActive(): boolean { return sheetHostActive; }
+
+// Конкурентность шторки (sheetRace, M2-W3): один замок на действие по ключу
+// «область|чат|панель», поколение области для отбрасывания запоздалых ответов.
+// Образец — createSessionRace (mobileBodies/session.tsx): двойной тап схлопывается
+// в одно действие; смена области/чата поднимает поколение, и поздний результат
+// ушедшей области не применяется; отказ освобождает замок — повтор делает человек.
+export interface SheetRace {
+  // Поставить текущий ключ области (область|чат): поколение растёт
+  adopt(nextKey: string): void;
+  // Текущее поколение — снимается ДО начала запроса
+  generation(): number;
+  // Ответ ещё текущий: совпали ключ и поколение
+  isCurrent(gen: number, key: string): boolean;
+  // Замок действия по ключу: повторный вызов того же ключа в полёте первого —
+  // false (одно действие на область); другой ключ проходит
+  tryBegin(key: string): boolean;
+  end(key: string): void;
+}
+
+export function createSheetRace(): SheetRace {
+  let gen = 0;
+  let key: string | null = null;
+  const busy = new Set<string>();
+  return {
+    adopt(nextKey: string) { gen += 1; key = nextKey; },
+    generation() { return gen; },
+    isCurrent(g, k) { return g === gen && k === key; },
+    tryBegin(k: string) { if (busy.has(k)) return false; busy.add(k); return true; },
+    end(k: string) { busy.delete(k); },
+  };
+}

@@ -12,8 +12,10 @@
 //  • данные: ТЕКУЩЕЩЕЕ артефакты (подписка хозяина useSessionPanels — второй
 //    подписки нет) и personaId; без чата истории нет — sessionGate;
 //  • события: переход к ходу (агент → onGoToTurn) и выбор собеседника
-//    (штатный вызов assignPersona* текущей сессии); возврат из шторки — через
-//    хозяина (requestReturn, семантика K2);
+//    (штатный вызов assignPersona* текущей сессии + разделитель смены —
+//    onCompanionSwitch, тот же вызов, что у ChatPanel); возврат из шторки — через
+//    хозяина (requestReturn — только при СОСТОЯВШЕМСЯ переходе, семантика K2;
+//    тап без перехода — closeSheet, без флага возврата);
 //  • лимит: без второй подписки и без автоназначения — тело ничего не назначает
 //    само, выбор собеседника только явным тапом.
 //
@@ -125,12 +127,23 @@ export interface SessionBodyCtx {
   artifacts: SessionArtifacts | null;
   // Список собеседников для ЯВНОГО выбора (проект → команда+глобальные, личная → глобальные)
   personas: Persona[];
-  // Агент → ход: штатный вызов текущей сессии через хозяина (id агента — tool_use)
+  // Агент → ход: штатный вызов текущей сессии через хозяина (id агента — tool_use).
+  // Нет у хозяев без публичного API прокрутки (WorkspacePage): тап по агенту тогда
+  // лишь закрывает шторку через closeSheet — без флага возврата
   onGoToTurn?: (agentId: string) => void;
   // Применить ответ выбора собеседника (хост обновляет сессию, как ChatPanel.handleCompanionChange)
   onSessionUpdated?: (updated: Session) => void;
-  // Уйти из шторки с возвратом (семантика MobileBodyCtx.requestReturn)
+  // Разделитель смены «Теперь отвечает: …» + заморозка автора прежних live-реплик
+  // (модульный noteCompanionSwitchIn хоста hooks/useSession) — тот же вызов, что
+  // у ChatPanel.handleCompanionChange; без него live-реплики прежнего собеседника
+  // перерисовываются аватаром новой персоны (M2-W3д, пункт 3)
+  onCompanionSwitch?: (label: string, prevPersonaId?: string | null) => void;
+  // Уйти из шторки с возвратом (семантика MobileBodyCtx.requestReturn): переход
+  // СОСТОЯЛСЯ — флаг возврата у хозяина ставится
   requestReturn?: () => void;
+  // Закрыть шторку БЕЗ возврата: тап, за которым перехода нет (M2-W3д, пункт 1) —
+  // флаг возврата не ставится, «назад» не переоткрывает панель
+  closeSheet?: () => void;
 }
 
 // Ключ тела: область + sessionId (контракт «ключи: область + sessionId»)
@@ -282,8 +295,17 @@ function SessionAgentsBody({ ctx }: { ctx: SessionBodyCtx }) {
   const open = (agent: AgentArtifact) => {
     // Переход к ходу — через тот же допуск, что и показ тела
     if (!sessionGate(ctx.area, ctx.session).ok) return;
+    if (!ctx.onGoToTurn) {
+      // Хоста без штатного перехода к ходу (у ChatPanel нет публичного API прокрутки):
+      // тап лишь ЗАКРЫВАЕТ шторку — пользователь остаётся в чате. Перехода не было —
+      // флага возврата не ставим: иначе следующий «назад» из чата переоткрывает
+      // «Агенты» вместо возврата, а протухший флаг перехватывает и возвраты
+      // из файла и из задачи (M2-W3д, пункт 1)
+      ctx.closeSheet?.();
+      return;
+    }
     ctx.requestReturn?.();
-    ctx.onGoToTurn?.(agent.id);
+    ctx.onGoToTurn(agent.id);
   };
   return (
     <SheetBody>
@@ -352,6 +374,12 @@ function SessionPersonaBody({ ctx }: { ctx: SessionBodyCtx }) {
       // Сверка области, id и поколения перед записью: поздний ответ A не меняет B
       if (!race.isCurrent(gen, atKey)) return;
       ctx.onSessionUpdated?.(updated);
+      // Разделитель «Теперь отвечает: …» и заморозка автора прежних live-реплик —
+      // тот же вызов, что у ChatPanel.handleCompanionChange (M2-W3д, пункт 3):
+      // без него реплики прежнего собеседника перерисовываются аватаром новой
+      // персоны. Прежняя персона — personaId сессии НА МОМЕНТ ВЫБОРА (ctx — замыкание
+      // рендера клика, обновление сессии его не подменяет)
+      ctx.onCompanionSwitch?.(personaLabel(p), ctx.session?.personaId ?? null);
     } catch (e) {
       // Отказ: показать причину; выбор и ввод НЕ трогаем. Поздний отказ после
       // ухода из чата молчим — чат уже ушёл, тост был бы про несуществующий экран

@@ -1,9 +1,11 @@
 // M2-S0 · сторожа мобильного шва (разрез 63897123 §2):
 //  • K1↔K2 (сторожа а/б, c1): каждая строка resolveMobilePanels имеет тело в
 //    реестре mobilePanelBodies (или модалку/плагин) — и обратная пара: каждый
-//    ключ реестра достижим из набора. Заглушек нет: ключи без тела (notes,
-//    video, chats, toc, pluginPanels-маркер, personal-sound в проекте) в набор
-//    не попадают вовсе.
+//    ключ реестра достижим из набора. Заглушек нет: ключи без тела (chats, toc,
+//    pluginPanels-маркер, personal-sound в проекте) в набор не попадают вовсе.
+//    M2-W3: швы W1 подключены — notes (W1P), video (W1V), сессионные
+//    plan/agents/context (W1C) и personal-sound (W1L, вклад слота): строки
+//    есть, тела в реестре.
 //  • Матрица (c2): личные файлы не проектные; у ребёнка 0 ключей вне снимка;
 //    у пользователя нет hygiene и личной фермы; на устройстве нет запрещённых
 //    серверных функций; у офлайн-файлов есть причина.
@@ -124,18 +126,16 @@ describe('M2-S0 K1: матрица мобильного допуска', () => {
       pluginPanels: [],
     };
     const keys = keysOf(resolveMobilePanels({ kind: 'personal', session: chatA, isAdmin: true }, realDeps));
-    // Проба вердикта: вклад personal-sound доступен, но мобильного тела нет —
-    // строка без тела дала бы пустую шторку
-    expect(keys, 'personal-sound без тела не должен попадать в набор').not.toContain('personal-sound');
     // «Контекст» — панель чата (defAvailable для неё false, вклад не существует),
     // тело в реестре есть — строка обязана остаться (раньше терялась при реальных deps)
     expect(keys, '«Контекст» личного чата пропал — панель чата решалась по вкладу').toContain('chatContext');
     expect(keys).toContain('files');
     // Вклад-модалка с доступным вкладом — на месте
     expect(keys).toContain('localModel');
-    // Сессионные plan/agents/context: тел мобильных панелей нет — строк нет
-    // (тела придут в W1 строкой реестра, резолвер не переделывать)
-    for (const k of ['plan', 'agents', 'context']) expect(keys, `сессионный ${k} без тела попал в набор`).not.toContain(k);
+    // Сессионные plan/agents/context (W1C): тела в реестре — строки в наборе
+    for (const k of ['plan', 'agents', 'context']) expect(keys, `сессионный ${k} без тела в реестре`).toContain(k);
+    // «Звук из Личного» (W1L): вклад слота доступен — строка есть
+    expect(keys, 'personal-sound с доступным вкладом выпал из набора').toContain('personal-sound');
     // У не-админа нет личной фермы даже с доступным вкладом (chatPanelDefAllowed)
     const user = keysOf(resolveMobilePanels({ kind: 'personal', session: chatA, isAdmin: false }, realDeps));
     expect(user).not.toContain('localModel');
@@ -188,18 +188,18 @@ describe('M2-S0 K1: матрица мобильного допуска', () => {
     expect(keys).toContain('files');
   });
 
-  it('из чата добавляется Контекст; сессионные plan/agents/context — без тела не выходят (K2)', () => {
+  it('из чата добавляется Контекст и сессионные панели (K2, W1C)', () => {
     const chatKeys = keysOf(resolveMobilePanels(projScope(serverProject, chatA, true), depsAll));
     const projKeys = keysOf(resolveMobilePanels(projScope(serverProject, chatA, false), depsAll));
     // «Контекст» чата — тело в реестре есть, строка из чата видна, из проекта нет
     expect(chatKeys).toContain('chatContext');
     expect(projKeys).not.toContain('chatContext');
-    // plan/agents/context: тела мобильных панелей у них в S0 нет (придёт W1C) —
-    // инвариант «нет тела — нет строки» важнее перечисления разреза: лишних
-    // ключей и заглушек в наборе быть не должно (c1)
+    // plan/agents/context (W1C): тела в реестре K2 — из чата строки выходят,
+    // из проекта (без чата) — нет: сессионные ключи добавляются только при fromChat
     for (const k of ['plan', 'agents', 'context']) {
-      expect(chatKeys, `сессионный ${k} без тела попал в набор`).not.toContain(k);
-      expect(MOBILE_BODIES[k], `у ${k} появилось тело — обнови сторож и реестр`).toBeUndefined();
+      expect(chatKeys, `сессионный ${k} без тела в реестре`).toContain(k);
+      expect(MOBILE_BODIES[k], `у ${k} нет тела в реестре K2`).toBeTypeOf('function');
+      expect(projKeys, `сессионный ${k} вышел из проектного набора`).not.toContain(k);
     }
     for (const k of [...SESSION_PANEL_KEYS]) expect(projKeys).not.toContain(k);
   });
@@ -248,12 +248,16 @@ describe('M2-S0 K1↔K2: пара «строка ↔ тело» в обе сто
     }
   });
 
-  it('заглушек нет: ключи без тела (notes/video/chats/toc/маркер) в набор не попадают', () => {
-    // notes и video ВКЛЮЧЕНЫ (все подсистемы) — но тел у них нет, строк нет
+  it('заглушек нет: ключи без тела (chats/toc/маркер/personal-sound) в набор не попадают', () => {
+    // M2-W3: notes и video подключены швами W1 (тела в реестре) — строки есть;
+    // остальным ключам тела нет — строк нет
     const keys = keysOf(resolveMobilePanels(projScope(serverProject), depsAll));
-    for (const ghost of ['notes', 'video', 'chats', 'toc', 'pluginPanels', 'personal-sound']) {
+    for (const ghost of ['chats', 'toc', 'pluginPanels', 'personal-sound']) {
       expect(keys, `ключ-заглушка ${ghost} попал в набор`).not.toContain(ghost);
     }
+    // Подключённые швы W1: строка есть у каждого (пара K1↔K2 в прямую сторону)
+    expect(keys).toContain('notes');
+    expect(keys).toContain('video');
     // И реестр тел не обещает больше, чем даёт резолвер (пара в обратную сторону)
     for (const k of REGISTRY_STATIC_KEYS) {
       if (MOBILE_SLOT_KEYS.includes(k)) continue; // вклад слота: доступен по defAvailable
@@ -290,10 +294,10 @@ describe('M2-S0 K3/K4: рельса и актуальность сохранён
     expect(mobileRailKeys(projScope(serverProject, chatA, true), entries)).toEqual(['files', 'tasks', 'changes', 'chatContext']);
     const projEntries = resolveMobilePanels(projScope(serverProject, chatA, false), depsAll);
     expect(mobileRailKeys(projScope(serverProject, chatA, false), projEntries)).toEqual(['files', 'tasks', 'changes', 'team']);
-    // Личная рельса: фиксированные места ∩ набор. plan/agents без мобильных тел
-    // (придут W1) в набор не входят — и на рельсе их нет (пересечение, не фиксация)
+    // Личная рельса: фиксированные места ∩ набор. W1C подключён — plan/agents
+    // в наборе и на рельсе в фиксированном порядке K3 (пересечение, не фиксация)
     const personal = resolveMobilePanels({ kind: 'personal', session: chatA, isAdmin: true }, depsAll);
-    expect(mobileRailKeys({ kind: 'personal', session: chatA, isAdmin: true }, personal)).toEqual(['files', 'chatContext']);
+    expect(mobileRailKeys({ kind: 'personal', session: chatA, isAdmin: true }, personal)).toEqual(['files', 'chatContext', 'plan', 'agents']);
     // Выключенная подсистема: задач нет — и на рельсе их нет (пересечение, не фиксация)
     const noTasks: MobilePanelDeps = { ...depsAll, isSubsystemEnabled: k => k !== 'tasks' };
     const entriesNoTasks = resolveMobilePanels(projScope(serverProject, chatA, true), noTasks);
@@ -302,8 +306,9 @@ describe('M2-S0 K3/K4: рельса и актуальность сохранён
 
   it('resolveSheetPanel: неизвестный/чужой ключ откатывается на первый разрешённый', () => {
     const entries = resolveMobilePanels(projScope(serverProject, chatA, true), depsAll);
-    // Сохранённый ключ, которого нет в наборе (старая раскладка с notes) → files
-    expect(resolveSheetPanel('notes', null, entries, 'chatA')).toBe('files');
+    // Сохранённый ключ, которого нет в наборе (старая раскладка с chats —
+    // сегмент проекта, в набор панелей не входит) → files
+    expect(resolveSheetPanel('chats', null, entries, 'chatA')).toBe('files');
     // Пустой набор — слоя нет ('')
     expect(resolveSheetPanel('files', null, [], 'chatA')).toBe('');
     // Не-сессионная панель живёт в области, не в чате: другой чат её не сбрасывает

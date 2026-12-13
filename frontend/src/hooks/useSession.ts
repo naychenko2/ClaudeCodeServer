@@ -806,6 +806,26 @@ export function useHoverWarm(enabled = true) {
   }, [enabled]);
 }
 
+// Локальный разделитель «Теперь отвечает: …» при смене собеседника по ходу разговора
+// (M2-W3д, пункт 3): модульная версия — хук noteCompanionSwitch обёртывает её, а хосты
+// мобильных тел (WorkspacePage/ChatsPage) зовут напрямую через ctx.onCompanionSwitch
+// сессионных панелей: выбор собеседника из панели ставит разделитель и «замораживает»
+// автора прежних live-реплик, как ChatPanel.handleCompanionChange.
+// Пустая лента — no-op: тот же страж, что у ChatPanel (items.length > 0) — смена
+// собеседника в пустом чате невидима, разделителя в ней быть не должно.
+export function noteCompanionSwitchIn(sessionId: string, label: string, prevPersonaId?: string | null): void {
+  const st = _store.get(sessionId);
+  if (!st || st.items.length === 0) return;
+  setState(sessionId, prev => ({
+    ...prev,
+    items: [
+      ...prev.items.map(it =>
+        prevPersonaId && it.kind === 'text' && !it.personaId ? { ...it, personaId: prevPersonaId } : it),
+      { kind: 'companion_switched', label },
+    ],
+  }));
+}
+
 // --- React-хук ---
 
 export function useSession(sessionId: string | null, projectId?: string, isGroup?: boolean) {
@@ -1033,16 +1053,10 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
   // Client-side сахар: не с сервера, не переживает перезагрузку (после неё авторство
   // реплик приходит из истории — personaId в text-сообщениях). prevPersonaId «замораживает»
   // прежнего автора у live-реплик без personaId, чтобы их аватар не сменился на нового.
+  // Тело хук обёртывает в модульную версию — тот же вызов у мобильных тел через хозяина
   const noteCompanionSwitch = useCallback((label: string, prevPersonaId?: string | null) => {
     if (!sessionId) return;
-    setState(sessionId, prev => ({
-      ...prev,
-      items: [
-        ...prev.items.map(it =>
-          prevPersonaId && it.kind === 'text' && !it.personaId ? { ...it, personaId: prevPersonaId } : it),
-        { kind: 'companion_switched', label },
-      ],
-    }));
+    noteCompanionSwitchIn(sessionId, label, prevPersonaId);
   }, [sessionId]);
 
   const allowPermission = useCallback(async (requestId: string) => {

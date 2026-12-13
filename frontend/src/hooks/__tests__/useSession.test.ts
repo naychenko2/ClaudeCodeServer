@@ -131,7 +131,7 @@ vi.mock('../../lib/signalr', () => ({
   setMode: vi.fn(async () => { }),
 }));
 
-const { useSession, waitDiag, warmSession, __test } = await import('../useSession');
+const { useSession, waitDiag, warmSession, noteCompanionSwitchIn, __test } = await import('../useSession');
 // Настоящий api-слой сессий — для URL-тестов перебоя (request у него stub'ан выше)
 // eslint-disable-next-line module/no-cross-feature-import -- у sessions нет публичного index.ts (баррел заведётся отдельно); тот же приём, что в lib/api.ts:37
 const { sessionsApi } = await import('../../features/sessions/api');
@@ -2695,6 +2695,42 @@ describe('useSession: CP-P0 resync и fresh-снимки', () => {
     gate.resolve([...DONE_TURN]);
     await flush();
     expect(callsFor(sid)).toBe(before + 2); // после летящего — ровно один fresh-снимок
+    chat.unmount();
+  });
+});
+
+// ── M2-W3д (пункт 3, вердикт 91157dee): модульная noteCompanionSwitchIn ──
+// Хосты мобильных тел (WorkspacePage/ChatsPage) зовут её через ctx.onCompanionSwitch
+// сессионных панелей: выбор собеседника из панели ставит разделитель смены и
+// «замораживает» автора прежних live-реплик — тот же вызов, что у
+// ChatPanel.handleCompanionChange. Хук noteCompanionSwitch обёртывает эту же функцию.
+describe('noteCompanionSwitchIn: разделитель и заморозка автора', () => {
+  it('разделитель в хвосте, live-текст без personaId заморожен прежним автором', async () => {
+    const { _store } = __test;
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+    // Live-реплика прежнего собеседника: personaId нет (сервер её ещё не прислал)
+    _store.set(sid, {
+      ..._store.get(sid)!,
+      items: [{ kind: 'text', text: 'реплика прежнего', ts: 1 } as ChatItem],
+    });
+    noteCompanionSwitchIn(sid, 'Новая', 'per-old');
+    const items = chat.render().items;
+    expect(items.at(-1)).toMatchObject({ kind: 'companion_switched', label: 'Новая' });
+    // Заморозка автора: live-текст сохраняет прежний personaId — ChatItemView
+    // не перерисует его аватаром новой персоны
+    expect(items[0]).toMatchObject({ kind: 'text', personaId: 'per-old' });
+    chat.unmount();
+  });
+
+  it('пустая лента — без разделителя (тот же страж, что у ChatPanel)', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+    noteCompanionSwitchIn(sid, 'Новая', null);
+    // Смена в пустом чате невидима: разделитель не ставится, лента пуста
+    expect(chat.render().items).toHaveLength(0);
     chat.unmount();
   });
 });

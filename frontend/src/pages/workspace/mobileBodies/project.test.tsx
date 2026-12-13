@@ -49,6 +49,13 @@ vi.hoisted(() => {
   (globalThis as { sessionStorage?: unknown }).sessionStorage = ss;
 });
 
+// kit: request — устойчивый промис (в node-окружении сети нет, а тело «Звука
+// из Личного» от транспорта не зависит: проба проверяет проводку реестра K2).
+vi.mock('aihome_shell/kit', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('aihome_shell/kit')>();
+  return { ...orig, request: () => Promise.resolve([]) };
+});
+
 // Стор заметок и счётчик загрузки — управляемые через hoisted (моки ставятся до импортов).
 const { notesMock, loaded } = vi.hoisted(() => ({
   notesMock: [] as { id: string; title: string; source: string; sourceLabel: string; path: string; tags: string[]; createdAt: string; updatedAt: string }[],
@@ -92,6 +99,8 @@ const { MOBILE_BODIES } = await import('../mobilePanelBodies');
 import type { MobileBodyCtx } from '../mobilePanelBodies';
 import type { MobilePanelScope } from '../mobilePanels';
 import type { ProjectLibraryKey, ProjectLibraryGateDeps, ProjectLibraryRow } from './project';
+import type { Session, Persona } from '../../../types';
+import type { SessionArtifacts } from '../../../hooks/useSessionArtifacts';
 
 // ── Фикстуры ──
 const PROJECT_A = { id: 'p1', name: 'Проект A', rootPath: '/a', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };
@@ -114,6 +123,8 @@ const depsOf = (available: string[]): ProjectLibraryGateDeps => ({ defAvailable:
 function makeCtx(over: Partial<MobileBodyCtx> = {}): MobileBodyCtx {
   const base: MobileBodyCtx = {
     project: PROJECT_A, session: null, auth: {} as MobileBodyCtx['auth'],
+    // Сессионные тела (W1C): данные хозяина — в пробах W1P/W1V не используются
+    sessionArtifacts: null, sessionPersonas: [],
     openFile: null, openCommitFile: null, fileFullscreen: false, isTablet: false,
     indexedFileNames: new Set<string>(), indexingFiles: new Set<string>(), indexingFolders: new Set<string>(),
     selectedTaskId: null, projectBoard: false, projectGroupTab: 'status',
@@ -515,5 +526,63 @@ describe('вьюпорт и прежние входы', () => {
     const c3 = mountEl(createElement(ProjectNotesPanel, { projectId: 'p1', onOpenFile: () => {} }));
     await tick();
     expect(textNodes(c3).some(t => t.includes('Смета проекта')), 'десктопный список на месте').toBe(true);
+  });
+});
+// ── M2-W3: сессионные тела W1C и «Звук из Личного» W1L в реестре K2 ──
+describe('M2-W3 реестр K2: сессионные тела W1C и звук W1L', () => {
+  // Артефакты хозяина — минимальная форма контракта useSessionArtifacts
+  const ARTIFACTS = {
+    files: [], todos: [], links: [], notes: [], comments: [], executingTask: null,
+    plans: [{ plan: '# План разведки', status: 'pending' }],
+    agents: [{ id: 'ag-1', kind: 'subagent', label: 'Разведчик', status: 'running', toolCount: 2 }],
+    workflows: [],
+  } as unknown as SessionArtifacts;
+  const projSession = { id: 'sessP', projectId: 'p1' } as Session;
+
+  it('plan/agents: тело реестра — гейт, артефакты хозяина и сводка счётчика', async () => {
+    installFakeDom();
+    // Без чата истории нет: гейт внутри тела, хозяин его не дублирует
+    const c0 = mountEl(MOBILE_BODIES.plan!(makeCtx()));
+    expect(textNodes(c0).join(' ')).toContain('Без чата истории нет');
+    // Проектная сессия + артефакты хозяина: тело рисуется из данных подписки
+    const ctx = makeCtx({ session: projSession, sessionArtifacts: ARTIFACTS });
+    const c1 = mountEl(MOBILE_BODIES.plan!(ctx));
+    await tick();
+    expect(textNodes(c1).join(' ')).toContain('План разведки');
+    act(() => { root?.unmount(); }); root = null;
+    const c2 = mountEl(MOBILE_BODIES.agents!(ctx));
+    await tick();
+    const text = textNodes(c2).join('');
+    expect(text).toContain('Разведчик');
+    // Сводка тела — счётчик хозяина (то же число, что в кружке рельсы)
+    expect(text).toContain('Выполняется: 1');
+  });
+
+  it('Персона (context): явный выбор собеседника и поиск', async () => {
+    installFakeDom();
+    const persona = { id: 'per-1', name: 'Ника', role: 'Ревьюер', scope: 'global' } as Persona;
+    // Без personaId сессии: секция контекста не рисуется — внешних запросов нет
+    const ctx = makeCtx({ session: projSession, sessionPersonas: [persona] });
+    const c = mountEl(MOBILE_BODIES.context!(ctx));
+    await tick();
+    expect(textNodes(c).join(' ')).toContain('Ника');
+    expect(findNodeByAttr(c, 'data-persona-row', 'per-1')).not.toBeNull();
+    // Поле поиска — цель не меньше 40 (строка 44 в теле)
+    expect(findNodeByAttr(c, 'placeholder', 'Имя или роль')).not.toBeNull();
+  });
+
+  it('«Звук из Личного»: тело реестра — мобильная раскладка панели (W1L)', async () => {
+    installFakeDom();
+    const personal = { id: 'chatA', projectId: null } as unknown as Session;
+    const c = mountEl(MOBILE_BODIES['personal-sound']!(makeCtx({ session: personal })));
+    await tick();
+    // GenerationPanel приподнятая рисует порталом в document.body — ищем в обоих местах
+    const doc = globalThis as unknown as { document: FNode & { body: FNode } };
+    const found = allByAttr(c, 'data-personal-sound', '').length
+      + allByAttr(doc.document.body, 'data-personal-sound', '').length;
+    expect(found, 'тело «Звука из Личного» не смонтировалось').toBeGreaterThan(0);
+    const text = textNodes(c).join(' ') + textNodes(doc.document.body).join(' ');
+    // Пустой список — различимое пустое состояние, а не пустое тело
+    expect(text).toContain('Звуковых файлов нет');
   });
 });

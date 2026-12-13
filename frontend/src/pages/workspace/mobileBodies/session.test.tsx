@@ -319,6 +319,63 @@ describe('тела в личной и проектной областях', () =
   });
 });
 
+// ── M2-W3д (доработка по вердикту 91157dee): тап без перехода и выбор собеседника ──
+
+describe('M2-W3д: тап по агенту без перехода и разделитель смены собеседника', () => {
+  // Пункт 1: тап по агенту, когда хозяин НЕ даёт onGoToTurn (WorkspacePage его не
+  // передаёт — у ChatPanel нет публичного API прокрутки), лишь закрывает шторку.
+  // Флаг возврата не ставится: иначе следующий «назад» из чата переоткрывает
+  // «Агенты» вместо возврата, а протухший флаг перехватывает возвраты из файла
+  // и из задачи (живой сторож — WorkspacePage.sheetNav.test.tsx).
+  // Мутация: снять проверку перехода в open() (requestReturn без onGoToTurn) —
+  // кейс краснеет на «возврат без перехода».
+  it('тап по агенту без перехода: шторка закрывается, возврат НЕ ставится (пункт 1)', async () => {
+    const requestReturn = vi.fn();
+    const closeSheet = vi.fn();
+    const ctx: SessionBodyCtx = {
+      area: personalArea, session: personalChat, artifacts: fullArtifacts(),
+      personas, requestReturn, closeSheet, // onGoToTurn — хозяин без прокрутки не даёт
+    };
+    await renderBody('agents', ctx);
+    await click(q('[data-agent-row="ag-1"]')!);
+    expect(closeSheet, 'шторка не закрылась').toHaveBeenCalledTimes(1);
+    expect(requestReturn, 'перехода не было — возврат не ставится').not.toHaveBeenCalled();
+  });
+
+  // Пункт 3: выбор собеседника из панели «Персона» ставит разделитель смены и
+  // замораживает автора — тот же вызов, что у ChatPanel.handleCompanionChange.
+  // Без него live-реплики прежнего собеседника перерисовываются аватаром новой
+  // персоны (ChatItemView: author = item.personaId ?? текущая персона чата).
+  // Мутация: снять ctx.onCompanionSwitch?.(...) из pick() — кейсы краснеют.
+  it('выбор собеседника из панели: разделитель смены с прежней персоной (пункт 3)', async () => {
+    const onSessionUpdated = vi.fn();
+    const onCompanionSwitch = vi.fn();
+    const ctx: SessionBodyCtx = {
+      area: personalArea, session: personalChatWithPersona, artifacts: arts(),
+      personas, onSessionUpdated, onCompanionSwitch,
+    };
+    await renderBody('context', ctx);
+    await click(q('[data-persona-row="per-new"]')!);
+    expect(onSessionUpdated).toHaveBeenCalledTimes(1);
+    // Метка — personaLabel (персона без роли — по имени); прежняя персона замораживается
+    expect(onCompanionSwitch).toHaveBeenCalledTimes(1);
+    expect(onCompanionSwitch).toHaveBeenCalledWith('Новая', 'per-old');
+  });
+
+  // Отказ не «смена собеседника»: разделитель и заморозка не ставятся
+  it('отказ выбора собеседника: разделитель не ставится (пункт 3)', async () => {
+    h.mode = 'error';
+    const onCompanionSwitch = vi.fn();
+    await renderBody('context', {
+      area: personalArea, session: personalChatWithPersona, artifacts: arts(),
+      personas, onCompanionSwitch,
+    });
+    await click(q('[data-persona-row="per-new"]')!);
+    expect(h.toasts).toHaveLength(1);
+    expect(onCompanionSwitch, 'смены не состоялось — разделителя нет').not.toHaveBeenCalled();
+  });
+});
+
 // ── c3: sessionRace — двойной тап, A→B, отказ ──
 describe('sessionRace', () => {
   function personaCtx(session: Session, onSessionUpdated: (updated: Session) => void): SessionBodyCtx {

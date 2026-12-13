@@ -397,11 +397,11 @@ describe('personalSoundBody: выбор звука возвращает нужн
   async function mountSound(ctx: WorkspacePanelDefCtx = ctxOf()) {
     installFakeDom();
     ensureLocation();
-    const { root } = mount(personalSoundBody(ctx) as React.ReactElement);
+    const { root, container } = mount(personalSoundBody(ctx) as React.ReactElement);
     await act(async () => { await vi.advanceTimersByTimeAsync(100); });
-    // GenerationPanel (layout='sheet') поднимает шторку порталом в document.body —
-    // список ищем там, контейнер монтажа пуст
-    const container = docBody();
+    // M2-W3д (пункт 2): тело встроено в оболочку шторки (embedded) — GenerationPanel
+    // рисует его В КОНТЕЙЕРЕ МОНТАЖА, портал в document.body не поднимается; шапку
+    // и слой даёт хозяин (общая шапка MobilePanelSheet)
     return { root, container };
   }
 
@@ -455,5 +455,37 @@ describe('personalSoundBody: выбор звука возвращает нужн
     await tick();
     expect(opener.audioRefOfPath).toHaveBeenCalledTimes(2);
     await act(async () => { root.unmount(); });
+  });
+
+  // M2-W3д (блокер 2, вердикт 91157dee): у «Звука из Личного» было ДВЕ шапки —
+  // PersonalSoundPanel в мобильной шторке вёл GenerationPanel с layout='sheet'
+  // БЕЗ embedded: inShell=false, и sheet-ветка рисовала поверх шапки MobilePanelSheet
+  // свой fixed-оверлей со затемнением, grab-хват и head с тем же заголовком и
+  // крестиком. Исправление — embedded по образцу PersonalFilesPanel/chatContext:
+  // шапку и слой даёт хозяин, тело — одна поверхность.
+  // Мутация: снять embedded у PersonalSoundPanel («снова без embedded») — кейс
+  // краснеет на «вложенный sheet-слой вернулся» / «дубль заголовка».
+  it('M2-W3д: тело шторки «Звука из Личного» — один слой, своей шапки нет (пункт 2)', async () => {
+    request.mockImplementation((url: string) => Promise.resolve(
+      String(url) === '/personal/chats/chat-1/files/tree?path=' ? [file('v1.mp3', 'audio/v1.mp3')] : []));
+    const { root, container } = await mountSound();
+    try {
+      const bodyEl = docBody();
+      // Вложенного sheet-слоя нет: маркер sheet-ветки GenerationPanel — data-gen-sheet
+      // (и в контейнере, и в document.body: без embedded портал туда не поднимается)
+      expect(findNodeByAttr(container, 'data-gen-sheet', 'sheet'), 'вложенный fixed-оверлей шторки вернулся').toBeNull();
+      expect(findNodeByAttr(bodyEl, 'data-gen-sheet', 'sheet'), 'sheet-слой порталом в body').toBeNull();
+      // Второго слоя нет: role=dialog — маркер sheet-ветки (у embedded-оболочки role=complementary)
+      expect(findNodeByAttr(container, 'role', 'dialog'), 'role=dialog в теле').toBeNull();
+      expect(findNodeByAttr(bodyEl, 'role', 'dialog'), 'role=dialog в body').toBeNull();
+      // Своей шапки нет: заголовок и grab-хват не рисуются (шапка — у хозяина шторки)
+      expect(textNodes(container).includes('Звук из Личного'), 'дубль заголовка в теле').toBe(false);
+      expect(findNodeByAttr(container, 'aria-label', 'Опустить шторку'), 'grab-хват вернулся').toBeNull();
+      // Оболочка на месте и тело живое: контент и низ панели рисуются
+      expect(findNodeByAttr(container, 'role', 'complementary'), 'embedded-оболочка не смонтировалась').not.toBeNull();
+      const text = textNodes(container).join(' ');
+      expect(text).toContain('audio/v1.mp3');
+      expect(text).toContain('Звуковые файлы папки «Личное»');
+    } finally { await act(async () => { root.unmount(); }); }
   });
 });

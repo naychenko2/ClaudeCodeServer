@@ -121,7 +121,7 @@ public sealed class UiProbeService
         var turnId = ProcessTurnIds.New();
         var spec = BuildSpec(request, turnId);
         var slot = await _pipeline.AcquireAsync(spec,
-            busy => progress?.Invoke(new TestRunProgress("queued", $"ждёт очереди сборок (занято {busy})")), limit.Token, "ui-probe");
+            busy => progress?.Invoke(new TestRunProgress("queued", $"ждёт очереди сборок (занято {busy})")), limit.Token, "ui-probe", "back");
         if (slot is null)
             // «Погашен» здесь было бы враньём: процесса не было
             return new UiProbeResult(null, null, "оборвано в очереди сборок, замер не начинался",

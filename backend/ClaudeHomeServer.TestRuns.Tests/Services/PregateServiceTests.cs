@@ -732,6 +732,443 @@ public class PregateServiceTests : IDisposable
         pipeline.Fingerprints.Covers(tree, "../x", fp).Should().BeNull("маркер с «..» не зарегистрирован");
     }
 
+    // === W3-P: реюз сборки инвариантов (ReuseBuildOf) — --no-build только при доказанной свежести ===
+
+    // Проверка «dotnet test <проект>» с ReuseBuildOf: реюз задан на свой проект, порядок 40+
+    private PregateCheckOptions Invariant(string name, string project, string lane = "") =>
+        Check(name, "dotnet", ["test", project], lane: lane) with
+        {
+            Order = 40,
+            ReuseBuildOf = project,
+        };
+
+    // Проверка-сборка через скрипт (как в конфиге): вывод и код выхода решает лаунчер
+    private PregateCheckOptions BuildWithMarker() =>
+        Check("build", "python3", ["build"]) with { Order = 30 };
+
+    // Готовая сборка проекта: DLL в bin/** — «чем --no-build запускать»
+    private void Built(string projectDir)
+    {
+        var bin = Path.Combine(_root, projectDir, "bin", "Debug");
+        Directory.CreateDirectory(bin);
+        var name = projectDir[(projectDir.LastIndexOf('/') + 1)..];
+        File.WriteAllText(Path.Combine(bin, name + ".dll"), "");
+    }
+
+    // Полное решение backend/ClaudeHomeServer.slnx: пути проектов относительно его каталога
+    private void FullSolution(params string[] projects)
+    {
+        var dir = Path.Combine(_root, "backend");
+        Directory.CreateDirectory(dir);
+        var items = string.Concat(projects.Select(p => $"<Project Path=\"{p}\" />"));
+        File.WriteAllText(Path.Combine(dir, "ClaudeHomeServer.slnx"), $"<Solution>{items}</Solution>");
+    }
+
+    // Деревья инвариантов: оба тест-проекта с csproj, каталогами и готовыми DLL
+    private void InvariantTrees()
+    {
+        Source("backend/ClaudeHomeServer.Guards.Tests/G.csproj", "<Project/>");
+        Source("backend/ClaudeHomeServer.Personas.Tests/P.csproj", "<Project/>");
+        Directory.CreateDirectory(Path.Combine(_root, "backend", "ClaudeHomeServer.Guards.Tests"));
+        Directory.CreateDirectory(Path.Combine(_root, "backend", "ClaudeHomeServer.Personas.Tests"));
+        Built("backend/ClaudeHomeServer.Guards.Tests");
+        Built("backend/ClaudeHomeServer.Personas.Tests");
+    }
+
+    private const string Guards = "backend/ClaudeHomeServer.Guards.Tests";
+    private const string Personas = "backend/ClaudeHomeServer.Personas.Tests";
+
+    private IReadOnlyList<ProcessSpec> DotnetStartsFor(FakeLauncher launcher, string project) =>
+        [.. launcher.Specs.Where(s => s.Args.Contains(project))];
+
+    // Свежее покрытие только Guards (affected.slnx с Guards): --no-build ровно у Guards,
+    // у Personas — запуск со сборкой. Глобальная регистрация сохранена: run_tests после
+    // предгейта всё ещё пропускает сборку
+    [Fact]
+    public async Task Инварианты_ПокрытиеТолькоGuards_НоБилдТолькоУGuards()
+    {
+        InvariantTrees();
+        AffectedSolution(Guards + "/G.csproj");
+        var pipeline = new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5));
+        var launcher = Launcher(spec => spec.FileName == "python3"
+            ? ($"{PregateService.BuiltSlnxMarker}.cc-attachments/pregate/affected.slnx", 0)
+            : ("ok", 0));
+
+        var verdict = await Service(launcher, pipeline,
+            BuildWithMarker(),
+            Invariant("инварианты", Guards),
+            Invariant("инварианты personas", Personas) with { Order = 41 })
+            .RunAsync(Request(), CancellationToken.None);
+
+        verdict.IsGreen.Should().BeTrue();
+        DotnetStartsFor(launcher, Guards).Single().Args.Should().Contain("--no-build",
+            "affected покрывает Guards свежей сборкой");
+        DotnetStartsFor(launcher, Personas).Single().Args.Should().NotContain("--no-build",
+            "проекта нет в affected.slnx — запуск со сборкой");
+        var tree = BuildFingerprintStore.TreeKey(_root);
+        pipeline.Fingerprints.Covers(tree, Guards, BuildFingerprint.Compute(tree))
+            .Should().NotBeNull("глобальная регистрация отпечатка сохранена");
+    }
+
+    // Полное покрытие (собран полный slnx, обе DLL в bin): --no-build у обеих проверок
+    [Fact]
+    public async Task Инварианты_ПолноеПокрытиеSlnx_НоБилдУОбеих()
+    {
+        InvariantTrees();
+        FullSolution("ClaudeHomeServer.Guards.Tests/G.csproj", "ClaudeHomeServer.Personas.Tests/P.csproj");
+        var pipeline = new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5));
+        var launcher = Launcher(spec => spec.FileName == "python3"
+            ? ($"{PregateService.BuiltSlnxMarker}backend/ClaudeHomeServer.slnx", 0)
+            : ("ok", 0));
+
+        var verdict = await Service(launcher, pipeline,
+            BuildWithMarker(),
+            Invariant("инварианты", Guards),
+            Invariant("инварианты personas", Personas) with { Order = 41 })
+            .RunAsync(Request(), CancellationToken.None);
+
+        verdict.IsGreen.Should().BeTrue();
+        DotnetStartsFor(launcher, Guards).Single().Args.Should().Contain("--no-build");
+        DotnetStartsFor(launcher, Personas).Single().Args.Should().Contain("--no-build");
+    }
+
+    // Чисто фронтовая правка: сборка пропущена по WhenChanged — локального доказательства нет,
+    // ОБЕ инварианта запущены (без --no-build, dotnet test соберёт сам)
+    [Fact]
+    public async Task Инварианты_ЧистоФронтоваяПравка_ОбеЗапущеныБезНоБилд()
+    {
+        InvariantTrees();
+        AffectedSolution(Guards + "/G.csproj");
+        var launcher = Launcher(_ => ("ok", 0));
+        var build = BuildWithMarker() with { WhenChanged = ["backend/"] };
+
+        var verdict = await Service(launcher, build,
+            Invariant("инварианты", Guards),
+            Invariant("инварианты personas", Personas) with { Order = 41 })
+            .RunAsync(Request(["frontend/src/a.tsx"]), CancellationToken.None);
+
+        verdict.Checks.Single(c => c.Name == "build").Status.Should().Be(PregateStatus.Skipped);
+        var starts = DotnetStartsFor(launcher, Guards);
+        var personasStarts = DotnetStartsFor(launcher, Personas);
+        starts.Should().ContainSingle().Which.Args.Should().NotContain("--no-build");
+        personasStarts.Should().ContainSingle().Which.Args.Should().NotContain("--no-build");
+    }
+
+    // Провал доказательства → запуск со сборкой: красная сборка отпечаток не пишет
+    [Fact]
+    public async Task Инварианты_КраснаяСборка_ОбеБезНоБилд()
+    {
+        InvariantTrees();
+        AffectedSolution(Guards + "/G.csproj");
+        var launcher = Launcher(spec => spec.FileName == "python3"
+            ? ($"{PregateService.BuiltSlnxMarker}.cc-attachments/pregate/affected.slnx\nerror CS0000", 1)
+            : ("ok", 0));
+
+        var verdict = await Service(launcher,
+            BuildWithMarker(),
+            Invariant("инварианты", Guards),
+            Invariant("инварианты personas", Personas) with { Order = 41 })
+            .RunAsync(Request(), CancellationToken.None);
+
+        verdict.IsGreen.Should().BeFalse("сборка красная");
+        DotnetStartsFor(launcher, Guards).Single().Args.Should().NotContain("--no-build");
+        DotnetStartsFor(launcher, Personas).Single().Args.Should().NotContain("--no-build");
+    }
+
+    // Изменение после F0: правка во время сборки — записан отпечаток до правки, у инварианта
+    // отпечаток уже другой → реюза нет, запуск со сборкой
+    [Fact]
+    public async Task Инварианты_ИзменениеПослеF0_НоБилдНет()
+    {
+        InvariantTrees();
+        AffectedSolution(Guards + "/G.csproj");
+        var launcher = Launcher(spec =>
+        {
+            if (spec.FileName == "python3")
+            {
+                // Правка во время сборки: F0 проверки-сборки снят до её старта
+                File.SetLastWriteTimeUtc(Path.Combine(_root, "backend/ClaudeHomeServer.Guards.Tests/G.csproj"),
+                    DateTime.UtcNow.AddHours(1));
+                return ($"{PregateService.BuiltSlnxMarker}.cc-attachments/pregate/affected.slnx", 0);
+            }
+            return ("ok", 0);
+        });
+
+        var verdict = await Service(launcher,
+            BuildWithMarker(),
+            Invariant("инварианты", Guards))
+            .RunAsync(Request(), CancellationToken.None);
+
+        verdict.IsGreen.Should().BeTrue();
+        DotnetStartsFor(launcher, Guards).Single().Args.Should().NotContain("--no-build",
+            "отпечаток записан до правки, текущий — другой");
+    }
+
+    // Нет DLL проекта в bin/** — запускать с --no-build нечего: покрытие есть, реюза нет
+    [Fact]
+    public async Task Инварианты_НетDllВбине_НоБилдНет()
+    {
+        Source("backend/ClaudeHomeServer.Guards.Tests/G.csproj", "<Project/>");
+        Directory.CreateDirectory(Path.Combine(_root, "backend", "ClaudeHomeServer.Guards.Tests"));
+        AffectedSolution(Guards + "/G.csproj");
+        var launcher = Launcher(spec => spec.FileName == "python3"
+            ? ($"{PregateService.BuiltSlnxMarker}.cc-attachments/pregate/affected.slnx", 0)
+            : ("ok", 0));
+
+        var verdict = await Service(launcher,
+            BuildWithMarker(),
+            Invariant("инварианты", Guards))
+            .RunAsync(Request(), CancellationToken.None);
+
+        verdict.IsGreen.Should().BeTrue();
+        DotnetStartsFor(launcher, Guards).Single().Args.Should().NotContain("--no-build");
+    }
+
+    // Проблемный маркер (нет/абсолютный путь/«..») — регистрации нет, реюза нет
+    [Theory]
+    [InlineData("")]
+    [InlineData("/etc/passwd")]
+    [InlineData("../x")]
+    public async Task Инварианты_ПроблемныйМаркер_НоБилдНет(string marker)
+    {
+        InvariantTrees();
+        AffectedSolution(Guards + "/G.csproj");
+        var launcher = Launcher(spec => spec.FileName == "python3"
+            ? (marker.Length == 0 ? "ok" : $"{PregateService.BuiltSlnxMarker}{marker}\nok", 0)
+            : ("ok", 0));
+
+        var verdict = await Service(launcher,
+            BuildWithMarker(),
+            Invariant("инварианты", Guards))
+            .RunAsync(Request(), CancellationToken.None);
+
+        verdict.IsGreen.Should().BeTrue("проблемный маркер — отказ регистрации, не красная проверка");
+        DotnetStartsFor(launcher, Guards).Single().Args.Should().NotContain("--no-build");
+    }
+
+    // Только глобальная запись (например, от инструмента build прошлого прогона) доказательством
+    // этого прогона не служит: запуск со сборкой. Здесь же — сторож мутации «подмена локального
+    // стора глобальным»
+    [Fact]
+    public async Task Инварианты_ТолькоГлобальнаяЗапись_НеДаётНоБилд()
+    {
+        InvariantTrees();
+        AffectedSolution(Guards + "/G.csproj");
+        var pipeline = new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5));
+        var tree = BuildFingerprintStore.TreeKey(_root);
+        var fingerprint = BuildFingerprint.Compute(tree);
+        pipeline.Fingerprints.Remember(tree, ".cc-attachments/pregate/affected.slnx", fingerprint);
+        // Проверка-сборка зелёная, но БЕЗ маркера: локальная запись не случается
+        var launcher = Launcher(_ => ("ok", 0));
+
+        var verdict = await Service(launcher, pipeline,
+            BuildWithMarker(),
+            Invariant("инварианты", Guards))
+            .RunAsync(Request(), CancellationToken.None);
+
+        verdict.IsGreen.Should().BeTrue();
+        DotnetStartsFor(launcher, Guards).Single().Args.Should().NotContain("--no-build",
+            "только глобальная запись не годится: доказательство — локальное, этого прогона");
+    }
+
+    // Запись другой полосы не годится даже после её завершения: green-прогон 50 раз — у
+    // проверки front-полосы --no-build не появляется НИКОГДА (фильтр полосы). Мутация «снятие
+    // ограничения полосы» краснёт на прогоне, где build полосы back успел записать запись до
+    // сверки инварианта
+    [Fact]
+    public async Task Инварианты_ЗаписьДругойПолосы_НеГодитсяДажеПослеЗавершения()
+    {
+        for (var repeat = 0; repeat < 50; repeat++)
+        {
+            InvariantTrees();
+            AffectedSolution(Guards + "/G.csproj");
+            var pipeline = new PhasePipeline(new BuildConcurrencyGate(1), TimeSpan.FromSeconds(5));
+            var launcher = Launcher(spec => spec.FileName == "python3"
+                ? ($"{PregateService.BuiltSlnxMarker}.cc-attachments/pregate/affected.slnx", 0)
+                : ("ok", 0));
+
+            var verdict = await Service(launcher, pipeline,
+                BuildWithMarker(),
+                Invariant("инварианты", Guards, lane: "front"))
+                .RunAsync(Request(), CancellationToken.None);
+
+            verdict.IsGreen.Should().BeTrue();
+            DotnetStartsFor(launcher, Guards).Single().Args.Should().NotContain("--no-build",
+                "front-полоса не потребляет запись сборки back-полосы");
+            // Чистим деревья повтора: те же файлы под тем же корнем
+            Directory.Delete(Path.Combine(_root, "backend"), recursive: true);
+            Directory.Delete(Path.Combine(_root, ".cc-attachments"), recursive: true);
+        }
+    }
+
+    // Изоляция двух RunAsync: разные деревья, один конвейер (глобальный стор общий). Пересечение
+    // — build-проверки обоих прогонов идут одновременно (барьер на двух TCS, без задержек).
+    // Покрытие у прогонов разное: --no-build каждого идёт только по своему дереву
+    [Fact]
+    public async Task RunIsolation_ДваПересекающихсяПрогона_РазноеПокрытие()
+    {
+        var root2 = Path.Combine(Path.GetTempPath(), "ccs-pregate-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(root2);
+            PrepareIsolationTree(_root, Guards + "/G.csproj");
+            PrepareIsolationTree(root2, Personas + "/P.csproj");
+
+            var own1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var own2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Func<ProcessSpec, (string, int)> Barrier(TaskCompletionSource own, TaskCompletionSource other) => _ =>
+            {
+                own.TrySetResult();
+                other.Task.Wait(TimeSpan.FromSeconds(10));
+                return ($"{PregateService.BuiltSlnxMarker}.cc-attachments/pregate/affected.slnx", 0);
+            };
+            var launcher1 = Launcher(Barrier(own1, own2));
+            var launcher2 = Launcher(Barrier(own2, own1));
+            var pipeline = new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5));
+            var checks = new PregateCheckOptions[]
+            {
+                BuildWithMarker(),
+                Invariant("инварианты", Guards),
+                Invariant("инварианты personas", Personas) with { Order = 41 },
+            };
+            var project2 = new Project { Id = "p2", OwnerId = "u1", Name = "Предгейт-2", RootPath = root2 };
+            var service1 = Service(launcher1, pipeline, checks);
+            var service2 = Service(launcher2, pipeline, checks);
+
+            var run1 = service1.RunAsync(new PregateRequest(NewProject(), _root, "sess-1", null), CancellationToken.None);
+            var run2 = service2.RunAsync(new PregateRequest(project2, root2, "sess-1", null), CancellationToken.None);
+            var verdict1 = await run1;
+            var verdict2 = await run2;
+
+            verdict1.IsGreen.Should().BeTrue();
+            verdict2.IsGreen.Should().BeTrue();
+            DotnetStartsFor(launcher1, Guards).Single().Args.Should().Contain("--no-build",
+                "покрытие прогона 1 — только Guards");
+            DotnetStartsFor(launcher1, Personas).Single().Args.Should().NotContain("--no-build");
+            DotnetStartsFor(launcher2, Personas).Single().Args.Should().Contain("--no-build",
+                "покрытие прогона 2 — только Personas");
+            DotnetStartsFor(launcher2, Guards).Single().Args.Should().NotContain("--no-build");
+        }
+        finally
+        {
+            try { Directory.Delete(root2, recursive: true); } catch { /* занят */ }
+        }
+    }
+
+    // Дерево изоляции: оба тест-проекта с csproj, каталогами и DLL; affected.slnx — с одним проектом
+    private static void PrepareIsolationTree(string root, string coveredProject)
+    {
+        foreach (var (dir, proj) in new[]
+                 {
+                     ("backend/ClaudeHomeServer.Guards.Tests", "G.csproj"),
+                     ("backend/ClaudeHomeServer.Personas.Tests", "P.csproj"),
+                 })
+        {
+            var full = Path.Combine(root, dir);
+            Directory.CreateDirectory(full);
+            File.WriteAllText(Path.Combine(full, proj), "<Project/>");
+            var bin = Path.Combine(full, "bin", "Debug");
+            Directory.CreateDirectory(bin);
+            var name = dir[(dir.LastIndexOf('/') + 1)..];
+            File.WriteAllText(Path.Combine(bin, name + ".dll"), "");
+        }
+        var aff = Path.Combine(root, ".cc-attachments", "pregate");
+        Directory.CreateDirectory(aff);
+        File.WriteAllText(Path.Combine(aff, "affected.slnx"),
+            $"<Solution><Project Path=\"../../{coveredProject}\" /></Solution>");
+    }
+
+    // Маркер устаревания при --no-build: ровно два старта, второй без флага, итог — у второго
+    // (прогон dotnet test пересобрался и позеленел)
+    [Theory]
+    [InlineData("No test is available in /tmp/x.dll.")]
+    [InlineData("Could not find one or more test sources.")]
+    [InlineData("Testhost process could not be loaded.")]
+    public async Task ИнвариантСНоБилд_МаркерУстаревания_ОдинПовторБезФлагаИИтогВторого(string marker)
+    {
+        InvariantTrees();
+        AffectedSolution(Guards + "/G.csproj");
+        var launcher = Launcher(spec => spec.FileName == "python3"
+            ? ($"{PregateService.BuiltSlnxMarker}.cc-attachments/pregate/affected.slnx", 0)
+            : spec.Args.Contains("--no-build")
+                ? (marker + "\nTest Run Failed.", 1)
+                : ("Passed!", 0));
+
+        var verdict = await Service(launcher,
+            BuildWithMarker(),
+            Invariant("инварианты", Guards))
+            .RunAsync(Request(), CancellationToken.None);
+
+        var starts = DotnetStartsFor(launcher, Guards);
+        starts.Should().HaveCount(2, "маркер устаревания — один повтор под тем же слотом");
+        starts[0].Args.Should().Contain("--no-build");
+        starts[1].Args.Should().NotContain("--no-build", "второй запуск — без флага, dotnet test соберёт сам");
+        var check = verdict.Checks.Single(c => c.Name == "инварианты");
+        check.Status.Should().Be(PregateStatus.Green, "итог — у второго запуска");
+        verdict.IsGreen.Should().BeTrue();
+    }
+
+    // Обычная ошибка под --no-build (без маркеров) повтором не наказывается: один старт, красная
+    [Fact]
+    public async Task ИнвариантСНоБилд_ОбычнаяОшибка_БезПовтора()
+    {
+        InvariantTrees();
+        AffectedSolution(Guards + "/G.csproj");
+        var launcher = Launcher(spec => spec.FileName == "python3"
+            ? ($"{PregateService.BuiltSlnxMarker}.cc-attachments/pregate/affected.slnx", 0)
+            : ("Test Run Failed.\nerror CS0000: что-то сломалось", 1));
+
+        var verdict = await Service(launcher,
+            BuildWithMarker(),
+            Invariant("инварианты", Guards))
+            .RunAsync(Request(), CancellationToken.None);
+
+        DotnetStartsFor(launcher, Guards).Should().ContainSingle("обычная ошибка повтором не покрыта");
+        var check = verdict.Checks.Single(c => c.Name == "инварианты");
+        check.Status.Should().Be(PregateStatus.Red);
+        check.Detail.Should().Contain("error CS0000");
+    }
+
+    // Исходный запуск без флага (реюза не доказано): маркер устаревания повтор не запускает
+    [Fact]
+    public async Task ИнвариантБезФлага_МаркерУстаревания_БезПовтора()
+    {
+        InvariantTrees();
+        // Проверки-сборки нет: локального доказательства нет, --no-build не добавлен
+        var launcher = Launcher(_ => ("No test is available in /tmp/x.dll.", 1));
+
+        var verdict = await Service(launcher, Invariant("инварианты", Guards))
+            .RunAsync(Request(), CancellationToken.None);
+
+        DotnetStartsFor(launcher, Guards).Should().ContainSingle("без флага повтор не нужен");
+        verdict.Checks.Single().Status.Should().Be(PregateStatus.Red);
+    }
+
+    // Отмену не повторяем: потолок оборвал прогон под --no-build — отказ, ровно один старт
+    [Fact]
+    public async Task ИнвариантСНоБилд_ОтменаПотолком_БезПовтора()
+    {
+        InvariantTrees();
+        AffectedSolution(Guards + "/G.csproj");
+        var launcher = Launcher(spec =>
+        {
+            if (spec.FileName == "python3") return ($"{PregateService.BuiltSlnxMarker}.cc-attachments/pregate/affected.slnx", 0);
+            // Потолок 1 с истечёт, пока лаунчер занят стартом; WaitForExitAsync уже с погашенным токеном
+            Thread.Sleep(1500);
+            return ("No test is available.", 1);
+        });
+        var service = new PregateService(launcher, new TestRunsOptions { CeilingSeconds = 1 },
+            new PregateOptions { Checks = [BuildWithMarker(), Invariant("инварианты", Guards)] },
+            new PhasePipeline(new BuildConcurrencyGate(2), TimeSpan.FromSeconds(5)));
+
+        var verdict = await service.RunAsync(Request(), CancellationToken.None);
+
+        verdict.IsGreen.Should().BeFalse("потолок оборвал прогон");
+        var starts = DotnetStartsFor(launcher, Guards);
+        starts.Should().ContainSingle("отмена повтором не покрыта");
+        starts.Single().Args.Should().Contain("--no-build");
+    }
+
     private static ServiceCollection Services(IConfiguration config)
     {
         var services = new ServiceCollection();

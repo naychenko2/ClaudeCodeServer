@@ -1168,8 +1168,10 @@ public sealed partial class TestRunService
     public string FormatResult(TestRunResult result) =>
         TestRunSummaryFormatter.Format(result, _options.MaxResultBytes, _options.CeilingSeconds);
 
-    // Строки vstest, по которым пропущенная по отпечатку сборка считается устаревшей
-    private static readonly string[] StaleBuildMarkers =
+    // Строки vstest, по которым пропущенная по отпечатку сборка считается устаревшей.
+    // Набор общий (internal, не копия): предгейт (PregateService.RunProcessAsync) по тем же
+    // строкам повторяет dotnet test --no-build один раз без флага
+    internal static readonly string[] StaleBuildMarkers =
         ["No test is available", "Could not find", "could not be loaded"];
 
     // Состояние одного прогона: хвост вывода, полный лог в файл, разбор строк фаз под вид

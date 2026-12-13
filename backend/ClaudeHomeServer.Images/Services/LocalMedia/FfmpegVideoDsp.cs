@@ -130,16 +130,25 @@ public sealed class FfmpegVideoDsp(
         var args = BuildArgs(plan, outPath, out var totalSeconds);
         var spec = BuildSpec(Ffmpeg, args, Path.GetDirectoryName(outPath));
 
-        // Слот — ДО старта процесса и на всё время его жизни; освобождается в finally на любом исходе
-        if (Gate.Available == 0) progress?.Report(new VideoAssembleProgress(VideoAssembleProgress.Waiting, 0));
-        using var slot = await Gate.AcquireAsync(spec, ct);
+        // Слот — ДО старта процесса и на всё время его жизни; освобождается в finally на любом
+        // исходе. Порядок «проба → очередь»: ожидание сообщается по ФАКТИЧЕСКОЙ неудаче пробы
+        // (TryAcquire), а не по Available — та гонка: слот мог освободиться до постановки в
+        // очередь, и Waiting пришёл бы на прогон, который сразу бы и стартовал
+        var slot = Gate.TryAcquire(spec, "ffmpeg-assemble", "front");
+        if (slot is null)
+        {
+            progress?.Report(new VideoAssembleProgress(VideoAssembleProgress.Waiting, 0));
+            slot = await Gate.AcquireAsync(spec, ct, "ffmpeg-assemble", "front");
+        }
         progress?.Report(new VideoAssembleProgress(VideoAssembleProgress.Running, 0));
+        using var heldSlot = slot;
 
         var launcher = launchers.Local;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(plan.Timeout);
         Process process;
-        try { process = launcher.Start(spec); }
+        // Учёт гейту: под слотом запущен процесс — запись освобождения уйдёт со started=true
+        try { process = launcher.Start(spec); slot.MarkStarted(); }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or FileNotFoundException)
         {
             log.LogWarning(ex, "ffmpeg не запустился");

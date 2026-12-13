@@ -2,6 +2,8 @@ using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Execution;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+using System.Threading;
 
 namespace ClaudeHomeServer.Tests.Services;
 
@@ -111,6 +113,180 @@ public class BuildConcurrencyGateTests
 
         waiting.Invoking(t => t.GetAwaiter().GetResult()).Should().Throw<OperationCanceledException>();
         gate.Available.Should().Be(0, "отменённое ожидание чужой слот не отпускает");
+    }
+
+    // ── Учёт занятий слота (BuildQueue) ─────────────────────────────────────────
+
+    // Личный приёмник гейта: перехватывает записи учёта или падает — как вздумается
+    private sealed class RecordingObserver : ILogger
+    {
+        public List<string> Lines { get; } = [];
+        public bool Throw { get; set; }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel level) => true;
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error,
+            Func<TState, Exception?, string> format)
+        {
+            if (Throw) throw new InvalidOperationException("приёмник упал");
+            lock (Lines) Lines.Add(format(state, error));
+        }
+    }
+
+    [Fact]
+    public async Task ЗаписьОбОсвобождении_ИзОбеихСпособовЗахвата()
+    {
+        var log = new RecordingObserver();
+        var gate = new BuildConcurrencyGate(1, log);
+
+        // TryAcquire: мгновенный захват — waitMs=0, процесс не запускался — started=False
+        var fast = gate.TryAcquire(Heavy, "dotnet-build", "back");
+        fast.Should().NotBeNull();
+        fast!.Dispose();
+        log.Lines.Should().ContainSingle();
+        log.Lines[0].Should().MatchRegex(@"^BuildQueue operation=dotnet-build lane=back limit=1 status=released waitMs=\d+ heldMs=\d+ started=False$");
+
+        // AcquireAsync через очередь: ожидание до освобождения занятого слота
+        var busy = await gate.AcquireAsync(Heavy, default, "npm-build", "back");
+        var waiting = gate.AcquireAsync(Heavy, default, "ui-probe", "front");
+        busy.Dispose();
+        (await waiting).Dispose();
+
+        log.Lines.Should().HaveCount(3);
+        log.Lines[2].Should().MatchRegex(@"^BuildQueue operation=ui-probe lane=front limit=1 status=released waitMs=\d+ heldMs=\d+ started=False$");
+    }
+
+    [Fact]
+    public async Task МаркерСтартаДоходитДоЗаписиОсвобождения()
+    {
+        var log = new RecordingObserver();
+        var gate = new BuildConcurrencyGate(1, log);
+
+        var slot = await gate.AcquireAsync(Heavy, default, "ffmpeg-assemble", "front");
+        slot.MarkStarted();
+        slot.Dispose();
+
+        log.Lines.Should().ContainSingle().Which.Should().MatchRegex(
+            @"^BuildQueue operation=ffmpeg-assemble lane=front limit=1 status=released waitMs=\d+ heldMs=\d+ started=True$");
+    }
+
+    [Fact]
+    public void ОтменаВОчереди_РовноОднаЗаписьИИсключениеДальше()
+    {
+        var log = new RecordingObserver();
+        var gate = new BuildConcurrencyGate(1, log);
+        using var busy = gate.TryAcquire(Heavy)!;
+        using var cts = new CancellationTokenSource();
+
+        var waiting = gate.AcquireAsync(Heavy, cts.Token, "dotnet-test", "back");
+        cts.Cancel();
+
+        waiting.Invoking(t => t.GetAwaiter().GetResult()).Should().Throw<OperationCanceledException>();
+        // Исход отмены записан ровно один раз: слот не возвращён, повторной записи нет
+        log.Lines.Should().ContainSingle().Which.Should().MatchRegex(
+            @"^BuildQueue operation=dotnet-test lane=back limit=1 status=cancelled waitMs=\d+ heldMs=0 started=False$");
+        gate.Available.Should().Be(0, "отменённое ожидание чужой слот не отпускает и не записывает");
+    }
+
+    [Fact]
+    public async Task ДвойнойDisposeИзДвухПотоков_ОдинВозвратИОднаЗапись()
+    {
+        var log = new RecordingObserver();
+        var gate = new BuildConcurrencyGate(1, log);
+        var slot = gate.TryAcquire(Heavy, "dotnet-build", "back")!;
+
+        // Барьер, а не пауза: обе нити рвутся в Dispose одновременно
+        using var barrier = new Barrier(2);
+        var first = Task.Run(() => { barrier.SignalAndWait(); slot.Dispose(); });
+        var second = Task.Run(() => { barrier.SignalAndWait(); slot.Dispose(); });
+        await Task.WhenAll(first, second);
+
+        gate.Available.Should().Be(1, "слот возвращается ровно один раз при любом порядке Dispose");
+        log.Lines.Should().ContainSingle("запись тоже одна — один Interlocked на слот");
+        log.Lines[0].Should().MatchRegex(@"^BuildQueue operation=dotnet-build lane=back limit=1 status=released waitMs=\d+ heldMs=\d+ started=False$");
+    }
+
+    [Fact]
+    public void СбойПриёмника_НеУдерживаетСлот_НеРоняетОсвобождение()
+    {
+        var gate = new BuildConcurrencyGate(1, new RecordingObserver { Throw = true });
+        var slot = gate.TryAcquire(Heavy, "dotnet-build", "back");
+        slot.Should().NotBeNull();
+
+        var act = () => slot!.Dispose();
+
+        act.Should().NotThrow("сломанный лог не роняет сборку");
+        gate.Available.Should().Be(1, "слот отдан ДО вызова приёмника");
+    }
+
+    [Fact]
+    public async Task УдержаниеОднимПутёмБлокируетОстальныхНаТомЖеГейте()
+    {
+        var gate = new BuildConcurrencyGate(1);
+
+        // Удержание через прямой захват (TryAcquire) связывает и ожидающий AcquireAsync:
+        // счётчик у всех путей один
+        var held = gate.TryAcquire(Heavy, "dotnet-build", "back");
+        held.Should().NotBeNull();
+        var waiting = gate.AcquireAsync(Heavy, default, "npm-build", "back");
+        (await CompletedAsync(waiting)).Should().BeFalse("слот держится прямым захватом");
+
+        held!.Dispose();
+        (await CompletedAsync(waiting)).Should().BeTrue("освобождённый слот пустил очередь");
+        (await waiting).Dispose();
+        gate.Available.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task НеизвестныеОперацияИПолоса_СворачиваютсяBOtherИНеУтекаютВЛог()
+    {
+        var log = new RecordingObserver();
+        var gate = new BuildConcurrencyGate(1, log);
+        // Сигнальные строки spec и произвольная полоса — в запись попадать не должны
+        var spec = new ProcessSpec
+        {
+            FileName = "secret-file-marker",
+            Args = ["secret-arg-marker"],
+            Heavy = true,
+            WorkingDirectory = "/tmp/secret-workdir-marker",
+        };
+
+        var slot = await gate.AcquireAsync(spec, default, "secret-op-marker", "secret-lane-marker");
+        slot.Dispose();
+        var light = gate.TryAcquire(spec, "pregate-front-qa", "front");
+        light!.Dispose();
+
+        log.Lines.Should().HaveCount(2);
+        foreach (var line in log.Lines)
+        {
+            line.Should().NotContain("secret").And.NotContain("marker")
+                .And.NotContain("pregate-front-qa");
+        }
+        // Неизвестное — в "other"; префикс предгейта — в "pregate", полоса проходит как есть
+        log.Lines[0].Should().MatchRegex(@"^BuildQueue operation=other lane=other limit=1 status=released waitMs=\d+ heldMs=\d+ started=False$");
+        log.Lines[1].Should().MatchRegex(@"^BuildQueue operation=pregate lane=front limit=1 status=released waitMs=\d+ heldMs=\d+ started=False$");
+    }
+
+    [Fact]
+    public void ПоляЗаписиУчётаЗакрепленыРефлексией()
+    {
+        // Рефлексия по record: набор полей записи — только словарь учёта. Новая строка в
+        // записи (путь, имя файла, чужая полоса) должна сначала пройти ревью, а не просто
+        // «влезть»
+        typeof(BuildQueueRecord).GetProperties().Select(p => p.Name)
+            .Should().BeEquivalentTo(["Operation", "Lane", "Limit", "Status", "WaitMs", "HeldMs", "Started"],
+                options => options.WithStrictOrdering());
+    }
+
+    [Fact]
+    public void УГейтаОдинСчётчикПотолка()
+    {
+        // Потолок — единственный семафор на гейт: второй был бы второй точкой правды
+        typeof(BuildConcurrencyGate)
+            .GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+                | System.Reflection.BindingFlags.Public)
+            .Count(f => f.FieldType == typeof(SemaphoreSlim))
+            .Should().Be(1);
     }
 
     [Theory]

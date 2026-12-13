@@ -135,6 +135,7 @@ export function Button({
         aria-controls={ariaControls}
         aria-pressed={ariaPressed}
         data-testid={dataTestId}
+        aria-busy={loading || undefined}
         onClick={onClick}
         style={baseStyle}
       >
@@ -154,6 +155,10 @@ export function Button({
       data-testid={dataTestId}
       autoFocus={autoFocus}
       disabled={isDisabled}
+      // Состояние загрузки видно из DOM (ревью 8686bf6c, п.1): спиннер —
+      // графика, aria-busy — её текстовый признак для тестов и ассистивных
+      // технологий
+      aria-busy={loading || undefined}
       aria-disabled={ariaDisabled || undefined}
       onClick={ariaDisabled ? undefined : onClick}
       style={baseStyle}

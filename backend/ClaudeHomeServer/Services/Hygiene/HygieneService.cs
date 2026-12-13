@@ -172,8 +172,20 @@ public class HygieneService(
     // не выходит за белый список» без исключений: событийный проход чистит деревья
     // задачи, а не только артефакты, и при снятом списке риск ровно тот же, что у
     // прохода по всему парку (гейт в RunScopedPassAsync).
+    // S26: WorktreeCleanup:AllowAllProjects=true — осознанное разрешение (решение:
+    // уборка должна работать по всем проектам) уборки по ВСЕМ серверным проектам при
+    // пустом OnlyProjects: гейт не срабатывает. По умолчанию флаг false — защита S17
+    // действует; гейты на объект (влито, чисто, не занято, ignored) не снимаются.
     private static bool BlockedByEmptyWhitelist(HygieneOptions options) =>
-        options.Mode == HygieneMode.On && options.OnlyProjects is not { Count: > 0 };
+        options.Mode == HygieneMode.On
+        && !options.AllowAllProjects
+        && options.OnlyProjects is not { Count: > 0 };
+
+    // S26: общая подсказка логов/тревоги о заблокированном проходе: пустой список —
+    // блок, а не тупик: у админа два пути — белый список или явный флаг.
+    internal const string EmptyWhitelistHint =
+        "включите OnlyProjects (белый список Id проектов) или AllowAllProjects: true " +
+        "(осознанное разрешение уборки по всем серверным проектам)";
 
     // Тик: тревога о диске — всегда, независимо от Mode; инвентарь — раз в сутки в ночном
     // окне при любом Mode (он ничего не удаляет, а панели данные нужны и при выключенной
@@ -192,7 +204,7 @@ public class HygieneService(
         if (diskAlerted && options.Mode != HygieneMode.Off)
         {
             if (BlockedByEmptyWhitelist(options))
-                log.LogWarning("Гигиена: дисковый проход пропущен — Mode=On, белый список (OnlyProjects) пуст");
+                log.LogWarning("Гигиена: дисковый проход пропущен — Mode=On, белый список (OnlyProjects) пуст: " + EmptyWhitelistHint);
             else
             {
                 try { await RunPassCoreAsync(options, ct, "disk", null, null, cleanTmp: true); }
@@ -224,7 +236,7 @@ public class HygieneService(
             try
             {
                 if (BlockedByEmptyWhitelist(options))
-                    log.LogWarning("Гигиена: ночной проход пропущен — Mode=On, белый список (OnlyProjects) пуст");
+                    log.LogWarning("Гигиена: ночной проход пропущен — Mode=On, белый список (OnlyProjects) пуст: " + EmptyWhitelistHint);
                 else
                     await RunPassAsync(options, ct);
             }
@@ -243,7 +255,7 @@ public class HygieneService(
             try
             {
                 if (BlockedByEmptyWhitelist(options))
-                    log.LogWarning("Гигиена: дневной лёгкий проход пропущен — Mode=On, белый список (OnlyProjects) пуст");
+                    log.LogWarning("Гигиена: дневной лёгкий проход пропущен — Mode=On, белый список (OnlyProjects) пуст: " + EmptyWhitelistHint);
                 else
                     await RunDayPassAsync(options, ct);
             }
@@ -292,10 +304,10 @@ public class HygieneService(
     {
         if (BlockedByEmptyWhitelist(options))
         {
-            log.LogWarning("Гигиена: событийный проход по проекту {ProjectId} (триггер {Trigger}) пропущен — Mode=On, белый список (OnlyProjects) пуст",
-                req.ProjectId, req.Trigger);
+            log.LogWarning("Гигиена: событийный проход по проекту {ProjectId} (триггер {Trigger}) пропущен — Mode=On, белый список (OnlyProjects) пуст: {Hint}",
+                req.ProjectId, req.Trigger, EmptyWhitelistHint);
             return new PassReport(0, 0, 0, 0, 0, new TmpDirCleaner.Result(0, 0, 0),
-                "Mode=On, белый список (OnlyProjects) пуст", null, options.Mode);
+                "Mode=On, белый список (OnlyProjects) пуст: " + EmptyWhitelistHint, null, options.Mode);
         }
         return await RunPassCoreAsync(options, ct, req.Trigger.ToString(), req.ProjectId,
             HygieneQueue.MaxActionFor(req.Trigger), cleanTmp: false,
@@ -627,6 +639,67 @@ public class HygieneService(
             : candidates;
     }
 
+    // Быстрый ручной план (дефект «Почистить не даёт отклика»): кандидаты берутся из готового
+    // снимка инвентаря (data/hygiene/inventory.json, обновляется сканами), а НЕ повторным
+    // полным обходом всех проектов (CollectCoreAsync на парке ~2000 объектов шёл десятками
+    // секунд — человек не видел ни загрузки, ни диалога). Решения снимка — утверждения на
+    // момент скана: тяжёлую перепроверку гейтов (процессы, держатели, влитость, чистота,
+    // ignored) оставляет clean — RecheckCandidateAsync перепроверяет каждый объект свежо
+    // перед сносом. Проекты, исчезнувшие со скана, и не-серверные (G10) исключаются:
+    // кандидат без OwnerId/RootPath не строится. projectIds — сужение ПОВЕРХ белого списка
+    // OnlyProjects (те же семантика и порядок, что у CollectCandidatesAsync): белый список
+    // сверяется с ТЕКУЩИМ конфигом — снимок мог быть собран до его изменения.
+    public IReadOnlyList<HygieneCandidate> CandidatesFromSnapshot(
+        InventorySnapshot snapshot, HygieneOptions options, IReadOnlyList<string>? projectIds)
+    {
+        var byId = new Dictionary<string, Project>(StringComparer.Ordinal);
+        foreach (var p in ProjectsProvider?.Invoke() ?? projects.GetAll()) byId[p.Id] = p;
+        var idSet = projectIds is { Count: > 0 } ids ? ids.ToHashSet(StringComparer.Ordinal) : null;
+        var result = new List<HygieneCandidate>();
+        foreach (var pe in snapshot.Projects)
+        {
+            // Проект с ошибкой скана: решений по деревьям в снимке нет (Trees пуст)
+            if (pe.Error is not null) continue;
+            // Проект исчез со скана (удалён/переехал) — RootPath/OwnerId неизвестны
+            if (!byId.TryGetValue(pe.ProjectId, out var project)) continue;
+            if (!ProjectCapabilities.FilesOnServer(project) || string.IsNullOrEmpty(project.RootPath)) continue;
+            if (options.OnlyProjects is { Count: > 0 } only
+                && !only.Contains(project.Id, StringComparer.Ordinal)) continue;
+            if (idSet is not null && !idSet.Contains(project.Id)) continue;
+            foreach (var t in pe.Trees)
+            {
+                if (!Enum.TryParse<HygieneAction>(t.Decision, out var action)
+                    || action is not (HygieneAction.RemoveWorktree or HygieneAction.CleanArtifacts)) continue;
+                // Конфиг-гейт (ревью 05541a60 major 1): решение снимка принято на момент скана.
+                // Если текущий конфиг выключил снос влитых, RemoveWorktree снимка не действует —
+                // понижение тем же контрактом, что HygienePlanner.Decide(removeMerged:false).
+                // Снимок не несёт признак артефактов, поэтому допустимое действие —
+                // CleanArtifacts: дерево без артефактов для clean — no-op (исполнитель снимает
+                // только воспроизводимые артефакты), понижение никогда не удаляет.
+                var reason = t.Reason;
+                if (action == HygieneAction.RemoveWorktree && !options.RemoveMergedWorktrees)
+                {
+                    action = HygieneAction.CleanArtifacts;
+                    reason = "снос влитых выключен конфигом (RemoveMergedWorktrees=false)";
+                }
+                result.Add(new HygieneCandidate(project.Id, project.OwnerId, project.RootPath,
+                    t.Path, t.Head, action, reason));
+            }
+        }
+        return result;
+    }
+
+    // Потолок свежести снимка (ревью 05541a60 major 2): решения снимка и HEAD замерли на
+    // момент скана, гейт простоя по снимку не пересчитывается. Ночной снимок мог отметить
+    // дерево влитым/чистым, днём в него закоммитили невлитое — план по протухшему снимку
+    // привёл бы к сносу. Снимок старше порога план не строит: откат к полному сбору
+    // (source=collect в HygieneController.Plan). Порог 12 ч: скан идёт ночью и по кнопке,
+    // так что для живого парка снимок свеж; протухший — уже не про текущее состояние дисков.
+    public static readonly TimeSpan SnapshotMaxAge = TimeSpan.FromHours(12);
+
+    public static bool IsSnapshotFresh(InventorySnapshot snapshot, DateTime nowUtc) =>
+        nowUtc - snapshot.ScannedAt <= SnapshotMaxAge;
+
     // Охват ручного плана (хвост R-S17-д, п.1): что именно покрывает план.
     // «all» — весь парк (OnlyProjects пуст): панель требует явного подтверждения
     // перед чисткой; «whitelist» — белый список конфига; «selected» — сужение
@@ -707,7 +780,8 @@ public class HygieneService(
     }
 
     // Перепроверка гейтов перед удалением: с момента планирования дерево могло занять,
-    // привязать чат/задачу, погрязнуть, перестать быть влитым или обрасти ignored-файлами.
+    // привязать чат/задачу, погрязнуть, перестать быть влитым, сдвинуть HEAD или обрасти
+    // ignored-файлами.
     // Кончик ветки берётся
     // лениво: нет в словаре — считается свежо (ночному проходу словарь уже заполнен при
     // сборе, ручному clean из REST факты считаются на каждый объект).
@@ -718,6 +792,27 @@ public class HygieneService(
         if (probe.IsBusy(c.TreePath)) return "занят процессом";
         if (claims.ReasonFor(c.ProjectId, c.TreePath) is { } claim) return claim;
         if (c.Action != HygieneAction.RemoveWorktree) return null;
+
+        // Идентичность дерева (дельта fd321d19, major): решение принималось по c.Head из
+        // снимка/сбора, а в дерево после планирования мог закоммитить не-влитый коммит Y —
+        // влитость и чистота старого X ничего не говорят про Y. Текущий HEAD сверяется по
+        // СВЕЖЕМУ списку worktree: коммит не инвалидирует кэш списка (WorktreeCacheTtl в
+        // GitService), кэшированный HEAD — не свежая сверка. При расхождении снос
+        // запрещён: дерево сдвинулось — решение устарело.
+        IReadOnlyList<GitWorktreeInfo> trees;
+        try
+        {
+            trees = await git.WorktreeListAsync(c.OwnerId, c.RootPath, ct);
+        }
+        catch (GitCommandException)
+        {
+            return "HEAD не сверен"; // fail-closed: не подтвердили идентичность — не сносим
+        }
+        var wanted = PathNormalizer.NormalizePath(c.TreePath);
+        var info = trees.FirstOrDefault(w => PathNormalizer.NormalizePath(w.Path) == wanted);
+        if (info is null) return "нет в списке worktree";
+        if (!string.Equals(info.Head, c.Head, StringComparison.OrdinalIgnoreCase))
+            return "дерево сдвинулось";
 
         if (!branchTips.TryGetValue(c.ProjectId, out var tip))
             tip = await ResolveBranchTipForProjectAsync(c.ProjectId, ct);
@@ -957,7 +1052,7 @@ public class HygieneService(
                 if (BlockedByEmptyWhitelist(options))
                     body += " Ночной, дисковый и дневной лёгкий (только артефакты) проходы не " +
                             "запускаются: Mode=On при пустом белом списке (WorktreeCleanup:OnlyProjects). " +
-                            "Добавьте id проектов в белый список или почистите вручную через панель (план → clean).";
+                            EmptyWhitelistHint + " — или почистите вручную через панель (план → clean).";
                 if (AlertSender is not null)
                     await AlertSender(admin.Id, title, body, "alert", "disk_low", "", "Система", true);
                 else

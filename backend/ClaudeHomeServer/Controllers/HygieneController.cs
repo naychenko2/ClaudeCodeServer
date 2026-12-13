@@ -97,18 +97,42 @@ public class HygieneController(
     }
 
     /// <summary>
-    /// Ручной план: те же кандидаты, что собирает ночной проход, ничего не удаляет.
-    /// Опциональное сужение projectIds — поверх белого списка OnlyProjects конфига.
+    /// Ручной план: кандидаты из готового снимка инвентаря (дефект «Почистить не даёт
+    /// отклика»: полный обход парка ~2000 объектов на каждый клик шёл десятками секунд).
+    /// Снимок собирается сканами (ночь/кнопка/старт) и лежит в data/hygiene/inventory.json;
+    /// решения снимка перепроверяются свежо на clean (RecheckCandidateAsync) — тяжёлый git-
+    /// этап в план не входит. Снимка нет (инвентарь никогда не собирался) ИЛИ он старше
+    /// HygieneService.SnapshotMaxAge (ревью 05541a60 major 2: решения и HEAD заморожены
+    /// на момент скана) — откат к полному сбору. Опциональное сужение projectIds —
+    /// поверх белого списка OnlyProjects конфига.
     /// Ответ несёт scope (охват: «все проекты» / «белый список» / «выбранные») —
     /// панель показывает его в подтверждении чистки; при охвате «все проекты»
     /// подтверждение явное (хвост R-S17-д, п.1: ручная чистка — осознанное
-    /// действие, гейт автоматических проходов — S17).
+    /// действие, гейт автоматических проходов — S17). source/scannedAt — откуда план
+    /// («snapshot» — из снимка инвентаря, «collect» — полный обход) и возраст снимка.
     /// </summary>
     [HttpPost("plan")]
     public async Task<IActionResult> Plan([FromBody] PlanRequest? request, CancellationToken ct)
     {
         var options = CurrentOptions();
-        var candidates = await hygiene.CollectCandidatesAsync(options, request?.ProjectIds, ct);
+        // Быстрый путь: план строится по снимку инвентаря — без повторного обхода проектов.
+        // Гейт свежести (ревью 05541a60 major 2): решения и HEAD снимка заморожены на момент
+        // скана — протухший снимок (старше SnapshotMaxAge) плану не доверяем.
+        var snapshot = inventoryStore.Load(hygiene.InventoryPath());
+        IReadOnlyList<HygieneCandidate> candidates;
+        var source = "collect";
+        DateTime? scannedAt = null;
+        if (snapshot is not null && HygieneService.IsSnapshotFresh(snapshot, DateTime.UtcNow))
+        {
+            candidates = hygiene.CandidatesFromSnapshot(snapshot, options, request?.ProjectIds);
+            source = "snapshot";
+            scannedAt = snapshot.ScannedAt;
+        }
+        else
+        {
+            // Снимка нет (инвентарь не собирался) либо он старше порога — прежний полный сбор
+            candidates = await hygiene.CollectCandidatesAsync(options, request?.ProjectIds, ct);
+        }
         var items = candidates.Select(c => new HygienePlanItem(
             c.ProjectId, c.OwnerId, c.RootPath, c.TreePath, c.Head, c.Action, c.Reason)).ToList();
         var plan = plans.Create(items);
@@ -116,6 +140,7 @@ public class HygieneController(
         return Ok(new
         {
             planId = plan.PlanId, createdAt = plan.CreatedAtUtc,
+            source, scannedAt,
             scope = new { kind = scope.Kind, projects = scope.Projects },
             items = plan.Items.Select(i => new
             {
@@ -198,6 +223,8 @@ public class HygieneController(
     /// память не меняется. S17: mode=on при пустом белом списке конфига — 409
     /// only_projects_required (панель не включает снос по всем проектам; S17-d:
     /// гейт не зависит от Enabled — файл settings.json переживает рестарт).
+    /// S26: WorktreeCleanup:AllowAllProjects=true — осознанное разрешение уборки по
+    /// всем серверным проектам: PUT mode=on с пустым списком разрешён (200).
     /// </summary>
     [HttpPut("settings")]
     public IActionResult Settings([FromBody] SettingsRequest? request)
@@ -226,14 +253,18 @@ public class HygieneController(
         // Enabled=true (или из конфига убирают OnlyProjects) — и эффективный режим становится
         // On с пустым белым списком. Отказ ДО TryUpdate: файл настроек не пишется, режим
         // не меняется.
+        // S26: AllowAllProjects=true в конфиге — осознанное разрешение админа на уборку
+        // по всем серверным проектам: PUT mode=on с пустым списком разрешён.
         if (mode == HygieneMode.On)
         {
             var configOptions = HygieneOptions.From(config);
-            if (configOptions.OnlyProjects is not { Count: > 0 })
+            if (configOptions.OnlyProjects is not { Count: > 0 } && !configOptions.AllowAllProjects)
                 return Conflict(new { error = "only_projects_required",
                     detail = "Mode=On без белого списка не включается: добавьте id проектов в секцию " +
-                             "WorktreeCleanup:OnlyProjects конфига (appsettings.Local.json). " +
-                             "Без белого списка уборка по всем проектам не запускается" });
+                             "WorktreeCleanup:OnlyProjects конфига (appsettings.Local.json) или включите " +
+                             "WorktreeCleanup:AllowAllProjects — осознанное разрешение уборки по всем " +
+                             "серверным проектам. Без белого списка или флага уборка по всем проектам " +
+                             "не запускается" });
         }
         // Пауза ставится/снимается только когда поле прислано: default(JsonElement) —
         // Undefined — «поле не прислано», пауза не трогается; Null — снята (файловая);

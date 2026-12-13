@@ -386,6 +386,124 @@ public class TeamPlanOnceTests : IDisposable
         _planner.Calls.Should().Be(0, "чат без штаба: режим не включён — входить некуда");
     }
 
+    // === AR1 (пункт б): отказ маркера работы видим и не зацикливается ===
+    //
+    // Стадия отказа — вычисляемая: открытая step-задача даёт Wave (правило 5 проекции).
+    // Чат держим «занятым» (как MakeRunningStabAsync в TeamWaveServiceTests): служебный
+    // ход координатору встаёт в очередь (GetPending), а не уходит в реальный CLI —
+    // текст отказа читаем оттуда.
+
+    private const string RejectionMarker = "Маркер работы не принят";
+
+    // Незакрытая step-задача фичи, привязанная к штабу — активная волна (правило 5
+    // проекции: step не Done → Wave).
+    private TaskItem MakeOpenStepAsync(Session session) =>
+        _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "Шаг волны", Role: TaskRoles.Step, FeatureId: Team(session.Id).FeatureId,
+            SourceSessionId: session.Id, CreatedByHuman: false));
+
+    private async Task<TeamEscalation> PublishDecisionCardAsync(Session session)
+    {
+        var card = new TeamEscalation
+        {
+            Kind = TeamEscalationKind.PlanDeviation,
+            Title = "Работа выходит за план",
+            Details = "тест AR1",
+            Actions = TeamEscalationActions.For(TeamEscalationKind.PlanDeviation),
+        };
+        await ((ITeamHistoryStore)_sessions).PublishTeamEscalationAsync(session.Id, card);
+        return card;
+    }
+
+    // Стадия Wave-отказа: маркер в идущей волне отклоняется гардом (не вход).
+    // Ход уходит ОДИН на подряд идущие отказы стадии; смена стадии (Planning через
+    // planningInFlight, правило 3 сильнее правила 5) восстанавливает право на ход.
+    //
+    // Мутация «убрать отправку хода в гарде» → красный: в очереди нет ни одного хода.
+    // Мутация «снять метку чат+стадия (отправлять всегда)» → красный: после повторного
+    // маркера отказных хода в очереди два.
+    [Fact]
+    public async Task МаркерРаботы_ОтказГарда_ВидимыйХодОдинНаПодряд()
+    {
+        var (session, _) = await MakeStabAsync("reject-visible");
+        _planner.Answer = PlanAnswer;
+        MakeOpenStepAsync(session);
+        StageOf(session.Id).Should().Be(TeamImplementStage.Wave,
+            "arrange: открытая step-задача — не легальная стадия маркера");
+        _sessions.GetById(session.Id)!.Status = SessionStatus.Working;
+
+        await _sessions.StartTeamWorkAsync(session.Id, "вводная");
+        var refusals = _sessions.GetPending(session.Id).Where(m => m.Text.Contains(RejectionMarker)).ToList();
+        refusals.Should().ContainSingle(
+            "отказ гарда стадии виден координатору (образец — InterviewRequiredTurn)");
+        refusals[0].Text.Should().Contain("стадия волна",
+            "в тексте называется стадия");
+        refusals[0].Text.Should().Contain("Перепланирование не начато");
+        refusals[0].Text.Should().NotContain("штаб остановлен", "штаб не остановлен");
+        _planner.Calls.Should().Be(0, "отказ — планировщик не зовётся");
+
+        // Повторный маркер в той же стадии — тихо: защита от петли (один ход подряд).
+        // Первый ход убираем из очереди: дедуп идентичного текста в постановке
+        // (PendingQueueService) сам по себе скрыл бы повторную отправку от ассерта.
+        foreach (var queued in _sessions.GetPending(session.Id).ToList())
+            await _sessions.CancelPendingAsync(session.Id, queued.Id);
+        await _sessions.StartTeamWorkAsync(session.Id, "вводная снова");
+        _sessions.GetPending(session.Id).Count(m => m.Text.Contains(RejectionMarker))
+            .Should().Be(0, "повторный отказ в той же стадии не плодит ходы");
+
+        // Смена стадии сбрасывает метку: Planning — тоже отказ, но уже другой стадии
+        // (правило 3 сильнее правила 5: planningInFlight побеждает открытую step-задачу).
+        ((ITeamRunState)_sessions).SetPlanningInFlight(session.Id, true);
+        StageOf(session.Id).Should().Be(TeamImplementStage.Planning);
+        await _sessions.StartTeamWorkAsync(session.Id, "третья вводная");
+        _sessions.GetPending(session.Id).Count(m => m.Text.Contains(RejectionMarker))
+            .Should().Be(1, "смена стадии — право на ход восстановлено (очередь очищена выше)");
+        ((ITeamRunState)_sessions).SetPlanningInFlight(session.Id, false);
+    }
+
+    // Отказ по ЗАНЯТОМУ входу (TryClaimTeamPlanning, P1-1) остаётся тихим: планирование
+    // уже идёт, ход-отказ был бы ложным сигналом. Мутация «отправлять ход и на этот
+    // отказ» → красный: в очереди появляется ход.
+    [Fact]
+    public async Task МаркерРаботы_ЗанятыйВход_ОтказТихий()
+    {
+        var (session, _) = await MakeStabAsync("reject-claim-busy");
+        _planner.Answer = PlanAnswer;
+        // Параллельный вход уже зарезервировал планирование (метка P1-1)
+        ((ITeamRunState)_sessions).TryClaimTeamPlanning(session.Id)
+            .Should().BeTrue("arrange: резерв ставит сам тест — вход занят");
+        MakeOpenStepAsync(session);
+        StageOf(session.Id).Should().Be(TeamImplementStage.Wave,
+            "arrange: стадия нелегальная — но отклоняет её ЗАНЯТОСТЬ, не гард стадии");
+        _sessions.GetById(session.Id)!.Status = SessionStatus.Working;
+
+        await _sessions.StartTeamWorkAsync(session.Id, "вводная");
+
+        _planner.Calls.Should().Be(0, "занятый вход — планировщик не зовётся");
+        _sessions.GetPending(session.Id).Should().BeEmpty(
+            "отказ по занятому входу тихий: планирование уже идёт, ход был бы ложным");
+        ((ITeamRunState)_sessions).RollbackTeamPlanningClaim(session.Id);
+    }
+
+    // Остановленный штаб: в тексте отказа есть «штаб остановлен» — человек видит,
+    // что причина именно в остановке, а не в стадии.
+    [Fact]
+    public async Task МаркерРаботы_ШтабОстановлен_ВОтказеНазванаОстановка()
+    {
+        var (session, _) = await MakeStabAsync("reject-stopped");
+        _planner.Answer = PlanAnswer;
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.Stopped = true; return true; });
+        await PublishDecisionCardAsync(session);
+        _sessions.GetById(session.Id)!.Status = SessionStatus.Working;
+
+        await _sessions.StartTeamWorkAsync(session.Id, "вводная");
+        var refusals = _sessions.GetPending(session.Id)
+            .Where(m => m.Text.Contains(RejectionMarker)).ToList();
+        refusals.Should().ContainSingle();
+        refusals[0].Text.Should().Contain("штаб остановлен");
+        _planner.Calls.Should().Be(0);
+    }
+
     // Планировщик с счётчиком вызовов (образец — StubPlanner TeamBlockerResolveTests).
     // Счётчик — Interlocked: в мутированном прогоне гонки два входа доходят до
     // планировщика параллельно, потерянный инкремент скрыл бы дубль.

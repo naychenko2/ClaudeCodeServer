@@ -446,17 +446,9 @@ public sealed class ReviewTreePool
     // Цель ссылки — путь глазами CLI владельца (у container-владельца хостового корня в песочнице нет).
     private void LinkNodeModules(string? ownerId, string mainRoot, string slotPath)
     {
-        try
-        {
-            var src = Path.Combine(mainRoot, "frontend", "node_modules");
-            var dst = Path.Combine(slotPath, "frontend", "node_modules");
-            if (!Directory.Exists(src) || !Directory.Exists(Path.GetDirectoryName(dst)!)) return;
-            if (Directory.Exists(dst) || new DirectoryInfo(dst).LinkTarget is not null) return;
-            Directory.CreateSymbolicLink(dst, _cwdForOwner(ownerId, src));
-        }
-        catch (Exception ex)
-        {
-            _log.LogWarning(ex, "Не удалось связать node_modules в слоте ревью {Slot}", slotPath);
-        }
+        if (!WorktreeNodeModulesLink.TryEnsureLinked(
+                mainRoot, slotPath, src => _cwdForOwner(ownerId, src), out var error)
+            && error is not null)
+            _log.LogWarning("Не удалось связать node_modules в слоте ревью {Slot}: {Error}", slotPath, error);
     }
 }

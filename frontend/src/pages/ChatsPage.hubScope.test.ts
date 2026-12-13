@@ -40,7 +40,11 @@ vi.mock('../lib/breakpoints', async (importOriginal) => {
   return { ...actual, useIsMobile: () => m.mobile.value, useWindowWidth: () => (m.mobile.value ? 360 : 1440) };
 });
 
-// api: сторожится только api.chats.list; прочие адреса — безопасная заглушка
+// api: сторожится только api.chats.list; прочие адреса — безопасная заглушка.
+// api.tasks.featuresIndex отвечает по контракту {features, chats}
+// (types/featureIndex.ts): featureOf читает index.chats[sessionId] у каждого
+// среза, и массив-ответ apply клал в стор не-объект — TypeError в featureOf
+// у обоих сценариев (блокер 9ec6c85f).
 function makeApiProxy(): unknown {
   const target = function () { return Promise.resolve([]); };
   return new Proxy(target, {
@@ -49,6 +53,11 @@ function makeApiProxy(): unknown {
       if (prop === 'then') return undefined;
       if (prop === 'chats') {
         return new Proxy({}, { get: (_c, p) => (p === 'list' ? m.listChats : makeApiProxy()) });
+      }
+      if (prop === 'tasks') {
+        return new Proxy({}, {
+          get: (_c, p) => (p === 'featuresIndex' ? () => Promise.resolve({ features: [], chats: {} }) : makeApiProxy()),
+        });
       }
       return makeApiProxy();
     },

@@ -45,6 +45,7 @@ public static class WorkflowTemplateMeta
             s.Role, nodes[i].Id, nodes[i].After, s.Lane, s.Title, s.Presence, s.Specialty, s.PersonaId,
             s.Prompt, s.TierStrong, s.TierMedium, s.TierWeak, s.DefaultTier, s.DisallowedTools,
             s.McpAllow, s.StallMinutes, s.StallPolicy, s.Show, s.Approval, s.Executor,
+            s.EffortStrong, s.EffortMedium, s.EffortWeak,
         }, Cmp)).ToList();
     }
 

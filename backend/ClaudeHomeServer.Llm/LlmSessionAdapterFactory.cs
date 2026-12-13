@@ -74,7 +74,8 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
     // null (тесты без DI) — прежнее поведение фолбэка.
     private readonly IEgressProbe? _egress;
     // Pre-flight проба локального эндпоинта (LocalEndpointProbe): при выключенном llama.cpp/vLLM
-    // ход завершается сразу с понятной красной карточкой, без шагов цепочки. null (тесты) — выключена.
+    // ход стартует на первом живом шаге цепочки, а если живых шагов нет — сразу с понятной
+    // красной карточкой. null (тесты) — выключена.
     private readonly ILocalEndpointProbe? _localProbe;
     // Серверный ход провайдера с NormalizeToolInputArrays через шлюз LLM (ADR-016 §2). null —
     // тесты без DI: ход провайдера идёт напрямую, как раньше.

@@ -63,8 +63,19 @@ const features: FeatureIndexFeature[] = [{
   featureId: 'f1', title: 'Мобильный UI', bucket: 'running', state: 'running', kind: 'running',
 } as unknown as FeatureIndexFeature];
 
+// Фича с ключевым чатом-ВЕТКОЙ (keySessionId = 'b' под корнем 'a'): для проверки
+// исключения из свёртки — карман обязан передавать keyChatIds в buildChatTreeRows
+const featuresKeyBranch: FeatureIndexFeature[] = [{
+  featureId: 'f2', title: 'Вторая фича', bucket: 'running', state: 'running', kind: 'running',
+  keySessionId: 'b',
+} as unknown as FeatureIndexFeature];
+
 // ── Обвязка: карман в контроле родителя — закрытие видно по размонтированию ──
 const calls = { close: 0, select: [] as string[], newChat: 0, all: 0 };
+
+// Индекс фич, подаваемый в карман: кейсы, которым нужен другой индекс,
+// подменяют его и возвращают дефолт в afterEach
+let pocketFeatures: FeatureIndexFeature[] = features;
 
 function Harness() {
   const [open, setOpen] = useState(true);
@@ -73,7 +84,7 @@ function Harness() {
     projectName: 'AI Home',
     projectId: 'p-pocket-test',
     sessions,
-    features,
+    features: pocketFeatures,
     currentSessionId: 'a',
     onSelectChat: (c: Session) => { calls.select.push(c.id); },
     onClose: () => { calls.close += 1; setOpen(false); },
@@ -102,6 +113,7 @@ afterEach(() => {
   // Портал живёт в document.body — чистим и его, иначе следующий кейс найдёт чужой карман
   for (const el of Array.from(doc.body.querySelectorAll('[data-testid="pocket"]'))) el.remove();
   calls.close = 0; calls.select = []; calls.newChat = 0; calls.all = 0;
+  pocketFeatures = features;
   for (const k of Object.keys(lsStore)) delete lsStore[k];
 });
 
@@ -264,6 +276,18 @@ describe('Ф5 · Левый карман: состав дерева', () => {
     // Текущий чат — aria-current
     expect(chatRow('a')!.getAttribute('aria-current')).toBe('page');
     expect(chatRow('d')!.getAttribute('aria-current')).toBeNull();
+  });
+
+  it('ключевой чат виден при свёрнутой ветке: карман передаёт keyChatIds', async () => {
+    pocketFeatures = featuresKeyBranch;
+    await render();
+    expect(chatRow('b'), 'ветка не развёрнута по умолчанию').toBeTruthy();
+    // Сворачиваем корень 'a': ключевой чат 'b' остаётся видимым исключением,
+    // остальные дети свёрнутой ветки не монтируются
+    await click(toggle());
+    expect(chatRow('b'), 'ключевой чат спрятался вместе со свёрнутой веткой').toBeTruthy();
+    expect(chatRow('c'), 'остальные дети свёрнутой ветки примонтировались').toBeNull();
+    expect(chatRow('a'), 'свёрнутый родитель пропал').toBeTruthy();
   });
 
   it('пустой проект — EmptyState «В проекте нет чатов»', async () => {

@@ -118,6 +118,10 @@ export function templateSnapshot(t: WorkflowTemplate): string {
       specialty: s.specialty ?? null, personaId: s.personaId ?? null,
       prompt: s.prompt ?? '', tierStrong: s.tierStrong ?? null, tierMedium: s.tierMedium ?? null,
       tierWeak: s.tierWeak ?? null, defaultTier: s.defaultTier ?? null, disallowedTools: s.disallowedTools ?? null,
+      // Ячейки effort этапа (пара «модель + усилие»): без них правка пикера усилия
+      // не делала бы форму «грязной» и «Сохранить» осталось бы серым.
+      effortStrong: s.effortStrong ?? null, effortMedium: s.effortMedium ?? null,
+      effortWeak: s.effortWeak ?? null,
       mcpAllow: s.mcpAllow ?? null, stallMinutes: s.stallMinutes ?? null,
       stallPolicy: s.stallPolicy ?? null,
     })),

@@ -14,8 +14,10 @@ namespace ClaudeHomeServer.Services.MediaGateway;
 /// при segments.Length == 1 (BackupPaths.cs, ветка SecretFileNames) — иначе файл с хешами
 /// ключей уехал бы в основной облачный архив.
 ///
-/// Отзыв — надгробие, а не удаление: хеш стирается, RevokedAt остаётся. Удалённая запись
-/// вернулась бы живой из архива, снятого до отзыва.
+/// Отзыв — надгробие, а не удаление: хеш стирается, RevokedAt остаётся. Надгробие можно
+/// снять админ-ручкой DELETE installations/{id} (удаляются только отозванные записи —
+/// чистка временных заглушек без правки файла и рестарта); архив, снятый до отзыва,
+/// вернул бы запись живой в любом случае.
 /// </summary>
 public sealed class Installation
 {
@@ -48,8 +50,8 @@ public sealed class Installation
 /// <summary>Лимиты инсталляции: enforcement живёт в ручках шлюза (К3), здесь — только хранение.</summary>
 public sealed class InstallationLimits
 {
-    // Разрешённые типы моделей на ключ (§Д2): v1 исполняет только изображения, видео и звук
-    // зарезервированы — поле есть, шлюз их отвергает. Значения — wire-типы протокола.
+    // Разрешённые типы моделей на ключ (§Д2): изображения (v1) и видео (v2) — свои ручки,
+    // звук ждёт М5. Значения — wire-типы протокола.
     public const string KindImage = MediaGatewayProtocol.MediaTypeImage;
     public const string KindVideo = MediaGatewayProtocol.MediaTypeVideo;
     public const string KindAudio = MediaGatewayProtocol.MediaTypeAudio;
@@ -94,13 +96,13 @@ public sealed class InstallationLimits
 
 /// <summary>
 /// Реестр ключей инсталляции медиа-шлюза — data/media-gateway.json. Единственный писатель
-/// файла: выпуск, отзыв и правка лимитов идут под замком, читатель берёт неизменяемый
-/// снимок (копии записей — живые объекты стора наружу не утекают).
+/// файла: выпуск, отзыв, удаление и правка лимитов идут под замком, читатель берёт
+/// неизменяемый снимок (копии записей — живые объекты стора наружу не утекают).
 ///
 /// Аутентификация: SHA-256 ключа на КАЖДОМ запросе, кеш найденных записей — не дольше 30 с;
-/// очищается при выпуске и отзыве, UpdateLimits его не трогает — кеш держит ссылку на живую
-/// запись, поэтому правка лимитов видна сразу. Признак отзыва проверяется в момент решения,
-/// поэтому протухшая запись кеша не пропустит отозванный ключ.
+/// очищается при выпуске, отзыве и удалении, UpdateLimits его не трогает — кеш держит ссылку
+/// на живую запись, поэтому правка лимитов видна сразу. Признак отзыва проверяется в момент
+/// решения, поэтому протухшая запись кеша не пропустит отозванный ключ.
 /// </summary>
 public sealed class InstallationStore
 {
@@ -136,7 +138,7 @@ public sealed class InstallationStore
     // Кеш попаданий «хеш → запись»: SHA-256 короткий, но скан инсталляций на каждом
     // запросе шлюза не нужен. Промахи НЕ кешируются: перебор случайных ключей по
     // публичной ручке растит словарь без предела (блокер боя Б2), а экономит кеш
-    // промаха только линейный скан короткого списка. Очищается при выпуске и отзыве;
+    // промаха только линейный скан короткого списка. Очищается при выпуске, отзыве и удалении;
     // UpdateLimits не очищает — кеш держит ссылку на живую запись, правка лимитов видна
     // сразу. Решение всё равно проверяет Revoked на живой записи под замком.
     private readonly Dictionary<string, AuthCacheEntry> _authCache = new();
@@ -241,6 +243,41 @@ public sealed class InstallationStore
             _authCache.Clear();
             Save();
             return true;
+        }
+    }
+
+    /// <summary>Итог удаления записи инсталляции: не найдена, ещё живая или удалена.</summary>
+    public enum InstallationDeletion
+    {
+        /// <summary>Инсталляции с таким id нет.</summary>
+        NotFound,
+
+        /// <summary>Инсталляция ещё живая: удаляется только отозванная (сначала отзыв).</summary>
+        NotRevoked,
+
+        /// <summary>Запись удалена.</summary>
+        Deleted,
+    }
+
+    /// <summary>
+    /// Удаляет ОТОВАННУЮ запись инсталляции (снятие надгробия — чистка временных заглушек
+    /// без правки файла и рестарта). Живую не удаляет: NotRevoked. Живой ключ сначала
+    /// отзывается — удаление живого ключа лишило бы админа надгробия с RevokedAt.
+    /// </summary>
+    public InstallationDeletion Delete(string id)
+    {
+        lock (_lock)
+        {
+            var installation = _installations.FirstOrDefault(i => i.Id == id);
+            if (installation is null) return InstallationDeletion.NotFound;
+            if (!installation.Revoked) return InstallationDeletion.NotRevoked;
+
+            _installations.Remove(installation);
+            // Записи больше нет — кеш не должен держать на неё ссылку, даже если
+            // попадание в нём ещё не истекло
+            _authCache.Clear();
+            Save();
+            return InstallationDeletion.Deleted;
         }
     }
 

@@ -44,11 +44,14 @@ internal sealed class TeamCoordinator
     // Nullable по-прежнему: TeamWaveService может не создаваться вовсе (тесты ядра без
     // штаба), и тогда ветки волны просто не срабатывают — как и раньше.
 
-    // Раздача волны исполнителям по подтверждённому плану.
+    // Раздача волны исполнителям по подтверждённому плану. Возвращает ФАКТИЧЕСКИ созданные
+    // задачи волны (R-SA1 M1): пустой список — волна молча ничего не раздала (нечего
+    // раздавать, предыдущая волна не закрыта, гард придержал), и вызывающий не имеет права
+    // называть это «started».
     // S-AP (уточнение по блокеру): автор решения по plan-артефакту штабной волны выводит
     // сам TeamWaveService по поводу вызова (UserCommand → человек, StateCatchUp → "auto") —
     // добавочный план старого маршрута авто-утверждён и зовётся поводом StateCatchUp.
-    internal Func<Session, TeamImplementPlan, TeamWaveTrigger, Task>? WaveStarter { get; set; }
+    internal Func<Session, TeamImplementPlan, TeamWaveTrigger, Task<IReadOnlyList<TaskItem>>>? WaveStarter { get; set; }
 
     // Карточка эскалации + уведомление с push: единая точка на все триггеры (Э4).
     internal Func<Session, TeamEscalation, Task>? EscalationRaiser { get; set; }

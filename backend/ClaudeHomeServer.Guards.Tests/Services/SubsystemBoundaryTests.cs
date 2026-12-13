@@ -2002,6 +2002,11 @@ public class SubsystemBoundaryTests
         // общая у сторожей чатов и пульта удалённых команд, дубль тут однажды стоил прода
         "ClaudeHomeServer.Services.ShellCommandLine",
         "ClaudeHomeServer.Services.TreeExcludes",
+        // Симлинк frontend/node_modules в свежем worktree под Node-экстрактор графа:
+        // stateless-примитив без владения вертикалью (прецедент TreeExcludes). Зовут его две
+        // точки привязки дерева в Main — пул слотов ревью и деревья чатов/задач; в Core он
+        // один, чтобы Node-экстрактор и второй потребитель не разошлись в правилах ссылки.
+        "ClaudeHomeServer.Services.WorktreeNodeModulesLink",
         "ClaudeHomeServer.Services.Slugifier",
         "ClaudeHomeServer.Services.PathNormalizer",
         "ClaudeHomeServer.Services.ExecutableResolver",

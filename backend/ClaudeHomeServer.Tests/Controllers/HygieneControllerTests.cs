@@ -377,9 +377,14 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         return await client.PostAsJsonAsync(url, body);
     }
 
-    // План по текущему инвентарю: (planId, пути объектов).
+    // План по текущему инвентарю: (planId, пути объектов). Перед планом ВСЕГДА свежий скан:
+    // POST /plan строится из снимка инвентаря (быстрый путь — дефект «Почистить не даёт
+    // отклика»); без скана только что созданное тестом дерево в снимок не попало бы и план
+    // был бы пуст. Сканы и план ничего не удаляют — снос остаётся только за clean.
     private async Task<(string PlanId, string[] Paths)> CreatePlanAsync(HttpClient client)
     {
+        var scan = await PostJsonAsync(client, "/api/admin/hygiene/scan", new { });
+        scan.EnsureSuccessStatusCode();
         var response = await PostJsonAsync(client, "/api/admin/hygiene/plan", new { });
         response.EnsureSuccessStatusCode();
         var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
@@ -544,6 +549,73 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
                 var path = PathNormalizer.NormalizePath(tree.GetProperty("path").GetString()!);
                 path.Should().StartWith(rootNorm, "скан не покидает каталог фикстуры");
             }
+    }
+
+    // Дефект «Почистить не даёт отклика»: POST /plan строится из снимка инвентаря — ответ
+    // несёт source="snapshot" и scannedAt снимка; решение снимка (дерево-кандидат) видно в
+    // плане без повторного полного обхода. Мутация «вернуть план на CollectCoreAsync» →
+    // source="collect" и этот тест краснеет.
+    [Fact]
+    public async Task Plan_БерётсяИзСнимкаИнвентаря_ИсточникSnapshot()
+    {
+        var tree = await AddMergedTreeAsync("fastpath");
+        MakeIdle(tree, _factory.RepoRoot);
+        var client = _factory.CreateAuthenticatedClient();
+        var scan = await PostJsonAsync(client, "/api/admin/hygiene/scan", new { });
+        scan.EnsureSuccessStatusCode();
+        var scanBody = JsonDocument.Parse(await scan.Content.ReadAsStringAsync()).RootElement;
+        var scannedAt = scanBody.GetProperty("scannedAt").GetDateTime();
+
+        var plan = await PostJsonAsync(client, "/api/admin/hygiene/plan", new { });
+        plan.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = JsonDocument.Parse(await plan.Content.ReadAsStringAsync()).RootElement;
+        body.GetProperty("source").GetString().Should().Be("snapshot",
+            "снимок инвентаря есть — план строится по нему, без полного обхода проектов");
+        body.GetProperty("scannedAt").GetDateTime().Should().Be(scannedAt,
+            "панель показывает возраст снимка, с которого построен план");
+        body.GetProperty("items").EnumerateArray()
+            .Select(i => i.GetProperty("treePath").GetString())
+            .Should().Contain(tree, "решение снимка — дерево-кандидат — попало в план");
+    }
+
+    // Ревью 05541a60 major 2: свежесть снимка. Снимок старше HygieneService.SnapshotMaxAge
+    // не доверяется: решения и HEAD заморожены на момент скана, днём в «влитое» дерево
+    // мог закоммититься невлитый коммит — план по протухшему снимку привёл бы к сносу.
+    // POST /plan откатывается к полному сбору (source=collect). Снимок старится правкой
+    // файла inventory.json (ScannedAt — единственная отметка возраста); исходные байты
+    // восстанавливаются. Мутация «убрать гейт свежести» → source=snapshot, красный.
+    [Fact]
+    public async Task Plan_СнимокСтаршеПорогаСвежести_ОткатКПолномуСборуCollect()
+    {
+        var tree = await AddMergedTreeAsync("stalesnap");
+        MakeIdle(tree, _factory.RepoRoot);
+        var client = _factory.CreateAuthenticatedClient();
+        var scan = await PostJsonAsync(client, "/api/admin/hygiene/scan", new { });
+        scan.EnsureSuccessStatusCode();
+
+        var path = _factory.Services.GetRequiredService<HygieneService>().InventoryPath();
+        var original = File.ReadAllText(path);
+        try
+        {
+            var snapshot = JsonSerializer.Deserialize<InventorySnapshot>(original)!;
+            var stale = snapshot with
+            {
+                ScannedAt = DateTime.UtcNow - HygieneService.SnapshotMaxAge - TimeSpan.FromMinutes(1),
+            };
+            File.WriteAllText(path, JsonSerializer.Serialize(stale));
+
+            var plan = await PostJsonAsync(client, "/api/admin/hygiene/plan", new { });
+            plan.StatusCode.Should().Be(HttpStatusCode.OK);
+            var body = JsonDocument.Parse(await plan.Content.ReadAsStringAsync()).RootElement;
+            body.GetProperty("source").GetString().Should().Be("collect",
+                "снимок старше порога свежести — план строится полным обходом");
+            body.GetProperty("scannedAt").ValueKind.Should().Be(JsonValueKind.Null,
+                "plan не построен по снимку — возраста снимка в ответе нет");
+        }
+        finally
+        {
+            File.WriteAllText(path, original);
+        }
     }
 
     // S9: GET /api/admin/hygiene отдаёт рядом с freeBytes полный объём диска totalBytes
@@ -802,6 +874,10 @@ public class HygieneControllerTests : IClassFixture<HygieneControllerTests.Hygie
         const string whitelistKey = "WorktreeCleanup:OnlyProjects:0";
         var whitelisted = _factory.Whitelist.Values[whitelistKey];
         await SetModeAsync(client, "on");
+        // План строится из снимка: свежий скан при белом списке (проект-фикстура в него
+        // попадает), затем список убираем — план по снятку охватит весь парк
+        var scan = await PostJsonAsync(client, "/api/admin/hygiene/scan", new { });
+        scan.EnsureSuccessStatusCode();
         _factory.Whitelist.Values.Remove(whitelistKey);
         try
         {
@@ -1172,5 +1248,63 @@ public class HygieneControllerOnlyProjectsGuardWithListTests : IClassFixture<Hyg
             // Не протекать в соседние тесты класса: сброс на конфиг
             await client.DeleteAsync("/api/admin/hygiene/settings");
         }
+    }
+}
+
+// S26: WorktreeCleanup:AllowAllProjects=true в конфиге — осознанное разрешение
+// уборки по всем серверным проектам при пустом белом списке: PUT mode=on
+// разрешён (200), POST /plan отдаёт охват «all» (панель показывает его и требует
+// галку — без правок фронта). Состояние (c) — флаг false + пустой список → 409 —
+// покрыто HygieneControllerOnlyProjectsGuardTests (дефолт конфига: флаг выключен).
+// Мутация «выключить учёт флага в гейте PUT» краснит первый тест (409 вместо 200).
+[Trait("Category", "Host")]
+public class HygieneControllerAllowAllProjectsTests : IClassFixture<HygieneControllerAllowAllProjectsTests.AllowAllFactory>
+{
+    public sealed class AllowAllFactory : TestWebApplicationFactory
+    {
+        public AllowAllFactory() => ExtraConfig["WorktreeCleanup:AllowAllProjects"] = "true";
+    }
+
+    private readonly AllowAllFactory _factory;
+
+    public HygieneControllerAllowAllProjectsTests(AllowAllFactory factory) => _factory = factory;
+
+    [Fact]
+    public async Task Put_on_СПорднымФлагом_200_РежимOn()
+    {
+        var client = _factory.CreateAuthenticatedClient();
+        try
+        {
+            var put = await client.PutAsJsonAsync("/api/admin/hygiene/settings", new { mode = "on" });
+            put.EnsureSuccessStatusCode();
+
+            var get = await client.GetAsync("/api/admin/hygiene");
+            get.EnsureSuccessStatusCode();
+            var status = JsonDocument.Parse(await get.Content.ReadAsStringAsync()).RootElement;
+            status.GetProperty("mode").GetString().Should().Be("On");
+            status.GetProperty("modeSource").GetString().Should().Be("panel");
+        }
+        finally
+        {
+            // Не протекать в соседние тесты класса: сброс на конфиг
+            await client.DeleteAsync("/api/admin/hygiene/settings");
+        }
+    }
+
+    [Fact]
+    public async Task План_ПустойСписокСФлагом_ОхватAll()
+    {
+        var client = _factory.CreateAuthenticatedClient();
+        var plan = await client.PostAsJsonAsync("/api/admin/hygiene/plan", new { });
+        plan.EnsureSuccessStatusCode();
+        var body = JsonDocument.Parse(await plan.Content.ReadAsStringAsync()).RootElement;
+        var scope = body.GetProperty("scope");
+        scope.GetProperty("kind").GetString().Should().Be("all",
+            "OnlyProjects пуст + AllowAllProjects: план покрывает весь парк — панель требует галку");
+        // Сканов на этом хосте не было — снимок инвентаря отсутствует, план откатывается
+        // к полному сбору (прежний путь). Мутация «брать снимок всегда» → NRE на null
+        // и 500 вместо 200.
+        body.GetProperty("source").GetString().Should().Be("collect",
+            "снимка инвентаря нет — откат к полному обходу проектов");
     }
 }

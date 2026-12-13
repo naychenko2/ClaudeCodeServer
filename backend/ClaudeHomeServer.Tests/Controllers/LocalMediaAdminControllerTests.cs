@@ -68,8 +68,8 @@ public class LocalMediaAdminControllerTests : IClassFixture<LocalMediaAdminContr
             if (Fail) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
             var path = request.RequestUri!.AbsolutePath;
             var json = path.EndsWith("/capabilities", StringComparison.Ordinal)
-                ? """{"version":"1","models":["qwen-image-2.1","flux3-klein"],"ops":["generate","edit"],"eta":[]}"""
-                : $$"""{"status":"{{(EngineOnline ? "ok" : "unavailable")}}","version":"1"}""";
+                ? """{"version":"2","models":["qwen-image-2.1","flux3-klein"],"ops":["generate","edit"],"eta":[]}"""
+                : $$"""{"status":"{{(EngineOnline ? "ok" : "unavailable")}}","version":"2"}""";
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 { Content = new StringContent(json, Encoding.UTF8, "application/json") });
         }
@@ -118,7 +118,7 @@ public class LocalMediaAdminControllerTests : IClassFixture<LocalMediaAdminContr
             body.GetProperty("engineOnline").GetBoolean().Should().BeFalse();
             body.GetProperty("reason").GetString().Should().Contain("движок медиа недоступен");
             // Связь при этом есть: шлюз отдал версию и список моделей
-            body.GetProperty("version").GetString().Should().Be("1");
+            body.GetProperty("version").GetString().Should().Be("2");
             body.GetProperty("models").GetArrayLength().Should().BeGreaterThan(0);
         }
         finally

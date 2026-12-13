@@ -201,6 +201,12 @@ public static class WorkflowRules
                 if (ModelCellRules.ValidateModelCell(cell, label) is { } cellError)
                     errors.Add(cellError);
 
+            // Ячейки усилия — по шкале ModelCellRules.EffortScale (та же проверка, что у
+            // ячеек усилия специальности/персоны): текст ошибки — с адресной меткой этапа.
+            foreach (var cell in new[] { stage.EffortStrong, stage.EffortMedium, stage.EffortWeak })
+                if (ModelCellRules.ValidateEffortCell(cell) is { } effortError)
+                    errors.Add($"{label}: {effortError}");
+
             if (!string.IsNullOrWhiteSpace(stallPolicy) && !WorkflowStallPolicies.All.Contains(stallPolicy))
             {
                 errors.Add($"{label}: неизвестная политика простоя «{stallPolicy}». Допустимы: {string.Join(", ", WorkflowStallPolicies.All)}.");

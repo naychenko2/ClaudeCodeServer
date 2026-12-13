@@ -503,6 +503,12 @@ public class ClaudeRuntimeSettingsTests : IClassFixture<ClaudeRuntimeSettingsTes
             "bash -c 'dotnet test backend/X'",
             "echo $(dotnet build)",
             "/usr/bin/dotnet build",
+            "python3 scripts/pregate-affected.py fast backend/x.slnx out.slnx",
+            "cd repo && /usr/bin/python3.12 -I 'scripts/pregate-affected.py' build x y",
+            "bash -lc 'python -u scripts/test-shards.py --run-fast x.slnx'",
+            "scripts/test-shards.py --run=backend/Tests -n 3",
+            "npm run build",
+            "npm run build:notes",
         })
         {
             var (exit, err) = RunToolsHook(cmd);
@@ -533,6 +539,11 @@ public class ClaudeRuntimeSettingsTests : IClassFixture<ClaudeRuntimeSettingsTes
             "npm run lint:design",
             "cat notes-about-dotnet-test.md",
             "scripts/mutation-copy.sh create",
+            "python3 -I scripts/pregate-affected.py slnx src out",
+            "python3 scripts/test-shards.py -n 3 --index 1",
+            "echo python3 scripts/pregate-affected.py fast",
+            "python3 -I scripts/test_pregate_affected.py",
+            "npm run check:preload",
         })
             RunToolsHook(cmd).Exit.Should().Be(0, $"команда должна проходить: {cmd}");
     }
@@ -545,6 +556,7 @@ public class ClaudeRuntimeSettingsTests : IClassFixture<ClaudeRuntimeSettingsTes
         // Чат человека и оркестратор: переменной нет — Bash со сборкой им бывает нужен
         RunToolsHook("dotnet test", executor: false).Exit.Should().Be(0);
         RunToolsHook("npx vitest run", executor: false).Exit.Should().Be(0);
+        RunToolsHook("python3 scripts/pregate-affected.py fast x y", executor: false).Exit.Should().Be(0);
     }
 
     [Fact]

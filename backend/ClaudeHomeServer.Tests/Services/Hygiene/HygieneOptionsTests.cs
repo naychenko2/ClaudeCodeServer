@@ -441,4 +441,29 @@ public class HygieneOptionsTests
         From(("WorktreeCleanup:CollectParallelism", "8")).CollectParallelism
             .Should().Be(8, "значение в диапазоне проходит как есть");
     }
+
+    // === S26: AllowAllProjects — осознанное разрешение уборки по всем проектам ===
+
+    // По умолчанию флаг ВЫКЛЮЧЕН: защита S17 действует без правок конфига.
+    // Мутация «дефолт true» краснит этот тест.
+    [Fact]
+    public void ИзКонфига_AllowAllProjects_ПоУмолчаниюFalse_ИзКонфигаЧитается()
+    {
+        From().AllowAllProjects.Should().BeFalse("защита по умолчанию (S17)");
+        From(("WorktreeCleanup:AllowAllProjects", "true")).AllowAllProjects
+            .Should().BeTrue("явное разрешение из конфига");
+    }
+
+    // Сторож копии: забыть скопировать флаг в Apply или WithLightBudget — гейт белого
+    // списка молча останется заблокированным при включённом AllowAllProjects (эффективный
+    // снимок опций строится через Apply, дневной проход — через WithLightBudget).
+    [Fact]
+    public void Apply_ИWithLightBudget_КопируютAllowAllProjects()
+    {
+        var settings = new HygieneRuntimeSettings();
+        settings.Apply(new HygieneOptions { AllowAllProjects = true }).AllowAllProjects
+            .Should().BeTrue("Apply копирует флаг — гейт читает эффективный снимок опций");
+        new HygieneOptions { AllowAllProjects = true }.WithLightBudget().AllowAllProjects
+            .Should().BeTrue("дневной лёгкий проход получает флаг");
+    }
 }

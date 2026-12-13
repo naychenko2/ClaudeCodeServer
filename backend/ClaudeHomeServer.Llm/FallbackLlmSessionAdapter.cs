@@ -100,10 +100,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     // лечится — соседняя модель пойдёт тем же путём). null (тесты/без DI) — прежнее поведение.
     private readonly IEgressProbe? _egress;
     // Pre-flight проба локального эндпоинта (LocalEndpointProbe). Отличает «локальный
-    // llama.cpp/vLLM выключен» от «облачный провайдер упал»: локальный Down → сразу
-    // понятная красная карточка (TurnFailureText.LocalModelDown), без шагов цепочки —
-    // сосед-облако всё равно не починит мёртвый эндпоинт. null (тесты/без DI) — проба
-    // выключена, прежнее поведение (Unreachable → цепочка).
+    // llama.cpp/vLLM выключен» от «облачный провайдер упал»: локальный Down на стартовой
+    // паре → старт на первом живом шаге цепочки (мёртв эндпоинт, а не разговор); живых
+    // шагов нет — понятная красная карточка (TurnFailureText.LocalModelDown). null
+    // (тесты/без DI) — проба выключена, прежнее поведение (Unreachable → цепочка).
     private readonly ILocalEndpointProbe? _localProbe;
     // Гейт допуска ходов к локальному движку (потолок N, очередь FIFO, таймаут). Слот держит
     // ПОПЫТКА на локальном провайдере, а не ход целиком. null (тесты/без DI) — допуска нет.
@@ -488,14 +488,23 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 // переживает сам. Вниз сообщение не идёт никогда.
                 lock (turn.Sync)
                 {
-                    if (turn.Settled || turn.AttemptResolved || !ShouldAbortRetryWait(ar)) return Task.CompletedTask;
+                    if (turn.Settled || turn.AttemptResolved) return Task.CompletedTask;
+                    // Время «сброса» = пауза, названная провайдером (Retry-After). Пишется НЕЗАВИСИМО
+                    // от того, сработал ли обрыв (фолбэки-д2, major ревью R-ПП): CLI сообщает
+                    // Retry-After и на короткую паузу, которую пережил сам (инцидент 2026-12-12:
+                    // 5153 мс под порогом 12 с), и если повтор затем вернёт финальный 5xx,
+                    // health-блок возьмёт настоящий срок из хода, а не фиксированный
+                    // CooldownMinutes — 503, глушивший движок на секунды, не должен глохнуть
+                    // пять минут. Набор статусов тот же, что у обрыва (429/5xx): прочие ничего
+                    // не обещают. Подписка пула Claude: пул пропустит её ровно на столько,
+                    // сколько просил провайдер, а не на DefaultExhaustion (30 мин) — короткий 429
+                    // с Retry-After не выводит живую подписку из пула на полчаса.
+                    if (HasProviderRetryStatus(ar))
+                        turn.RateLimitResetsAt ??= DateTime.UtcNow.AddMilliseconds(ar.DelayMs)
+                            .ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+                    if (!ShouldAbortRetryWait(ar)) return Task.CompletedTask;
                     turn.RetryAbortStatus = ar.Status;
                     turn.RetryAbortDelayMs = ar.DelayMs;
-                    // Время «сброса» = обещанная пауза: подписку пула Claude пул пропустит ровно на
-                    // столько, сколько просил провайдер, а не на DefaultExhaustion (30 мин) —
-                    // короткий 429 с Retry-After не выводит живую подписку из пула на полчаса.
-                    turn.RateLimitResetsAt ??= DateTime.UtcNow.AddMilliseconds(ar.DelayMs)
-                        .ToString("o", System.Globalization.CultureInfo.InvariantCulture);
                     var raw = $"API Error: {ar.Status} · CLI собирался ждать повтор {ar.DelayMs} мс "
                         + $"(попытка {ar.Attempt}, {ar.Error ?? "—"}) — попытка прервана сервером, порог {_providers?.AbortRetryDelayMs} мс";
                     turn.NoteErrorText(raw);
@@ -774,10 +783,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         try
         {
             // (а1) Pre-flight проба локального эндпоинта: если стартовый провайдер локальный
-            // (IsLocal) и эндпоинт не отвечает или модель unloaded — НЕ тратим попытку.
-            // Шаг цепочки к облачному соседу всё равно не починит мёртвый llama.cpp/vLLM,
-            // только сожжёт лимит чужого провайдера и оставит пользователя без объяснения.
-            // Сразу финал с TurnFailureText.LocalModelDown, без подмены, без кулдауна (проба
+            // (IsLocal) и эндпоинт не отвечает или модель unloaded — НЕ тратим попытку на
+            // мёртвый llama.cpp/vLLM. Но мёртв эндпоинт, а не разговор: живой шаг цепочки —
+            // стартуем на нём (как при стартовой подмене по кулдауну ниже). Живых шагов нет —
+            // честный финал с TurnFailureText.LocalModelDown: только тогда смена модели не
+            // поможет, эндпоинт у локальных шагов один и тот же. Кулдаун не ставим (проба
             // сама сказала состояние — нечего помечать). Down на облачном провайдере здесь
             // невозможен: LocalEndpointProbe.CheckAsync возвращает NotApplicable для не-локальных,
             // и мы проходим мимо.
@@ -789,15 +799,57 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     var probeOutcome = await _localProbe.CheckAsync(probeProvider, _cts.Token);
                     if (probeOutcome == LocalProbeOutcome.Down)
                     {
-                        LogWarn($"Pre-flight проба локального эндпоинта {probeProvider.AnthropicBaseUrl} показала Down — "
-                            + $"ход на «{currentModel}» / «{currentKey}» не стартует, шаги цепочки не идём.");
-                        turnOutcome = "local_down";
-                        await FailLocalDownAsync(turn, new AttemptEnd(
-                            Kind: AttemptEndKind.FatalError,
-                            Result: null,
-                            ErrorText: $"Локальный эндпоинт {probeProvider.AnthropicBaseUrl} не отвечает или модель не загружена",
-                            RateLimitResetsAt: null));
-                        return;
+                        // Первый живой шаг цепочки — по тем же правилам, что у стартовой подмены
+                        // по кулдауну: настроен (StepConfigured), не мёртвая локаль
+                        // (StepLocalDownAsync), не недоступен (StepUnavailable). Ключ шага
+                        // запоминаем сразу: ProviderKeyFor у нативной модели разруливает ничью
+                        // подписок через Pick (случайно), и второй вызов мог бы отдать ДРУГУЮ.
+                        var startIdx = -1;
+                        string? startKey = null;
+                        for (var i = chainIndex + 1; i < chain.Count; i++)
+                        {
+                            var k = ProviderKeyFor(chain[i]);
+                            if (!StepConfigured(k)) continue;
+                            if (await StepLocalDownAsync(k)) continue;
+                            if (!StepUnavailable(k)) { startIdx = i; startKey = k; break; }
+                        }
+                        // Перенос транскрипта ДО подмены (инвариант ADR-007 §4.1). Провал здесь
+                        // fail-CLOSED, в отличие от стартовой подмены по кулдауну: исходная пара
+                        // заведомо не может, а старт на шаге без транскрипта потерял бы --resume;
+                        // остаться не на чем — честный LocalModelDown ниже.
+                        var startRoot = startIdx >= 0 ? ResolveRootFor(startKey!) : null;
+                        if (startIdx < 0 || !TryMigrateTranscript(startRoot, currentKey, startKey))
+                        {
+                            LogWarn($"Pre-flight проба локального эндпоинта {probeProvider.AnthropicBaseUrl} показала Down — "
+                                + $"ход на «{currentModel}» / «{currentKey}» не стартует"
+                                + (startIdx < 0
+                                    ? ", живых шагов цепочки нет."
+                                    : $", транскрипт не перенесён в профиль шага «{startKey}»."));
+                            turnOutcome = "local_down";
+                            await FailLocalDownAsync(turn, new AttemptEnd(
+                                Kind: AttemptEndKind.FatalError,
+                                Result: null,
+                                ErrorText: $"Локальный эндпоинт {probeProvider.AnthropicBaseUrl} не отвечает или модель не загружена",
+                                RateLimitResetsAt: null));
+                            return;
+                        }
+
+                        chainIndex = startIdx;
+                        currentModel = chain[startIdx];
+                        currentKey = startKey!;
+                        Info.Model = currentModel;
+                        Info.Provider = currentKey;
+                        _profileRoot = startRoot;
+                        appliedModel = currentModel;
+                        appliedProvider = currentKey;
+                        anyProviderSwitch = true;   // старт на шаге цепочки = смена поставщика
+                        // substitutions не тратим — это выбор стартовой точки, а не подмена по ошибке
+                        // (та же логика, что у стартовой подмены по кулдауну).
+                        var slabel = string.IsNullOrWhiteSpace(currentModel) ? KeyLabel(currentKey) : currentModel;
+                        await _downstream(new ProviderSwitchedMessage(currentKey, currentModel,
+                            $"Старт на «{slabel}»: локальная модель не запущена",
+                            Auto: true, Reason: "unreachable"));
+                        LogInfo($"Стартовая локаль мертва ({probeProvider.AnthropicBaseUrl}): «{origModel}» × «{origProvider}» → старт на «{currentKey}» / «{currentModel}»");
                     }
                 }
             }
@@ -1372,10 +1424,19 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 {
                     if (cls is FallbackErrorClass.Unreachable or FallbackErrorClass.ProviderError)
                     {
-                        _health?.MarkUnavailable(currentKey, cls);
+                        // Кулдаун по сроку провайдера (инцидент 2026-12-12, «ПП · Фолбэки RR»):
+                        // 503 с Retry-After 5 с глушил модель на фиксированные 5 минут — 43 % ходов
+                        // за двое суток стартовали на другой модели, хотя движок был занят секунды.
+                        // Срок пишется при ЛЮБОМ api_retry со статусом 429/5xx — в том числе на
+                        // пережитую CLI короткую паузу (фолбэки-д2: без записи на ветке без обрыва
+                        // финальный 503 повтора получал бы фиксированные 5 минут). Пауза = срок с
+                        // клампом [15 с; 5 мин]; без срока — прежние 5 минут (фатальные 5xx без
+                        // Retry-After лечатся именно минутным кулдауном).
+                        var deliveryDeadline = RateLimitResetOf(end);
+                        _health?.MarkUnavailable(currentKey, cls, deliveryDeadline);
                         if (multiAccount)
                             foreach (var a in _providers!.GetByKey(currentKey)!.EffectiveAccounts())
-                                _health?.MarkUnavailable(a.Key, cls);
+                                _health?.MarkUnavailable(a.Key, cls, deliveryDeadline);
                     }
                     // Исчерпанная квота стороннего провайдера (инцидент 2026-08-11, kimi): без отметки
                     // каждый следующий ход снова стартовал бы на нём, тратил попытку и падал до конца
@@ -1811,10 +1872,15 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     private bool ShouldAbortRetryWait(ApiRetryMessage ar)
     {
         if (_providers is not { } providers) return false;
-        if (!int.TryParse(ar.Status, out var code) || code is not (429 or >= 500 and <= 599)) return false;
+        if (!HasProviderRetryStatus(ar)) return false;
         if (ar.DelayMs < providers.AbortRetryDelayMs) return false;
         return providers.ResolveByModel(string.IsNullOrWhiteSpace(Info.Model) ? null : Info.Model) is not { IsLocal: true };
     }
+
+    // Статус, обещающий провайдеру «окно сброса» (Retry-After): 429 и 5xx. Тот же набор, что
+    // принимает обрыв (ShouldAbortRetryWait); прочее не обещает — срок провайдера не пишем.
+    private static bool HasProviderRetryStatus(ApiRetryMessage ar) =>
+        int.TryParse(ar.Status, out var code) && code is 429 or >= 500 and <= 599;
 
     // Гасит процесс попытки, оборванной в паузе повтора, и ждёт его выхода (не дольше
     // StopRetryWaitTimeout): Exited убитого процесса глотается под SwallowCleanup и не уходит

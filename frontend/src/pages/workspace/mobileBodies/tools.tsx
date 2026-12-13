@@ -804,7 +804,9 @@ export function ServiceJournal({ projectId, serviceId }: { projectId: string; se
       if (msg.serviceId !== serviceId) return;
       const data = typeof msg.data === 'string' ? msg.data : '';
       if (!data) return;
-      if (ready) setText(prev => prev + data);
+      // Живые строки очищаются так же, как буфер: бэкенд шлёт один и тот же
+      // сырой вывод и в joinPreviewLog, и в рассылку, а <pre> коды не интерпретирует
+      if (ready) setText(prev => prev + stripAnsi(data));
       else pending.push(data);
     });
 

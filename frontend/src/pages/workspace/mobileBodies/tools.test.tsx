@@ -512,6 +512,22 @@ describe('serviceExit', () => {
     expect(journal()).not.toContain('чужая');
   });
 
+  it('живые строки — ANSI из рассылки срезан, строка видна', async () => {
+    h.join.buffers.set('A', 'buf\n');
+    await mount(createElement(T.ToolsServiceBody, svcProps()));
+    const journal = () => textOf('[data-testid="service-journal"]');
+    // Бэкенд шлёт ОДИН И ТОТ ЖЕ сырой вывод и в буфер, и в рассылку: при
+    // цветном выводе сервиса (FORCE_COLOR/--color) живая строка приходит с
+    // escape-кодами — на экране они не должны появляться (мобильный <pre>
+    // коды не интерпретирует, в отличие от xterm на десктопе)
+    await deliver({ type: 'preview_log', serviceId: 'A', data: '\x1b[32mзеленый запуск\x1b[0m\n' });
+    // Буфер на месте, живая строка видна и читаема
+    expect(journal()).toContain('buf');
+    expect(journal()).toContain('зеленый запуск');
+    // На экране журнала нет escape-последовательностей
+    expect(journal()).not.toContain('\x1b');
+  });
+
   it('закрытие и уход — 0 остановок, подписки сняты', async () => {
     h.join.buffers.set('A', 'buf\n');
     await mount(createElement(T.ToolsServiceBody, svcProps()));

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
+import { WifiOff } from 'lucide-react';
 import type { NoteGraph } from '../../types';
 import { api, useNotesVersion, C, FONT } from 'aihome_shell/kit';
+import { EmptyState } from '../../components/ui/EmptyState';
 import { sourceColor } from './shared';
 import { useGraphSettings, type GraphSettings } from './graph/graphSettings';
 import { filterGraph } from './graph/graphFilter';
@@ -40,6 +42,12 @@ export function NotesGraph({
 }) {
   const version = useNotesVersion();
   const [graph, setGraph] = useState<NoteGraph | null>(null);
+  // Отказ загрузки: «Загрузка графа…» без отказа неотличима от вечной загрузки,
+  // поэтому провал первого запроса — состояние ошибки с «Повторить» (primitives.md
+  // «EmptyState»: «Ошибка: красная плитка и „Повторить“»). retryKey перезапускает
+  // эффект; сбой ПОВТОРА при уже показанном графе не затирает данные на экране
+  const [graphError, setGraphError] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
   // Внутренние настройки нужны только в uncontrolled-режиме; при controlled key=null
   // отключает persist, чтобы не конфликтовать с владельцем состояния.
   const [ownSettings, setOwnSettings] = useGraphSettings(
@@ -51,9 +59,12 @@ export function NotesGraph({
 
   useEffect(() => {
     let alive = true;
-    api.notes.graph(settings.filters.showComments).then(g => { if (alive) setGraph(g); }).catch(() => {});
+    setGraphError(false);
+    api.notes.graph(settings.filters.showComments)
+      .then(g => { if (alive) setGraph(g); })
+      .catch(() => { if (alive) setGraphError(true); });
     return () => { alive = false; };
-  }, [version, settings.filters.showComments]);
+  }, [version, settings.filters.showComments, retryKey]);
 
   const filtered = useMemo(
     () => graph ? filterGraph(graph, { filters: settings.filters, focusId, maxNodes }) : null,
@@ -113,6 +124,16 @@ export function NotesGraph({
     return [...s].sort((a, b) => a.localeCompare(b, 'ru'));
   }, [graph]);
 
+  // Первый запрос отклонён и графа нет — ошибка с повтором, а не вечная загрузка
+  if (!graph && graphError) return (
+    <EmptyState
+      error
+      icon={<WifiOff size={24} strokeWidth={2} />}
+      title="Не удалось загрузить граф"
+      subtitle="Проверьте соединение и попробуйте ещё раз."
+      onRetry={() => setRetryKey(k => k + 1)}
+    />
+  );
   if (!graph) return <div style={box}>Загрузка графа…</div>;
   if (graph.nodes.length === 0) return <div style={box}>Нет заметок для графа</div>;
 

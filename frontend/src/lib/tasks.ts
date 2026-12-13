@@ -119,13 +119,30 @@ function touchOpened(id: string): void {
   emit();
 }
 
+// Tombstone удалённых id (M2-W2Tд-4, блокер): remove запоминает id, и поздний ответ
+// (в частности запоздавший успех ПРАВКИ, всё ещё «последний» по seq-гейту) не может
+// воскресить удалённую задачу фантомной карточкой — reconcile-пути (realtime deleted,
+// drain 404) к тому моменту уже потреблены, tombstone — последняя линия
+// защиты. Id не переиспользуются: сервер выдаёт uuid, офлайн-создание — crypto.randomUUID.
+// След НЕ бессрочен (M2-W2Tд-5, блокер): серверный список — источник истины, вернувшаяся
+// задача уже не под следом удаления — reloadTasks и hydrateFromCache снимают след для
+// id, попавших в возвращённое состояние. Иначе офлайн-удаление с провалившейся записью
+// в очередь (putOrWarn — тост «Не сохранено») заморожвало бы карточку навсегда:
+// reload воскрешает задачу, но upsert/upsertOpened отбраковывают по следу все её
+// мутации и realtime.
+const _deletedTombstones = new Set<string>();
+
 // Полная задача, с которой работает человек (открытие, ответ мутации): держим полной
 function upsertOpened(task: Task) {
+  // Удалённая задача не «открывается»: ни слота в LRU, ни воскрешения (M2-W2Tд-4)
+  if (_deletedTombstones.has(task.id)) return;
   touchOpened(task.id);
   upsert(task);
 }
 
 function upsert(incoming: Task) {
+  // Tombstone: запоздавший realtime/drain-ответ по удалённой задаче в стор не идёт (M2-W2Tд-4)
+  if (_deletedTombstones.has(incoming.id)) return;
   const task = lightenTask(incoming);
   const idx = _tasks.findIndex(t => t.id === task.id);
   _tasks = idx >= 0
@@ -135,6 +152,8 @@ function upsert(incoming: Task) {
 }
 
 function remove(taskId: string) {
+  // Удаление запоминается: поздний upsert по этому id отбракуется (M2-W2Tд-4)
+  _deletedTombstones.add(taskId);
   const next = _tasks.filter(t => t.id !== taskId);
   if (next.length !== _tasks.length) {
     _tasks = next;
@@ -211,6 +230,14 @@ export async function reloadTasks(): Promise<void> {
   // Поверх серверного списка накатываем ещё не синхронизированные офлайн-правки
   // (защита от reload при непустой очереди — напр. online-эффект опередил дренаж).
   _tasks = await mergePending(list, _tasks);
+  // Серверный список — источник истины (M2-W2Tд-5): задача вернулась — сервер её
+  // ещё имеет, след удаления снимается. Иначе tombstone, поставленный deleteTaskOffline
+  // с провалившейся записью в очередь, замороживает карточку: reload воскрешает задачу,
+  // но upsertOpened/upsert отбраковывают по следу все её мутации и realtime
+  // (сервер правки принимает, клиент не применяет). Класс M2-W2Tд-4 закрыт и здесь:
+  // реально удалённая задача в список не приходит (mergePending её тоже не вернёт) —
+  // след сохраняется.
+  for (const t of _tasks) _deletedTombstones.delete(t.id);
   _loaded = true;
   emit();
 }
@@ -315,8 +342,14 @@ function hydrateFromCache(): Promise<void> {
     void purgeLegacyTaskListCache();
     const cached = await idbGet<Task[]>(TASKS_SNAPSHOT_KEY).catch(() => undefined);
     if (cached?.data && !_loaded) {
-      // Прежний снапшот мог хранить полные задачи: недавно открытые (до K) остаются полными
-      for (const t of cached.data) if (!t.listItem) pushOpened(t.id);
+      // Прежний снапшот мог хранить полные задачи: недавно открытые (до K) остаются полными.
+      // След удаления снимается (M2-W2Tд-5, то же правило, что в reloadTasks): задача
+      // в возвращённом состоянии — не под следом удаления, карточка должна быть
+      // изменяемой.
+      for (const t of cached.data) {
+        _deletedTombstones.delete(t.id);
+        if (!t.listItem) pushOpened(t.id);
+      }
       _tasks = cached.data.map(lightenTask);
       emit();
     }
@@ -395,6 +428,35 @@ export async function createTask(projectId: string | null, dto: CreateTaskDto): 
   }
 }
 
+// === Защита от поздних ответов мутаций (M2-W2Tд, блокер R-M2-W2T) ===
+// Номер последней мутации на задачу. Стор применяет ответ сервера, только если
+// с момента запроса не начата более новая акция для той же задачи. Без сверки
+// поздний УСПЕХ устаревшей акции осадил бы стор в устаревшую колонку/статус
+// вопреки серверной истине: тап A → тап B, ответ B приходит раньше (применён),
+// затем приходит успех A — его применение откатило бы стор назад. Seq-сверка
+// на стороне компонента (шторка MoveToColumnSheet) спасает только тост и
+// перезапись компонента; запись внутри updateTask защищена этим номером.
+// Механизм один на всех вызывающих: шторка, setStatus деталей (своего seq там
+// нет), перетаскивание, форма правки — отдельной сверки в компонентах не нужно.
+// Удаление (deleteTask) тоже регистрируется в гейте: запоздавший успех более
+// старой акции не возвращает удалённую задачу в стор фантомной карточкой
+// (M2-W2Tд-3, блокер). Но seq-гейт закрывает не всё: запоздавший успех ПРАВКИ
+// (он «последний») после потреблённого realtime deleted воскрешал задачу — с
+// M2-W2Tд-4 его гасит tombstone удалённых id (см. remove/upsert/upsertOpened).
+const _mutationSeq = new Map<string, number>();
+
+// Зафиксировать начатую мутацию задачи; вернуть её номер
+function beginMutation(taskId: string): number {
+  const seq = (_mutationSeq.get(taskId) ?? 0) + 1;
+  _mutationSeq.set(taskId, seq);
+  return seq;
+}
+
+// Ответ ещё последний: более новая акция для задачи не начиналась
+function isLatestMutation(taskId: string, seq: number): boolean {
+  return _mutationSeq.get(taskId) === seq;
+}
+
 function updateTaskOffline(taskId: string, dto: UpdateTaskDto): Task {
   const cur = _tasks.find(t => t.id === taskId);
   const next = cur ? applyUpdateLocally(cur, dto) : undefined;
@@ -404,13 +466,29 @@ function updateTaskOffline(taskId: string, dto: UpdateTaskDto): Task {
 }
 
 export async function updateTask(taskId: string, dto: UpdateTaskDto): Promise<Task> {
-  if (offlineEnabled() && !isOnline()) return updateTaskOffline(taskId, dto);
+  if (offlineEnabled() && !isOnline()) {
+    // Офлайн-акция тоже «последняя» для задачи: запоздавший успех (как и отказ —
+    // он не конвертируется в офлайн-акцию) online-запроса, отправленного до
+    // обрыва, не применится поверх свежей локальной записи
+    beginMutation(taskId);
+    return updateTaskOffline(taskId, dto);
+  }
+  const seq = beginMutation(taskId);
   try {
     const task = await api.tasks.update(taskId, dto);
-    upsertOpened(task);
+    // Поздний успех устаревшей акции (пока летел, начата более новая) — не
+    // применяем: иначе стор оседает в устаревшей колонке/статусе (M2-W2Tд)
+    if (isLatestMutation(taskId, seq)) upsertOpened(task);
     return task;
   } catch (e) {
-    if (offlineEnabled() && e instanceof OfflineError) return updateTaskOffline(taskId, dto);
+    if (offlineEnabled() && e instanceof OfflineError) {
+      // Офлайн-фолбэк — только для ещё последней акции (M2-W2Tд-2, блокер 1):
+      // запоздавший отказ устаревшей акции не применяет свой dto поверх свежей
+      // локальной записи и не ставит её в очередь, иначе mergeOps перекроил бы
+      // поля более новой записи очереди устаревшими
+      if (isLatestMutation(taskId, seq)) return updateTaskOffline(taskId, dto);
+      throw e;
+    }
     throw e;
   }
 }
@@ -421,12 +499,23 @@ function deleteTaskOffline(taskId: string): void {
 }
 
 export async function deleteTask(taskId: string): Promise<void> {
+  // Удаление — полноценная мутация в гейте (M2-W2Tд-3, блокер): запоздавший
+  // успех более старой акции (например, перетаскивания) не воскрешает задачу
+  const seq = beginMutation(taskId);
   if (offlineEnabled() && !isOnline()) { deleteTaskOffline(taskId); return; }
   try {
     await api.tasks.delete(taskId);
-    remove(taskId);
+    // Удаление применяется, пока акция ещё последняя: более новая акция, начатая
+    // пока летел запрос, оставит свою запись в сторе
+    if (isLatestMutation(taskId, seq)) remove(taskId);
   } catch (e) {
-    if (offlineEnabled() && e instanceof OfflineError) { deleteTaskOffline(taskId); return; }
+    // Офлайн-фолбэк — только для ещё последней акции (как в updateTask):
+    // запоздавший отказ не уносит задачу и не копит stale 'delete' поверх
+    // более свежей правки
+    if (offlineEnabled() && e instanceof OfflineError && isLatestMutation(taskId, seq)) {
+      deleteTaskOffline(taskId);
+      return;
+    }
     throw e;
   }
 }

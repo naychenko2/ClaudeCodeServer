@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { migrateCardSubjectHidden, migrateCardWikiHidden, migrateRingPillHidden } from '../lib/chatActions';
+import { migrateCardSubjectHidden, migrateCardWikiHidden, migrateHeaderSubjectHidden, migrateRingPillHidden } from '../lib/chatActions';
 
 // Видимость элементов в рядах действий (шапка чата, губа композера, плитка чата).
 // Кнопка «⋯» стоит в ряду ВСЕГДА, а пользователь сам решает, что показывать
@@ -40,7 +40,12 @@ type HiddenStore = Pick<Storage, 'getItem' | 'setItem'>;
 // На поверхности — СПИСОК переводов по порядку: каждый со своим маркером, следующий
 // читает уже переведённый предыдущим набор
 const MIGRATIONS: Partial<Record<ActionSurface, { marker: string; run: (hidden: string[]) => string[] }[]>> = {
-  'chat-header': [{ marker: 'cc_chat_header_hidden_ring_v1', run: migrateRingPillHidden }],
+  'chat-header': [
+    { marker: 'cc_chat_header_hidden_ring_v1', run: migrateRingPillHidden },
+    { marker: 'cc_chat_header_hidden_subject_v1', run: migrateHeaderSubjectHidden },
+  ],
+  // Стена — та же миграция «Темы»: набор у стены свой, маркер отдельный
+  'chat-wall': [{ marker: 'cc_chat_wall_hidden_subject_v1', run: migrateHeaderSubjectHidden }],
   'chat-card': [
     { marker: 'cc_chat_card_hidden_subject_v1', run: migrateCardSubjectHidden },
     { marker: 'cc_chat_card_hidden_wiki_v1', run: migrateCardWikiHidden },

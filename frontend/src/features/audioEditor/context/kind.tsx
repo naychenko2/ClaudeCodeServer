@@ -132,10 +132,12 @@ export const audioKindApi: ContextKindApi = {
     title: 'Звук',
     hint: 'черновик «Новый звук»',
     icon: <AudioLines size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />,
-    // Черновик становится основным объектом сам (фокус нити → контекст), панель не прыгает
+    // Черновик становится основным объектом сам (фокус нити → контекст), панель не прыгает.
+    // Результат по факту (дефект 7a0472f9): createDraft отдаёт результат мутации стора —
+    // false при отказе, причину тостует сам стор
     run: ctx => {
       const scope = audioScope(ctx.projectId);
-      void ensureAudioThreads(scope, ctx.sessionId).then(() => createDraft(scope, ctx.sessionId, 'voice'));
+      return ensureAudioThreads(scope, ctx.sessionId).then(() => createDraft(scope, ctx.sessionId, 'voice'));
     },
   },
   // Исполнитель входит в ключ цены: смена «Чем» пересчитывает котировку, а не оставляет чужую цену

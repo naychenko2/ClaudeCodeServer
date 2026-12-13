@@ -89,10 +89,12 @@ export const videoKindApi: ContextKindApi = {
     title: 'Видео',
     hint: 'новая сцена между двумя кадрами',
     icon: <Clapperboard size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />,
-    // Сцена становится основным объектом сама (фокус «Видео» → контекст), панель не прыгает
-    run: ctx => {
-      void createScene(videoScope(ctx.projectId), ctx.sessionId).then(ok => { if (!ok) showToast('Не удалось завести сцену', '', 'error'); });
-    },
+    // Сцена становится основным объектом сама (фокус «Видео» → контекст), панель не прыгает.
+    // Результат по факту (дефект 7a0472f9): false при отказе, причину тостует сам вид
+    run: ctx => createScene(videoScope(ctx.projectId), ctx.sessionId).then(ok => {
+      if (!ok) showToast('Не удалось завести сцену', '', 'error');
+      return ok;
+    }),
   },
   // Исполнитель входит в ключ цены: смена «Чем» пересчитывает котировку, а не оставляет чужую цену
   priceSalt: (ctx, actionId) => {

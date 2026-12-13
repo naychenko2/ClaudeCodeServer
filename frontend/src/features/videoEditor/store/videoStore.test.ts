@@ -17,13 +17,13 @@ const dispatched: { type: string; detail: unknown }[] = [];
 
 import { __resetGenPanelOpen, holdGenPanelOpen } from '../../../lib/genPanelOpen';
 import { REVEAL_PANEL_EVENT } from '../../../lib/subsystems/registryCore';
-import { videoApi } from '../api';
+import { videoApi, type FilmBuildStatus, type FilmState } from '../api';
 import { CATALOG, film, FILM_PATH, PREFS, scene, threads } from '../mocks';
 import { saveTargetFor } from '../film/model';
 import { startSceneSave } from '../feed/SceneCard';
 import { saveScene, selectFilmByHuman, selectSceneByHuman } from '../scene/actions';
 import {
-  __applyThreads, __resetVideoStore, __setFilm, clearAgentFrame, ensureVideoThreads, getAgentFrames, getFailure, getFilm, getFocusedScene, getJobsOf, handleEvent, mutate,
+  __applyThreads, __resetVideoStore, __setFilm, buildFilm, cancelBuild, clearAgentFrame, ensureVideoThreads, getAgentFrames, getFailure, getFilm, getFocusedScene, getJobsOf, handleEvent, mutate,
   patchFilm, sceneDraftKey, loadFilm, jobFraction,
 } from './videoStore';
 
@@ -335,5 +335,155 @@ describe('загрузка фильма: отказ не крутится в ц�
       __resetVideoStore();
       vi.useRealTimers();
     }
+  });
+});
+
+// Блокеры ревью 3725a8fe: запоздалое чтение не затирает состояние, записанное за время чтения,
+// и сбой чтения не откатывает применённую правку. Трассы — без перестановок ответов
+describe('videoRace: чтение фильма и правки за время его полёта', () => {
+  // Чтение висит в полёте: тест сам «отвечает» ему (или «роняет» ошибкой) в нужной точке
+  const heldRead = () => {
+    let respond!: (v: FilmState) => void;
+    vi.spyOn(videoApi, 'filmState').mockImplementation(() => new Promise<FilmState>(res => { respond = res; }));
+    return (v: FilmState) => respond(v);
+  };
+
+  it('событие агента за время чтения: поздний ответ не затирает применённое событие', async () => {
+    __applyThreads('c1', 'p1', threads(1, [scene('s1')]));
+    __setFilm('c1', FILM_PATH, film());
+    const respond = heldRead();
+    const p = loadFilm('p1', 'c1', FILM_PATH, true); // принудительное чтение, например при переподключении
+    // Агент поправил фильм: событие пришло за время чтения и уже применено
+    handleEvent({ type: 'video_film_changed', scopeKey: 'p1', path: FILM_PATH, state: film({ revision: 'agent' }) } as never);
+    expect(getFilm('c1', FILM_PATH).state?.revision).toBe('agent');
+    // Ответ приходит поздно и несёт состояние, снятое на старте чтения
+    respond(film({ revision: 'stale' }));
+    await p;
+    expect(getFilm('c1', FILM_PATH).state?.revision).toBe('agent');
+  });
+
+  it('правка за время чтения: ответ чтения не затирает применённую правку', async () => {
+    __setFilm('c1', FILM_PATH, film());
+    const respond = heldRead();
+    vi.spyOn(videoApi, 'patchFilm').mockResolvedValue(film({ revision: 'patched' }));
+    const p = loadFilm('p1', 'c1', FILM_PATH, true);
+    expect(await patchFilm('p1', 'c1', FILM_PATH, [{ op: 'trim', index: 0, trim: [1, 8] }])).toBe(true);
+    expect(getFilm('c1', FILM_PATH).state?.revision).toBe('patched');
+    respond(film({ revision: 'stale' }));
+    await p;
+    expect(getFilm('c1', FILM_PATH).state?.revision).toBe('patched');
+  });
+
+  it('чтение, начатое в полёте правки, не затирает ответ правки: поколение поднимает запись', async () => {
+    __setFilm('c1', FILM_PATH, film());
+    const respond = heldRead();
+    let resolvePatch!: (v: FilmState) => void;
+    vi.spyOn(videoApi, 'patchFilm').mockImplementation(() => new Promise<FilmState>(res => { resolvePatch = res; }));
+    const pp = patchFilm('p1', 'c1', FILM_PATH, [{ op: 'trim', index: 0, trim: [1, 8] }]);
+    // Чтение заведено ПОСЛЕ начала правки (хост перерисовал вкладку): снимок уже с её поколением
+    const p = loadFilm('p1', 'c1', FILM_PATH, true);
+    // Правка отвечает раньше чтения и ложится в стор
+    resolvePatch(film({ revision: 'patched' }));
+    expect(await pp).toBe(true);
+    respond(film({ revision: 'stale' }));
+    await p;
+    expect(getFilm('c1', FILM_PATH).state?.revision).toBe('patched');
+  });
+
+  // Финал-д, пункт 2 (вердикт bf75cd86): асимметрия поколения в ветке 409. Запоздалый
+  // конфликт со старым снимком не пишет в стор и не поднимает поколение: filmTouch
+  // поднял бы поколение выше успешного ответа более новой правки B — и тот был бы
+  // отбракован filmApply. Мутация «игнорировать проверку» (fresh=true вместо результата
+  // filmApply) краснит этот сценарий: стор оседает в снимке конфликт-ответа
+  it('запоздалый 409 со старым снимком: не затирает состояние и не отбрасывает ответ нового поколения', async () => {
+    __setFilm('c1', FILM_PATH, film());
+    let rejectA!: (e: unknown) => void;
+    let resolveB!: (v: FilmState) => void;
+    vi.spyOn(videoApi, 'patchFilm')
+      .mockImplementationOnce(() => new Promise<FilmState>((_res, rej) => { rejectA = rej; }))
+      .mockImplementationOnce(() => new Promise<FilmState>(res => { resolveB = res; }));
+    // Две разные правки в полёте: A (старшее поколение) и B (новее)
+    const pA = patchFilm('p1', 'c1', FILM_PATH, [{ op: 'trim', index: 0, trim: [1, 8] }]);
+    const pB = patchFilm('p1', 'c1', FILM_PATH, [{ op: 'move', from: 0, to: 1 }]);
+    // A получает запоздалый 409: конфликт несёт снимок сервера на момент обработки
+    rejectA(Object.assign(new Error('конфликт'), { status: 409, body: { code: 'revision_conflict', state: film({ revision: 'stale-snapshot' }) } }));
+    expect(await pA).toBe(false);
+    // Проба: устаревший конфликт не записался — стор остаётся доредакционном
+    expect(getFilm('c1', FILM_PATH).state?.revision).toBe('9f2c');
+    // B (новее поколение) отвечает следом: его результат должен лечь в стор, а не быть отброшен
+    resolveB(film({ revision: 'patched-B' }));
+    expect(await pB).toBe(true);
+    expect(getFilm('c1', FILM_PATH).state?.revision).toBe('patched-B');
+  });
+
+  it('сбой чтения не пишет устаревшее состояние поверх правки, применённой за время чтения', async () => {
+    __applyThreads('c1', 'p1', threads(1, [scene('s1')]));
+    __setFilm('c1', FILM_PATH, film());
+    let failRead!: (e: unknown) => void;
+    vi.spyOn(videoApi, 'filmState').mockImplementation(() => new Promise<FilmState>((_res, rej) => { failRead = rej; }));
+    vi.spyOn(videoApi, 'patchFilm').mockResolvedValue(film({ revision: 'R1' }));
+    const p = loadFilm('p1', 'c1', FILM_PATH, true); // трасса ревью: кеш R0 → переподключение → принудительное чтение
+    // За время чтения правка применена (R1 в сторе)
+    expect(await patchFilm('p1', 'c1', FILM_PATH, [{ op: 'trim', index: 0, trim: [1, 8] }])).toBe(true);
+    // Чтение падает: устаревший R0 из начала чтения не должен лечь в стор
+    failRead(Object.assign(new Error('сеть отвалилась'), { status: 503 }));
+    await p;
+    expect(getFilm('c1', FILM_PATH).state?.revision).toBe('R1');
+    // Отказ зафиксирован с причиной — он виден потребителям
+    expect(getFilm('c1', FILM_PATH).error).toContain('сеть отвалилась');
+  });
+
+  it('повтор сбоя сети перечитывает фильм при наличии кеша: таймер шлёт реальный запрос', async () => {
+    vi.useFakeTimers();
+    try {
+      __setFilm('c1', FILM_PATH, film());
+      const spy = vi.spyOn(videoApi, 'filmState')
+        .mockRejectedValueOnce(new TypeError('fetch failed'))
+        .mockResolvedValue(film({ revision: 'after-retry' }));
+      await loadFilm('p1', 'c1', FILM_PATH, true); // принудительное чтение (например, переподключение) падает
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(getFilm('c1', FILM_PATH).error).toContain('fetch failed');
+      expect(getFilm('c1', FILM_PATH).state?.revision).toBe('9f2c'); // кеш пережил сбой
+      await vi.advanceTimersByTimeAsync(2100);
+      // Без force повтор обрывался бы ранним выходом «state есть — не читаем» — и запроса не было бы
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(getFilm('c1', FILM_PATH).state?.revision).toBe('after-retry');
+      expect(getFilm('c1', FILM_PATH).error).toBeNull();
+    } finally {
+      __resetVideoStore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('поздний ответ сборки прежнего поколения не затирает свежее событие build-статуса', async () => {
+    __applyThreads('c1', 'p1', threads(1, [scene('s1')]));
+    __setFilm('c1', FILM_PATH, film());
+    let resolveBuild!: (v: FilmBuildStatus) => void;
+    vi.spyOn(videoApi, 'buildFilm').mockImplementation(() => new Promise<FilmBuildStatus>(res => { resolveBuild = res; }));
+    const pb = buildFilm('p1', 'c1', FILM_PATH);
+    // За время сборки приходит событие с более свежим статусом сборки
+    handleEvent({ type: 'video_film_changed', scopeKey: 'p1', path: FILM_PATH, state: film({ build: { state: 'running', progress: 0.5 } }) } as never);
+    expect(getFilm('c1', FILM_PATH).state?.build?.progress).toBe(0.5);
+    // Поздний ответ сборки прежнего поколения
+    resolveBuild({ state: 'running', progress: 0.1 });
+    expect(await pb).toEqual({ ok: true, code: null, text: '' });
+    // Статус сборки не откатывается запоздалым ответом
+    expect(getFilm('c1', FILM_PATH).state?.build?.progress).toBe(0.5);
+  });
+
+  it('отмена сборки в полёте чтения: поздний ответ не возвращает старый прогресс и не затирает статус отмены', async () => {
+    __setFilm('c1', FILM_PATH, film({ build: { state: 'running', progress: 0.4 } }));
+    const respond = heldRead();
+    const p = loadFilm('p1', 'c1', FILM_PATH, true); // force-чтение в полёте (например, после retry-таймера)
+    // Человек жмёт отмену сборки, пока чтение ещё не ответило
+    vi.spyOn(videoApi, 'cancelBuild').mockResolvedValue({ state: 'cancelled', progress: 0.4 });
+    await cancelBuild('p1', 'c1', FILM_PATH);
+    expect(getFilm('c1', FILM_PATH).state?.build?.state).toBe('cancelled');
+    // Поздний ответ чтения приходит со старым снимком и старым прогрессом
+    respond(film({ revision: 'stale', build: { state: 'running', progress: 0.4 } }));
+    await p;
+    // Статус отмены остаётся, старый прогресс сборки не возвращается
+    expect(getFilm('c1', FILM_PATH).state?.build?.state).toBe('cancelled');
+    expect(getFilm('c1', FILM_PATH).state?.revision).toBe('9f2c');
   });
 });

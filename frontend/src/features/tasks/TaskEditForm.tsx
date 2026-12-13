@@ -388,10 +388,11 @@ export function TaskEditForm({ task, isMobile, onSave, onCancel, onDelete, pendi
             {task.title}
           </div>
         </div>
+        {/* M2-W2T: на мобиле кнопки тулбара — цель ≥40×40 (на десктопе 32, как были) */}
         <button
           onClick={onCancel}
           style={{
-            padding: '0 14px', height: 32, cursor: 'pointer',
+            padding: '0 14px', height: isMobile ? 40 : 32, cursor: 'pointer',
             border: 'none', borderRadius: R.md,
             background: C.bgSelected, color: C.textSecondary,
             fontFamily: FONT.sans, fontSize: 13, fontWeight: 600,
@@ -404,7 +405,7 @@ export function TaskEditForm({ task, isMobile, onSave, onCancel, onDelete, pendi
           disabled={saving || !title.trim()}
           style={{
             display: 'flex', alignItems: 'center', gap: 6,
-            padding: '0 14px', height: 32, cursor: saving ? 'default' : 'pointer',
+            padding: '0 14px', height: isMobile ? 40 : 32, cursor: saving ? 'default' : 'pointer',
             border: 'none', borderRadius: R.md,
             background: C.accent, color: C.onAccent,
             fontFamily: FONT.sans, fontSize: 13, fontWeight: 600,

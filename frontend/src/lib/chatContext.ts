@@ -94,6 +94,18 @@ export function applyContextUpdated(msg: ServerMessage): void {
     .catch(() => { /* офлайн — состав из события остаётся, признаки догонит следующий GET */ });
 }
 
+// Принудительное перечитывание состава в обход кеша (M2-W2M, contextRace): при отказе записи
+// (409, сеть) состояние перечитывается, но ввод не перезаписывается и запись не повторяется —
+// решение о повторе принимает человек. Офлайн: состав остаётся прежним
+export async function reloadChatContext(projectId: string, sessionId: string): Promise<void> {
+  try {
+    entries.set(sessionId, await fetchContextEntries(projectId, sessionId));
+    emit();
+  } catch {
+    // не удалось перечитать — прежний состав лучше пустого
+  }
+}
+
 // Разовое чтение (кнопкам B4 для индикации «уже в контексте»); undefined — не грузили
 export function getChatContext(sessionId: string): SessionContextEntry[] | undefined {
   return entries.get(sessionId);

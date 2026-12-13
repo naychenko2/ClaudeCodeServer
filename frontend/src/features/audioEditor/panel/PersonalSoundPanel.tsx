@@ -60,6 +60,11 @@ export function PersonalSoundPanel({ ctx, layout = 'column' }: { ctx: WorkspaceP
       footContent={<span style={{ fontSize: FS.sm, color: C.textSecondary }}>Звуковые файлы папки «Личное»</span>}
       onClose={ctx.onClose}
       layout={layout}
+      // Тело шторки мобильной панели (layout='sheet'): шапку, крестик и слой даёт
+      // общая шапка MobilePanelSheet — embedded снимает свой fixed-оверлей, grab
+      // и дубль заголовка, иначе «окно в окне» и ДВЕ шапки (по образцу
+      // PersonalFilesPanel/chatContext; M2-W3д, пункт 2)
+      embedded={layout === 'sheet'}
     >
       <div data-personal-sound="" style={{ paddingTop: SP.sm, display: 'flex', flexDirection: 'column', gap: SP.xs }}>
         {error && (

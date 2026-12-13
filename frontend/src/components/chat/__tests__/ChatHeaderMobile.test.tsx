@@ -464,6 +464,17 @@ describe('Ч1: мобильная шапка чата', () => {
     clickOn(del);
     // Диалог подтверждения открыт
     expect(bodyText(), 'диалог «Удалить чат?» открыт').toContain('Удалить чат?');
+    // M2-B3: подтверждение — вводом имени. У чата без имени набравшее имя — «Новый чат»
+    // (заглушка displayName); без ввода кнопка «Удалить» заблокирована
+    let inp: any = null;
+    const findInput = (x: any): void => {
+      if (inp) return;
+      if (x.nodeType === 1 && x.nodeName === 'INPUT') { inp = x; return; }
+      for (const c of x.childNodes ?? []) findInput(c);
+    };
+    findInput((globalThis as any).document.body);
+    expect(inp, 'поле ввода имени в диалоге удаления').toBeTruthy();
+    act(() => { (reactProps(inp) as Record<string, (e: unknown) => void>).onChange({ target: { value: 'Новый чат' } }); });
     // Двойной тап «Удалить» — один DELETE (замок шапки держится до ответа)
     const confirm = findByText((globalThis as any).document.body, 'Удалить', true);
     expect(confirm, 'кнопка «Удалить» в диалоге').toBeTruthy();

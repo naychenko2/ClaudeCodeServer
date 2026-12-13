@@ -29,6 +29,9 @@ import { useWikiRailCounts } from './wiki/useWikiRailCounts';
 import { OVERRIDE_TEXT } from './wiki/wikiLabels';
 import { WikiUnifiedTree, useEnsureWikiTree } from './wiki/WikiUnifiedTree';
 import { CollapseGroup, IconSearch, IconPlus, IconCalendarDay, SourceDot } from './shared';
+// Поле ввода на мобиле — цель 44 и текст FS.lg (primitives.md «Инлайн-поиск»,
+// «Текстовое поле»): ниже 16 iOS увеличивает страницу при фокусе
+import { FIELD } from '../../lib/design';
 
 type Mode = 'notes' | 'graph' | 'wiki';
 
@@ -377,13 +380,18 @@ export function NotesPage({ auth, onLogout, onHubTab }: {
       {withModeSwitch && (
         <PillSwitch<Mode>
           fill
+          isMobile={isMobile}
           value={switcherValue} onChange={switchMode}
           options={modeOptions}
         />
       )}
       {listMode && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, background: C.bgWhite, border: `1px solid ${C.border}`, borderRadius: R.md, height: 30, padding: '0 8px', color: C.textMuted }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, background: C.bgWhite, border: `1px solid ${C.border}`, borderRadius: R.md, height: isMobile ? FIELD.heightMobile : 30, padding: '0 8px', color: C.textMuted }}>
           <IconSearch />
+          {/* Само поле — то, что получает фокус по тапу — занимает всю высоту рамки:
+              alignSelf stretch, внутри рамки 44 поле ≥ 40. Без растяжения собственный
+              бокс поля равен высоте контента (23 px при шрифте 16), и рамка 44
+              тач-цель не поднимала (вердикт 1a5a0e5a, п.2) */}
           <input
             type="search"
             autoComplete="off"
@@ -391,7 +399,7 @@ export function NotesPage({ auth, onLogout, onHubTab }: {
             value={query} onChange={e => setQuery(e.target.value)}
             placeholder="Поиск…"
             title="Операторы: tag:идея source:Личный"
-            style={{ flex: 1, minWidth: 0, border: 'none', outline: 'none', background: 'transparent', fontFamily: FONT.sans, fontSize: 12.5, color: C.textHeading }}
+            style={{ flex: 1, minWidth: 0, alignSelf: 'stretch', border: 'none', outline: 'none', background: 'transparent', fontFamily: FONT.sans, fontSize: isMobile ? FIELD.fontSizeMobile : 12.5, color: C.textHeading }}
           />
           {semanticAvailable && (
             <button

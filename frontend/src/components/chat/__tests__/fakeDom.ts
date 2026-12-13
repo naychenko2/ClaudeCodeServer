@@ -218,6 +218,10 @@ export function installFakeDom() {
   };
   (globalThis as { window?: unknown }).window = fwindow;
   (globalThis as { document?: unknown }).document = fdoc;
+  // document.defaultView — окно, «в котором» живёт документ: без него @module-federation
+  // runtime (kit → HubHeader → lib/modules) падает на evaluation: nativeGlobal = undefined
+  // (паттерн — как в ownerLimitHint.test.ts: _doc.defaultView = _win)
+  (fdoc as { defaultView?: unknown }).defaultView = fwindow;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 }
 export function uninstallFakeDom() {

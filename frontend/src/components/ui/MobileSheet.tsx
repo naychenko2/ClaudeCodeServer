@@ -25,9 +25,9 @@ interface MobileSheetProps {
   // Режим заполнения (Р-2а): лист имеет ВЫСОТУ потолка детента, а не только
   // потолок — короткая панель рельса («Файлы» с тремя строками) занимает почти
   // весь экран, а не «довольствуется» половиной. Низкие шторки (выбор модели,
-  // «Вид», «Переместить в…», меню) его не задают и остаются по контенту. В том
-  // же режиме верх компактный: ручка 24 + строка закрытия/шапка 32 (≤56 без
-  // рельсы); рельса остаётся 40 и высоту не меняет.
+  // «Вид», «Переместить в…», меню) его не задают и остаются по контенту.
+  // Верх — в обоих режимах с тач-целями ≥40 (Q0д, порог задачи M2): ручка 40
+  // и строка закрытия/шапка 40; рельса 40 и высоту не меняет.
   fillHeight?: boolean;
   // Сообщение наружу о смене высоты ручкой (П1: панель-шторка запоминает высоту по проекту)
   onHeightChange?: (h: SheetDetent) => void;
@@ -57,7 +57,8 @@ interface MobileSheetProps {
 // в цели во всю ширину × 40) и шапкой 48. Ручка ТОЛЬКО меняет высоту; затемнение,
 // крестик 40 и Esc закрывают. Слои Esc снимаются по одному сверху (layerStack).
 // Режим заполнения (fillHeight, Р-2а): лист имеет высоту потолка детента (не растёт
-// по контенту), верх компактный — ручка 24 + строка закрытия/шапка 32; рельса 40.
+// по контенту); верх — тач-цели ≥40 в обоих режимах (Q0д): ручка 40,
+// строка закрытия/шапка 40; рельса 40.
 export function MobileSheet({
   onClose, layerId, closeOnBackdrop = true, hideCloseButton = false,
   defaultHeight = 'full', fillHeight = false, onHeightChange, rail, title, subtitle, onBack, backLabel = 'Назад', headerSlot, footer, cardStyle, ariaLabel, dataTestId, children,
@@ -88,27 +89,28 @@ export function MobileSheet({
   }, [resolvedLayerId]);
 
   // Крестик 40 (primitives.md «Шторка»: крестик 40). IconButton isMobile — бокс 40, R.lg.
-  // В режиме заполнения верх компактный: крестик 32 (десктоп-бокс), строка ≤32.
+  // Q0д: тач-цель ≥40 и в режиме заполнения — раньше здесь стоял десктоп-бокс 32
+  // («компактный верх» Р-2а), порог задачи M2 выше.
   const closeButton = hideCloseButton ? null : (
-    <IconButton size="md" isMobile={!fillHeight} tone="muted" ariaLabel="Закрыть" onClick={onClose} style={{ flexShrink: 0 }}>
+    <IconButton size="md" isMobile tone="muted" ariaLabel="Закрыть" onClick={onClose} style={{ flexShrink: 0 }}>
       <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
     </IconButton>
   );
 
   // Шапка 48: заголовок serif FS.xl (макет .sh-title) слева + крестик справа; без
   // заголовка крестик всё равно показывается (success/error-фазы диалогов без title).
-  // Режим заполнения: шапка 32 и ряд закрытия 32 (вместо 48/40) — суммарный верх
-  // ручка 24 + шапка 32 = 56; без режима всё как было (48/40).
+  // Режим заполнения: шапка и ряд закрытия 40 (тач-цель ≥40, Q0д); без режима
+  // всё как было (48/40).
   // Одна шапка на панель: заголовок панели, «назад» (экраны каталога) и крестик — в
   // ОДНОМ ряду. Панель, рисуй она ещё и свою шапку, давала бы «окно в окне» — тела
   // панелей рельса обязаны свой заголовок не рисовать (см. ProjectPanelSheet).
   const headerRow = (title || subtitle || onBack) ? (
     <div data-testid="sheet-header" style={{
-      minHeight: fillHeight ? 32 : ISLAND.headerHMobile, display: 'flex', alignItems: 'center', gap: SP.xs,
+      minHeight: fillHeight ? 40 : ISLAND.headerHMobile, display: 'flex', alignItems: 'center', gap: SP.xs,
       padding: `0 8px 0 ${onBack ? 8 : 16}px`, flexShrink: 0,
     }}>
       {onBack && (
-        <IconButton size="md" isMobile={!fillHeight} tone="muted" ariaLabel={backLabel} title={backLabel} onClick={onBack} style={{ flexShrink: 0 }}>
+        <IconButton size="md" isMobile tone="muted" ariaLabel={backLabel} title={backLabel} onClick={onBack} style={{ flexShrink: 0 }}>
           <ArrowLeft size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
         </IconButton>
       )}
@@ -126,7 +128,7 @@ export function MobileSheet({
       {closeButton}
     </div>
   ) : closeButton ? (
-    <div style={{ display: 'flex', justifyContent: 'flex-end', height: fillHeight ? 32 : 40, flexShrink: 0, padding: '0 8px' }}>
+    <div style={{ display: 'flex', justifyContent: 'flex-end', height: 40, flexShrink: 0, padding: '0 8px' }}>
       {closeButton}
     </div>
   ) : null;
@@ -180,8 +182,9 @@ export function MobileSheet({
             onHeightChangeRef.current?.(next);
             return next;
           })}
+          // Q0д: цель ручки ≥40 и в режиме заполнения (было 24 — порог задачи M2)
           style={{
-            width: '100%', height: fillHeight ? 24 : 40, flexShrink: 0, padding: 0,
+            width: '100%', height: 40, flexShrink: 0, padding: 0,
             border: 'none', background: 'transparent', cursor: 'pointer',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
           }}

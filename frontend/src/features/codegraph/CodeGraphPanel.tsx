@@ -9,8 +9,8 @@
 // посреди списков-навигаторов. Тело теперь — одна прокручиваемая колонка.
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Search, ChevronRight, FileCode, RefreshCw, AlertTriangle, Loader, Filter,
-  Check, Unlink,
+  Search, ChevronRight, ChevronLeft, FileCode, RefreshCw, AlertTriangle, Loader, Filter,
+  Check, Unlink, Network, Power,
 } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import {
@@ -20,8 +20,10 @@ import {
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { useCodeGraph, useCodeGraphActions, GRAPH_RELATIONS } from '../../lib/codeGraph';
 import { useRequestPanelFill } from '../../pages/workspace/panelFill';
+import { useSubsystem, SUBSYSTEMS } from '../../lib/subsystems';
 import { CodeGraphMiniMap } from './CodeGraphMiniMap';
-import { focusNeighbours, graphDegree, isTestSourceFile, nodeLanguage, type NodeLanguage } from './graphFocus';
+import { CodeGraphFocusCanvas, CanvasZoomControls, zoomLevelIn, zoomLevelOut } from './CodeGraphCanvas';
+import { buildFocusModel, focusNeighbours, graphDegree, isTestSourceFile, nodeLanguage, type FocusModel, type NodeLanguage } from './graphFocus';
 // Мобильный экран «Граф кода» (П7): без полотна — поиск типа и хабы строками 56
 import { SkeletonRows, ScreenErrorTile, ListCaption } from '../../pages/workspace/sheetScreenKit';
 import {
@@ -680,25 +682,81 @@ const kindBadgeStyle: React.CSSProperties = {
   textTransform: 'uppercase', letterSpacing: '0.5px', padding: `${SP.xxs}px ${SP.sm}px`, borderRadius: R.sm,
 };
 
-// === Мобильный экран «Граф кода» (П7, screens-project.md `codegraph`) ===
-// Полотно графа на телефоне не рисуем: поиск типа и хабы строками 56 (имя типа
-// моноширинным, файл, число связей). Тап по строке открывает исходник типа —
-// «связи типа» вложенным экраном приходят позже, холст сюда не зовём вовсе.
+// === Мобильный экран «Граф кода» (П7, screens-project.md `codegraph`; М2-W2G —
+// карточка, связи до строки и полотно с масштабом, proposal мобильной итерации 2:84) ===
+// Поиск типа (label/FQN) и хавы строками 56. Тап по строке — КАРТОЧКА типа: её
+// исходник (переход до строки), входящие (graphIn) и исходящие (graphOut) связи —
+// каждая связь ведёт в файл:строку соседа. Из карточки — полотно отдельным экраном
+// (фокус-окрестность с масштабом). Стек экранов локален компоненту: «назад» внутри шторки
+// закрывает один слой, каталог трогает общая шапка MobileSheet.
+// Направление связь «источник → цель» не переворачивается никогда: во «Входящие»
+// идут рёбра, где тип — цель, в «Исходящие» — где тип — источник.
 export function CodeGraphMobileList({ projectId, onOpenFile, onBuild }: {
   projectId: string;
   onOpenFile: (path: string, line?: number) => void;
   onBuild: () => void;
 }) {
+  // Выключенная подсистема — раздел не показываем и ничего не запрашиваем:
+  // без допуска переходов к строке тоже нет (каталог панель всё равно не даёт,
+  // но экран переживает и прямой вызов — честное состояние вместо 403-ошибки)
+  const enabled = useSubsystem(SUBSYSTEMS.codeGraph);
   const s = useCodeGraph();
   const a = useCodeGraphActions();
   const [query, setQuery] = useState('');
+  const [cardId, setCardId] = useState<string | null>(null);
+  const [canvasId, setCanvasId] = useState<string | null>(null);
 
   // Загрузка идемпотентна — безопасно на каждом монтировании
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { a.load(projectId); }, [projectId]);
+  useEffect(() => { if (enabled) a.load(projectId); }, [a, projectId, enabled]);
 
   const degree = useMemo(() => (s.data ? graphDegree(s.data) : undefined), [s.data]);
 
+  const cardNode = useMemo(
+    () => (cardId && s.data ? s.data.nodes.find(n => n.id === cardId) ?? null : null),
+    [cardId, s.data],
+  );
+
+  // Связи карточки: входящие (graphIn) и исходящие (graphOut). Направление
+  // источник → цель сохраняется: входящие — рёбра, где тип является целью
+  const cardLinks = useMemo(() => {
+    if (!cardNode || !s.data) return null;
+    const byId = new Map(s.data.nodes.map(n => [n.id, n]));
+    const incoming = s.data.edges
+      .filter(e => e.target === cardNode.id)
+      .map(e => ({ e, node: byId.get(e.source) }))
+      .filter((x): x is { e: CodeGraphEdge; node: CodeGraphNode } => !!x.node);
+    const outgoing = s.data.edges
+      .filter(e => e.source === cardNode.id)
+      .map(e => ({ e, node: byId.get(e.target) }))
+      .filter((x): x is { e: CodeGraphEdge; node: CodeGraphNode } => !!x.node);
+    return { incoming, outgoing };
+  }, [cardNode, s.data]);
+
+  // Полотно: фокус-окрестность узла в мобильной раскладке (соседи сверху/снизу,
+  // хвост — «список»). Строгий refocus — смена локального центра, стор не дёргаем:
+  // навигация документа (navPath) на телефоне не используется
+  const canvasFocus = useMemo(
+    () => (canvasId && s.data
+      ? buildFocusModel(s.data, canvasId, {
+          filters: s.filters,
+          hideTests: s.hideTestNodes,
+          languages: { csharp: s.langCSharp, typescript: s.langTypeScript },
+          mobile: true,
+          degree,
+        })
+      : null),
+    [canvasId, s.data, s.filters, s.hideTestNodes, s.langCSharp, s.langTypeScript, degree],
+  );
+
+  if (!enabled) {
+    return (
+      <EmptyState compact
+        icon={<Power size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
+        title="Раздел отключён"
+        subtitle="Подсистема «Граф кода» выключена в настройках сервера."
+      />
+    );
+  }
   if (s.status === 'building') {
     return (
       <EmptyState compact
@@ -724,8 +782,35 @@ export function CodeGraphMobileList({ projectId, onOpenFile, onBuild }: {
     return <ScreenErrorTile message={s.error ?? 'Граф кода не загрузился.'} onRetry={() => a.load(projectId, true)} />;
   }
 
+  // Полотно — отдельный экран: фокус-окрестность с масштабом (увеличить/уменьшить/сброс)
+  if (canvasId && canvasFocus) {
+    return (
+      <MobileGraphCanvas
+        focus={canvasFocus}
+        onBack={() => setCanvasId(null)}
+        onRefocus={id => setCanvasId(id)}
+        onTail={() => setCanvasId(null)}
+      />
+    );
+  }
+
+  // Карточка типа — passport с исходником и связями до строки
+  if (cardNode && cardLinks) {
+    return (
+      <MobileNodeCard
+        node={cardNode}
+        links={cardLinks}
+        degree={degree?.get(cardNode.id) ?? 0}
+        onBack={() => setCardId(null)}
+        onOpen={onOpenFile}
+        onCanvas={() => setCanvasId(cardNode.id)}
+      />
+    );
+  }
+
   // Поиск: label или FQN содержат запрос (тот же предикат, что у панели, без языковых
-  // фильтров — на телефоне их нет, и «нашёл тип» не должен оборачиваться «тут нет»)
+  // фильтров — на телефоне их нет, и «нашёл тип» не должен оборачиваться «тут нет»).
+  // Фильтрация синхронная от текущего ввода — последний ввод всегда побеждает
   const q = query.trim().toLowerCase();
   const nodes = s.data?.nodes ?? [];
   const byId = new Map(nodes.map(n => [n.id, n]));
@@ -758,7 +843,8 @@ export function CodeGraphMobileList({ projectId, onOpenFile, onBuild }: {
             {rows.map(n => (
               <button
                 key={n.id}
-                onClick={() => onOpenFile(n.sourceFile, parseSourceLine(n.sourceLocation))}
+                data-testid={`graph-node-${n.id}`}
+                onClick={() => setCardId(n.id)}
                 style={{
                   width: '100%', minHeight: 56, display: 'flex', alignItems: 'center', gap: SP.sm,
                   padding: `${SP.xs}px ${SP.sm}px`, borderRadius: R.lg, border: 'none', cursor: 'pointer',
@@ -786,6 +872,152 @@ export function CodeGraphMobileList({ projectId, onOpenFile, onBuild }: {
             ))}
           </>
         )}
+      </div>
+    </div>
+  );
+}
+
+// Шапка вложенного экрана мобильного раздела: «назад» (один слой) и заголовок
+function MobileSubHeader({ title, onBack, mono }: { title: string; onBack: () => void; mono?: boolean }) {
+  return (
+    <div style={{
+      flexShrink: 0, display: 'flex', alignItems: 'center', gap: SP.xs,
+      padding: `${SP.xs}px ${SP.sm}px`, borderBottom: `1px solid ${C.borderLight}`,
+    }}>
+      <IconButton isMobile size="md" tone="muted" ariaLabel="Назад" onClick={onBack}>
+        <ChevronLeft size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+      </IconButton>
+      <span style={{
+        flex: 1, minWidth: 0, fontSize: FS.sm, fontWeight: 600, color: C.textHeading,
+        fontFamily: mono ? FONT.mono : FONT.sans,
+        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      }}>
+        {title}
+      </span>
+    </div>
+  );
+}
+
+// Полотно на телефоне — отдельный экран (proposal:84): фокус-окрестность типа и
+// масштаб. Масштаб — локальное состояние экрана: вне полотна оно сбрасывается,
+// следующий вход начинается с исходного 100%
+function MobileGraphCanvas({ focus, onBack, onRefocus, onTail }: {
+  focus: FocusModel;
+  onBack: () => void;
+  onRefocus: (id: string) => void;
+  onTail: () => void;
+}) {
+  const [zoom, setZoom] = useState(1);
+  return (
+    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <MobileSubHeader title={focus.center.label} onBack={onBack} mono />
+      <div style={{ flex: 1, minHeight: 0, position: 'relative', background: C.bgCard }}>
+        <CodeGraphFocusCanvas
+          focus={focus}
+          zoom={zoom}
+          onRefocus={onRefocus}
+          onClear={onBack}
+          onExpandTail={onTail}
+        />
+        {/* Контролы масштаба — поверх холста в правом нижнем углу, как FAB документа */}
+        <div style={{ position: 'absolute', right: SP.md, bottom: SP.md }}>
+          <CanvasZoomControls
+            zoom={zoom}
+            onZoomIn={() => setZoom(z => zoomLevelIn(z))}
+            onZoomOut={() => setZoom(z => zoomLevelOut(z))}
+            onReset={() => setZoom(1)}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Карточка типа — мобильный паспорт: исходник (переход до строки), полотно,
+// входящие и исходящие связи. Тап по связи — в файл:строку соседа
+function MobileNodeCard({ node, links, degree, onBack, onOpen, onCanvas }: {
+  node: CodeGraphNode;
+  links: { incoming: { e: CodeGraphEdge; node: CodeGraphNode }[]; outgoing: { e: CodeGraphEdge; node: CodeGraphNode }[] };
+  degree: number;
+  onBack: () => void;
+  onOpen: (path: string, line?: number) => void;
+  onCanvas: () => void;
+}) {
+  const linkRow = (x: { e: CodeGraphEdge; node: CodeGraphNode }, out: boolean, i: number) => (
+    <button
+      key={`${x.e.source}-${x.e.target}-${x.e.relation}-${i}`}
+      type="button"
+      data-testid={`graph-link-${out ? 'out' : 'in'}-${x.node.id}-${i}`}
+      onClick={() => onOpen(x.node.sourceFile, parseSourceLine(x.node.sourceLocation))}
+      style={{
+        width: '100%', minHeight: 52, display: 'flex', alignItems: 'center', gap: SP.sm,
+        padding: `${SP.xs}px ${SP.sm}px`, borderRadius: R.lg, border: 'none', cursor: 'pointer',
+        background: 'transparent', textAlign: 'left', fontFamily: FONT.sans,
+      }}
+    >
+      <span style={{ flexShrink: 0, fontFamily: FONT.mono, fontSize: FS.sm, color: C.textMuted }}>{out ? '→' : '←'}</span>
+      <Dot color={EDGE_COLOR[x.e.relation]} />
+      <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <span style={{
+          fontFamily: FONT.mono, fontSize: FS.sm, fontWeight: 600, color: C.textHeading,
+          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        }}>
+          {x.node.label}
+        </span>
+        <span style={{
+          fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted,
+          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        }}>
+          {x.node.sourceFile}:{x.node.sourceLocation}
+        </span>
+      </span>
+      <span style={{ flexShrink: 0, fontSize: FS.xs, color: C.textMuted }}>
+        {RELATION_LABEL[x.e.relation]}
+      </span>
+    </button>
+  );
+
+  return (
+    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <MobileSubHeader title="Карточка типа" onBack={onBack} />
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: SP.md, display: 'flex', flexDirection: 'column', gap: SP.sm }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: SP.xs, flexWrap: 'wrap' }}>
+          <span style={{ ...kindBadgeStyle, background: EDGE_BG_forKind(node.kind), color: KIND_COLOR[node.kind] }}>
+            <Dot color={KIND_COLOR[node.kind]} size={7} />{node.kind}
+          </span>
+          <span style={{ fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.mono }}>{degree} св.</span>
+        </div>
+        <div style={{ fontFamily: FONT.mono, fontSize: FS.lg, fontWeight: 700, color: C.textHeading, wordBreak: 'break-all' }}>
+          {node.label}
+        </div>
+        <div style={{ fontFamily: FONT.mono, fontSize: FS.xs, color: C.textSecondary, wordBreak: 'break-all' }}>
+          {node.fullyQualifiedName}
+        </div>
+        {/* Переход к исходнику — до конкретной строки (контракт onOpenFile: путь+строка) */}
+        <div data-testid="graph-source" onClick={() => onOpen(node.sourceFile, parseSourceLine(node.sourceLocation))} title="Открыть исходник"
+          style={{
+            display: 'flex', alignItems: 'flex-start', gap: SP.xs, fontFamily: FONT.mono, fontSize: FS.xs,
+            color: C.info, background: C.infoBg, borderRadius: R.lg, padding: `${SP.xs}px ${SP.sm}px`,
+            cursor: 'pointer', wordBreak: 'break-all',
+          }}>
+          <FileCode size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ flexShrink: 0, marginTop: 1 }} />
+          <span style={{ textDecoration: 'underline' }}>{node.sourceFile}:{node.sourceLocation}</span>
+        </div>
+        <Button variant="secondary" size="md" fullWidth onClick={onCanvas}
+          dataTestId="graph-canvas-open"
+          leftIcon={<Network size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>
+          Показать схему
+        </Button>
+        {/* graphIn — входящие: рёбра, где тип цель. Направление не переворачивается */}
+        <div style={sectionTitleStyle} data-testid="graph-in">Входящие · {links.incoming.length}</div>
+        {links.incoming.length
+          ? links.incoming.map((x, i) => linkRow(x, false, i))
+          : <RelEmpty />}
+        {/* graphOut — исходящие: рёбра, где тип источник */}
+        <div style={{ ...sectionTitleStyle, marginTop: SP.xs }} data-testid="graph-out">Исходящие · {links.outgoing.length}</div>
+        {links.outgoing.length
+          ? links.outgoing.map((x, i) => linkRow(x, true, i))
+          : <RelEmpty />}
       </div>
     </div>
   );

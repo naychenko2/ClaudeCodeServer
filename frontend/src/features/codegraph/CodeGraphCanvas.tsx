@@ -4,8 +4,10 @@
 // «Фокус» — не отдельный режим, а место, куда приводит навигация из «Обзора» (см.
 // CodeGraphDocument/lib/codeGraph.ts — единая цепочка крошек вместо тумблера режимов).
 // Раскладки — из graphFocus.ts/graphOverview.ts, без внешних графовых библиотек.
-import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
-import { C, FONT, FS } from '../../lib/design';
+import { useEffect, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { Minus, Plus, Maximize } from 'lucide-react';
+import { C, FONT, FS, R, SHADOW } from '../../lib/design';
+import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import type { CodeGraphRelation } from '../../types';
 import type { FocusModel, FocusSide } from './graphFocus';
 import {
@@ -17,6 +19,69 @@ import { bundleWidth } from './graphOverview';
 
 // Радиус кружка-заглушки «+N ещё» — единственный размер холста, не выводимый из данных узла
 const STUB_R = 22;
+
+// === Масштаб холста (мобильное «полотно отдельным экраном») ===
+// Масштаб нарезает viewBox вокруг центра — раскладка (graphFocus/graphOverview) о
+// масштабе не знает, точная расстановка узлов не зависит от него (она вне этой шаги).
+// Шаг мультипликативный, поэтому «увеличить → уменьшить» возвращает ИСХОДНЫЙ масштаб
+// до последнего знака; clamp не даёт уйти ни в «всю комнату» (ZOOM_MIN), ни в
+// бесконечность (ZOOM_MAX).
+export const ZOOM_MIN = 0.5;
+export const ZOOM_MAX = 4;
+export const ZOOM_STEP = 1.25;
+
+export function zoomLevelIn(z: number): number { return Math.min(z * ZOOM_STEP, ZOOM_MAX); }
+export function zoomLevelOut(z: number): number { return Math.max(z / ZOOM_STEP, ZOOM_MIN); }
+
+// viewBox при масштабе: видимое окно сжимается вокруг центра холста. При zoom=1 —
+// ровно исходная строка «0 0 W H», чтобы документ и мини-карта (масштаб не просят)
+// рендерились байт в байт как раньше
+export function zoomedViewBox(viewW: number, viewH: number, zoom: number): string {
+  if (zoom === 1) return `0 0 ${viewW} ${viewH}`;
+  const w = viewW / zoom;
+  const h = viewH / zoom;
+  const x = +((viewW - w) / 2).toFixed(2);
+  const y = +((viewH - h) / 2).toFixed(2);
+  return `${x} ${y} ${+w.toFixed(2)} ${+h.toFixed(2)}`;
+}
+
+// Контролы масштаба поверх холста: три цели ≥40 (мобильное требование 40×40 на 360),
+// значение — подпись, а не действие; сброс к исходному — отдельная кнопка
+export function CanvasZoomControls({ zoom, onZoomIn, onZoomOut, onReset }: {
+  zoom: number;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onReset: () => void;
+}) {
+  const btn: CSSProperties = {
+    width: 40, height: 40, display: 'flex', alignItems: 'center', justifyContent: 'center',
+    border: 'none', borderRadius: R.lg, background: 'transparent', cursor: 'pointer',
+    color: C.textSecondary, padding: 0,
+  };
+  return (
+    <div style={{
+      display: 'flex', alignItems: 'center', gap: 2, padding: 2,
+      background: C.bgPanel, border: `1px solid ${C.borderLight}`, borderRadius: R.lg,
+      boxShadow: SHADOW.island,
+    }}>
+      <button type="button" data-testid="zoom-out" aria-label="Уменьшить масштаб" onClick={onZoomOut} style={btn}>
+        <Minus size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+      </button>
+      <span data-testid="zoom-value" style={{
+        fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted,
+        minWidth: 46, textAlign: 'center', userSelect: 'none',
+      }}>
+        {Math.round(zoom * 100)}%
+      </span>
+      <button type="button" data-testid="zoom-in" aria-label="Увеличить масштаб" onClick={onZoomIn} style={btn}>
+        <Plus size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+      </button>
+      <button type="button" data-testid="zoom-reset" aria-label="Сбросить масштаб" onClick={onReset} style={btn}>
+        <Maximize size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+      </button>
+    </div>
+  );
+}
 
 // Переход между сценами (Обзор ↔ Фокус, перефокус на соседа): узел «уезжает в центр,
 // вокруг разворачивается окрестность» — масштаб + прозрачность за ~200мс. key меняется
@@ -52,11 +117,14 @@ function SceneTransitionInner({ children }: { children: ReactNode }) {
 // Координаты приходят готовыми из buildFocusModel — здесь только отрисовка и клики.
 // onRefocus — клик по соседу/центру (перефокус, дописывает шаг в конец цепочки крошек).
 // onClear — клик по пустому холсту (полный сброс к корню «Обзора»).
-export function CodeGraphFocusCanvas({ focus, onRefocus, onClear, onExpandTail }: {
+export function CodeGraphFocusCanvas({ focus, onRefocus, onClear, onExpandTail, zoom }: {
   focus: FocusModel;
   onRefocus: (id: string) => void;
   onClear: () => void;
   onExpandTail?: (side: FocusSide) => void;
+  // Масштаб полотна (мобильный экран схемы): нарезка viewBox вокруг центра.
+  // Не задан — 1, холст документа и мини-карта рисуются как раньше
+  zoom?: number;
 }) {
   const { viewW, viewH, mobile } = focus;
   // Узел под курсором подсвечивается кольцом — тем же жестом, что в графе заметок:
@@ -69,7 +137,7 @@ export function CodeGraphFocusCanvas({ focus, onRefocus, onClear, onExpandTail }
 
   return (
     <svg
-      viewBox={`0 0 ${viewW} ${viewH}`}
+      viewBox={zoomedViewBox(viewW, viewH, zoom ?? 1)}
       preserveAspectRatio="xMidYMid meet"
       onClick={handleBackdropClick}
       style={{ width: '100%', height: '100%', display: 'block' }}

@@ -104,6 +104,12 @@ public sealed class LocalVideoMediaRouter(
         return result;
     }
 
+    // Модели воркера (pi-H3, SANA-Video 2.5) — только у своего ComfyUI: шлюз площадки их не несёт.
+    // Без проброса работает умолчание интерфейса (false), и в бою модели не появляются
+    // в каталоге «Видео» вовсе (дефект 1a3d228a)
+    public bool Installed(string model) =>
+        Mode() == LocalMediaProviderSettings.ModeComfy && Current()?.Installed(model) == true;
+
     // Снимок режима на вызов: смена режима применяется со следующего вызова
     private string Mode() => settings.Read().Mode;
 

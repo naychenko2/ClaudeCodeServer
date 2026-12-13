@@ -520,6 +520,27 @@ public sealed class VideoEditJobServiceTests : IDisposable
         w.Media.Verify(m => m.SubmitAsync(It.IsAny<LocalVideoRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    // Хвосты b250a9b3 п.3: провайдер не задан («Авто»), модель выбрана явно и установлена —
+    // адресный 400 про кадры не должен растворяться в общем «нет доступного поставщика»
+    [Fact]
+    public async Task SanaQuoteFrames_ПровайдерАвтоМодельЯвно_Котировка400АдресныйТекстПроКадры()
+    {
+        var (svc, w) = SanaService();
+        var settings = new VideoSceneSettingsDto(
+            FrameRef.File("video/a.png"), null,
+            "закат над морем", null, null, null, null, null, null);
+        var scene = _store.AddScene(Owner, Session, "", settings, null).Scene!.SceneId;
+
+        var result = await svc.QuoteAsync(Owner, w.Scope,
+            new VideoQuoteRequest(Session, scene, null, LocalVideoEngine.Sana25, 1, 5, null, null), default);
+
+        result.ErrorCode.Should().Be(VideoEditorErrors.InvalidRequest,
+            "модель выбрана явно — отказ адресный, даже если провайдер «Авто»");
+        result.Error.Should().Be(SanaFramesText);
+        _store.Get(Owner, Session).Scenes.Single().Launches.Should().BeEmpty("котировки нет — заданий нет");
+        w.Media.Verify(m => m.SubmitAsync(It.IsAny<LocalVideoRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public async Task SanaQuote_НевернаяДлительность_ПричинаПроМодельНеПроКадры()
     {

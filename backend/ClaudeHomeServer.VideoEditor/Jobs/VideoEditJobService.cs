@@ -223,7 +223,14 @@ public sealed class VideoEditJobService : IDisposable
                 .Select(e => (Engine: e, Model: VideoCatalog.Pick(e, modelId, need)))
                 .FirstOrDefault(p => p.Model is not null);
             if (engine is null || model is null)
+            {
+                // Явно выбранная и установленная SANA с кадрами: адресный 400 про кадры независимо
+                // от provider — под «Авто» общий «нет поставщика» вёл бы в тупик (хвосты b250a9b3 п.3)
+                var sanaText = candidates.Select(e => SanaQuoteFrames(e, modelId, need)).FirstOrDefault(t => t is not null);
+                if (sanaText is not null)
+                    return Fail<VideoQuoteResponse>(VideoEditorErrors.InvalidRequest, sanaText);
                 return Fail<VideoQuoteResponse>(VideoEditorErrors.ProviderUnavailable, "Сейчас нет доступного поставщика для этой сцены");
+            }
         }
 
         // Формат (ADR-025): желание запроса → сцены → префов; у старого клиента — прежнее поле aspect. Хранится желание,

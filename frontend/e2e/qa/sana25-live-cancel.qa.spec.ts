@@ -212,10 +212,13 @@ test('п.5: отмена посреди съёмки, повтор, отмена
   const statsAfter = await comfyGet<any>('/system_stats');
   expect.soft(statsAfter, '/system_stats отвечает 200 после отмены').toBeTruthy();
 
-  // Отменённая съёмка не попала в историю готовых
-  const histAfterCancel = await historyIds();
-  note(`history после отмены: ${histAfterCancel?.length} (было ${histBefore!.length})`);
-  expect.soft(histAfterCancel?.length, 'отменённое задание не оставило готовой записи в /history').toBe(histBefore!.length);
+  // Отменённая съёмка: ComfyUI кладёт в /history запись прерванного прогона (execution_interrupted),
+  // поэтому «записи нет» — неверная проверка; важно, что она НЕ успешная
+  const histAfterCancel = await comfyGet<Record<string, any>>('/history');
+  const freshCancel = Object.entries(histAfterCancel ?? {}).filter(([id]) => !histBefore!.includes(id));
+  const freshStatuses = freshCancel.map(([, e]) => `${e?.status?.status_str}/${String(e?.status?.completed)}`);
+  note(`history после отмены: всего=${histAfterCancel ? Object.keys(histAfterCancel).length : '—'}, новые записи=${JSON.stringify(freshStatuses)}`);
+  expect.soft(freshStatuses.some(s => s.startsWith('success')), 'отменённая съёмка не завершилась успехом в /history').toBe(false);
 
   await openChat(page);
   await shot(page, '40-cancelled-1280.png');
@@ -254,11 +257,34 @@ test('п.5: отмена посреди съёмки, повтор, отмена
   expect.soft(lFast?.status, 'быстрая отмена дала статус «отменено»').toBe('cancelled');
   expect.soft((sceneFast.versions ?? []).length, 'быстрая отмена не добавила версии').toBe((sceneRepeat.versions ?? []).length);
 
-  const qFast = await queueSizes();
-  const histFast = await historyIds();
-  note(`после быстрой отмены: queue=${JSON.stringify(qFast)}, history=${histFast?.length} (до=${histBeforeFast?.length})`);
-  expect.soft(qFast?.running, 'очередь :8191 пуста после быстрой отмены').toBe(0);
-  expect.soft(histFast?.length, 'быстрая отмена не оставила готовой записи').toBe(histBeforeFast?.length);
+  // Главная проверка 5б: отменённое до постановки задание не должно появиться на :8191.
+  // Наблюдаем 10 с: очередь и новые записи истории. Увидели — фиксируем (это дефект) и ждём,
+  // пока задание доиграет, чтобы не оставлять стенд занятым.
+  let remoteJob = false;
+  const remoteSeen: string[] = [];
+  for (let i = 0; i < 20; i++) {
+    const q = await queueSizes();
+    const h = await comfyGet<Record<string, any>>('/history');
+    const fresh = Object.keys(h ?? {}).filter(id => !histBeforeFast!.includes(id));
+    if ((q?.running ?? 0) + (q?.pending ?? 0) > 0 || fresh.length) {
+      remoteJob = true;
+      remoteSeen.push(`queue=${JSON.stringify(q)}, fresh=${JSON.stringify(fresh.map(id => `${id.slice(0, 8)}:${h?.[id]?.status?.status_str ?? '?'}`))}`);
+      break;
+    }
+    await page.waitForTimeout(500);
+  }
+  note(`после быстрой отмены: задание на :8191 ${remoteJob ? 'ПОЯВИЛОСЬ' : 'не появилось'}; ${remoteSeen.join(' | ')}`);
+  expect.soft(remoteJob, 'отмена до постановки задания не отправляет задание в ComfyUI').toBe(false);
+  if (remoteJob) {
+    // Не бросаем чужую работу: дожидаемся, пока очередь опустеет (потолок 4 мин), и только потом идём дальше
+    await expect.poll(async () => {
+      const q = await queueSizes();
+      return (q?.running ?? 0) + (q?.pending ?? 0);
+    }, { timeout: 240_000, intervals: [2000] }).toBe(0).catch(() => undefined);
+    const histFinal = await comfyGet<Record<string, any>>('/history');
+    const freshFinal = Object.entries(histFinal ?? {}).filter(([id]) => !histBeforeFast!.includes(id));
+    note(`после дренажа: новые записи=${JSON.stringify(freshFinal.map(([id, e]) => `${id.slice(0, 8)}:${e?.status?.status_str ?? '?'}/${String(e?.status?.completed)}`))}`);
+  }
   const statsFast = await comfyGet<any>('/system_stats');
   expect.soft(statsFast, 'стенд жив после быстрой отмены (/system_stats 200)').toBeTruthy();
 

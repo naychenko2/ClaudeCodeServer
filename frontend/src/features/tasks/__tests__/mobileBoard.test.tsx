@@ -105,6 +105,7 @@ const { act, createElement, StrictMode } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { TaskBoard } = await import('../board/TaskBoard');
 const { NewTaskDialog } = await import('../NewTaskDialog');
+const { PillViewSwitcher } = await import('../bits');
 
 function task(i: number, over: Partial<Task> = {}): Task {
   return {
@@ -281,5 +282,87 @@ describe('шторка «Новая задача» (Х3)', () => {
     const input = doc.querySelector('input') as HTMLInputElement;
     await typeIn(input, 'Есть название');
     expect(createBtn()!.disabled).toBe(false);
+  });
+});
+
+// ─── Дизайн-блокеры 6a167b19 (сверка b33eef43) ───
+// Пункт 2: доска не имела своих состояний загрузки — при первом отказе без
+// сохранённых задач она показывала «Доска пуста» (сбой неотличим от пустоты).
+// Теперь вызывающий (CalendarPage, TasksPanel) передаёт loading/error/onRetry.
+// Пункт 1: сегменты «Список/Доска» (PillViewSwitcher, некомпактный вид) были
+// целью ~31 (поля 7+7 при шрифте 12.5) — минимум приведён к TB.iconHitMobile.
+//
+// Мутации (вывод прогона — в отчёте задачи):
+// (1) снять в TaskBoard ветку `if (error)` → «отказ доски» краснеет
+//     (вместо ошибки — «Доска пуста»);
+// (2) снять ветку `if (loading)` → «загрузка доски» краснеет;
+// (3) убрать minHeight из PillViewSwitcher → сегменты-цели краснеют.
+describe('дизайн-блокеры 6a167b19: доска — состояния отказа и загрузки', () => {
+  // mount() пишет корень в модульный `root` — afterEach размонтирует его же
+  const renderBoard = async (props: Record<string, unknown>) => {
+    const r = mount();
+    await act(async () => {
+      r.render(createElement(TaskBoard, {
+        tasks: [],
+        columns: COLUMNS,
+        projectsById: new Map(),
+        onOpenTask: () => {},
+        isMobile: true,
+        quickAddProjectId: 'p1',
+        scope: 'project' as const,
+        inlineToolbar: false,
+        ...props,
+      }));
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    });
+    return r;
+  };
+
+  it('отказ доски → ошибка с повтором, не «Доска пуста»', async () => {
+    const onRetry = vi.fn();
+    await renderBoard({ error: true, onRetry });
+    expect(doc.body.textContent).toContain('Не удалось загрузить задачи');
+    expect(doc.body.textContent, 'пустая доска при отказе — ложь').not.toContain('Доска пуста');
+    expect(doc.querySelector('[data-testid="board-error"]')).not.toBeNull();
+    // кнопка «Повторить» зовёт onRetry
+    const retry = [...doc.querySelectorAll('button')].find(b => (b.textContent ?? '').includes('Повторить'));
+    expect(retry, 'кнопка «Повторить» есть').toBeTruthy();
+    await act(async () => { retry!.click(); });
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('загрузка доски → скелеты, не пустая доска', async () => {
+    await renderBoard({ loading: true });
+    expect(doc.querySelector('[data-testid="board-loading"]')).not.toBeNull();
+    expect(doc.body.textContent, 'скелеты вместо «Доска пуста»').not.toContain('Доска пуста');
+  });
+
+  it('доказанно пустая доска (без отказов) — как прежде: «Доска пуста»', async () => {
+    // контр-кейс перелечивания: без флагов loading/error доска остаётся прежней
+    await renderBoard({});
+    expect(doc.body.textContent).toContain('Доска пуста');
+    expect(doc.querySelector('[data-testid="board-error"]')).toBeNull();
+  });
+});
+
+describe('сегменты «Список/Доска»: тач-цель ≥ 40 (дизайн-блокеры 6a167b19)', () => {
+  it('некомпактные сегменты PillViewSwitcher имеют minHeight по токену 40', async () => {
+    const r = mount();
+    await act(async () => {
+      r.render(createElement(PillViewSwitcher, {
+        value: 'status',
+        options: [
+          { value: 'status', label: 'Список', icon: null },
+          { value: 'board', label: 'Доска', icon: null },
+        ],
+        onChange: () => {},
+      }));
+      for (let i = 0; i < 4; i++) await Promise.resolve();
+    });
+    const btns = [...doc.querySelectorAll('button')];
+    expect(btns.length).toBe(2);
+    for (const b of btns) {
+      expect(b.style.minHeight, 'сегмент — тач-цель 40 (TB.iconHitMobile)').toBe('40px');
+    }
   });
 });

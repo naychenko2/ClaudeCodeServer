@@ -29,6 +29,9 @@ import { useWikiRailCounts } from './wiki/useWikiRailCounts';
 import { OVERRIDE_TEXT } from './wiki/wikiLabels';
 import { WikiUnifiedTree, useEnsureWikiTree } from './wiki/WikiUnifiedTree';
 import { CollapseGroup, IconSearch, IconPlus, IconCalendarDay, SourceDot } from './shared';
+// Поле ввода на мобиле — цель 44 и текст FS.lg (primitives.md «Инлайн-поиск»,
+// «Текстовое поле»): ниже 16 iOS увеличивает страницу при фокусе
+import { FIELD } from '../../lib/design';
 
 type Mode = 'notes' | 'graph' | 'wiki';
 
@@ -377,12 +380,13 @@ export function NotesPage({ auth, onLogout, onHubTab }: {
       {withModeSwitch && (
         <PillSwitch<Mode>
           fill
+          isMobile={isMobile}
           value={switcherValue} onChange={switchMode}
           options={modeOptions}
         />
       )}
       {listMode && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, background: C.bgWhite, border: `1px solid ${C.border}`, borderRadius: R.md, height: 30, padding: '0 8px', color: C.textMuted }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, background: C.bgWhite, border: `1px solid ${C.border}`, borderRadius: R.md, height: isMobile ? FIELD.heightMobile : 30, padding: '0 8px', color: C.textMuted }}>
           <IconSearch />
           <input
             type="search"
@@ -391,7 +395,7 @@ export function NotesPage({ auth, onLogout, onHubTab }: {
             value={query} onChange={e => setQuery(e.target.value)}
             placeholder="Поиск…"
             title="Операторы: tag:идея source:Личный"
-            style={{ flex: 1, minWidth: 0, border: 'none', outline: 'none', background: 'transparent', fontFamily: FONT.sans, fontSize: 12.5, color: C.textHeading }}
+            style={{ flex: 1, minWidth: 0, border: 'none', outline: 'none', background: 'transparent', fontFamily: FONT.sans, fontSize: isMobile ? FIELD.fontSizeMobile : 12.5, color: C.textHeading }}
           />
           {semanticAvailable && (
             <button

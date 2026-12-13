@@ -9,7 +9,7 @@ import {
   DndContext, DragOverlay, MouseSensor, TouchSensor, useSensor, useSensors,
   closestCorners, type DragEndEvent, type DragStartEvent,
 } from '@dnd-kit/core';
-import { ChevronRight, SlidersHorizontal } from 'lucide-react';
+import { ChevronRight, SlidersHorizontal, WifiOff } from 'lucide-react';
 import type { BoardColumn as BoardColumnType, Project, Task, TaskAssignee, TaskPriority, UpdateTaskDto } from '../../../types';
 import { C, FONT, R, SHADOW } from '../../../lib/design';
 import {
@@ -24,6 +24,8 @@ import { OfflineError } from '../../../lib/offline';
 import { useWindowWidth, TABLET_MAX } from '../../../lib/breakpoints';
 import { useMe } from '../../../lib/defaultPersona';
 import { EmptyState } from '../../../components/EmptyState';
+import { ICON_STROKE } from '../../../components/ui/icons';
+import { SkeletonRows } from '../../../pages/workspace/sheetScreenKit';
 import { TaskCard } from '../TaskCard';
 import { useProjectPeople } from '../TaskUserBadge';
 import { BoardIcon } from '../bits';
@@ -60,6 +62,15 @@ interface Props {
   scope?: 'hub' | 'project';
   inlineToolbar?: boolean;                    // рендерить тулбар над сеткой (иначе он в сайдбаре)
   onEditColumns?: () => void;                 // открыть редактор колонок (проектная доска)
+  // Состояние загрузки стора задач — передаёт вызывающий (хаб: CalendarPage, панель:
+  // TasksPanel). По данным задач доска не может проверить, что она пуста: пока стор
+  // не ответил, показывать загрузку, а при отказе — ошибку с «Повторить» (как список
+  // хаба, TasksHubList). Иначе сбой загрузки неотличим от пустой доски: «Доска пуста»
+  // при провале запроса и пустая офлайн-копия стора (пустота не доказана —
+  // tasksLoaded()===false).
+  loading?: boolean;
+  error?: boolean;
+  onRetry?: () => void;
 }
 
 // id задач, найденных сервером по запросу (с задержкой, чтобы не слать запрос на каждую
@@ -84,6 +95,7 @@ function useServerSearchIds(query: string): Set<string> | null {
 export function TaskBoard({
   tasks, columns, projectsById, onOpenTask, isMobile,
   quickAddProjectId = null, scope = 'hub', inlineToolbar = true, onEditColumns,
+  loading = false, error = false, onRetry,
 }: Props) {
   const { groupBy, search, priorities, assignee, assigneeUserId, wip } = useBoardControls();
   const defectsOnly = useDefectsOnly();
@@ -305,6 +317,33 @@ export function TaskBoard({
     ro.observe(el);
     return () => { el.removeEventListener('scroll', update); ro.disconnect(); };
   }, [columns.length, windowWidth]);
+
+  // Состояния загрузки — до рендера колонок (после всех хуков): при отказе стор
+  // мог не ответить вовсе, и пустые колонки / «Доска пуста» были бы ложью.
+  // Вид ошибки — тот же примитив, что у списка хаба (TasksHubList): красная плитка
+  // и «Повторить» (primitives.md «EmptyState»).
+  if (error) {
+    return (
+      <div data-testid="board-error" style={{ padding: '16px 0' }}>
+        <EmptyState
+          compact
+          isMobile={isMobile}
+          error
+          icon={<WifiOff size={20} strokeWidth={ICON_STROKE} />}
+          title="Не удалось загрузить задачи"
+          subtitle="Проверьте соединение и попробуйте ещё раз."
+          onRetry={onRetry}
+        />
+      </div>
+    );
+  }
+  if (loading) {
+    return (
+      <div data-testid="board-loading">
+        <SkeletonRows count={isMobile ? 4 : 5} height={isMobile ? 56 : 72} />
+      </div>
+    );
+  }
 
   // Мобильная ветка — после всех хуков: те же фильтры стора, но без DnD, тулбара
   // и дорожек. Чипы колонок идут в порядке доски (контракт задачи Х3).

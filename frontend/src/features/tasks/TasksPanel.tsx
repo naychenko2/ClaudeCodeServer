@@ -13,7 +13,7 @@ import { Button } from '../../components/ui/Button';
 import { Chip, IconSegmented, PanelHeaderSlot, useHasPanelHeader } from '../../components/ui';
 import {
   STATUS_DOT, STATUS_LABEL, boardCardSort, columnColor, daysFromToday, ensureTasksLoaded,
-  resolveColumns, taskColumnKey, useTasks,
+  resolveColumns, taskColumnKey, tasksLoaded, useTasks,
 } from '../../lib/tasks';
 import type { BoardGroupBy } from '../../lib/tasks';
 import { useMe } from '../../lib/defaultPersona';
@@ -173,6 +173,10 @@ export function TasksPanel({ project, selectedTaskId, onSelect, isMobile, boardM
   // Отказ детской ручки: пустая доска без сигнала хуже понятной ошибки; счётчик — «Повторить»
   const [childError, setChildError] = useState(false);
   const [childReload, setChildReload] = useState(0);
+  // Отказ взрослой ветки (ensureTasksLoaded): раньше промис обёрнутым .finally
+  // проглатывался, и первый отказ без сохранённых задач неотличим от пустого проекта
+  const [loadError, setLoadError] = useState(false);
+  const [adultReload, setAdultReload] = useState(0);
   // Группировка списка: управляемая сверху (cc-panels) или локальная (старый сайдбар)
   const [localGroupTab, setLocalGroupTab] = useState<GroupTab>('status');
   const groupTab = groupTabProp ?? localGroupTab;
@@ -241,9 +245,19 @@ export function TasksPanel({ project, selectedTaskId, onSelect, isMobile, boardM
         .catch(() => { if (alive) { setChildTasks([]); setChildError(true); } });
       return () => { alive = false; };
     }
-    ensureTasksLoaded().finally(() => { if (alive) setLoading(false); });
+    ensureTasksLoaded()
+      .then(() => { if (alive) { setLoading(false); setLoadError(false); } })
+      .catch(() => { if (alive) { setLoading(false); setLoadError(true); } });
     return () => { alive = false; };
-  }, [me.isChild, project.id, childReload]);
+  }, [me.isChild, project.id, childReload, adultReload]);
+
+  // «Повторить» после отказа: детская ветка перечитывает свою ручку (childTasks=null —
+  // снова загрузка), взрослая — стор заново (после падения ensureTasksLoaded
+  // идемпотентна: _loaded=false, промис новый)
+  const retryLoad = useCallback(() => {
+    if (me.isChild) { setChildTasks(null); setChildReload(n => n + 1); }
+    else { setLoading(true); setLoadError(false); setAdultReload(n => n + 1); }
+  }, [me.isChild]);
 
   // Детский список — из локального состояния панели, взрослый — из общего стора; проекция по
   // проекту и группировка после этого — общие для обеих веток
@@ -253,6 +267,12 @@ export function TasksPanel({ project, selectedTaskId, onSelect, isMobile, boardM
   );
   // «Загрузка…» у ребёнка живёт по своему запросу: взрослый флаг loading в детской ветке не ставится
   const isLoading = me.isChild ? childTasks === null : loading;
+  // Отказ загрузки панели: детская ветка — childError, взрослая — loadError или
+  // «недоказанная пустота». Офлайн-гидрация стора без сети завершается разрешением
+  // промиса, но стор из сети не загружен (tasksLoaded()===false): пустая локальная
+  // копия не доказывает, что у проекта нет задач — это отказ, а не «Задач пока нет»
+  const unprovenEmpty = !isLoading && allTasks.length === 0 && !tasksLoaded();
+  const panelError = me.isChild ? childError : (loadError || unprovenEmpty);
   // Фильтры применяются ДО группировки (работают в обеих — «Список» и «По дате»).
   // В режиме доски не применяются: там свой BoardToolbar.
   const filteredTasks = useMemo(
@@ -309,14 +329,15 @@ export function TasksPanel({ project, selectedTaskId, onSelect, isMobile, boardM
     <div style={{ padding: 24, textAlign: 'center', color: C.textMuted, fontFamily: FONT.sans, fontSize: 13 }}>
       Загрузка…
     </div>
-  ) : me.isChild && childError ? (
-    // Детская ручка отказала: не молчаливая пустая доска, а понятная ошибка с повтором
+  ) : panelError ? (
+    // Ручка загрузки отказала (у ребёнка — своя ручка, у взрослого — стор):
+    // не молчаливая пустая доска, а понятная ошибка с повтором
     <EmptyState
       compact
       icon={<SearchX size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
       title="Не удалось загрузить задачи"
       subtitle="Проверьте соединение и попробуйте ещё раз."
-      action={<Button variant="secondary" size="sm" onClick={() => { setChildTasks(null); setChildReload(n => n + 1); }}>Повторить</Button>}
+      action={<Button variant="secondary" size="sm" onClick={retryLoad}>Повторить</Button>}
     />
   ) : tasks.length === 0 ? (
     // Задач в проекте нет вовсе — тот же примитив пустого состояния, что у
@@ -524,6 +545,11 @@ export function TasksPanel({ project, selectedTaskId, onSelect, isMobile, boardM
             /* M2-W2T: настройка колонок на мобиле — тап по кнопке в ленте чипов
                (проп шёл в панель от воркспейса, но на мобиле не использовался) */
             onEditColumns={onEditColumns}
+            // Состояние загрузки: доска раньше обходила listBody с этими флагами
+            // и при первом отказе показывала «Доска пуста»
+            loading={isLoading}
+            error={panelError}
+            onRetry={retryLoad}
           />
         ) : boardMode ? (
           isMobile ? (

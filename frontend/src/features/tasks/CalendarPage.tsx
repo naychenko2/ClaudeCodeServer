@@ -13,7 +13,7 @@ import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { Button, Island } from '../../components/ui';
 import { PageCanvas } from '../../components/ui/PageCanvas';
 import { api } from '../../lib/api';
-import { addDaysIso, DEFAULT_BOARD_COLUMNS, ensureTasksLoaded, expandRecurringTasks, todayIso, toIsoDate, useTasks } from '../../lib/tasks';
+import { addDaysIso, DEFAULT_BOARD_COLUMNS, ensureTasksLoaded, expandRecurringTasks, tasksLoaded, todayIso, toIsoDate, useTasks } from '../../lib/tasks';
 import { useIsMobile } from '../../lib/breakpoints';
 import { AgendaIcon, BoardIcon, IconViewSwitcher, ListIcon, MonthIcon, SHARED_TASK_LABEL, WeekIcon } from './bits';
 import { TasksHubList } from './TasksHubList';
@@ -240,11 +240,20 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
   useEffect(() => {
     let alive = true;
     setListError(false);
+    // Повтор («Повторить») — снова в загрузку: иначе между отказом и ответом
+    // доска/список на кадр показывают пустое состояние вместо ожидания
+    setListLoading(true);
     ensureTasksLoaded()
       .then(() => { if (alive) setListLoading(false); })
       .catch(() => { if (alive) { setListLoading(false); setListError(true); } });
     return () => { alive = false; };
   }, [listReload]);
+
+  // Пустая локальная копия не доказывает пустую доску: офлайн-гидрация стора без
+  // сети завершается разрешением промиса, но стор из сети не загружен
+  // (tasksLoaded()===false, tasks.ts reloadTasks) — серверные задачи могут существовать.
+  // Для доски это отказ: ошибка с повтором, а не «Доска пуста».
+  const boardUnprovenEmpty = !listLoading && allTasks.length === 0 && !tasksLoaded();
 
   const handleOpenTask = (task: Task) => {
     // Клик по виртуальному повтору открывает единственный реальный экземпляр серии
@@ -338,7 +347,18 @@ export function CalendarPage({ auth, onLogout, onHubTab, onOpenTask }: Props) {
   );
 
   const currentView = effectiveView === 'board' ? (
-    <TaskBoard tasks={tasks} columns={DEFAULT_BOARD_COLUMNS} projectsById={projectsById} onOpenTask={handleOpenTask} isMobile={isMobile} />
+    // Флаги состояния — те же, что у списка хаба (TasksHubList): доска раньше
+    // обходила их и при первом отказе показывала «Доска пуста»
+    <TaskBoard
+      tasks={tasks}
+      columns={DEFAULT_BOARD_COLUMNS}
+      projectsById={projectsById}
+      onOpenTask={handleOpenTask}
+      isMobile={isMobile}
+      loading={listLoading}
+      error={listError || boardUnprovenEmpty}
+      onRetry={() => setListReload(n => n + 1)}
+    />
   ) : effectiveView === 'month' ? (
     <CalendarMonth tasks={calendarTasks} projectsById={projectsById} navDate={navDate} onNavigate={setNavDate} onOpenTask={handleOpenTask} onQuickCreate={iso => setCreateDialog({ date: iso })} isMobile={isMobile} />
   ) : effectiveView === 'list' ? (

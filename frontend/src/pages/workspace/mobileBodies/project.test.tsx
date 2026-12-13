@@ -17,7 +17,23 @@
 //  • project.tsx: в libraryGate убрать проверку scope.kind !== 'project' → краснеет
 //    «личная область — 0 целей» и DOM-проба «при запрете 0 запросов»;
 //  • project.tsx: в select убрать сверку поколения (generation !== gen → false) →
-//    краснеют пробы libraryRace «поздний A не виден в B» (чат и ревизия).
+//    краснеют пробы libraryRace «поздний A не виден в B» (чат и ревизия);
+//  • project.tsx: в catch select убрать сверку поколения перед onReject →
+//    краснеет «запоздалый отказ A ... не зовёт onReject» (хвост п.1);
+//  • project.tsx: в успешной ветке select вернуть безусловное selected = null →
+//    краснеет «resolve A не стирает маркер B ...» (хвост п.2);
+//  • project.tsx: в catch select вернуть безусловное selected = null (без
+//    сверки selected === path) → краснеет «отказ A в том же поколении не
+//    стирает чужой маркер B ...» (хвост R-M2-W1P-хвосты, зеркало п.2);
+//  • project.tsx: в catch select заменить сверку номера попытки на сравнение
+//    по пути (убрать строку attempt !== attemptSeq) → краснеет «A→B→A#2:
+//    поздний отказ A#1 не стирает маркер A#2 и не зовёт onReject ...»
+//    (блокер M2-W1Pд-2);
+//  • project.tsx: в успешной ветке select убрать сверку номера попытки
+//    (attempt === attemptSeq &&) → краснеет «зеркало: запоздалый успех A#1
+//    не стирает маркер идущей A#2 ...» (блокер M2-W1Pд-2);
+//  • project.tsx: убрать setReason(null) из эффекта смены области →
+//    краснеет «старый баннер причины не переживает смену проекта» (хвост п.5).
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import { act, createElement, type ReactElement, type ReactNode } from 'react';
 import { installFakeDom, mount, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../../../components/chat/__tests__/fakeDom';
@@ -104,6 +120,7 @@ import type { SessionArtifacts } from '../../../hooks/useSessionArtifacts';
 
 // ── Фикстуры ──
 const PROJECT_A = { id: 'p1', name: 'Проект A', rootPath: '/a', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };
+const PROJECT_B = { id: 'p2', name: 'Проект B', rootPath: '/b', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };
 
 // Две одноимённые заметки разных проектов: список обязан показывать только
 // заметку текущего projectId (фильтр source), а не «безымянный общий список».
@@ -163,7 +180,8 @@ async function tick(): Promise<void> {
   await act(async () => { await vi.advanceTimersByTimeAsync(100); });
 }
 
-let root: { unmount: () => void } | null = null;
+// render — перерендер того же тела с новым ctx (смена области в смонтированном теле).
+let root: { unmount: () => void; render: (el: ReactNode) => void } | null = null;
 
 // Смонтировать элемент и запомнить root для выгрузки. Тела projectLibraryBody
 // возвращают ReactNode по контракту K2 — для mount приводим к элементу.
@@ -360,6 +378,23 @@ describe('projectLibraryBody: единый вход, данные текущег
     expect(loaded.n, 'загрузка так же 0').toBe(0);
   });
 
+  it('смена области в том же теле: старый баннер причины не переживает смену проекта (хвост п.5)', async () => {
+    installFakeDom();
+    notesMock.push(NOTE_A);
+    // Хозяин отклоняет открытие — баннер причины появляется в теле проекта A.
+    const openFileFromTree = vi.fn(() => {
+      throw Object.assign(new Error('Заметка недоступна'), {});
+    });
+    const container = mountEl(projectLibraryBody('notes', makeCtx({ openFileFromTree })));
+    await tick();
+    await tapRow(container, 'Смета проекта');
+    expect(findNodeByAttr(container, 'data-library-reason', ''), 'баннер на отказе').not.toBeNull();
+    // Смена области (проект A → B) в том же смонтированном теле.
+    act(() => { root!.render(projectLibraryBody('notes', makeCtx({ project: PROJECT_B, openFileFromTree }))); });
+    await tick();
+    expect(findNodeByAttr(container, 'data-library-reason', ''), 'баннер старой области сброшен').toBeNull();
+  });
+
   it('прослушивание события не выбор: REVEAL не двигает состояние и не зовёт хозяина (c2)', async () => {
     installFakeDom();
     notesMock.push(NOTE_A);
@@ -426,6 +461,127 @@ describe('libraryRace: конкурентность выбора', () => {
     sel2.retarget({ projectId: 'p1', sessionId: 's1', revision: 'r2' });
     d2.resolve();
     expect(await pA2).toBe(false);
+  });
+
+  it('запоздалый отказ A после смены области не зовёт onReject — чужой баннер не появляется (хвост п.1)', async () => {
+    const onReject = vi.fn();
+    const d = deferred();
+    const open = vi.fn(() => d.promise);
+    const sel = createLibrarySelection({ open, onReject });
+    sel.retarget({ projectId: 'p1', sessionId: 's1' });
+    const pA = sel.select('notes/a.md');
+    // Смена области, пока открытие A в полёте: отказ придёт уже в новом поколении.
+    sel.retarget({ projectId: 'p1', sessionId: 's2' });
+    d.reject(Object.assign(new Error('старый отказ'), { status: 409 }));
+    expect(await pA, 'запоздалый отказ отброшен').toBe(false);
+    expect(onReject, 'баннер старой области не появляется в новом теле').not.toHaveBeenCalled();
+  });
+
+  it('resolve A не стирает маркер B при двух одновременных открытиях (хвост п.2)', async () => {
+    const dA = deferred();
+    const dB = deferred();
+    const open = vi.fn()
+      .mockImplementationOnce(() => dA.promise)
+      .mockImplementationOnce(() => dB.promise);
+    const sel = createLibrarySelection({ open });
+    sel.retarget({ projectId: 'p1', sessionId: 's1' });
+    const pA = sel.select('notes/a.md');
+    const pB = sel.select('notes/b.md');
+    dA.resolve();
+    expect(await pA).toBe(true);
+    expect(sel.selected, 'маркер B цел — запоздалый resolve A его не тронул').toBe('notes/b.md');
+    dB.resolve();
+    expect(await pB).toBe(true);
+    expect(sel.selected).toBe(null);
+    expect(open, 'хозяин зван по разу на каждый объект').toHaveBeenCalledTimes(2);
+  });
+
+  it('отказ A в том же поколении не стирает чужой маркер B и не зовёт onReject — повтор по B сливается (хвост R-M2-W1P-хвосты)', async () => {
+    const onReject = vi.fn();
+    const dA = deferred();
+    const dB = deferred();
+    const open = vi.fn()
+      .mockImplementationOnce(() => dA.promise)
+      .mockImplementationOnce(() => dB.promise);
+    const sel = createLibrarySelection({ open, onReject });
+    sel.retarget({ projectId: 'p1', sessionId: 's1' });
+    const pA = sel.select('notes/a.md');
+    // В том же поколении начался выбор B — маркер переключён на B.
+    const pB = sel.select('notes/b.md');
+    // Запоздалый отказ A приходит в ТОМ ЖЕ поколении (сверка поколения проходит).
+    dA.reject(Object.assign(new Error('Заметку изменили, пока вы правили'), { status: 409 }));
+    expect(await pA, 'отказ A обработан в текущей области').toBe(false);
+    expect(sel.selected, 'маркер B цел — откат не тронул чужой выбор').toBe('notes/b.md');
+    // Замещённый отказ отбрасывается молча: баннер поверх чужого выбора не появляется.
+    expect(onReject, 'onReject не зван — баннера поверх успеха B нет').not.toHaveBeenCalled();
+    // Повторный тап по B сливается в первую запись: host.open(B) повторно не зовётся.
+    expect(await sel.select('notes/b.md'), 'повтор по B — слияние').toBe(false);
+    expect(open, 'host.open(B) вызван один раз').toHaveBeenCalledTimes(2);
+    dB.resolve();
+    expect(await pB).toBe(true);
+    expect(sel.selected, 'после успеха B маркер снят').toBe(null);
+  });
+
+  it('A→B→A#2: поздний отказ A#1 не стирает маркер A#2 и не зовёт onReject; успех A#2 открывает заметку без баннера (блокер M2-W1Pд-2)', async () => {
+    const onReject = vi.fn();
+    const dA1 = deferred();
+    const dB = deferred();
+    const dA2 = deferred();
+    const open = vi.fn()
+      .mockImplementationOnce(() => dA1.promise)  // попытка A#1
+      .mockImplementationOnce(() => dB.promise)   // объект B
+      .mockImplementationOnce(() => dA2.promise); // попытка A#2 — тот же путь
+    const sel = createLibrarySelection({ open, onReject });
+    sel.retarget({ projectId: 'p1', sessionId: 's1' });
+    const pA1 = sel.select('notes/a.md');
+    const pB = sel.select('notes/b.md');
+    // Повторный выбор того же пути — НЕ слияние (маркер переключён на B),
+    // а новая попытка A#2.
+    const pA2 = sel.select('notes/a.md');
+    expect(sel.selected, 'маркер A#2 жив').toBe('notes/a.md');
+    // Запоздалый отказ A#1: то же поколение, и путь совпадает с маркером —
+    // гейт по пути пропустил бы его.
+    dA1.reject(Object.assign(new Error('Заметку изменили, пока вы правили'), { status: 409 }));
+    expect(await pA1, 'отказ A#1 отброшен молча').toBe(false);
+    expect(sel.selected, 'маркер A#2 цел — отказ поздней попытки не трогает свежую').toBe('notes/a.md');
+    expect(onReject, 'onReject не зван — баннера поверх заметки нет').not.toHaveBeenCalled();
+    // Успех A#2: хозяин зван для этой попытки, маркер снят, баннера нет.
+    dA2.resolve();
+    expect(await pA2, 'A#2 применён').toBe(true);
+    expect(sel.selected, 'после успеха A#2 маркер снят').toBe(null);
+    expect(onReject, 'успех A#2 — баннер так и не появился').not.toHaveBeenCalled();
+    expect(open.mock.calls.map(c => c[0]), 'хозяин зван по разу на каждую попытку').toEqual(['notes/a.md', 'notes/b.md', 'notes/a.md']);
+    // Запоздалый успех B (замещён A#2) ничего не стирает, булев возврат как прежде.
+    dB.resolve();
+    expect(await pB).toBe(true);
+    expect(sel.selected).toBe(null);
+  });
+
+  it('зеркало: запоздалый успех A#1 не стирает маркер идущей A#2 — гейт по номеру попытки, а не по пути (блокер M2-W1Pд-2)', async () => {
+    const onReject = vi.fn();
+    const dA1 = deferred();
+    const dB = deferred();
+    const dA2 = deferred();
+    const open = vi.fn()
+      .mockImplementationOnce(() => dA1.promise)
+      .mockImplementationOnce(() => dB.promise)
+      .mockImplementationOnce(() => dA2.promise);
+    const sel = createLibrarySelection({ open, onReject });
+    sel.retarget({ projectId: 'p1', sessionId: 's1' });
+    const pA1 = sel.select('notes/a.md');
+    const pB = sel.select('notes/b.md');
+    const pA2 = sel.select('notes/a.md');
+    // Запоздалый УСПЕХ A#1 приходит, пока A#2 ещё в полёте: путь тот же —
+    // гейт по пути стёр бы маркер A#2.
+    dA1.resolve();
+    expect(await pA1, 'замещённый успех — молча, булев возврат как прежде').toBe(true);
+    expect(sel.selected, 'маркер A#2 цел — чужой маркер не стёрт').toBe('notes/a.md');
+    dA2.resolve();
+    expect(await pA2).toBe(true);
+    expect(sel.selected, 'после успеха A#2 маркер снят').toBe(null);
+    expect(onReject, 'отказов не было вовсе — баннер не появлялся').not.toHaveBeenCalled();
+    dB.resolve();
+    expect(await pB).toBe(true);
   });
 
   it('отказ (409): причина передана, выбор откатан, автоматических повторов 0; повтор — человек (c3)', async () => {

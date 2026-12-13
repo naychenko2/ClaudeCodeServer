@@ -19,6 +19,7 @@ import { api } from '../../lib/api';
 import { onFilesChanged } from '../../lib/signalr';
 import { C, FONT, FS, R, SP, TB } from '../../lib/design';
 import { DOC_HASH_PREFIX } from '../../lib/tabStack';
+import { beginSelfNav } from '../../lib/selfNav';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { Button, ConfirmDialog, Dot, EmptyState, FileTypeTile, IconButton, IconSegmented, Menu, MenuItem, MenuSep, PanelHeaderSlot, PressableArea, SkeletonRow, TextField, TocRow, useHasPanelHeader, usePanelHeaderHold } from '../../components/ui';
 import { MobileSheet } from '../../components/ui/MobileSheet';
@@ -2901,6 +2902,7 @@ export function DocMobileScreen({ project, path, onBack, onOpenDossiers, onOpenF
       const target = `${DOC_HASH_PREFIX}${encodeURIComponent(pathRef.current)}`;
       if (window.location.hash === target) {
         selfNavRef.current = true;
+        beginSelfNav(); // M2-E2д-3: собственный обход — popstate не отменяет незавершённый вход
         window.history.back();
       }
     };

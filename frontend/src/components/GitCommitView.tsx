@@ -680,7 +680,7 @@ export function MobileCommitScreen({ project, onClose, onCommitted }: {
       window.removeEventListener('hashchange', onHash);
       if (window.location.hash === COMMIT_HASH) {
         selfNavRef.current = true;
-        beginSelfNav(); // M2-E2д-3: собственный обход — popstate не отменяет незавершённый вход
+        beginSelfNav(window.location.hash); // M2-E2д-3: собственный обход — popstate не отменяет незавершённый вход
         window.history.back();
       }
     };

@@ -33,6 +33,7 @@ import { Waveform, fmtRecTime, VoiceRecordingRow } from './chat/VoiceRecordingRo
 import { VoiceSheet } from './chat/VoiceSheet';
 import { HandsFreePage } from '../pages/HandsFreePage';
 import { HANDS_FREE_HASH } from '../lib/tabStack';
+import { beginSelfNav } from '../lib/selfNav';
 import { getDraft, setDraft } from '../lib/drafts';
 import { middleEllipsis } from '../lib/paths';
 import { dativeName } from '../lib/russianName';
@@ -1714,7 +1715,10 @@ function AdultComposer({
   // показывает фазу и зовёт те же start/stop. Маршрут #/hands-free puts hash в историю —
   // таббар гасит shouldHideTabbar (HIDE_TABBAR), App-навигацию hash не трогает.
   const closeHandsFreeHash = () => {
-    if (window.location.hash === HANDS_FREE_HASH) window.history.back();
+    if (window.location.hash === HANDS_FREE_HASH) {
+      beginSelfNav(window.location.hash); // M2-E2д-5: собственный обход — popstate не отменяет незавершённый вход
+      window.history.back();
+    }
   };
   // Вход из шторки «Голос»: если петля выключена — запускаем тем же жестом, что и кнопка
   // режима (прайминг аудио, микрофон, PUT голосового режима), затем открываем экран

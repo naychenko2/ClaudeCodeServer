@@ -72,7 +72,7 @@ function MobileAddProjectScreen({ defaultGroupId, onSuccess, onClose }: {
       window.removeEventListener('hashchange', onHash);
       if (window.location.hash === NEW_PROJECT_HASH) {
         selfNavRef.current = true;
-        beginSelfNav(); // M2-E2д-3: собственный обход — popstate не отменяет незавершённый вход
+        beginSelfNav(window.location.hash); // M2-E2д-3: собственный обход — popstate не отменяет незавершённый вход
         window.history.back();
       }
     };

@@ -62,6 +62,19 @@ vi.mock('../../features/architecture/ArchitectureBuild', () => ({
   useAgentPref: () => ({ pref: null, setPref: () => {} }),
 }));
 vi.mock('../../features/architecture/ArchitectureCreateDialog', () => ({ ArchitectureCreateDialog: () => null }));
+// Мобильные панели гейтятся useSubsystem: по умолчанию стор подсистем пуст
+// (бэк передаёт `subsystems` на старте в App.tsx), и оба экрана отдают
+// «Раздел отключён». Включаем целевые подсистемы — гейт «выключено» покрыт
+// отдельно и не слабее: GraphMobile.test.tsx (code-graph, 0 запросов) и
+// ArchMobile.test.tsx (architecture, 0 запросов)
+vi.mock('../../lib/subsystems', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../lib/subsystems')>();
+  return {
+    ...orig,
+    useSubsystem: () => true,
+    isSubsystemEnabled: () => true,
+  };
+});
 
 // react/react-dom импортируются ПОСЛЕ стабов: canUseDOM вычисляется на загрузке react-dom
 const { act, createElement } = await import('react');
@@ -120,6 +133,6 @@ describe('мобильные экраны без полотна', () => {
     expect(doc.querySelector('iframe'), 'Viaduct на телефоне не открывается').toBeNull();
     expect(doc.querySelector('canvas'), 'холста нет').toBeNull();
     expect(doc.body.textContent, 'система отрисована строкой').toContain('AI Home');
-    expect(doc.body.textContent).toContain('Схема рисуется на компьютере');
+    expect(doc.body.textContent).toContain('Схема (холст) рисуется на компьютере');
   });
 });

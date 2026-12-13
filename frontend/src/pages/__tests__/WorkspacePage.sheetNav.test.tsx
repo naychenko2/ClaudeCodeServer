@@ -14,6 +14,10 @@
 //    (тот же предикат состава, что у каталога шторки — workspaceKeysFor).
 // П6д (R-П6 major 2): 5) чат из досье, открытого ПОВЕРХ документа, — центр в чате,
 //    doc-оверлей снят (уход из досье чистит и mobileDoc).
+// M2-W2D (хвост 61ccb7fd): 6) задача и коммит из досье ПОВЕРХ документа — те же
+//    оверлеи сняты (фикс чинил все три ухода, кейс был только для чата).
+// M2-W2Dд (блокер 1, ревью 7dec647d): 7) «В чат (вложением)» проведён к хосту —
+//    DocMobileScreen получает onAttachToChat, вложение доезжает чипом в композер.
 // Мутации, красящие кейсы: убрать setPanelSheetOpen(false) из любого из трёх путей —
 // шторка остаётся поверх, кейс краснеет; снять блок возврата из backFromChat или
 // backFromTask — после «назад» шторка не возвращается. П1д2: убрать активацию из
@@ -31,6 +35,7 @@ import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, te
 import { __test as sessionsListTest } from '../../lib/sessionsList';
 import { setPanelSheet } from '../../lib/panelSheetState';
 import { __test as chatReturnTest, findReturnTicket } from '../../lib/chatReturn';
+import { setOnline } from '../../lib/offline';
 
 // ── localStorage / sessionStorage: их читают модули при импорте (workspaceState,
 //     panelStackState, taskFilters), до module-level кода теста ──
@@ -60,7 +65,7 @@ const { store, sstore } = vi.hoisted(() => {
 // ── Записывающие заглушки тел панелей шторки: рисуют кнопку, зовущую переданный
 //     обработчик (сами тела панелей — не предмет теста, важна проводка) ──
 const sheetStubs = vi.hoisted(() => ({
-  reg: { dossier: null as any, terminal: null as any, preview: null as any, terminalView: null as any, previewView: null as any, hygieneCtx: null as any },
+  reg: { dossier: null as any, terminal: null as any, preview: null as any, terminalView: null as any, previewView: null as any, hygieneCtx: null as any, docScreen: null as any },
 }));
 vi.mock('../workspace/DossierHistoryPanel', async () => {
   const React = await import('react');
@@ -74,12 +79,15 @@ vi.mock('../workspace/DossierHistoryPanel', async () => {
       ]);
     },
     // П6: мобильный экран паспортов — тот же записывающий стаб (тестируется
-    // проводка обработчиков, а не тело экрана)
+    // проводка обработчиков, а не тело экрана). M2-W2D: «Показать изменения» —
+    // третий уход из досье (коммит), кейсы «поверх документа» проверяют его
+    // проводку наравне с чатом и задачей
     DossierMobileScreen: (p: any) => {
       sheetStubs.reg.dossier = p;
       return React.createElement('div', { 'data-testid': 'dossier-stub' }, [
         React.createElement('button', { key: 'c', onClick: () => p.onOpenChat('chatDossier') }, 'Открыть чат'),
         React.createElement('button', { key: 't', onClick: () => p.onOpenTask('taskD') }, 'Открыть задачу'),
+        React.createElement('button', { key: 'm', onClick: () => p.onOpenCommit('abc1237de', 'docs/a.md') }, 'Показать изменения'),
       ]);
     },
   };
@@ -87,8 +95,10 @@ vi.mock('../workspace/DossierHistoryPanel', async () => {
 // П6д (R-П6 major 2): экраны документа — записывающие стабы проводки.
 // DocsMobileList — кнопка открытия документа (openDocScreen), DocMobileScreen —
 // оверлей с кнопкой «История решений по файлу» (openDossierScreen). Сами экраны
-// тестируются в DocMobile.hash.test; здесь важен факт: уход из досье, открытого
-// ПОВЕРХ документа, снимает и документ (mobileDoc)
+// тестируются в DocMobile.hash.test и DocsKnowledgeMobile.test; здесь важны факты:
+// уход из досье, открытого ПОВЕРХ документа, снимает и документ (mobileDoc), и
+// хост передаёт DocMobileScreen onAttachToChat (M2-W2Dд, блокер 1) — пропсы
+// записываются в sheetStubs.reg.docScreen
 vi.mock('../workspace/DocsPanel', async () => {
   const React = await import('react');
   return {
@@ -97,9 +107,16 @@ vi.mock('../workspace/DocsPanel', async () => {
     DocsMobileList: (p: any) => React.createElement('div', { 'data-testid': 'docs-list-stub' }, [
       React.createElement('button', { key: 'd', onClick: () => p.onOpenDoc('docs/a.md') }, 'Открыть док'),
     ]),
-    DocMobileScreen: (p: any) => React.createElement('div', { 'data-testid': 'doc-overlay-stub' }, [
-      React.createElement('button', { key: 'l', onClick: () => p.onOpenDossiers(p.path) }, 'История решений по файлу'),
-    ]),
+    DocMobileScreen: (p: any) => {
+      sheetStubs.reg.docScreen = p;
+      return React.createElement('div', { 'data-testid': 'doc-overlay-stub' }, [
+        React.createElement('button', { key: 'l', onClick: () => p.onOpenDossiers(p.path) }, 'История решений по файлу'),
+        // «В чат (вложением)»: пункт меню экрана рисуется только при пропсе
+        // onAttachToChat; кнопка зовёт записанный обработчик хоста — проверяется
+        // ПРОВОДКА, а не тело экрана (тело — DocsKnowledgeMobile.test)
+        React.createElement('button', { key: 'a', onClick: () => p.onAttachToChat?.(p.path) }, 'Вложить в чат'),
+      ]);
+    },
   };
 });
 vi.mock('../workspace/panels', async () => {
@@ -491,6 +508,7 @@ describe('WorkspacePage: шторка панелей закрывается пр
     sheetStubs.reg.terminalView = null;
     sheetStubs.reg.previewView = null;
     sheetStubs.reg.hygieneCtx = null;
+    sheetStubs.reg.docScreen = null;
     svcState.services = [{ id: 'svc1', name: 'Dev-сервер', status: 'running', projectId: 'p1d' } as any];
     setAllSubsystems(SUBSET);
     slotDefs.value = [];
@@ -603,6 +621,103 @@ describe('WorkspacePage: шторка панелей закрывается пр
       expect(findNodeByAttr(container as any, 'data-testid', 'doc-overlay-stub'), 'doc-оверлей остался поверх чата').toBeNull();
       expect(findNodeByAttr(container as any, 'data-testid', 'dossier-stub'), 'оверлей досье остался поверх чата').toBeNull();
     } finally { root.unmount(); }
+  });
+
+  // M2-W2D (хвост 61ccb7fd на базе 5cfd2898b): фикс П6д чинил все три ухода
+  // (WorkspacePage.tsx:3796-3798), но кейс был только для чата — за задачами и
+  // коммитом проверки не было. Мутация: убрать setMobileDoc(null) из onOpenTask — кейс
+  // краснеет на «doc-оверлей остался поверх карточки задачи»; из onOpenCommit —
+  // на «doc-оверлей остался поверх просмотра коммита»
+  it('задача из досье при открытом документе: карточка в центре, оверлеев нет', async () => {
+    const { root, container } = await mountAdult(360, 'tasks');
+    try {
+      openPanelViaCatalog(container, 'Документация');
+      const openDoc = clickByLabel((globalThis as any).document.body, 'Открыть док');
+      expect(openDoc, 'кнопки «Открыть док» в списке документов нет').not.toBeNull();
+      act(() => { openDoc!(); });
+      expect(findNodeByAttr(container as any, 'data-testid', 'doc-overlay-stub'), 'doc-оверлей не открылся').not.toBeNull();
+      const toDossier = clickByLabel(container, 'История решений по файлу');
+      expect(toDossier, 'кнопки «История решений по файлу» нет').not.toBeNull();
+      act(() => { toDossier!(); });
+      const open = clickByLabel(container, 'Открыть задачу');
+      expect(open, 'кнопки «Открыть задачу» на экране досье нет').not.toBeNull();
+      act(() => { open!(); });
+      await act(async () => { vi.advanceTimersByTime(100); });
+      // Оверлеев нет: документ и досье сняты — центр под ними не остаётся
+      expect(findNodeByAttr(container as any, 'data-testid', 'doc-overlay-stub'), 'doc-оверлей остался поверх карточки задачи').toBeNull();
+      expect(findNodeByAttr(container as any, 'data-testid', 'dossier-stub'), 'оверлей досье остался поверх карточки задачи').toBeNull();
+      // Карточка задачи в центре: back «Назад к списку» (тот же признак, что в кейсе пути 2)
+      const close = findNodeByAttr(container as any, 'aria-label', 'Назад к списку');
+      expect(close, 'карточки задачи с кнопкой «назад» нет').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  it('коммит из досье при открытом документе: просмотр коммита в центре, оверлеев нет', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      openPanelViaCatalog(container, 'Документация');
+      const openDoc = clickByLabel((globalThis as any).document.body, 'Открыть док');
+      expect(openDoc, 'кнопки «Открыть док» в списке документов нет').not.toBeNull();
+      act(() => { openDoc!(); });
+      expect(findNodeByAttr(container as any, 'data-testid', 'doc-overlay-stub'), 'doc-оверлей не открылся').not.toBeNull();
+      const toDossier = clickByLabel(container, 'История решений по файлу');
+      expect(toDossier, 'кнопки «История решений по файлу» нет').not.toBeNull();
+      act(() => { toDossier!(); });
+      const open = clickByLabel(container, 'Показать изменения');
+      expect(open, 'кнопки «Показать изменения» на экране досье нет').not.toBeNull();
+      act(() => { open!(); });
+      await act(async () => { vi.advanceTimersByTime(100); });
+      // Оверлеев нет: документ и досье сняты
+      expect(findNodeByAttr(container as any, 'data-testid', 'doc-overlay-stub'), 'doc-оверлей остался поверх просмотра коммита').toBeNull();
+      expect(findNodeByAttr(container as any, 'data-testid', 'dossier-stub'), 'оверлей досье остался поверх просмотра коммита').toBeNull();
+      // Просмотр коммита в центре: GitCommitView смонтирован (шапка с «Закрыть»)
+      const close = findNodeByAttr(container as any, 'title', 'Закрыть');
+      expect(close, 'просмотра коммита с кнопкой «Закрыть» нет').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // M2-W2Dд (блокер 1, ревью 7dec647d): «В чат (вложением)» в мобильном документе
+  // достижим, только если хост передаёт onAttachToChat в DocMobileScreen — пункт
+  // меню рисуется лишь при этом пропсе. Старая проба передавала проп экрану
+  // НАПРЯМУЮ и маскировала отсутствие проводки в единственном продакшн-вызове
+  // WorkspacePage; здесь проводка проверяется живьём: каталог → документ →
+  // записанный обработчик хоста → чип вложения в композере чата. Мутация: снять
+  // onAttachToChat={handleAttachToChat} с вызова в хосте — кейс краснеет на
+  // «хост не передал onAttachToChat»
+  it('документ: «В чат (вложением)» проведён к хосту — вложение появляется в композере', async () => {
+    // Среда по умолчанию офлайн: navigator.onLine в node — undefined
+    // (lib/offline.ts:143), реальные request() при маунте (chatContext, talkDiag)
+    // падают и confirmOffline роняют флаг, Composer рисует заглушку
+    // «Отправка недоступна офлайн» (Composer.tsx:3004) — чипов вложения там не
+    // будет. Связь поднимаем ПОСЛЕ маунта (до него те запросы роняют флаг),
+    // в finally опускаем обратно (false эквивалентен исходному falsy для
+    // потребителей isOnline)
+    const { root, container } = await mountAdult();
+    act(() => { setOnline(true); });
+    try {
+      openPanelViaCatalog(container, 'Документация');
+      const openDoc = clickByLabel((globalThis as any).document.body, 'Открыть док');
+      expect(openDoc, 'кнопки «Открыть док» в списке документов нет').not.toBeNull();
+      act(() => { openDoc!(); });
+      const overlay = findNodeByAttr(container as any, 'data-testid', 'doc-overlay-stub');
+      expect(overlay, 'doc-оверлей не открылся').not.toBeNull();
+      expect(sheetStubs.reg.docScreen, 'DocMobileScreen не смонтирован').not.toBeNull();
+      expect(
+        typeof sheetStubs.reg.docScreen.onAttachToChat,
+        'хост не передал onAttachToChat документу — пункт меню недостижим',
+      ).toBe('function');
+      const attach = clickByLabel(overlay, 'Вложить в чат');
+      expect(attach, 'кнопки вложения в doc-оверлее нет').not.toBeNull();
+      act(() => { attach!(); });
+      await act(async () => { vi.advanceTimersByTime(100); });
+      // обработчик хоста записал в attachedFiles: ChatPanel/Composer дорисовали
+      // чип вложения (ChipX — aria-label «Убрать вложение <имя файла>»)
+      const chip = findNodeByAttr(container as any, 'aria-label', 'Убрать вложение a.md');
+      expect(chip, 'чипа вложения a.md в композере нет').not.toBeNull();
+    } finally {
+      root.unmount();
+      setOnline(false);
+    }
   });
 
   // Критерий c1, путь 3а: terminal.onSelect (П1д2, R-П1д major): уход из шторки в

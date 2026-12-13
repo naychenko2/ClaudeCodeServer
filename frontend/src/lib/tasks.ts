@@ -119,13 +119,24 @@ function touchOpened(id: string): void {
   emit();
 }
 
+// Tombstone удалённых id (M2-W2Tд-4, блокер): remove запоминает id, и поздний ответ
+// (в частности запоздавший успех ПРАВКИ, всё ещё «последний» по seq-гейту) не может
+// воскресить удалённую задачу фантомной карточкой — reconcile-пути (realtime deleted,
+// reload, drain 404) к тому моменту уже потреблены, tombstone — последняя линия
+// защиты. Id не переиспользуются: сервер выдаёт uuid, офлайн-создание — crypto.randomUUID.
+const _deletedTombstones = new Set<string>();
+
 // Полная задача, с которой работает человек (открытие, ответ мутации): держим полной
 function upsertOpened(task: Task) {
+  // Удалённая задача не «открывается»: ни слота в LRU, ни воскрешения (M2-W2Tд-4)
+  if (_deletedTombstones.has(task.id)) return;
   touchOpened(task.id);
   upsert(task);
 }
 
 function upsert(incoming: Task) {
+  // Tombstone: запоздавший realtime/drain-ответ по удалённой задаче в стор не идёт (M2-W2Tд-4)
+  if (_deletedTombstones.has(incoming.id)) return;
   const task = lightenTask(incoming);
   const idx = _tasks.findIndex(t => t.id === task.id);
   _tasks = idx >= 0
@@ -135,6 +146,8 @@ function upsert(incoming: Task) {
 }
 
 function remove(taskId: string) {
+  // Удаление запоминается: поздний upsert по этому id отбракуется (M2-W2Tд-4)
+  _deletedTombstones.add(taskId);
   const next = _tasks.filter(t => t.id !== taskId);
   if (next.length !== _tasks.length) {
     _tasks = next;
@@ -407,7 +420,9 @@ export async function createTask(projectId: string | null, dto: CreateTaskDto): 
 // нет), перетаскивание, форма правки — отдельной сверки в компонентах не нужно.
 // Удаление (deleteTask) тоже регистрируется в гейте: запоздавший успех более
 // старой акции не возвращает удалённую задачу в стор фантомной карточкой
-// (M2-W2Tд-3, блокер).
+// (M2-W2Tд-3, блокер). Но seq-гейт закрывает не всё: запоздавший успех ПРАВКИ
+// (он «последний») после потреблённого realtime deleted воскрешал задачу — с
+// M2-W2Tд-4 его гасит tombstone удалённых id (см. remove/upsert/upsertOpened).
 const _mutationSeq = new Map<string, number>();
 
 // Зафиксировать начатую мутацию задачи; вернуть её номер

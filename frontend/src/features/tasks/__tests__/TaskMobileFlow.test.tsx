@@ -34,6 +34,10 @@
 //  10. Снять регистрацию удаления в гейте (lib/tasks.ts deleteTask: убрать
 //     beginMutation и seq-сверку) → краснеет «поздний успех перетаскивания не
 //     воскрешает удалённую задачу» (M2-W2Tд-3, блокер).
+//  11. Снять tombstone (lib/tasks.ts: в remove убрать _deletedTombstones.add,
+//     в upsert/upsertOpened — проверки _deletedTombstones.has) → краснеет
+//     «поздний успех правки после удаления не воскрешает задачу (tombstone)»
+//     (M2-W2Tд-4, блокер).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { parseHTML } from 'linkedom';
@@ -51,6 +55,10 @@ const m = vi.hoisted(() => ({
   deferreds: [] as { resolve: (t: unknown) => void; reject: (e: Error) => void }[],
   createCalls: [] as { projectId: string | null; dto: Record<string, unknown> }[],
   deleteCalls: [] as string[],
+  // Режим delete: 'auto' — удалить сразу; 'deferred' — отложенный ответ (проба
+  // «удаление в полёте», M2-W2Tд-4)
+  deleteMode: 'auto' as 'auto' | 'deferred',
+  deleteDeferreds: [] as { resolve: () => void; reject: (e: Error) => void }[],
   // Счётчики запросов к проектам: фиктивный проект = любой запрос по id проекта
   projectGetCalls: [] as string[],
   membersListCalls: [] as string[],
@@ -122,9 +130,20 @@ vi.mock('../../../lib/api', () => ({
         m.serverTasks[idx] = next;
         return Promise.resolve({ ...next });
       },
-      delete: async (id: string) => {
+      delete: (id: string) => {
         m.deleteCalls.push(id);
+        if (m.deleteMode === 'deferred') {
+          return new Promise<void>((resolve, reject) => {
+            m.deleteDeferreds.push({
+              // успех также убирает с «сервера»: стор к этому моменту уже
+              // потребил удаление по realtime (проба M2-W2Tд-4)
+              resolve: () => { m.serverTasks = m.serverTasks.filter(t => t.id !== id); resolve(); },
+              reject,
+            });
+          });
+        }
         m.serverTasks = m.serverTasks.filter(t => t.id !== id);
+        return Promise.resolve();
       },
       search: async () => [],
       featuresIndex: async () => ({ features: [], chats: {} }),
@@ -160,8 +179,12 @@ vi.mock('../../../lib/api', () => ({
     auth: { me: async () => { throw new Error('no auth'); } },
   },
 }));
+// Хендлеры стора перехватываются: проба M2-W2Tд-4 стреляет realtime task_changed
+const rt = vi.hoisted(() => ({ handlers: [] as ((msg: Record<string, unknown>) => void)[] }));
 vi.mock('../../../lib/signalr', () => ({
-  joinUser: async () => {}, onMessage: () => () => {}, onReconnected: () => () => {},
+  joinUser: async () => {},
+  onMessage: (fn: (msg: Record<string, unknown>) => void) => { rt.handlers.push(fn); return () => {}; },
+  onReconnected: () => () => {},
   onProjectMembersChanged: () => () => {},
 }));
 vi.mock('../../../lib/idb', () => ({
@@ -237,7 +260,7 @@ const { MoveToColumnSheet } = await import('../MoveToColumnSheet');
 const { TasksPanel } = await import('../TasksPanel');
 const { TaskBoard, applyBoardDrop } = await import('../board/TaskBoard');
 const { BoardColumnsDialog } = await import('../board/BoardColumnsDialog');
-const { reloadTasks, getTaskById, todayIso, addDaysIso, updateTask, deleteTask } = await import('../../../lib/tasks');
+const { reloadTasks, getTaskById, todayIso, addDaysIso, updateTask, deleteTask, ensureTasksLoaded } = await import('../../../lib/tasks');
 const { setOnline, OfflineError } = await import('../../../lib/offline');
 type ReactEl = import('react').ReactElement;
 
@@ -321,6 +344,7 @@ beforeEach(async () => {
   m.updateMode = 'auto';
   m.updateCalls.length = 0; m.deferreds.length = 0;
   m.createCalls.length = 0; m.deleteCalls.length = 0;
+  m.deleteMode = 'auto'; m.deleteDeferreds.length = 0;
   m.projectGetCalls.length = 0; m.membersListCalls.length = 0;
   m.boardColumnsCalls.length = 0; m.toasts.length = 0;
   m.nextId = 100;
@@ -969,5 +993,49 @@ describe('M2-W2Tд-2: поздний отказ, обход шторки, све
     expect(errorsOf().some(t => t.body.includes('400'))).toBe(true);
     // Стор на фактическом состоянии сервера (применённый A), а не на пред-A
     expect(getTaskById('r8')!.status).toBe('inProgress');
+  });
+});
+
+// ============================================================================
+// M2-W2Tд-4: условный remove и tombstone (вердикт ec1f8339, блокер)
+// ============================================================================
+describe('M2-W2Tд-4: tombstone удалённого id — поздние ответы не воскрешают', () => {
+  // Трасса вердикта: delete (seq=1, в полёте) → правка той же задачи (update
+  // seq=2) → realtime deleted потреблён (remove без tombstone) → запоздавший
+  // успех ПРАВКИ всё ещё «последний» по гейту (:446) и воскрешает задачу,
+  // запоздавший успех delete (seq=1) гейт пропускает молча (:475).
+  // Reconcile-пути уже потреблены — без tombstone фантомная карточка удалённой
+  // задачи висит до reload.
+  it('поздний успех правки после удаления не воскрешает задачу (tombstone)', async () => {
+    // проводим realtime: стор подписывается на task_changed — хендлеры в rt
+    await act(async () => { await ensureTasksLoaded(); });
+    await seed([task({ id: 'rd1', projectId: 'p-r' }) as never]);
+    m.deleteMode = 'deferred';
+    m.updateMode = 'deferred';
+    // seq=1: удаление в полёте; seq=2: правка той же задачи — ответ тоже в полёте
+    const pDel = deleteTask('rd1');
+    const pUpd = updateTask('rd1', { status: 'done' });
+    expect(m.deleteCalls).toEqual(['rd1']);
+    expect(m.updateCalls).toHaveLength(1);
+    // Сервер удаление уже обработал: realtime deleted потреблён — remove
+    await act(async () => {
+      rt.handlers.forEach(fn => fn({ type: 'task_changed', action: 'deleted', task: task({ id: 'rd1', projectId: 'p-r' }) }));
+    });
+    expect(getTaskById('rd1')).toBeUndefined();
+    // Кандидат 5: realtime-upsert по удалённой задаче тоже не проходит в стор
+    await act(async () => {
+      rt.handlers.forEach(fn => fn({ type: 'task_changed', action: 'updated', task: task({ id: 'rd1', projectId: 'p-r', status: 'done' }) }));
+    });
+    expect(getTaskById('rd1')).toBeUndefined();
+    // Поздний успех правки: по seq она всё ещё «последняя» — гейт не спасает,
+    // останавливает только tombstone
+    await act(async () => {
+      m.deferreds[0].resolve({ ...task({ id: 'rd1', projectId: 'p-r' }), status: 'done' });
+      await pUpd;
+    });
+    expect(getTaskById('rd1')).toBeUndefined();
+    // Поздний успех удаления (seq=1) гейт пропускает молча: задача всё ещё отсутствует
+    await act(async () => { m.deleteDeferreds[0].resolve(); await pDel; });
+    expect(getTaskById('rd1')).toBeUndefined();
   });
 });

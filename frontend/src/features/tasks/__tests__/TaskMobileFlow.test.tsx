@@ -1115,3 +1115,63 @@ describe('M2-W2Tд-5: reload снимает след воскрешённой з
     expect(getTaskById('rz2')).toBeUndefined();
   });
 });
+
+// ============================================================================
+// Финал-д, пункт 3 (вердикт bf75cd86, «не определяет возврат»): проба узкой гонки
+// «DELETE успешно завершён → начата более новая мутация → уведомление об удалении
+// не получено» — окно фантомной карточки и два пути восстановления
+// ============================================================================
+describe('Финал-д, пункт 3: проба — успех удаления, более новая мутация, потеря уведомления', () => {
+  // Трасса (tasks.ts): deleteTask регистрируется в гейте (beginMutation seq=1, :504),
+  // затем для той же задачи начинается updateTask (seq=2, :476). DELETE отвечает успехом:
+  // гейт :510 видит более новую акцию — remove (:154) пропускается, tombstone не ставится.
+  // Если уведомление realtime deleted (:179) не получено, задача остаётся в сторе
+  // фантомной карточкой до события или пересинхронизации. Проба фиксирует окно и оба
+  // пути восстановления; поведение продукта не меняется.
+  it('окно фантомной карточки: проба — remove пропущен, штатное событие стор восстанавливает', async () => {
+    await act(async () => { await ensureTasksLoaded(); });
+    await seed([task({ id: 'rn1', projectId: 'p-r' }) as never]);
+    m.deleteMode = 'deferred';
+    m.updateMode = 'deferred';
+    const pDel = deleteTask('rn1');                     // seq=1: удаление в полёте
+    const pUpd = updateTask('rn1', { status: 'done' }); // seq=2: более новая мутация, тоже в полёте
+    expect(m.deleteCalls).toEqual(['rn1']);
+    // DELETE успешно завершён: мок убрал задачу с «сервера»
+    await act(async () => { m.deleteDeferreds[0].resolve(); await pDel; });
+    // Проба: tasks.ts:510 пропустил remove (isLatestMutation ложно) — задача в сторе,
+    // tombstone не поставлен, уведомление об удалении не получено
+    expect(getTaskById('rn1'), 'проба: задача в сторе — remove пропущен гейтом').toBeTruthy();
+    // Более новая мутация: сервер задачу уже удалил — отказ
+    await act(async () => {
+      m.deferreds[0].reject(new Error('404 не принято'));
+      await pUpd.catch(() => {});
+    });
+    expect(getTaskById('rn1'), 'фантом: отказ не почистил стор').toBeTruthy();
+    // Путь восстановления 1 — штатное событие: realtime deleted → remove чистит стор
+    await act(async () => {
+      rt.handlers.forEach(fn => fn({ type: 'task_changed', action: 'deleted', task: task({ id: 'rn1', projectId: 'p-r' }) }));
+    });
+    expect(getTaskById('rn1')).toBeUndefined();
+  });
+
+  it('путь восстановления 2 — пересинхронизация: reloadTasks убирает фантомную карточку', async () => {
+    await act(async () => { await ensureTasksLoaded(); });
+    await seed([task({ id: 'rn2', projectId: 'p-r' }) as never]);
+    m.deleteMode = 'deferred';
+    m.updateMode = 'deferred';
+    const pDel = deleteTask('rn2');
+    const pUpd = updateTask('rn2', { status: 'done' });
+    await act(async () => { m.deleteDeferreds[0].resolve(); await pDel; });
+    await act(async () => {
+      m.deferreds[0].reject(new Error('404 не принято'));
+      await pUpd.catch(() => {});
+    });
+    // Фантом до пересинхронизации: стор не почистился, на «сервере» задачи нет
+    expect(getTaskById('rn2')).toBeTruthy();
+    expect(m.serverTasks.map(t => t.id)).not.toContain('rn2');
+    // Пересинхронизация: mergePending с пустой очередью возвращает серверный список
+    // (taskOutbox.ts:272) — фантомная карточка выпадает из стора
+    await act(async () => { await reloadTasks(); });
+    expect(getTaskById('rn2')).toBeUndefined();
+  });
+});

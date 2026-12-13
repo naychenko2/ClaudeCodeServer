@@ -44,6 +44,11 @@ const { store, sstore } = vi.hoisted(() => {
     protocol: 'http:', host: 'x', pathname: '/', search: '',
   };
   (globalThis as any).window.matchMedia = () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} });
+  // Module-level side effect of pointer.ts (stack: components/ui/index.ts:11 → PanelShell.tsx:5
+  // → pointer.ts:21): at import time it registers a pointerdown listener on window.
+  // Without a stub, loading the test file crashes, and the double-click check never runs.
+  (globalThis as any).window.addEventListener = () => {};
+  (globalThis as any).window.removeEventListener = () => {};
   const mkNode = () => ({
     nodeType: 1, nodeName: 'DIV', style: { setProperty: () => {}, removeProperty: () => {} },
     dataset: {}, attributes: {}, childNodes: [], appendChild: (c: any) => c,

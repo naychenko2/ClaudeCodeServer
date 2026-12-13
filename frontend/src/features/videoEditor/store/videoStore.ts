@@ -540,9 +540,13 @@ export async function patchFilm(scope: string, sessionId: string, path: string, 
     emit();
     return true;
   } catch (e) {
-    // Отказ и конфликт операцию освобождают: повтор возможен руками, автоповтора нет
-    filmApply(fk, id, gen);
-    const conflict = filmConflict(e);
+    // Отказ и конфликт операцию освобождают: повтор возможен руками, автоповтора нет.
+    // videoRace: запоздалый ответ судится проверкой поколения, как и успех. Если свежее
+    // поколение уже начато (более новая правка в полёте или записана), этот отказ устарел:
+    // снимок конфликт-ответа затёр бы актуальное состояние, а filmTouch поднял поколение
+    // выше успешного ответа более новой правки — и тот был бы отбракован filmApply
+    const fresh = filmApply(fk, id, gen);
+    const conflict = fresh && filmConflict(e);
     if (conflict) {
       if (conflict.state) {
         filmTouch(fk);
@@ -550,7 +554,7 @@ export async function patchFilm(scope: string, sessionId: string, path: string, 
         emit();
       } else await loadFilm(scope, sessionId, path, true);
       showToast('Фильм только что поменяли в другом месте — показываем свежий', '', 'info');
-    } else {
+    } else if (fresh) {
       showToast(errorText(e), '', 'error');
     }
     return false;

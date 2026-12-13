@@ -390,6 +390,32 @@ describe('videoRace: чтение фильма и правки за время �
     expect(getFilm('c1', FILM_PATH).state?.revision).toBe('patched');
   });
 
+  // Финал-д, пункт 2 (вердикт bf75cd86): асимметрия поколения в ветке 409. Запоздалый
+  // конфликт со старым снимком не пишет в стор и не поднимает поколение: filmTouch
+  // поднял бы поколение выше успешного ответа более новой правки B — и тот был бы
+  // отбракован filmApply. Мутация «игнорировать проверку» (fresh=true вместо результата
+  // filmApply) краснит этот сценарий: стор оседает в снимке конфликт-ответа
+  it('запоздалый 409 со старым снимком: не затирает состояние и не отбрасывает ответ нового поколения', async () => {
+    __setFilm('c1', FILM_PATH, film());
+    let rejectA!: (e: unknown) => void;
+    let resolveB!: (v: FilmState) => void;
+    vi.spyOn(videoApi, 'patchFilm')
+      .mockImplementationOnce(() => new Promise<FilmState>((_res, rej) => { rejectA = rej; }))
+      .mockImplementationOnce(() => new Promise<FilmState>(res => { resolveB = res; }));
+    // Две разные правки в полёте: A (старшее поколение) и B (новее)
+    const pA = patchFilm('p1', 'c1', FILM_PATH, [{ op: 'trim', index: 0, trim: [1, 8] }]);
+    const pB = patchFilm('p1', 'c1', FILM_PATH, [{ op: 'move', from: 0, to: 1 }]);
+    // A получает запоздалый 409: конфликт несёт снимок сервера на момент обработки
+    rejectA(Object.assign(new Error('конфликт'), { status: 409, body: { code: 'revision_conflict', state: film({ revision: 'stale-snapshot' }) } }));
+    expect(await pA).toBe(false);
+    // Проба: устаревший конфликт не записался — стор остаётся доредакционном
+    expect(getFilm('c1', FILM_PATH).state?.revision).toBe('9f2c');
+    // B (новее поколение) отвечает следом: его результат должен лечь в стор, а не быть отброшен
+    resolveB(film({ revision: 'patched-B' }));
+    expect(await pB).toBe(true);
+    expect(getFilm('c1', FILM_PATH).state?.revision).toBe('patched-B');
+  });
+
   it('сбой чтения не пишет устаревшее состояние поверх правки, применённой за время чтения', async () => {
     __applyThreads('c1', 'p1', threads(1, [scene('s1')]));
     __setFilm('c1', FILM_PATH, film());

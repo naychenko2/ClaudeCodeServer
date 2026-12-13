@@ -41,6 +41,21 @@ namespace ClaudeHomeServer.Services.Team;
 // в ядро незачем: координатор уже инъектирован сюда).
 internal sealed class TeamPlanService
 {
+    // P2-6: режим «план ведёт задача» — ЯВНОЕ поле Executor этапа plan маршрута фичи
+    // штаба = "task" (WorkflowStageExecutors.Task). Читается СЫРОЕ поле (образец —
+    // StageGates.IsApprovalExplicit и решение P2-4 в TaskManager.RoutePlanIsStaff):
+    // дефолт резолвера StageGates.For для штабной фичи — staff, он неотличим от явного.
+    // Маршрута нет, поля нет или фичи нет — режим выключен (встроенный планировщик,
+    // прежнее поведение). Легаси-маршруты builtin-team до v2 (поля Executor нет) —
+    // тоже staff: переключение режима возможно только с подтверждённым маршрутом v2.
+    internal static bool PlanLedByTask(TaskManager? tasks, string? featureId)
+    {
+        if (tasks is null || featureId is null) return false;
+        var epic = tasks.GetById(featureId);
+        return epic?.Workflow?.Stages.FirstOrDefault(s => s.Role == TaskRoles.Plan)?.Executor
+            == WorkflowStageExecutors.Task;
+    }
+
     private readonly SessionManager _sessions;
     private readonly ITeamHistoryStore _history;
     private readonly ITeamRunState _run;
@@ -115,10 +130,7 @@ internal sealed class TeamPlanService
         await _coordinator.BroadcastTeamPlanningStartedAsync(sessionId, empty, plannerPersonaId);
 
         var planning = await _planning.CreatePlanAsync(session, ownerId, request, projectHint, ct,
-            previous, feedback,
-            // Остаток бюджета итерации в промпт планировщика (волна 4 team-blocker-honest):
-            // без этого планировщик режет работу на 9 волн при потолке 4 (прод 2026-09-09).
-            budget: session.TeamImplement?.Budget);
+            previous, feedback);
         if (planning.Plan is null)
         {
             // Событие «планировщик закончил» с отказом — фронт снимет спиннер и покажет
@@ -175,6 +187,19 @@ internal sealed class TeamPlanService
         // И M7: авто-подтверждение — только за вводной человека, агентская идёт через карточку.
         var additional = fromHuman && !replanning
             && session.TeamImplement is { PlanCardId: not null, AutoWaves: true, Stopped: false };
+        // S-AP (пункт 6): новый маршрут, у этапа plan ЗАМОРОЖЕННОГО RouteStage Approval
+        // задан ЯВНО true — добавочный план НЕ авто-утверждается: ждёт явного решения
+        // (additional=false → Phase=Confirming, карточка ждёт «Запустить»/«Изменить план»).
+        // Старый маршрут (поля Approval нет) — поведение прежнее (авто-утверждение).
+        // Проверка по СЫРОМУ полю маршрута (StageGates.IsApprovalExplicit), НЕ по резолверу:
+        // дефолт резолвера для staff+plan — true, он неотличим от явного и запер добавочные
+        // планы старых маршрутов (мутация «читать резолвер вместо сырого поля» красит
+        // AddWaves_СтарыйМаршрут_Авто).
+        if (additional && _tasks is not null && session.TeamImplement?.FeatureId is { } approvalFeatureId
+            && _tasks.GetById(approvalFeatureId) is { } approvalEpic
+            && StageGates.IsApprovalExplicit(
+                approvalEpic.Workflow?.Stages.FirstOrDefault(s => s.Role == TaskRoles.Plan)))
+            additional = false;
         if (additional) plan.Approved = true;
 
         // Развилка «активный vs диск» спрятана внутри шва SavePlanCardAsync.
@@ -248,11 +273,17 @@ internal sealed class TeamPlanService
         else await _history.PublishTeamEscalationAsync(sessionId, card);
 
         // Раздача — тем же путём, что «Запустить» и авто-волна: план у TeamWaveService.
-        // Повод UserCommand: добавочная волна разворачивается вводной человека — точки
-        // контроля уже пройдены, гейт авто-волн ей не нужен.
+        // S-AP (пункт 6, таблица инварианта): добавочный план СТАРОГО маршрута (поля
+        // Approval нет) авто-утверждён — явного решения человека по версии не было, волна
+        // раздаётся автоматически. Повод StateCatchUp (авто): волна выводит автор решения
+        // "auto" и пишет plan-артефакт уже approved. Гейт авто-волн не срабатывает: у
+        // добавочного плана AutoWaves=true (проверка выше), а гейт смотрит только на
+        // StateCatchUp при СНЯТЫХ авто-волнах. Новый маршрут с ЯВНЫМ Approval до сюда не
+        // доходит: выше additional=false, карточка ждёт «Запустить»/«Изменить план» — там
+        // решение человека ставит волна по поводу UserCommand (автор — человек).
         if (_coordinator.WaveStarter is { } starter)
         {
-            try { await starter(session, plan, TeamWaveTrigger.UserCommand); }
+            try { await starter(session, plan, TeamWaveTrigger.StateCatchUp); }
             catch (Exception ex)
             {
                 _log.LogError(ex, "Раздача добавочной волны по плану {PlanId} (чат {SessionId}) не удалась",
@@ -321,6 +352,17 @@ internal sealed class TeamPlanService
         if (_sessions.GetById(sessionId) is not { } session) return;
         if (session.TeamImplement is not { } team) return;
 
+        // P2-6: режим «план ведёт задача» — встроенный планировщик НЕ запускается: план
+        // строит plan-задача фичи (role=plan с PlanSteps), а карточку плана публикует
+        // адаптер TeamWaveService по её завершении. Карточка отказа здесь не ставится
+        // (повторять нечего — повтор по вводной упрётся в тот же режим), вместо неё
+        // человек получает карточку с объяснением, откуда возьмётся план.
+        if (PlanLedByTask(_tasks, team.FeatureId))
+        {
+            await PublishPlanLedByTaskCardAsync(session, team, request);
+            return;
+        }
+
         // Вводная и правка сохраняются на состоянии ДО планировщика: при его отказе человек
         // сможет повторить планирование кнопкой карточки, не проходя интервью заново и не
         // теряя правку (повтор обязан пересобирать план по той же правке).
@@ -372,6 +414,34 @@ internal sealed class TeamPlanService
             // в словарь уже не вернётся (создание всегда новый), а флаг читают ТОЛЬКО через
             // него (гард тупика, sweep через IsSessionBusy).
             _run.SetPlanningInFlight(sessionId, false);
+        }
+    }
+
+    // P2-6: карточка «план ведёт задача планировщика» — отказ встроенного планировщика
+    // в режиме Executor=task. Кнопки повтора нет: retryPlan упёрся бы в тот же режим.
+    // Публикация через тот же шов, что у карточки отказа планировщика (EscalationRaiser
+    // либо напрямую в историю): молчаливого тупика не бывает.
+    private async Task PublishPlanLedByTaskCardAsync(Session session, SessionTeamImplement team,
+        string request)
+    {
+        var card = new TeamEscalation
+        {
+            Kind = TeamEscalationKind.ProductDecision,
+            Title = "План ведёт задача планировщика",
+            Details = TeamImplementPrompts.PlanLedByTaskDetails(request),
+            // C1c (I5): номер волны — из снимка step-задач (вычисляемое значение).
+            Wave = TeamStageReader.ReadWave(session.Id, team, _tasks).WaveNumber,
+            Actions = [],
+        };
+        try
+        {
+            if (_coordinator.EscalationRaiser is { } raise) await raise(session, card);
+            else await _history.PublishTeamEscalationAsync(session.Id, card);
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Карточка «план ведёт задача» не опубликована (чат {SessionId})",
+                session.Id);
         }
     }
 }

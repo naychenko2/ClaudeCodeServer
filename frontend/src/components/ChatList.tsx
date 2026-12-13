@@ -20,6 +20,7 @@ import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 import { useChatFilters, useSanitizePersonaFilter, matchChatFilter, isDefaultFilters, defaultChatFiltersKeepingView, buildHiddenReason, isArchivedChat, chatStatusOf, sortKeyOf, ARCHIVE_EMPTY_TITLE, ARCHIVE_EMPTY_SUBTITLE, type ChatGroupBy } from '../lib/chatFilters';
 import { buildChatTreeRows, splitChatTreeByRoots, rootChatForSection, useTreeCollapse } from '../lib/chatTree';
 import { useBgWorkPresence } from '../lib/agentsPresence';
+import { useFeaturesIndex } from '../lib/featuresIndex';
 import { useLastMechanicVersion } from '../lib/lastMechanic';
 import { ChatCard } from './ChatCard';
 import { useHoverWarm } from '../hooks/useSession';
@@ -138,6 +139,17 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
   // Чаты с живой фоновой работой (агенты или команда в фоне) — считаются работающими
   // в счётчике свёрнутой ветки, как и в переливе самой карточки
   const bgWorkIds = useBgWorkPresence();
+
+  // Ключевые чаты индекса (GLOBAL-срез, тот же, что у «По фичам» в хабе —
+  // ChatsHubViews, без нового запроса): исключение из свёртки родительской ветки
+  // (решение владельца 12.12). Опознаватель — ТОЛЬКО индекс (feature.keySessionId).
+  const globalFeatureIndex = useFeaturesIndex(null);
+  const keyChatIds = useMemo(() => {
+    const ids = new Set<string>();
+    // «?? []» — стор не валидирует ответ api: тестовые заглушки отдают не-индекс
+    for (const f of globalFeatureIndex.features ?? []) if (f.keySessionId) ids.add(f.keySessionId);
+    return ids;
+  }, [globalFeatureIndex]);
 
   // Список лежит в карточке с шапкой — контролы уедут туда сами (PanelHeaderSlot),
   // и собственная полоса тулбара в теле не нужна
@@ -269,13 +281,13 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
       // Замер L1 (разрез §6.4): сборка дерева и сортировка глобального списка —
       // фаза «группировка+сортировка» обычного режима (тот же маркер, что в SessionList)
       performance.mark('cpw2:group-tree:start');
-      const t = buildChatTreeRows(chats, { isVisible, collapsedIds, expandedIds, activeId, sortOrder, bgWorkIds });
+      const t = buildChatTreeRows(chats, { isVisible, collapsedIds, expandedIds, activeId, sortOrder, bgWorkIds, keyChatIds });
       performance.mark('cpw2:group-tree:end');
       performance.measure('cpw2:group-tree', 'cpw2:group-tree:start', 'cpw2:group-tree:end');
       return t;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [chats, sortOrder, collapsedIds, expandedIds, activeId, filters, bgWorkIds, readVersion],
+    [chats, sortOrder, collapsedIds, expandedIds, activeId, filters, bgWorkIds, readVersion, keyChatIds],
   );
   // Чаты ТЕКУЩЕЙ оси: обычный список — неархивные, режим «Архивные» — архивные.
   // Всё, что считается «скрыто фильтрами» и «чатов нет», меряется по этому
@@ -412,12 +424,14 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
 
   const dayGroups = groupBy === 'days' ? groupChats(treeSegments.map(x => x.rootChat), sortOrder) : [];
 
-  // leadingInset — место под контрол ветки дерева
-  const renderCard = (chat: Session, leadingInset = 0) => (
+  // leadingInset — место под контрол ветки дерева; featureRole — метка роли в фиче
+  // для строки-исключения свёртки («ключевой», передаёт ChatTreeBranch)
+  const renderCard = (chat: Session, leadingInset = 0, featureRole?: string) => (
     <ChatCard
       key={chat.id}
       session={chat}
       leadingInset={leadingInset}
+      featureRole={featureRole}
       isActive={chat.id === activeId}
       isMobile={isMobile}
       fallbackName="Новый чат"

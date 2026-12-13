@@ -113,7 +113,7 @@ export function EffortPicker({
       {open && (
         <Menu
           onClose={() => setOpen(false)}
-          isMobile={mobile}
+          isMobile={isMobile}
           align="right"
           top={height + 6}
           minWidth={280}

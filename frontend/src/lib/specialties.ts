@@ -99,6 +99,12 @@ export function useSpecialtyCatalog(): SpecialtyCatalogEntry[] | null {
 // слоя, наследник правила "any" из v1). Ключ без пары в каталоге — как есть.
 export const ANY_SPECIALTY = 'any';
 
+// Эффективный ключ специальности персоны: ключ записи реестра сильнее встроенного
+// (зеркало PersonaManager.PersonaSpecialtyKey на бэке). Нет обоих — 'none'.
+export function specialtyOf(p: { specialtyKey?: string | null; specialty?: string | null }): string {
+  return p.specialtyKey ?? p.specialty ?? 'none';
+}
+
 export function specialtyLabel(catalog: SpecialtyCatalogEntry[] | null, key: string): string {
   if (key === ANY_SPECIALTY) return 'Любая специальность';
   return catalog?.find(e => e.key === key)?.label ?? key;

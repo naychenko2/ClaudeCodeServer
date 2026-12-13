@@ -52,7 +52,7 @@ public class SpecialtyPromptSectionsControllerTests : IClassFixture<TestWebAppli
 
         var specialties = catalog.GetProperty("specialties");
         specialties.EnumerateObject().Select(p => p.Name).Should().HaveCount(14,
-            "все специальности, кроме none");
+            "все встроенные специальности, кроме none");
         specialties.EnumerateObject().Should().NotContain(p => p.Name == "none");
 
         // Дефолты аналитика: история вкл с текстом, граф кода — выкл, но текст есть

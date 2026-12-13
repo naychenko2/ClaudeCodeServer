@@ -2,7 +2,7 @@
 // бейджа/маркера. Тексты — дословно из docs/architecture/team-implement-mode.md («Тексты»)
 // и макета docs/mockups/team-implement-mode.html (короткие формы маркера).
 
-import type { ChatItem, SessionTeamImplement, TeamEscalationKind, TeamImplementBudget, TeamImplementStage, TeamPlan, TeamWaveLiveness, TeamWavePulse, TeamWaveTask, TeamWaveTaskStatus } from '../types';
+import type { ChatItem, SessionTeamImplement, TeamEscalationKind, TeamImplementStage, TeamPlan, TeamWaveLiveness, TeamWavePulse, TeamWaveTask, TeamWaveTaskStatus } from '../types';
 import { teamMechanic } from '../features/team/teamMechanics';
 import { MODE_META, type Mode } from './modes';
 
@@ -228,10 +228,11 @@ export function teamImplementBadgeText(stage: TeamImplementStage, waveNumber: nu
 // узнают из их карточек в ленте, а не из тултипа бейджа)
 export const TEAM_IMPLEMENT_DESCRIPTION = 'Чат в режиме штаба — задачи ставятся исполнителям';
 
-// Тултип чипа «Авто» (текст тумблера + подпись из плана, дословно из спеки)
-// Коротко: «не спрашиваем → команда сама → пока есть бюджет»
+// Тултип чипа «Авто» (текст тумблера + подпись из плана). Бюджет итерации снят
+// (фича «Снять бюджетные лимиты», 12.12.2026) — про остаток не говорим
+// Коротко: «не спрашиваем → команда сама → волна за волной»
 export const TEAM_IMPLEMENT_AUTO_TITLE =
-  'Не спрашивать перед стартом. Команда работает сама, пока хватает бюджета';
+  'Не спрашивать перед стартом. Команда работает сама, волна за волной';
 
 // Подпись свёрнутой карточки запущенного плана. «Идёт волна N из M» — только когда
 // волна реально идёт (waveNumber > 0: на стадии idle бэкенд обнуляет номер) И карточка —
@@ -361,23 +362,6 @@ export function teamImplementBadgeAt(
   };
 }
 
-// Расход бюджета итерации для поповера бейджа: задачи и волны — то, по чему человек
-// понимает, близко ли исчерпание. Остальные потолки (запуски, перевыдачи, пробуждения)
-// в строку не выносим — она должна читаться с одного взгляда
-export function teamBudgetLine(budget: TeamImplementBudget): string | null {
-  if (!budget || budget.maxTasks <= 0) return null;
-  return `Бюджет итерации: задачи ${budget.tasksUsed} из ${budget.maxTasks} · волны ${budget.wavesUsed} из ${budget.maxWaves}`;
-}
-
-// Бюджет на исходе: подсвечиваем строку, пока остановка ещё не случилась
-export function teamBudgetTight(budget: TeamImplementBudget): boolean {
-  if (!budget || budget.maxTasks <= 0) return false;
-  const left = (used: number, max: number) => (max > 0 ? max - used : Number.POSITIVE_INFINITY);
-  return left(budget.tasksUsed, budget.maxTasks) <= 2
-    || left(budget.wavesUsed, budget.maxWaves) <= 1
-    || left(budget.runsUsed, budget.maxRuns) <= 3;
-}
-
 // Тон карточки остановки: warning — проблема ждёт человека (8 триггеров таблицы),
 // success — гейт «волна закрыта, запускать следующую?», muted — пауза по команде человека,
 // work — штатный ход событий, команда работает прямо сейчас (accent, как у бейджа режима).
@@ -394,6 +378,10 @@ export function teamEscalationTone(kind: TeamEscalationKind): TeamEscalationTone
     case 'needsClarification':
       return 'muted';
     case 'waveAdded': return 'work';
+    // Серия пробуждений без прогресса (12.12.2026) — информационная карточка:
+    // практику не останавливает, решения не требует. Спокойный тон, как у паузы:
+    // янтарный warning читался бы «команда встала и ждёт тебя»
+    case 'coordinatorSpinning': return 'muted';
     // Сторож фичи (В2-W2): фича стоит и ждёт решения человека — проблема, а не
     // плановая пауза. Явный кейс, чтобы вид не читался как «незнакомый с бэка»
     case 'feature_stalled': return 'warning';
@@ -403,6 +391,21 @@ export function teamEscalationTone(kind: TeamEscalationKind): TeamEscalationTone
     case 'discussionOutcome': return 'muted';
     default: return 'warning';
   }
+}
+
+// Виды, которые фронт знает (зеркало объединения TeamEscalationKind). Снятие budgetExhausted
+// (фича «Снять бюджетные лимиты», 12.12.2026) оставило в СТАРЫХ транскриптах историю
+// с этим wire-токеном — и бэкенд в принципе может прислать незнакомый вид раньше, чем
+// фронт его опишет. Для неизвестного вида карточка показывается только текстом:
+// даже если actions пришли в истории, RespondTeamEscalation по такому виду не зовём
+const KNOWN_TEAM_ESCALATION_KINDS: ReadonlySet<string> = new Set([
+  'blocker', 'taskFailed', 'planDeviation', 'checkFailed', 'productDecision',
+  'waveStalled', 'waveGate', 'stopped', 'waveAdded', 'needsClarification',
+  'coordinatorSpinning', 'feature_stalled', 'discussionOutcome',
+]);
+
+export function isTeamEscalationKindKnown(kind: string): boolean {
+  return KNOWN_TEAM_ESCALATION_KINDS.has(kind);
 }
 
 // Сторож фичи (В2-W2): карточка «фича стоит» публикуется в КЛЮЧЕВОМ чате фичи,
@@ -455,10 +458,11 @@ export function teamEscalationCtxMode(hasStaffMode: boolean, items: ChatItem[]):
 }
 
 // Информационная карточка: практика НЕ остановлена, работа идёт (зеркало
-// TeamEscalationKindExtensions.IsInformational на бэке). В ленте такая карточка не
-// должна читаться как «команда встала и ждёт тебя»: кнопка — не главное действие
+// TeamEscalationKindExtensions.IsInformational на бэке — WaveAdded или
+// CoordinatorSpinning). В ленте такая карточка не должна читаться как «команда
+// встала и ждёт тебя»: кнопка — не главное действие, полоса «ждёт решения» — не поднимается
 export function teamEscalationInformational(kind: TeamEscalationKind): boolean {
-  return kind === 'waveAdded';
+  return kind === 'waveAdded' || kind === 'coordinatorSpinning';
 }
 
 // Details карточки — markdown (его пишет модель), рендерится MarkdownContent. Правим
@@ -496,8 +500,8 @@ export function teamEscalationNeedsComment(kind: TeamEscalationKind): boolean {
 // стадии висит в истории, но команда ею не управляет, и полоса «ждём вашего решения»
 // была бы ложью.
 //
-// Информационные (waveAdded) уже отсеяны внутри (они не требуют решения) — отдельная
-// ветка для них не нужна. Под тестом: см. __tests__/teamImplement.test.ts
+// Информационные (waveAdded, coordinatorSpinning) уже отсеяны внутри (они не требуют
+// решения) — отдельная ветка для них не нужна. Под тестом: см. __tests__/teamImplement.test.ts
 export function isEscalationAwaitingStage(
   esc: { resolved: boolean; kind: TeamEscalationKind },
   stage: TeamImplementStage | null | undefined,

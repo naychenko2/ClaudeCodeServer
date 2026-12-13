@@ -428,7 +428,7 @@ describe('WorkspacePage: sessionId чата доезжает до FileViewer', (
   beforeEach(() => {
     vi.useFakeTimers();
     installFakeDom();
-    // Мобильная ширина (≤ MOBILE_MAX=600): одноколоночная раскладка, где страница фичи
+    // Мобильная ширина (≤ MOBILE_MAX): одноколоночная раскладка, где страница фичи
     // — СОСЕД центра (ChatPanel в DOM, display:none). На десктопе (DesktopWorkspace)
     // страницы фичи в центре нет — она рендерится только в мобильной ветке.
     (globalThis as any).window.innerWidth = 360;

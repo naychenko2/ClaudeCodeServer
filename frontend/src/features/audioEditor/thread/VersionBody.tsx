@@ -7,9 +7,8 @@
 import { Suspense, useEffect, useState } from 'react';
 import { Download, FileText } from 'lucide-react';
 import {
-  Button, IconButton, MidiEditor, Modal, C, FONT, FS, R, SP, ICON_SIZE, ICON_STROKE, useIsMobile,
+  Button, IconButton, MidiEditor, Modal, C, FONT, FS, R, SP, ICON_SIZE, ICON_STROKE, useIsMobile, MIDI_HASH_PREFIX,
 } from 'aihome_shell/kit';
-import { MIDI_HASH_PREFIX } from '../../../lib/tabStack';
 import { audioApi, type AudioThread, type AudioThreadVersion } from '../api';
 import { AudioPlayer, StemMixer, type AudioSource, type Stem } from '../player';
 import { normalizeJoint } from '../player/peaks';

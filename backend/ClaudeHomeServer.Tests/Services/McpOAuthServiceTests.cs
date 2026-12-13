@@ -643,6 +643,149 @@ public class McpOAuthServiceTests : IDisposable
         statuses.Get(Owner, record.Key)!.Status.Should().Be(McpServerStatuses.NeedsAuth);
     }
 
+    // ── отрицательный кэш провалов refresh-токена (прод-инцидент 2026-12-11) ────────
+
+    // Отозванный refresh-токен (у Clerk — 400 invalid_grant): до правки каждый вызов
+    // HiggsfieldMcpClient.Available / EnsureFresh делал HTTP refresh (~0.3–0.4 с) и
+    // сериализовался на _refreshGates — открытие нового чата p95 12 с, GET …/state
+    // p50 2.8 с, ~300 предупреждений в час забивали журнал. Отказ 4xx — refresh-токен
+    // мёртв: до нового входа в сеть не ходим вовсе.
+    [Fact]
+    public async Task Рефреш_Отказ400_ПовторныйВызовНеДолбитТокенЭндпоинт()
+    {
+        var (service, registry, secrets, statuses, http) =
+            NewService(tokenStatus: HttpStatusCode.BadRequest);
+        var record = Authorized(registry, secrets, expiresAt: DateTime.UtcNow.AddSeconds(5));
+
+        var first = await service.EnsureFreshAsync(Owner, record);
+        var second = await service.EnsureFreshAsync(Owner, record);
+
+        first.Should().BeNull("отказ 400 — молча ходить с протухшим токеном нельзя");
+        second.Should().BeNull();
+        http.TokenRequests.Should().Be(1,
+            "второй вызов обязан обслуживаться отрицательным кэшем: нового запроса к token endpoint быть не должно");
+        statuses.Get(Owner, record.Key)!.Status.Should().Be(McpServerStatuses.NeedsAuth,
+            "плитка сервера горит «нужен вход» — видимое состояние провала, а не тихий пропуск");
+    }
+
+    // Новый вход меняет refresh-токен — отпечаток проваленного refresh уже не совпадает
+    // с лежащим в секрете, отрицательный кэш перестаёт действовать: refresh пробуется снова.
+    [Fact]
+    public async Task Рефреш_НовыйВходСнимаетОтрицательныйКэш()
+    {
+        var (service, registry, secrets, _, http) =
+            NewService(tokenStatus: HttpStatusCode.BadRequest);
+        var record = Authorized(registry, secrets, expiresAt: DateTime.UtcNow.AddSeconds(5));
+
+        (await service.EnsureFreshAsync(Owner, record)).Should().BeNull();
+        (await service.EnsureFreshAsync(Owner, record)).Should().BeNull();
+        http.TokenRequests.Should().Be(1, "провайдер отверг refresh-токен — в сеть не ходим");
+
+        // Новый вход: обмен кода успешен, StoreTokens кладёт свежую пару (refresh-1)
+        http.TokenStatus = HttpStatusCode.OK;
+        var start = await service.StartAsync(Owner, record, Redirect, input: null);
+        await service.CompleteAsync(start.State, "code-42");
+        http.TokenRequests.Should().Be(2, "вход — это обмен кода, отдельный запрос к token endpoint");
+
+        // Выданный токен жив час — гасим срок, чтобы refresh действительно понадобился
+        var saved = registry.Get(Owner, record.Id)!;
+        secrets.SetEntry(Owner, new McpSecretEntry
+        {
+            Value = "access-1", RefreshToken = "refresh-1", ExpiresAt = DateTime.UtcNow.AddSeconds(5),
+        }, saved.Auth.OAuth!.AccessTokenRef);
+
+        var refreshed = await service.EnsureFreshAsync(Owner, saved);
+
+        refreshed.Should().NotBeNull("свежий refresh-токен — отрицательный кэш его не покрывает");
+        http.TokenRequests.Should().Be(3, "после нового входа refresh пробуется снова");
+        var last = System.Web.HttpUtility.ParseQueryString(http.BodyOf("https://auth.example.com/token")!);
+        last["grant_type"].Should().Be("refresh_token");
+        last["refresh_token"].Should().Be("refresh-1",
+            "на провод ушёл refresh-токен, выданный новым входом");
+    }
+
+    // Повторный вход, где провайдер вернул тот же refresh-токен: сервис и сам рассчитывает
+    // на такое («провайдер вправе не прислать новый refresh» — EnsureFreshAsync), но здесь
+    // отпечаток не сменился — спасает только очистка записи в StoreTokens, без которой
+    // мёртвый кэш блокировал бы refresh навсегда даже после нового входа.
+    [Fact]
+    public async Task Рефреш_ПовторныйВходSPrezhnimRefreshChistitKesh()
+    {
+        var (service, registry, secrets, _, http) =
+            NewService(tokenStatus: HttpStatusCode.BadRequest);
+        var record = Authorized(registry, secrets, expiresAt: DateTime.UtcNow.AddSeconds(5));
+
+        (await service.EnsureFreshAsync(Owner, record)).Should().BeNull();
+        (await service.EnsureFreshAsync(Owner, record)).Should().BeNull();
+        http.TokenRequests.Should().Be(1, "мёртвый refresh — в сеть не ходим");
+
+        // Новый вход, в котором провайдер вернул прежний refresh-старый
+        http.TokenStatus = HttpStatusCode.OK;
+        http.TokenRefresh = "refresh-старый";
+        var start = await service.StartAsync(Owner, record, Redirect, input: null);
+        await service.CompleteAsync(start.State, "code-42");
+
+        // Токен жив час — гасим срок, чтобы refresh действительно понадобился
+        var saved = registry.Get(Owner, record.Id)!;
+        secrets.SetEntry(Owner, new McpSecretEntry
+        {
+            Value = "access-1", RefreshToken = "refresh-старый", ExpiresAt = DateTime.UtcNow.AddSeconds(5),
+        }, saved.Auth.OAuth!.AccessTokenRef);
+
+        var refreshed = await service.EnsureFreshAsync(Owner, saved);
+
+        refreshed.Should().NotBeNull(
+            "StoreTokens почистил запись: неизменившийся отпечаток не должен блокировать refresh после нового входа");
+        http.TokenRequests.Should().Be(3);
+    }
+
+    // Сетевой сбой (провайдер недоступен / 5xx / таймаут) — не приговор refresh-токену:
+    // короткий backoff гасит шторм от вызовов, но окно не запирает навсегда. Время —
+    // через подставляемые часы (шов Clock у сервиса), а не Task.Delay.
+    [Fact]
+    public async Task Рефреш_СетевойСбойПовторяетсяТолькоПослеBackoff()
+    {
+        Directory.CreateDirectory(_dir);
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["DataPath"] = Path.Combine(_dir, "projects.json"),
+        }).Build();
+        var secrets = new McpSecretStore(config);
+        var registry = new McpRegistry(config, secrets);
+        var handler = new NetworkFailureHandler();
+        var service = new McpOAuthService(registry, secrets, new McpStatusStore(config),
+            new StubHttpClientFactory(handler), config, NullLogger<McpOAuthService>.Instance);
+        // Часы — шов сервиса: окно backoff проверяется сдвигом времени, не реальным ожиданием
+        var now = new DateTime(2026, 12, 12, 12, 0, 0, DateTimeKind.Utc);
+        service.Clock = () => now;
+        var record = Authorized(registry, secrets, expiresAt: DateTime.UtcNow.AddSeconds(5));
+
+        (await service.EnsureFreshAsync(Owner, record)).Should().BeNull();
+        handler.TokenCalls.Should().Be(1);
+
+        (await service.EnsureFreshAsync(Owner, record)).Should().BeNull();
+        handler.TokenCalls.Should().Be(1, "внутри backoff-окна повторного запроса в сеть быть не должно");
+
+        // Ровно на границе полуинтервала [At, At+backoff) попытка уже разрешена
+        now += service.RefreshFailureBackoff;
+        (await service.EnsureFreshAsync(Owner, record)).Should().BeNull();
+        handler.TokenCalls.Should().Be(2, "после backoff-окна refresh пробуется снова");
+    }
+
+    // Транспорт, роняющий любой запрос: сетевой сбой без HTTP-кода — класс «временный»
+    // (backoff), а не мёртвый refresh.
+    private sealed class NetworkFailureHandler : HttpMessageHandler
+    {
+        public int TokenCalls;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken ct)
+        {
+            TokenCalls++;
+            throw new HttpRequestException("симуляция: провайдер недоступен");
+        }
+    }
+
     // ── выдача наружу ────────────────────────────────────────────────────────────────
 
     [Fact]
@@ -867,9 +1010,23 @@ public class McpOAuthServiceTests : IDisposable
     /// authorization server, регистрация клиента и выдача токенов. Тела запросов запоминает —
     /// проверяем именно то, что ушло на провод.
     /// </summary>
-    private sealed class StubHandler(HttpStatusCode tokenStatus) : HttpMessageHandler
+    private sealed class StubHandler : HttpMessageHandler
     {
+        public StubHandler(HttpStatusCode tokenStatus) => TokenStatus = tokenStatus;
+
         private readonly Dictionary<string, string> _bodies = new(StringComparer.Ordinal);
+
+        /// <summary>Статус ответа token endpoint. Устанавливается — в одном сценарии
+        // тест переводит провайдера из «отказа» в «успех».</summary>
+        public HttpStatusCode TokenStatus { get; set; }
+
+        /// <summary>Число запросов к token endpoint (рефреш и обмен кода): отрицательный
+        // кэш сторожит именно их.</summary>
+        public int TokenRequests { get; private set; }
+
+        /// <summary>refresh_token в успешном ответе token endpoint — для имитации
+        // повторного входа, где провайдер выдаёт тот же refresh-токен.</summary>
+        public string? TokenRefresh { get; set; }
 
         /// <summary>Тело запроса к адресу; null — обращения не было.</summary>
         public string? BodyOf(string url) => _bodies.GetValueOrDefault(url);
@@ -891,6 +1048,7 @@ public class McpOAuthServiceTests : IDisposable
             HttpRequestMessage request, CancellationToken ct)
         {
             var url = request.RequestUri!.GetLeftPart(UriPartial.Path);
+            if (url == "https://auth.example.com/token") TokenRequests++;
             if (request.Content is not null)
                 _bodies[url] = await request.Content.ReadAsStringAsync(ct);
 
@@ -903,9 +1061,9 @@ public class McpOAuthServiceTests : IDisposable
                     Json(BuildAuthorizationServerMetadata()),
                 "https://auth.example.com/register" =>
                     Json(BuildRegistrationResponse()),
-                "https://auth.example.com/token" => tokenStatus == HttpStatusCode.OK
-                    ? Json("""{"access_token":"access-1","refresh_token":"refresh-1","expires_in":3600,"token_type":"Bearer"}""")
-                    : new HttpResponseMessage(tokenStatus)
+                "https://auth.example.com/token" => TokenStatus == HttpStatusCode.OK
+                    ? TokenSuccess()
+                    : new HttpResponseMessage(TokenStatus)
                     {
                         Content = new StringContent("""{"error":"invalid_grant"}""", Encoding.UTF8, "application/json"),
                     },
@@ -923,6 +1081,15 @@ public class McpOAuthServiceTests : IDisposable
             static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK)
             {
                 Content = new StringContent(body, Encoding.UTF8, "application/json"),
+            };
+
+            // Пара токенов, которую выдаёт провайдер: refresh_token настраивается через
+            // TokenRefresh — повторный вход, где провайдер вернул тот же токен
+            HttpResponseMessage TokenSuccess() => new(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"access_token\":\"access-1\",\"refresh_token\":\"" + (TokenRefresh ?? "refresh-1") +
+                    "\",\"expires_in\":3600,\"token_type\":\"Bearer\"}", Encoding.UTF8, "application/json"),
             };
 
             // scopes_supported не обязаны быть в ответе — оставлены как опциональное поле,

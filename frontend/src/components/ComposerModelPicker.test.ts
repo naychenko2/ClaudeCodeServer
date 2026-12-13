@@ -67,7 +67,7 @@ vi.mock('../lib/api', async (importOriginal) => {
             { value: 'fable', displayName: 'Ультра', provider: 'claude', contextWindow: 1_000_000 },
             { value: 'opus', displayName: 'Сильная', provider: 'claude', contextWindow: 1_000_000 },
             { value: 'sonnet', displayName: 'Sonnet', provider: 'claude', description: 'Sonnet description', contextWindow: 1_000_000 },
-            { value: 'qwen3.8-flash-500k', displayName: 'Flash-Next · окно 512K', provider: 'local-qwen', description: 'Быстрая локальная модель', contextWindow: 512_000 },
+            { value: 'qwen3.8-flash-500k', displayName: 'Локальная модель', name: 'Qwen 4 · 512K', provider: 'local-qwen', description: 'Для долгих бесед', contextWindow: 524_288 },
             { value: 'gemma-4-26b-a4b', displayName: 'Gemma 4 26B-A4B · окно 256K', provider: 'local-video-gemma', description: 'Локальная универсальная модель', contextWindow: 256_000 },
             { value: 'MiniMax-M3.1-Flash[1m]', displayName: 'MiniMax M3.1 Flash', provider: 'minimax', description: 'Быстрая облачная модель', contextWindow: 1_000_000 },
             { value: 'gpt-6.2-sol', displayName: 'Сильная (GPT)', provider: 'gpt', description: 'Сильная модель для долгих задач', contextWindow: 1_000_000 },
@@ -163,7 +163,8 @@ describe('ComposerModelPicker: строка модели — имя · тип с
     expectRow('opus', 'Opus', MODEL_CLASS_TITLE.strong, '1M');
     expectRow('sonnet', 'Sonnet', MODEL_CLASS_TITLE.universal, '1M');
     // Сторонние: имя как есть, тип по id
-    expectRow('qwen3.8-flash-500k', 'Flash-Next · окно 512K', MODEL_CLASS_TITLE.light, '512K');
+    // У локальной модели старый алиас не определяет ни роль, ни окно, ни имя.
+    expectRow('qwen3.8-flash-500k', 'Qwen 4 · 512K', undefined, '512K');
     expectRow('gemma-4-26b-a4b', 'Gemma 4 26B-A4B · окно 256K', undefined, '256K');
     expectRow('MiniMax-M3.1-Flash[1m]', 'MiniMax M3.1 Flash', MODEL_CLASS_TITLE.light, '1M');
     // «Сильная (GPT)»: провайдер и тип срезаны, имени из подписи не осталось →
@@ -202,11 +203,16 @@ describe('ComposerModelPicker: строка модели — имя · тип с
   });
 });
 
-describe('ComposerModelPicker: значок роли и провайдер на кнопке', () => {
-  it('модель по нашему алиасу: в подписи только провайдер, значок — мозг для «Сильной»', async () => {
+describe('ComposerModelPicker: значок роли и имя модели на кнопке', () => {
+  // R-МОБ-2 (Андрей 11.12): кнопка показывает ИМЯ модели, а не провайдера из подписи
+  // «Сильная (GPT)». У фикстуры у gpt-6.2-sol нет поля Name каталога — имя падает на
+  // описание (тот же источник, что у строки меню). Мутация: вернуть в triggerLabel
+  // currentAlias.provider — первый assert краснеет.
+  it('модель по нашему алиасу: в кнопке имя модели, а не провайдер; значок — мозг для «Сильной»', async () => {
     await loadModels();
     renderToStaticMarkup(createElement(ComposerModelPicker, { value: 'gpt-6.2-sol', onChange: () => {}, started: false }));
-    expect(captured.triggerLabel).toBe('GPT');
+    expect(captured.triggerLabel).toBe('Модель для долгих задач');
+    expect(captured.triggerLabel, 'в кнопке остался провайдер из алиаса').not.toContain('GPT');
     const icon = renderToStaticMarkup(captured.triggerIcon as React.ReactElement);
     expect(icon).toContain('lucide-brain');
   });
@@ -216,9 +222,9 @@ describe('ComposerModelPicker: значок роли и провайдер на 
     renderToStaticMarkup(createElement(ComposerModelPicker, {
       value: 'qwen3.8-flash-500k', onChange: () => {}, started: false,
     }));
-    expect(captured.triggerLabel).toBe('Flash-Next · окно 512K');
+    expect(captured.triggerLabel).toBe('Qwen 4 · 512K');
     const icon = renderToStaticMarkup(captured.triggerIcon as React.ReactElement);
-    expect(icon).not.toContain('lucide-brain');
+    expect(icon).toContain('lucide-cpu');
   });
 });
 
@@ -371,7 +377,8 @@ describe('ComposerModelPicker: тип и имя в реальной размет
       await act(async () => {
         root.render(createElement(ComposerModelPicker, { value: 'gpt-6.2-sol', onChange: () => {}, started: false }));
       });
-      const trigger = findByAttr(container, 'aria-label', 'Модель: Сильная (GPT)');
+      // R-МОБ-2: тултип триггера называет то же имя модели, что и кнопка
+      const trigger = findByAttr(container, 'aria-label', 'Модель: Модель для долгих задач');
       expect(trigger, 'триггер пикера не найден').not.toBeNull();
       await act(async () => { container.fireClick(trigger!); });
       return container;

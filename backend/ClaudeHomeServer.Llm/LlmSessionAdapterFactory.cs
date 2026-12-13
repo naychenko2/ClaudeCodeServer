@@ -74,7 +74,8 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
     // null (тесты без DI) — прежнее поведение фолбэка.
     private readonly IEgressProbe? _egress;
     // Pre-flight проба локального эндпоинта (LocalEndpointProbe): при выключенном llama.cpp/vLLM
-    // ход завершается сразу с понятной красной карточкой, без шагов цепочки. null (тесты) — выключена.
+    // ход стартует на первом живом шаге цепочки, а если живых шагов нет — сразу с понятной
+    // красной карточкой. null (тесты) — выключена.
     private readonly ILocalEndpointProbe? _localProbe;
     // Серверный ход провайдера с NormalizeToolInputArrays через шлюз LLM (ADR-016 §2). null —
     // тесты без DI: ход провайдера идёт напрямую, как раньше.
@@ -89,6 +90,10 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
     // фабрику — прямой резолв в конструкторе замыкал цикл. Ленивый резолв переносит его в
     // Create() (во время хода, когда SessionManager уже построен).
     private readonly Lazy<IToolCallLeakSink>? _leakSink;
+    // Единый предикат проектного допуска (фича «Запрещённые провайдеры в локальных проектах»,
+    // B1): IsAllowedInProject по ключу провайдера. Нужен Create() для замыкания projectPolicy,
+    // которое получает фолбэк-адаптер (шаг B2). null (тесты без DI) — проверок допуска нет.
+    private readonly LlmProviderAvailability? _availability;
 
     public LlmSessionAdapterFactory(IConfiguration config, IAgentPromptSource agentPrompt,
         IWorkspaceDatasetLookup workspaceStore, LlmProviderRegistry providers,
@@ -106,8 +111,10 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
         ISkillSnapshotSource? skillSnapshot = null,
         Gateway.ServerTurnGateway? serverGateway = null,
         IOptionsMonitor<LocalModelStatsOptions>? localModelStats = null,
-        Lazy<IToolCallLeakSink>? leakSink = null)
+        Lazy<IToolCallLeakSink>? leakSink = null,
+        LlmProviderAvailability? availability = null)
     {
+        _availability = availability;
         _serverGateway = serverGateway;
         _localModelStats = localModelStats;
         _leakSink = leakSink;
@@ -204,6 +211,15 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
         {
             OnMessage = msg => fallback is not null ? fallback.HandleMessageAsync(msg) : context.OnMessage(msg),
         };
+        // Замыкание проектного допуска (фича «Запрещённые провайдеры в локальных проектах», B2):
+        // ЕДИНЫЙ предикат — LlmProviderAvailability.IsAllowedInProject (B1), дублировать правило
+        // в адаптере нельзя. Замыкание строится только для локального проекта и при поданном
+        // предикате: серверный проект и тесты без DI получают null — проверок нет, старое
+        // поведение. Ключ провайдера (аккаунтный — через ProviderKeyOf) в предикат отдаёт сам
+        // адаптер (хвост ревью B1).
+        Func<string?, bool>? projectPolicy = null;
+        if (_availability is not null && context.IsLocalProject)
+            projectPolicy = key => _availability.IsAllowedInProject(key, isLocalProject: true);
         var claudeSession = new Claude.ClaudeSession(session, innerContext, _mcpConfigPath, _agentPrompt,
             _commandExpansion, _skillSnapshot, _workspaceStore, _disallowedTools, _providers,
             _subscriptionPool, _fileWatcherOptions, _bgLingerTimeout, _falMcpApiKey,
@@ -230,7 +246,9 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
             localGate: context.LocalEngineBusy ?? LocalEngineBusyTracker.Instance,
             // Шов восстановления — как есть, от поставившего его TurnProcessHost: сам адаптер
             // его не составляет и не обходит; зовёт его единственный владелец журнала.
-            restoreSteer: context.RestoreSteer);
+            restoreSteer: context.RestoreSteer,
+            // Проектный допуск провайдеров (B2): null — проверок нет (серверный проект, тесты)
+            projectPolicy: projectPolicy);
         // Вердикты доставки обёрнутого прогона — подписчику-журналу (W3-JOURNAL): ClaudeSession
         // только считает доставку (она ни Pending, ни RestoreSteer не зовёт), решение «что делать
         // с недоставленным» — у журнала фолбэка.

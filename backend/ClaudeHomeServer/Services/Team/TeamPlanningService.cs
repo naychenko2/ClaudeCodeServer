@@ -12,10 +12,16 @@ namespace ClaudeHomeServer.Services.Team;
 public class TeamPlanningService(
     PersonaManager personas,
     ICheapTextRunner? cheap = null,
-    ILogger<TeamPlanningService>? log = null)
+    ILogger<TeamPlanningService>? log = null,
+    // B1a: реестр специальностей-данных — подпись роли в карточке берётся из записи
+    // реестра по ключу, иначе из встроенного каталога. null — только каталог.
+    ISpecialtyRegistry? registry = null,
+    // B5 (фича «Запрещённые провайдеры в локальных проектах»): локальность проекта чата
+    // для вызова планировщика — шаг запрещённого провайдера в цепочке пропускается.
+    IProjectManager? projects = null)
 {
-    // Потолок под-задач в плане: совпадает с дефолтом бюджета итерации (12 задач).
-    // План длиннее бюджета бессмысленен — волны всё равно упрутся в потолок.
+    // Потолок под-задач в плане — пропускная способность промпта и разбора JSON моделью
+    // (бюджетный потолок 12 задач снят, фича «Снять бюджетные лимиты», 12.12.2026).
     public const int MaxSubtasks = 12;
     // Кандидатов в промпт — не больше: команда крупнее размывает выбор и раздувает промпт
     public const int MaxCandidates = 20;
@@ -108,9 +114,15 @@ public class TeamPlanningService(
 
     // Карточка кандидата для промпта планировщика: по ней он и подбирает исполнителя.
     // Привязки к папкам/знаниям — самый предметный признак «за что персона отвечает».
-    public static TeamCandidateCard BuildCard(Persona p) => new(
+    // Прежняя точка без реестра: подпись — встроенный каталог (метод-группа Select(BuildCard)
+    // в тестах и прежних вызовах продолжает работать).
+    public static TeamCandidateCard BuildCard(Persona p) => BuildCard(p, registry: null);
+
+    // registry — реестр специальностей-данных: ключ записи даёт свою подпись; без записи
+    // (и без реестра) — встроенная подпись каталога, как раньше.
+    public static TeamCandidateCard BuildCard(Persona p, ISpecialtyRegistry? registry) => new(
         p.Id, p.Handle, p.Name, p.Role, p.Description,
-        p.Specialty == PersonaSpecialty.None ? null : SpecialtyLabel(p.Specialty),
+        SpecialtyLabelOf(p, registry),
         BuildBindingHints(p));
 
     // Привязки персоны человекочитаемо: только предметные (папки проекта и базы знаний) —
@@ -142,23 +154,26 @@ public class TeamPlanningService(
     // из каталога: промпт планировщика — машинный контракт, ответ сверяется с ключами ролей;
     // личное имя живёт только в интерфейсе (решение владельца об отмене персонализации
     // подписей роли, см. docs/architecture/features.md §Специальности).
-    private static string SpecialtyLabel(PersonaSpecialty s) =>
-        s == PersonaSpecialty.None ? "" : SpecialtyCatalog.Label(s);
+    private static string? SpecialtyLabelOf(Persona p, ISpecialtyRegistry? registry)
+    {
+        var key = string.IsNullOrWhiteSpace(p.SpecialtyKey)
+            ? SpecialtyCatalog.KeyOf(p.Specialty)
+            : p.SpecialtyKey.Trim();
+        if (registry?.TryGetByKey(key, out var definition) == true) return definition.Label;
+        return SpecialtyCatalog.TryGetByKey(key, out var entry) && entry.Specialty != PersonaSpecialty.None
+            ? entry.Label
+            : null;
+    }
 
     // Промпт планировщика. Главное требование Э2: у КАЖДОЙ под-задачи есть исполнитель
     // из списка кандидатов и одна строка обоснования — бэкендовая часть уходит бэкендеру,
     // фронтовая фронтендеру. Отсюда и жёсткий контракт ответа: только JSON.
     // feedback — правка человека к текущему плану («Изменить план»): план пересобирается
     // именно под неё; без previous она смысла не имеет и игнорируется.
-    // budget (волна 4 team-blocker-honest) — текущий остаток бюджета итерации: без него
-    // планировщик режет работу на 9 волн при потолке 4 (прод 2026-09-09). null —
-    // состояние ещё не подгрузилось, блок не рисуем (старый путь для глобального чата
-    // или read-only контекста). budget В КОНЦЕ сигнатуры — параметр добавлен после
-    // стабильных коллег, чтобы старые вызовы с projectHint/previous/feedback не
-    // ломались (волна ломает только добровольно, см. PR ревью).
+    // (Параметр budget снят вместе с бюджетом итерации — фича «Снять бюджетные лимиты»,
+    // 12.12.2026: планировщик не режет план под потолки, которых больше нет.)
     public static string BuildPlannerPrompt(string request, IReadOnlyList<TeamCandidateCard> cards,
-        string? projectHint = null, TeamImplementPlan? previous = null, string? feedback = null,
-        TeamImplementBudget? budget = null)
+        string? projectHint = null, TeamImplementPlan? previous = null, string? feedback = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine("Ты планировщик командной реализации. Разбей задачу на под-задачи и раздай их " +
@@ -202,25 +217,6 @@ public class TeamPlanningService(
             if (c.Bindings.Count > 0) sb.AppendLine($"    отвечает за: {string.Join("; ", c.Bindings)}");
         }
         sb.AppendLine();
-        // Остаток бюджета итерации (волна 4 team-blocker-honest): планировщик видит
-        // потолки и текущий расход и не должен резать работу на 9 волн при потолке
-        // 4 (прод 2026-09-09: две карточки «Бюджет исчерпан» по ходу итерации).
-        // Если задача объективно не лезет — разнеси на итерации (человек запустит
-        // новую вводную — бюджет сбросится) и пометь это явно в assumptions.
-        if (budget is not null)
-        {
-            sb.AppendLine("ОСТАТОК БЮДЖЕТА ИТЕРАЦИИ (потолки и текущий расход):");
-            sb.AppendLine($"- задачи: {budget.TasksUsed}/{budget.MaxTasks}");
-            sb.AppendLine($"- волны: {budget.WavesUsed}/{budget.MaxWaves}");
-            sb.AppendLine($"- запуски исполнителей: {budget.RunsUsed}/{budget.MaxRuns}");
-            sb.AppendLine($"- перевыдачи: {budget.RetriesUsed}/{budget.MaxRetries}");
-            sb.AppendLine($"- срочные вызовы координатора: {budget.WakeupsUsed}/{budget.MaxWakeups}");
-            sb.AppendLine();
-            sb.AppendLine($"План НЕ ДОЛЖЕН превышать потолки задач и волн ({budget.MaxTasks} / {budget.MaxWaves}). " +
-                          "Если задача явно больше — разнеси на отдельные итерации (новая вводная человека сбрасывает бюджет) " +
-                          "и явно отметь это в assumptions.");
-            sb.AppendLine();
-        }
         sb.AppendLine("ПРАВИЛА:");
         sb.AppendLine("1. Под-задачи независимы по файлам: два исполнителя не правят один файл в одной волне.");
         sb.AppendLine("2. У каждой под-задачи ОБЯЗАТЕЛЬНО executorPersonaId из списка выше и " +
@@ -276,10 +272,7 @@ public class TeamPlanningService(
         // строится vN — из неё берётся блок «Что изменилось».
         TeamImplementPlan? previous = null,
         // Правка человека к плану («Изменить план»): план пересобирается под неё.
-        string? feedback = null,
-        // Остаток бюджета итерации (волна 4 team-blocker-honest): прокидывается из
-        // SessionTeamImplement.Budget. null — глобальный чат/штаб вне режима.
-        TeamImplementBudget? budget = null)
+        string? feedback = null)
     {
         var promptChars = 0;
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -292,18 +285,27 @@ public class TeamPlanningService(
         if (candidates.Count == 0) return EmptyResult(Failed());
 
         var planner = ResolvePlanner(session, ownerId, candidates);
-        var cards = candidates.Select(BuildCard).ToList();
-        var prompt = BuildPlannerPrompt(request, cards, projectHint, previous, feedback, budget);
+        var cards = candidates.Select(p => BuildCard(p, registry)).ToList();
+        var prompt = BuildPlannerPrompt(request, cards, projectHint, previous, feedback);
         promptChars = prompt.Length;
 
         var actionKey = LocalActionCatalog.TeamImplementPlan;
         var fallback = planner?.Model;
 
+        // B5: чат локального проекта (ProjectCapabilities.IsDeviceBound — единственная
+        // точка определения локальности) — шаг запрещённого провайдера в цепочке
+        // пропускается, текст запроса и подсказка проекта не уходят туда.
+        var localProject = projects is not null
+            && session.ProjectId is { } pid
+            && projects.GetById(pid) is { } project
+            && ProjectCapabilities.IsDeviceBound(project);
+
         string raw;
         try
         {
             raw = await cheap.RunAsync(actionKey, prompt,
-                fallbackModel: fallback, ownerId: ownerId, ct: ct);
+                fallbackModel: fallback, ownerId: ownerId, jsonFormat: null,
+                localProject: localProject, ct: ct);
         }
         catch (LlmTimeoutException ex)
         {

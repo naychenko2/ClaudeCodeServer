@@ -172,6 +172,27 @@ public class PregateOptionsTests
         options.Checks.Select(c => c.Name).Should().NotContain("сторож длительности");
     }
 
+    // В2-E (инварианты всегда) + W3-P (реюз сборки): у двух инвариантов пустой WhenChanged,
+    // а ReuseBuildOf — фактический проект dotnet test из их собственных Args (равство, а не
+    // совпадение по памяти: конфиг обязан называть тот же путь, что и команда проверки)
+    [Fact]
+    public void Инварианты_ПустойWhenChanged_ИReuseBuildOfПоПроектуИзArgs()
+    {
+        var options = PregateOptions.From(ConfigWithLocalOverride(BaseChecks()));
+
+        foreach (var (name, project) in new[]
+                 {
+                     ("инварианты", "backend/ClaudeHomeServer.Guards.Tests"),
+                     ("инварианты personas", "backend/ClaudeHomeServer.Personas.Tests"),
+                 })
+        {
+            var check = options.Checks.Single(c => c.Name == name);
+            check.WhenChanged.Should().BeEmpty("инварианты идут на каждую правку, WhenChanged пуст");
+            check.ReuseBuildOf.Should().Be(project);
+            check.Args.Should().Contain(project, "ReuseBuildOf совпадает с фактическим проектом в Args проверки");
+        }
+    }
+
     // Старая форма (массив) — не молчаливый пустой набор: предгейт обязан отказать с текстом
     [Fact]
     public void СекцияМассивом_НаборНеСобираетсяИВиднаПричина()

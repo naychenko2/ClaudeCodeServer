@@ -823,6 +823,15 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // Готов ли срез проекта (живой или из кэша последнего ответа): «фич нет» отличается
   // от «ещё не загружено». До готовности экран рисует строку загрузки, а не «Без фичи».
   const featuresReady = useFeaturesIndexReady(project.id);
+  // Ключевые чаты индекса (feature.keySessionId) — исключение из свёртки родительской
+  // ветки (решение владельца 12.12): ключевой чат виден и при свёрнутой ветке.
+  // Опознаватель — ТОЛЬКО индекс: не имя, не порядок, не закрепление.
+  const keyChatIds = useMemo(() => {
+    const ids = new Set<string>();
+    // «?? []» — стор не валидирует ответ api: тестовые заглушки отдают не-индекс
+    for (const f of featuresIndex.features ?? []) if (f.keySessionId) ids.add(f.keySessionId);
+    return ids;
+  }, [featuresIndex]);
   // Раскрытые группы фич (по featureId). Пусто = все свёрнуты: группа свёрнута по
   // умолчанию, наружу выведены ключевой и живые/вставшие чаты, остальное — «ещё N»
   const [expandedFeatureGroups, setExpandedFeatureGroups] = useState<Set<string>>(new Set());
@@ -912,14 +921,20 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   );
   // Окно на этапе монтажа (вердикт ревью D1): строка вне окна пропускается, её видимые
   // дети поднимаются на её место в контейнере родителя — тот же «прокол», что делает
-  // filterForest внутри дерева, но только для DOM. Множество отрисованных карточек равно
-  // windowShownIds; метрики и структура дерева окно не трогают.
-  const mountNodes = (nodes: ChatTreeNode[]): ChatTreeNode[] => {
+  // filterForest внутри дерева, но только для DOM. Метрики и структура дерева окно не
+  // трогают; отрисованных карточек — окно плюс принудительные строки forceIds ниже.
+  // forceIds (0fa63f43): строки ключевых чатов индекса сохраняются НЕЗАВИСИМО от окна.
+  // Ключевой чат виден в своей группе при любых фильтрах (F2), но фильтр статусов
+  // («Готово» скрыт по умолчанию) и архивный срез выбивают его из filteredSessions,
+  // а окно строится ТОЛЬКО из filteredSessions — такой ключ в окно не попадает. Без
+  // исключения монтаж резал единственную карточку группы, тогда как «ещё N»
+  // (layout.hiddenCount) считает ключ показанным: на проде — «пусто + ещё 3».
+  const mountNodes = (nodes: ChatTreeNode[], forceIds?: ReadonlySet<string>): ChatTreeNode[] => {
     if (!windowShownIds) return nodes;
     const out: ChatTreeNode[] = [];
     for (const n of nodes) {
-      const kids = mountNodes(n.children);
-      if (windowShownIds.has(n.row.chat.id)) out.push({ ...n, children: kids });
+      const kids = mountNodes(n.children, forceIds);
+      if (windowShownIds.has(n.row.chat.id) || forceIds?.has(n.row.chat.id)) out.push({ ...n, children: kids });
       else out.push(...kids);
     }
     return out;
@@ -959,13 +974,13 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
     () => {
       // Замер L1 (разрез §6.4): сборка дерева и сортировка списка — фаза «группировка+сортировка»
       performance.mark('cpw2:group-tree:start');
-      const t = buildChatTreeRows(sessions, { isVisible: matchesFilters, collapsedIds, expandedIds, activeId: activeSessionId, sortOrder, bgWorkIds });
+      const t = buildChatTreeRows(sessions, { isVisible: matchesFilters, collapsedIds, expandedIds, activeId: activeSessionId, sortOrder, bgWorkIds, keyChatIds });
       performance.mark('cpw2:group-tree:end');
       performance.measure('cpw2:group-tree', 'cpw2:group-tree:start', 'cpw2:group-tree:end');
       return t;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sessions, sortOrder, collapsedIds, expandedIds, activeSessionId, filters, bgWorkIds, readVersion],
+    [sessions, sortOrder, collapsedIds, expandedIds, activeSessionId, filters, bgWorkIds, readVersion, keyChatIds],
   );
   // Скрыто фильтрами — одинаково для плоского и дерева: множество видимых чатов одно
   const hiddenCount = scoped.length - filteredSessions.length;
@@ -1104,7 +1119,7 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // группа: дерево только при раскрытии (свёрнута — компактная строка); «Без фичи» —
   // всё дерево. Раскладка открытой группы (featureGroupChats) строется здесь же:
   // её exposed питает дерево в свёрнутом виде, hiddenCount — кнопку «ещё N».
-  const groupTreeOpts = () => ({ isVisible: matchesFilters, collapsedIds, expandedIds, activeId: activeSessionId, sortOrder, bgWorkIds });
+  const groupTreeOpts = () => ({ isVisible: matchesFilters, collapsedIds, expandedIds, activeId: activeSessionId, sortOrder, bgWorkIds, keyChatIds });
   const groupTrees = useMemo(() => {
     if (!featureGroups) return null;
     // Замер L1 (разрез §6.4): сборка деревьев групп — фаза «группировка+сортировка»
@@ -1134,7 +1149,7 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
     performance.measure('cpw2:group-gtree', 'cpw2:group-gtree:start', 'cpw2:group-gtree:end');
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- исходные данные matchesFilters — только filters (см. deps tree выше); readVersion — счётчик непрочитанных свёрнутых веток (hasUnread внутри сборки)
-  }, [featureGroups, expandedFeatureGroups, closedExpanded, collapsedIds, expandedIds, activeSessionId, sortOrder, bgWorkIds, filters, readVersion]);
+  }, [featureGroups, expandedFeatureGroups, closedExpanded, collapsedIds, expandedIds, activeSessionId, sortOrder, bgWorkIds, filters, readVersion, keyChatIds]);
   // «Сейчас» в мс — для «сколько» в статусе фичи (attention.since → длительность).
   // На уровне рендера: статус пересчитывается на каждой перерисовке списка.
   const nowMs = Date.now();
@@ -1159,7 +1174,7 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
       return (
         <div key={NO_FEATURE_GROUP_KEY} style={{ marginBottom: GROUP_GAP, display: 'flow-root' }}>
           <ListDateDivider title="Без фичи" plain />
-          {mountNodes(nestTreeRows(rows)).map(node => (
+          {mountNodes(nestTreeRows(rows), keyChatIds).map(node => (
             <ChatTreeBranch key={node.row.chat.id} node={node} isMobile={isMobile} onToggleCollapse={toggleCollapse} renderCard={renderCard} />
           ))}
         </div>
@@ -1220,7 +1235,7 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
           })()}
           {expanded && (
             <div style={{ marginLeft: 13, paddingLeft: 9, borderLeft: `1px solid ${C.divider}` }}>
-              {mountNodes(nestTreeRows(rows)).map(node => (
+              {mountNodes(nestTreeRows(rows), keyChatIds).map(node => (
                 <ChatTreeBranch
                   key={node.row.chat.id}
                   node={node}
@@ -1281,7 +1296,7 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
           </div>
         )}
         <div style={{ marginLeft: 13, paddingLeft: 9, borderLeft: `1px solid ${C.divider}` }}>
-          {mountNodes(nestTreeRows(rows)).map(node => (
+          {mountNodes(nestTreeRows(rows), keyChatIds).map(node => (
             <ChatTreeBranch
               key={node.row.chat.id}
               node={node}

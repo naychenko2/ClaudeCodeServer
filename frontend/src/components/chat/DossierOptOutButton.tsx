@@ -86,7 +86,7 @@ export function DossierOptOutButton({ session, project, isMobile, onSessionUpdat
         {excluded && !isMobile && <span style={{ color: C.textMuted }}>Не сохраняются</span>}
       </button>
       {menu && (
-        <Menu onClose={() => setMenu(null)} anchor={menu} minWidth={isMobile ? 260 : 300} maxHeight={220}>
+        <Menu onClose={() => setMenu(null)} anchor={menu} minWidth={isMobile ? 260 : 300} maxHeight={220} isMobile={isMobile}>
           {/* Меню не закрываем по переключению: включённое состояние показывает сноску
               про уже записанные решения — пусть человек её прочтёт */}
           <div style={{ padding: '8px 10px 10px' }}>

@@ -156,6 +156,21 @@ public sealed record TurnRunPassport(
     public int? McpServerCount { get; init; }
 
     /// <summary>
+    /// Что ЗАПРОСИЛИ рассуждениями: сырое `Session.Effort` этого хода, до подмены под провайдера.
+    /// null — усилие не запрашивалось (пустое значение) или ход не спавнил процесса (не замерено).
+    /// Пара с <see cref="EffortApplied"/> — единственный след подмены: она видна только при
+    /// requested ≠ applied (B2, карточка 348c6d65).
+    /// </summary>
+    public string? EffortRequested { get; init; }
+
+    /// <summary>
+    /// Что ФАКТИЧЕСКИ ушло в `--effort` после единственной точки подмены
+    /// <c>LlmProviderRegistry.EffortFor</c>. null — флаг не ставился (родной Claude без запроса
+    /// или провайдер без SupportedEfforts и DefaultEffort) либо замеры не собраны.
+    /// </summary>
+    public string? EffortApplied { get; init; }
+
+    /// <summary>
     /// Журнал добавок идущего хода (W3-JOURNAL): сколько уникальных id принято в этот ход
     /// (Accepted). 0 — ход без уточнений (обычный путь).
     /// </summary>
@@ -255,6 +270,12 @@ public sealed record TurnStartTimings(
 
     /// <summary>Длительность контрибьютора recall-memory этого хода (см. TurnRunPassport.RecallMemoryMs); null — вклада не было.</summary>
     public long? RecallMemoryMs { get; init; }
+
+    /// <summary>Сырое запрошенное усилие хода (см. TurnRunPassport.EffortRequested); null — не запрашивалось/не замерено.</summary>
+    public string? EffortRequested { get; init; }
+
+    /// <summary>Усилие после подмены EffortFor, ушедшее в --effort (см. TurnRunPassport.EffortApplied); null — флаг не ставился.</summary>
+    public string? EffortApplied { get; init; }
 
     /// <summary>Порог (строго больше), с которого секция промпта попадает в паспорт.</summary>
     public const long SlowSectionThresholdMs = 500;

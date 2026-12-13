@@ -31,11 +31,13 @@ namespace ClaudeHomeServer.Services.Team;
 //     не нужен.
 //
 //   • ReportBlockerAsync — публичный метод ядра (ChatsController и фичи вызова
-//     из чата исполнителя): пробуждает штаб через `TryConsumeTeamWakeup` и шлёт
-//     координатору ход с BlockerReactionTurn. При исчерпанной квоте — карточка
-//     «Исполнитель застрял, а бюджет/практика исчерпаны» с правильным шаблоном
-//     (Stopped vs BudgetExhausted). Несостоявшееся пробуждение компенсируется
-//     `RefundTeamWakeup` (m3, второй проход Глеба).
+//     из чата исполнителя): пробуждает штаб через `TryConsumeTeamWakeup` (серия
+//     пробуждений без прогресса; бюджет итерации снят 12.12.2026) и шлёт
+//     координатору ход с BlockerReactionTurn. При отказе серии карточку
+//     «координатор крутится без прогресса» поднимает сам TeamWakeupService
+//     (единый канал для chats_send); здесь поднимается только карточка «практика
+//     остановлена» (Stopped). Несостоявшееся пробуждение компенсируется
+//     `RefundTeamWakeup` с поколением серии (m3, второй проход Глеба).
 //
 // Все шесть блоков работают через швы данных «штаб → ядро» (ITeamSessionDirectory/
 // ITeamHistoryStore/ITeamRunState) и публичный API ядра: GetById/GetOwned/ResolveOwnerId/
@@ -48,7 +50,7 @@ namespace ClaudeHomeServer.Services.Team;
 // EscalationRaiser с шага 2г-4 живёт в TeamCoordinator и читается через _sessions.TeamHandlers
 // (прежде — Func-свойство ядра; разбор — docs/research/team-di-migration-2026-09.md §3).
 //
-// Owning-паттерн (как TeamDecisionService/TeamBudgetService/TeamEnableService): экземпляр
+// Owning-паттерн (как TeamDecisionService/TeamWakeupService/TeamEnableService): экземпляр
 // создаётся в конструкторе SessionManager, а не через DI. Так разорван цикл
 // «SessionManager хочет TeamTurnCompletionService, TeamTurnCompletionService хочет SessionManager»
 // без Lazy<T> и без новых Func-каналов. Когда придёт шаг 2г-4, регистрация переедет в
@@ -320,6 +322,31 @@ internal sealed class TeamTurnCompletionService
             return;
         }
 
+        // P2-2 (пункт 6): маркер пропуска интервью <team:interview-skip>причина</team> —
+        // ведущий пропускает optional-интервью с причиной (1..200 символов). Проверки
+        // (причина, Presence != on — обязательный этап пропуска не допускает) внутри
+        // RecordInterviewBrief; исключение не выходит из хода штаба: пропуск не записан —
+        // координатор продолжит как обычно (гард молчаливого тупика его не ловит: ход
+        // завершился маркером).
+        if (TryParseInterviewSkipMarker(turnText) is { } skipReason)
+        {
+            if (session.TeamImplement is { } skipTeam && skipTeam.FeatureId is { } skipFeatureId
+                && _tasks is not null)
+            {
+                try
+                {
+                    _tasks.RecordInterviewBrief(skipFeatureId, string.Empty,
+                        InterviewBriefOutcomes.Skipped, skipReason);
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning(ex, "Пропуск интервью фичи {Epic} не записан (чат {SessionId})",
+                        skipFeatureId, sessionId);
+                }
+            }
+            return;
+        }
+
         if (TeamProtocolMarkers.ParseWorkMarker(turnText) is { } request)
         {
             await _decision.StartTeamWorkAsync(sessionId, request);
@@ -508,41 +535,44 @@ internal sealed class TeamTurnCompletionService
             return quiet;
         }
 
-        // Пробуждение штаба — платный ход, инициированный агентом, поэтому оно под квотой:
-        // иначе исполнитель поднимал бы координатора докладом-блокером в бесконечном цикле,
-        // не расходуя ни одной другой единицы бюджета (та же лавина, только с другого входа).
-        var wake = parentId is null ? (true, true, null) : _sessions.TryConsumeTeamWakeup(parentId);
+        // Пробуждение штаба — платный ход, инициированный агентом, поэтому оно под серией
+        // без прогресса: иначе исполнитель поднимал бы координатора докладом-блокером
+        // в бесконечном цикле (та же лавина, только с другого входа). Снят бюджет итерации
+        // (фича «Снять бюджетные лимиты», 12.12.2026) — осталась серия пробуждений,
+        // обнуляемая продвижением step-задач фичи.
+        var wake = parentId is null
+            ? (TeamMode: true, Allowed: true, Reason: (string?)null, Generation: 0)
+            : _sessions.TryConsumeTeamWakeup(parentId);
 
         if (!wake.Allowed)
         {
-            // Квота выбрана либо практика остановлена — ход не поднимаем, НО молча не
+            // Серия выбрана либо практика остановлена — ход не поднимаем, НО молча не
             // отходим: застрявший исполнитель без карточки означал бы ровно то зависание,
             // которого в режиме быть не должно. Доклад ложится в ленту, человек — видит
             // карточку и push, а координатор проснётся уже по его решению.
             var quiet = await _sessions.ReportUpAsync(sessionId, TeamImplementPrompts.BlockerReportText(text),
                 ownerId, withTurn: false);
-            // Карточку и push шлём ОДИН раз на остановку: практика уже ждёт решения человека
-            // (стадия awaitingDecision), и каждый следующий блокер волны добавлял бы к той же
-            // причине ещё одну карточку и ещё один push — спам вместо сигнала.
+            // Карточку «практика остановлена» шлём ОДИН раз на остановку: практика уже
+            // ждёт решения человека (стадия awaitingDecision), и каждый следующий блокер
+            // волны добавлял бы к той же причине ещё одну карточку и ещё один push —
+            // спам вместо сигнала. Карточку «координатор крутится без прогресса» здесь
+            // НЕ дублируем: её поднимает сам TeamWakeupService в точке отказа (дедуп
+            // по открытой карточке) — единый канал для chats_send и доклада-блокера.
             if (quiet is (ReportUpResult.Delivered or ReportUpResult.Queued)
                 && _sessions.GetById(parentId!) is { TeamImplement: { } blockedTeam } blockedStab
+                && blockedTeam.Stopped
                 && TeamStageReader.Read(parentId!, blockedTeam, _history, _run, _tasks, _log)
                     != TeamImplementStage.AwaitingDecision)
             {
                 var card = new TeamEscalation
                 {
-                    Kind = blockedTeam.Stopped ? TeamEscalationKind.Stopped : TeamEscalationKind.BudgetExhausted,
-                    Title = blockedTeam.Stopped
-                        ? "Исполнитель застрял, а практика остановлена"
-                        : "Исполнитель застрял, а бюджет итерации израсходован",
-                    Details = $"{text.Trim()}\n\nКоординатор не разбужен: {wake.Reason}.\n\n"
-                              + TeamImplementPrompts.BudgetLine(blockedTeam.Budget),
+                    Kind = TeamEscalationKind.Stopped,
+                    Title = "Исполнитель застрял, а практика остановлена",
+                    Details = $"{text.Trim()}\n\nКоординатор не разбужен: {wake.Reason}.",
                     TaskId = chat?.TaskId,
                     // C1c (I5): номер волны — из снимка step-задач (вычисляемое значение).
                     Wave = TeamStageReader.ReadWave(parentId!, blockedTeam, _tasks).WaveNumber,
-                    Actions = TeamEscalationActions.For(blockedTeam.Stopped
-                        ? TeamEscalationKind.Stopped
-                        : TeamEscalationKind.BudgetExhausted),
+                    Actions = TeamEscalationActions.For(TeamEscalationKind.Stopped),
                 };
                 if (_sessions.TeamHandlers.EscalationRaiser is { } raiseBlocked) await raiseBlocked(blockedStab, card);
                 else await _history.PublishTeamEscalationAsync(parentId!, card);
@@ -556,8 +586,9 @@ internal sealed class TeamTurnCompletionService
         if (result is not (ReportUpResult.Delivered or ReportUpResult.Queued))
         {
             // Пробуждение списано выше (wake.Allowed), а доклад не дошёл (TooDeep/NoParent/
-            // NotFound) — координатор фактически не разбужен, платить команде не за что (m3)
-            if (parentId is not null) _sessions.RefundTeamWakeup(parentId);
+            // NotFound) — координатор фактически не разбужен, серию не тратим (m3).
+            // Поколение списания: возврат не тронет новую серию, если продвижение уже сбросило её.
+            if (parentId is not null) _sessions.RefundTeamWakeup(parentId, wake.Generation);
             return result;
         }
 
@@ -583,6 +614,18 @@ internal sealed class TeamTurnCompletionService
     // HandleTeamTurnEndAsync, чтобы её не спутать с веткой инфраструктурного обрыва (см. там).
     // C1c (I5): стадия и номер волны приходят параметрами из единого читателя (в вызове —
     // снимок до клейма), в сессии волновых полей больше нет.
+    // Разбор маркера пропуска интервью (P2-2): <team:interview-skip>причина</team>.
+    // Содержимое тримится; пустое содержимое — маркер не считается (причина пропуска
+    // обязательна, отказ выдаст RecordInterviewBrief). Маркер живёт вне код-блоков —
+    // образцы других маркеров протокола (TeamProtocolMarkers) не меняются.
+    private static string? TryParseInterviewSkipMarker(string text)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(text,
+            @"<team:interview-skip>(.*?)</team>",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+        return m.Success ? m.Groups[1].Value.Trim() : null;
+    }
+
     private static TeamEscalation BuildSilentStallEscalation(int waveNumber, string turnText,
         TeamImplementStage stage)
     {

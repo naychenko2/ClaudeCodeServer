@@ -82,7 +82,10 @@ describe('TeamEscalationView', () => {
     expect(html).not.toContain('<button');
   });
 
-  it('незнакомый с бэка kind рисуется дефолтной карточкой, а не роняет ленту', () => {
+  // Правило снятия бюджета (фича «Снять бюджетные лимиты», 12.12.2026): незнакомый
+  // вид — только текст. Даже если actions пришли в истории (старый budgetExhausted),
+  // кнопок и поля ответа нет — RespondTeamEscalation по снятому виду сервер не примет
+  it('незнакомый с бэка kind рисуется текстом без действий, а не роняет ленту', () => {
     const html = render(card({
       kind: 'somethingNewFromBackend' as TeamEscalationKind,
       title: 'Что-то новое',
@@ -91,7 +94,9 @@ describe('TeamEscalationView', () => {
     }));
     expect(html).toContain('Что-то новое');
     expect(html).toContain('Подробности одной строкой');
-    expect(html).toContain('Понятно');
+    expect(html).not.toContain('Понятно');
+    expect(html).not.toContain('<button');
+    expect(html).not.toContain('<textarea');
   });
 
   it('штатные виды по-прежнему на месте', () => {

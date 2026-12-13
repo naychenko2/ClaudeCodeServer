@@ -84,9 +84,15 @@ public class ChatDigestService(
                 string summary;
                 try
                 {
+                    // B5 (фича «Запрещённые провайдеры в локальных проектах»): локальный
+                    // ли проект чата — шаг запрещённого провайдера в цепочке пропускается
+                    var localProject = session.ProjectId is { } pid
+                        && projects.GetById(pid) is { } project
+                        && ProjectCapabilities.IsDeviceBound(project);
                     summary = await cheap.RunAsync(
                         LocalActionCatalog.ChatDigest, BuildPrompt(session.Name, transcript),
-                        ownerId: ownerId, ct: ct);
+                        fallbackModel: null, ownerId: ownerId, jsonFormat: null,
+                        localProject: localProject, ct: ct);
                 }
                 catch (InvalidOperationException ex)
                 {

@@ -10,7 +10,7 @@ namespace ClaudeHomeServer.Services.Team;
 // плана выноса штаба, docs/research/session-core-split-2026-09.md, §5(4)).
 //
 // Сюда переехало минимальное ядро штабного состояния: транзакция над SessionTeamImplement,
-// персист+бродкаст, бюджет итерации, проверка готовности к включению, корень файла плана
+// персист+бродкаст, проверка готовности к включению, корень файла плана
 // и чтение плана из истории на диске. Блоки лежали в SessionManager вперемешку с ядром —
 // ядру они не нужны (их звали только штабные хелперы), и единственный мотив держать их
 // здесь был «вызывающий код пишет Session прямо». Теперь вызывающий код пишет Session
@@ -87,23 +87,16 @@ internal sealed class TeamStateService
     public bool SetPhase(string sessionId, TeamImplementPhase phase) =>
         WithTeamState(sessionId, t => { t.Phase = phase; return true; });
 
-    // Рассылка TeamImplementMessage по группе чата: стадия, номер волны, состав команды,
-    // бюджет и флаги. Тело взято один в один из прежней
-    // SessionManager.BroadcastTeamImplementAsync.
+    // Рассылка TeamImplementMessage по группе чата: стадия, номер волны, состав команды
+    // и флаги. Тело взято один в один из прежней SessionManager.BroadcastTeamImplementAsync.
+    // Снимок бюджета снят вместе с бюджетом (фича «Снять бюджетные лимиты», 12.12.2026).
     public async Task BroadcastTeamImplementAsync(string sessionId, Session session)
     {
         var ti = session.TeamImplement;
-        // Потолки после расширения (волна 1 team-blocker-honest): плашка бюджета должна
-        // показывать ЧЕСТНЫЕ новые лимиты, а не размер плана — текст обещал «потолок
-        // поднимется до N», но старый N был размером плана (находка ревью c156193b).
-        // Дельта считается из остатка и плана: Max + max(0, plan - left). План подтягиваем
-        // здесь, а не в момент записи в карточку, чтобы число ехало в каждом WS-снимке —
-        // иначе фронт показывал бы устаревшее значение до следующей правки бюджета.
-        if (ti?.Budget is not null) await FillAfterBudgetAsync(sessionId, ti);
         // C1c (I5): стадия и волна в рассылке — через единый читатель (проекция от фазы
         // и фактов; волна — из снимка step-задач). Хранимого Stage/WaveNumber больше нет:
         // фолбэка нет и быть не может. Читатель зовётся и без логгера (log необязателен):
-        // бейдж фронту важнее дельты, чем точность проекции при отсутствующем шве.
+        // бейдж фронту важнее, чем точность проекции при отсутствующем шве.
         var stageToken = ti is not null
             ? TeamStageReader.Read(sessionId, ti, _history, _run, _tasks, _log).ToWireToken()
             : (string?)null;
@@ -116,7 +109,6 @@ internal sealed class TeamStateService
             ti?.CoordinatorPersonaId,
             ti?.PlannerPersonaId,
             ti?.ExecutorPersonaIds,
-            ti?.Budget,
             ti?.PlanCardId,
             waveRead?.PlannedWaves ?? 0,
             ti?.CoordinatorNoCode ?? true,
@@ -125,45 +117,11 @@ internal sealed class TeamStateService
             ti?.PlanVersion ?? 0));
     }
 
-    // Считает MaxWavesAfter/MaxTasksAfter в Budget: 0 — плана нет (плашка скрывается).
-    // Вызывается на каждом broadcast'е, чтобы дельта всегда была свежей — потолок могли
-    // расширить через addBudget, а план с тех пор не менялся. Формула — PlanShortfall
-    // (M1 фикс-волны 4 team-blocker-honest): единая точка с автоматическим расширением
-    // в TeamDecisionService — обе ветки обязаны давать одно число, иначе плашка снова
-    // обещает не то, что сделает запуск (суть дефекта c156193b).
-    private async Task FillAfterBudgetAsync(string sessionId, SessionTeamImplement ti)
-    {
-        ti.Budget.MaxWavesAfter = 0;
-        ti.Budget.MaxTasksAfter = 0;
-        if (ti.PlanCardId is not { } planId) return;
-        // План берём тем же швом, что и весь остальной штаб (ITeamHistoryStore.GetTeamPlanAsync:
-        // аккумулятор активного чата, иначе диск по ClaudeSessionId). Прямой вызов
-        // GetTeamPlanFromHistoryAsync(sessionId, …) был дефектом с рождения плашки (0ffaf081):
-        // метод ждёт claudeSessionId, а история лежит в data/sessions/{claudeSessionId} —
-        // по id чата план не находился НИКОГДА, аккумулятор не спрашивался вовсе, и плашка
-        // молча оставалась с нулями (ноль = «плана нет», плашка скрыта). Поймано бэкенд-тестом
-        // фикс-волны 4 — фронтовые кейсы кормятся руками написанными пропсами и это не ловят.
-        var plan = await _history.GetTeamPlanAsync(sessionId, planId);
-        if (plan is null) return;
-        // Число волн — TeamImplementPlan.WaveCount, а не своя копия того же выражения:
-        // третья копия формулы в двух шагах от только что сведённой (фикс-волна 4).
-        var plannedWaves = plan.WaveCount;
-        var plannedTasks = plan.Subtasks.Count;
-        ti.Budget.MaxWavesAfter = ti.Budget.MaxWaves
-            + TeamImplementBudget.PlanShortfall(ti.Budget.MaxWaves, ti.Budget.WavesUsed, plannedWaves);
-        ti.Budget.MaxTasksAfter = ti.Budget.MaxTasks
-            + TeamImplementBudget.PlanShortfall(ti.Budget.MaxTasks, ti.Budget.TasksUsed, plannedTasks);
-    }
-
-    // Бюджет итерации из дефолтов плана с optional override из конфига TeamImplement:Max*
-    public TeamImplementBudget NewTeamImplementBudget() => new()
-    {
-        MaxTasks = int.TryParse(_config?["TeamImplement:MaxTasks"], out var t) ? t : 12,
-        MaxWaves = int.TryParse(_config?["TeamImplement:MaxWaves"], out var w) ? w : 4,
-        MaxRuns = int.TryParse(_config?["TeamImplement:MaxRuns"], out var r) ? r : 20,
-        MaxRetries = int.TryParse(_config?["TeamImplement:MaxRetries"], out var rt) ? rt : 3,
-        MaxWakeups = int.TryParse(_config?["TeamImplement:MaxWakeups"], out var wu) ? wu : 10,
-    };
+    // Потолок серии пробуждений штаба без прогресса: дефолт из плана, optional override
+    // из конфига TeamImplement:MaxWakeups. Бюджет итерации снят (12.12.2026) — из
+    // config-ключей TeamImplement:Max* бюджетной серии осталась только длина пробуждений.
+    internal int NewMaxWakeups() =>
+        int.TryParse(_config?["TeamImplement:MaxWakeups"], out var wu) && wu > 0 ? wu : 10;
 
     // Причина, по которой режим включать нельзя — до единого хода интервью (B2 приёмки).
     // Порядок проверок совпадает с CreateTeamPlanAsync: сначала координатор, затем состав.

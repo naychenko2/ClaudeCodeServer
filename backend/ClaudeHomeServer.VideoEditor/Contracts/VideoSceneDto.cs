@@ -195,7 +195,8 @@ public sealed record VideoProviderDto(
 // Durations и Aspects — что модель принимает; LastFrame — умеет ли «кадр A → кадр B»;
 // Format — возможности по формату (null — «Как у модели», размеров модель не сообщает).
 // Experimental — экспериментальная модель, берётся только ручным выбором; FirstFrameOptional — снимает и без кадра;
-// Hint — подсказка человеку (что даёт и чем хуже соседей)
+// Hint — подсказка человеку (что даёт и чем хуже соседей); TextOnly — модель снимает только по тексту:
+// кадры A и B не принимает (у остальных моделей поля нет)
 public sealed record VideoModelDto(
     string Id,
     string Label,
@@ -207,4 +208,5 @@ public sealed record VideoModelDto(
     MediaFormatCaps? Format = null,
     bool? Experimental = null,
     bool? FirstFrameOptional = null,
-    string? Hint = null);
+    string? Hint = null,
+    bool? TextOnly = null);

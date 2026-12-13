@@ -247,8 +247,25 @@ vi.mock('./pages/HomePage', () => makeStub('HomePage'));
 vi.mock('./pages/WallPage', () => makeStub('WallPage'));
 vi.mock('./pages/ModulesPage', () => makeStub('ModulesPage'));
 vi.mock('./features/tasks/CalendarPage', () => makeStub('CalendarPage'));
-vi.mock('./features/personas/PersonasPage', () => makeStub('PersonasPage'));
-vi.mock('./features/personas/SpecialtiesPage', () => makeStub('SpecialtiesPage'));
+vi.mock('./pages/personas/PersonasStudioScreen', () => makeStub('PersonasStudioScreen'));
+// Заглушка студии специальностей — «видимый» прокси: реальный экран при монтировании и на
+// hashchange читает адрес (parseHash) и по нему выбирает витрину/профиль/старые формы
+// (SpecialtiesStudioScreen.tsx:28-62). Здесь то же решение по тому же hash: если ветка
+// навигации App схлопнула адрес до #/specialties, рисуется витрина, а не профиль/форма,
+// и тест краснеет на ВИДИМОМ состоянии, а не только на снимке истории.
+vi.mock('./pages/specialties/SpecialtiesStudioScreen', async () => {
+  const { createElement } = await import('react');
+  const { parseHash } = await import('./lib/nav');
+  const SpecialtiesStudioScreen = () => {
+    const t = parseHash();
+    if (!t || t.screen !== 'specialties') return createElement('div', { 'data-stub': 'SpecialtiesStudioScreen' });
+    if (t.specialtyCreate) return createElement('div', null, 'SpecialtiesCreateForm');
+    if (t.specialtyEdit) return createElement('div', null, `SpecialtiesEditForm:${t.specialtyKey}`);
+    if (t.specialtyKey) return createElement('div', null, `SpecialtiesProfile:${t.specialtyKey}`);
+    return createElement('div', { 'data-stub': 'SpecialtiesStudioScreen' }, 'SpecialtiesCatalog');
+  };
+  return { __esModule: true, SpecialtiesStudioScreen };
+});
 vi.mock('./features/knowledge/KnowledgePage', () => makeStub('KnowledgePage'));
 vi.mock('./features/telemetry/TelemetryPage', () => makeStub('TelemetryPage'));
 vi.mock('./features/notifications/NotificationsPage', () => makeStub('NotificationsPage'));
@@ -647,5 +664,137 @@ describe('App: смена hash на чат внутри приложения —
     // он перечитал бы список и переченил снимок сразу после восстановления.
     expect(win.sessionStorage.getItem('cc_pending_project_chat'), 'наш «назад» задублирован каналом выбора').toBe(null);
     expect(wsWakeups, 'наш «назад» задублирован пробуждением').toHaveLength(0);
+  });
+
+  // Доработка по возврату дельта-ревью 11c98624: обход истории к записи {feature, chatId} —
+  // страница фичи, открытая из чата («Фича →», navPush WorkspacePage.tsx:2985; тот же класс
+  // — канал чипа вне проекта, App.tsx:1318). Снимок записи несёт ОБА поля, а адрес (toHash,
+  // nav.ts:62-73) — лишь сегмент /feature/: chatId в адрес не кладётся. Тест выше («наш
+  // „назад“») закрывает только однополевую запись {chatId} — класс {feature, chatId} был
+  // слепой зоной: snapshotMatchesHash сверял chatId, которого в адресе нет, со своей же
+  // записью не совпадал, маркер обхода не ставился, гейт (App.tsx:1024) пропускал
+  // cc-open-url — страница повторо-открывалась: дубль записи (navPush, WorkspacePage.tsx:2985)
+  // и стёртый указатель «← К чату» (clearBackNav, WorkspacePage.tsx:2964).
+  it('обход истории к записи {feature, chatId} — страница фичи не переоткрывается (R-дельта 11c98624)', async () => {
+    const win = globalThis as any;
+    await openProjectInsideApp();
+    // Запись E: снимок с feature И chatId, адрес той же записи — только /feature/
+    const snapshot = { screen: 'project', project, view: 'chat', feature: 'f1', chatId: 'chat-1' };
+    win.window.history.state = snapshot;
+    win.window.location.hash = '#/project/p1/feature/f1';
+    // Порядок настоящего обхода: popstate (несёт снимок записи), затем hashchange того же
+    // цикла — тот же порядок, что у теста выше.
+    const reopened: unknown[] = [];
+    const onOpenFeature = (e: Event) => { reopened.push((e as CustomEvent).detail); };
+    win.window.addEventListener('cc-open-feature', onOpenFeature);
+    win.window.dispatchEvent({ type: 'popstate', state: snapshot });
+    win.window.dispatchEvent(new Event('hashchange'));
+    await act(async () => { vi.advanceTimersByTime(100); });
+    win.window.removeEventListener('cc-open-feature', onOpenFeature);
+    // КЛЮЧЕВОЕ: обход уже восстановлен popstate — повторного открытия страницы быть не
+    // должно. Страница переоткрывается только по cc-open-feature (обработчик
+    // onOpenFeature): именно он зовёт clearBackNav (WorkspacePage.tsx:2964) и navPush
+    // (2985) — ноль диспатчей значит запись не продублирована и указатель «← К чату»
+    // не стёрт. До правки здесь прилетал {featureId, fromChatId: null, fromChat: false}
+    // из-за несхожести chatId.
+    expect(reopened, 'обход истории к записи {feature, chatId} повторо-открыл страницу фичи: chatId в адрес не кладётся, маркер обхода не поставился').toHaveLength(0);
+    // Снимок записи цел: обход его не перезаписал (чат и фича на месте).
+    expect(getNav()?.feature, 'feature пропал из снимка записи при обходе').toBe('f1');
+    expect(getNav()?.chatId, 'chatId пропал из снимка записи при обходе').toBe('chat-1');
+  });
+});
+
+// ═══ ee2959e0: внешний hashchange на под-адрес раздела «Специальности» ═══════════════════
+// Приложение живое на другом разделе: человек вставляет #/specialties/{key}, .../{key}/edit
+// или #/specialties/new. До правки onHash маппил раздел в голый switchHubTab('specialties'),
+// тот писал navReplace({screen:'specialties'}) — адрес схлопывался до #/specialties ЕЩЁ до
+// монтирования студии: открывалась витрина, /edit и /new не открывались. Холодная загрузка
+// работала (сид-эффект переносит под-адрес), ломался только живой путь. Ожидание: под-адрес
+// доезжает до снимка истории, адрес сохраняется, экран рисуется по нему (видимое состояние —
+// заглушка студии читает тот же parseHash, что реальный экран).
+describe('App: внешний hashchange на #/specialties/... — под-адрес не теряется (ee2959e0)', () => {
+  beforeEach(() => {
+    setupTestWindow();
+    store.clear(); sstore.clear();
+    flagsTest.reset();
+    store.set('cc_token', 't');
+    store.set('cc_server_url', 'http://x');
+    store.set('cc_username', 'u');
+    // Приложение живое на дашборде, проект не открыт (начальный диплинк-эффект — no-op
+    // на пустом списке проектов): под-адрес специальности приходит ИЗВНЕ, на живой странице.
+    (globalThis as any).window.location.hash = '#/home';
+    mockData.projects = [];
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    uninstallFakeDom();
+    vi.restoreAllMocks();
+  });
+
+  // Живое приложение на другом разделе: монтирование + отработка начальных эффектов
+  async function mountLiveApp() {
+    const { container } = mount(createElement(App));
+    await act(async () => { vi.advanceTimersByTime(100); });
+    return container;
+  }
+
+  // Смена hash на живой странице: так это делает браузер (вставка адреса, location.hash=…)
+  async function externalHashChange(container: HTMLElement, hash: string) {
+    const win = globalThis as any;
+    win.window.location.hash = hash;
+    win.window.dispatchEvent(new Event('hashchange'));
+    await act(async () => { vi.advanceTimersByTime(100); });
+    return textNodes(container).join(' ');
+  }
+
+  it('#/specialties/designer → профиль роли, адрес сохранён (мутация: убрать ветку onHash → red)', async () => {
+    const container = await mountLiveApp();
+    const text = await externalHashChange(container, '#/specialties/designer');
+    // ВИДИМОЕ: студия смонтирована с открытым профилем роли, а не витриной списка
+    expect(text, 'профиль роли не открылся (витрина вместо под-адреса)').toContain('SpecialtiesProfile:designer');
+    // Адрес и снимок истории сохраняют под-адрес
+    expect((globalThis as any).window.location.hash).toBe('#/specialties/designer');
+    expect(getNav()?.specialty).toBe('designer');
+    expect(getNav()?.specialtyEdit ?? false).toBe(false);
+  });
+
+  it('#/specialties/designer/edit → форма настройки роли, адрес сохранён (мутация: specialtyEdit → false → red)', async () => {
+    const container = await mountLiveApp();
+    const text = await externalHashChange(container, '#/specialties/designer/edit');
+    expect(text, 'форма настройки не открылась (адрес схлопнут до #/specialties)').toContain('SpecialtiesEditForm:designer');
+    expect((globalThis as any).window.location.hash).toBe('#/specialties/designer/edit');
+    expect(getNav()?.specialty).toBe('designer');
+    expect(getNav()?.specialtyEdit).toBe(true);
+  });
+
+  it('#/specialties/new → форма создания, адрес сохранён (мутация: specialtyCreate → false → red)', async () => {
+    const container = await mountLiveApp();
+    const text = await externalHashChange(container, '#/specialties/new');
+    expect(text, 'форма создания не открылась (адрес схлопнут до #/specialties)').toContain('SpecialtiesCreateForm');
+    expect((globalThis as any).window.location.hash).toBe('#/specialties/new');
+    expect(getNav()?.specialtyCreate).toBe(true);
+    expect(getNav()?.specialty ?? null).toBe(null);
+  });
+
+  // Ревью ee2959e0 (возврат QA-2, п.1): три кейса выше диспатчили ТОЛЬКО hashchange —
+  // слепая зона. В реальном браузере внешняя смена hash порождает popstate РАНЬШЕ
+  // hashchange (probe: ["popstate","hashchange"]): запись истории переиспользуется,
+  // и снимок в popstate — от СТАРОГО адреса. Прежний onPop ставил маркер обхода
+  // безусловно, и hashchange того же цикла выходил по гейту — раздел не открывался
+  // ВООБЩЕ (фикс fb65565d8 ухудшил поведение против b6b695b1f).
+  it('внешний hashchange с предшествующим popstate (снимок переиспользованной записи) — раздел открывается (ee2959e0)', async () => {
+    const container = await mountLiveApp();
+    const win = globalThis as any;
+    // Порядок браузера: адрес меняется ПЕРВЫМ, затем popstate — со снимком
+    // переиспользованной записи, то есть от СТАРОГО адреса (он не соответствует
+    // новому hash), затем hashchange того же цикла
+    win.window.location.hash = '#/specialties/designer';
+    win.window.dispatchEvent({ type: 'popstate', state: getNav() });
+    win.window.dispatchEvent(new Event('hashchange'));
+    await act(async () => { vi.advanceTimersByTime(100); });
+    const text = textNodes(container).join(' ');
+    expect(text, 'профиль роли не открылся: гейт обхода глушит внешний hashchange после popstate').toContain('SpecialtiesProfile:designer');
+    expect((globalThis as any).window.location.hash).toBe('#/specialties/designer');
+    expect(getNav()?.specialty).toBe('designer');
   });
 });

@@ -67,7 +67,16 @@ public class PersonasController(
     // зависимость опциональна — ради юнит-тестов, создающих контроллер напрямую
     // (PrivateChat*Tests): без политики вызывающий читается взрослым, поведение
     // взрослых ручек не меняется.
-    IChildModePolicy? childPolicy = null) : ControllerBase
+    IChildModePolicy? childPolicy = null,
+    // Реестр специальностей-данных (B1b): гейт тела «только владелец» сверяет строку specialty
+    // тем же разборщиком, что запись — ключ реестра ни при каком раскладе не проходит за
+    // «неизменённое поле». null (юнит-тесты без реестра) — известны только встроенные ключи.
+    ISpecialtyRegistry? specialtyRegistry = null,
+    // Хранилище картинок специальностей (дефект fd0a06fb, эпик 95956633): шов
+    // specialtyAvatar для резолвера отображения. Зарегистрировано в вертикали
+    // images — опционально, тот же прецедент, что у ImageGenerationService (S2b-1):
+    // на выключенной подсистеме унаследованная картинка получает штатный фолбэк
+    Services.Images.SpecialtyAvatarStore? specialtyAvatars = null) : ControllerBase
 {
     private readonly PersonaManager _personas = personas;
     private readonly ProjectManager _projects = projects;
@@ -92,6 +101,9 @@ public class PersonasController(
     private readonly IHubContext<SessionHub> _hub = hub;
     private readonly Services.Turn.PromptSectionsContributor _promptSections = promptSections;
     private readonly IChildModePolicy? _childPolicy = childPolicy;
+    private readonly ISpecialtyRegistry? _specialtyRegistry = specialtyRegistry;
+    private readonly Func<string, PersonaAvatar?>? _specialtyAvatar =
+        SpecialtyAvatarSeam.FromStore(specialtyAvatars);
 
     private string UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub)!;
 
@@ -125,6 +137,32 @@ public class PersonasController(
             _hub.Clients.Group(SessionHubBroadcaster.OwnerGroup(persona.OwnerId)).SendAsync("message", message));
     }
 
+    // Отображаемая проекция для ответа (эпик 95956633, шаг 2): расчёт в ЕДИНОМ резолвере
+    // PersonaDisplayResolver (Core) — к нему подключаются все каналы отображения.
+    // Унаследованные role/avatar подставляются в КОПИЮ ответа (запись кэша и
+    // personas.json не мутируются); name не подменяется. Запись без признака
+    // наследования возвращается как есть — копия не создаётся.
+    private Persona Displayed(Persona persona) =>
+        PersonaDisplayResolver.ApplyToCopy(persona, _specialtyRegistry, _specialtyAvatar);
+
+    private IReadOnlyList<Persona> Displayed(IEnumerable<Persona> personas) =>
+        PersonaDisplayResolver.ApplyToCopy(personas, _specialtyRegistry, _specialtyAvatar);
+
+    // Проекция ответа мутации (создание/правка/аватар): Ok(persona) → копия с
+    // отображаемыми значениями; прочие исходы (400/404/502) не трогаются
+    private ActionResult<Persona> Displayed(ActionResult<Persona> result)
+    {
+        if (result.Result is OkObjectResult { Value: Persona persona }) return Ok(Displayed(persona));
+        return result;
+    }
+
+    // То же для нетипизированных IActionResult (make-default и подобные)
+    private IActionResult Displayed(IActionResult result)
+    {
+        if (result is OkObjectResult { Value: Persona persona }) return Ok(Displayed(persona));
+        return result;
+    }
+
     // Список персон. scope: "context" — глобальные + этого проекта (+ extraProjectIds/
     // extraPersonaIds — кросс-проектные привязки ProjectPersonas текущей персоны-вызывающего);
     // "project" — только привязанные к projectId; "global" — только глобальные;
@@ -144,29 +182,29 @@ public class PersonasController(
                 // Нет проекта — вызывающий сам свой арендатор: свои глобальные + extras, как раньше
                 // (тот же приём, что ResolveSession для чата вне проекта).
                 var ownTenant = UserId;
-                return Ok(_personas.GetForContextWithExtras(ownTenant, null,
-                    SplitCsv(extraProjectIds), SplitCsv(extraPersonaIds)));
+                return Ok(Displayed(_personas.GetForContextWithExtras(ownTenant, null,
+                    SplitCsv(extraProjectIds), SplitCsv(extraPersonaIds))));
             }
             var area = _access?.Resolve(UserId, projectId, ProjectRight.Read);
             if (area is null) return NotFound();
             if (area.Role != ProjectRole.Owner)
                 // Участнику — только команда проекта: глобальная и сферная персона владельца
                 // не видна ни в одном списке (И-3).
-                return Ok(_personas.GetProjectTeam(area.TenantOwnerId, projectId));
-            return Ok(_personas.GetForContextWithExtras(area.TenantOwnerId, projectId,
-                SplitCsv(extraProjectIds), SplitCsv(extraPersonaIds)));
+                return Ok(Displayed(_personas.GetProjectTeam(area.TenantOwnerId, projectId)));
+            return Ok(Displayed(_personas.GetForContextWithExtras(area.TenantOwnerId, projectId,
+                SplitCsv(extraProjectIds), SplitCsv(extraPersonaIds))));
         }
         if (string.Equals(scope, "project", StringComparison.OrdinalIgnoreCase))
         {
             var area = _access?.Resolve(UserId, projectId, ProjectRight.Read);
             if (area is null) return NotFound();
-            return Ok(_personas.GetProjectTeam(area.TenantOwnerId, projectId));
+            return Ok(Displayed(_personas.GetProjectTeam(area.TenantOwnerId, projectId)));
         }
         if (string.Equals(scope, "sphere", StringComparison.OrdinalIgnoreCase))
-            return Ok(_personas.GetSphereTeam(UserId, sphereId));
+            return Ok(Displayed(_personas.GetSphereTeam(UserId, sphereId)));
         if (string.Equals(scope, "global", StringComparison.OrdinalIgnoreCase))
-            return Ok(_personas.GetByOwner(UserId)
-                .Where(p => p.Scope == PersonaScope.Global).ToList());
+            return Ok(Displayed(_personas.GetByOwner(UserId)
+                .Where(p => p.Scope == PersonaScope.Global).ToList()));
         // Без scope — свои (как раньше) + проектные персоны проектов, где вызывающий участник
         // (разрез §3.1 «GET /api/personas без scope»). Список проектов участника — существующая
         // видимость ProjectManager.GetAccessible (с рубильником и флагом), не новая выборка по
@@ -178,8 +216,8 @@ public class PersonasController(
             .Where(p => p.OwnerId != UserId)
             .Select(p => (p.Id, p.OwnerId!))
             .ToList();
-        return Ok(own.Concat(_personas.GetProjectTeamsOfMemberProjects(memberProjects))
-            .OrderByDescending(p => p.UpdatedAt).ToList());
+        return Ok(Displayed(own.Concat(_personas.GetProjectTeamsOfMemberProjects(memberProjects))
+            .OrderByDescending(p => p.UpdatedAt).ToList()));
     }
 
     // Подбор максимально релевантной персоны под задачу (для чат-действий AI-хаба, которые
@@ -275,7 +313,7 @@ public class PersonasController(
         {
             var personas = _personas.ConnectPantheon(UserId, req?.Keys);
             await Broadcast("created");
-            return Ok(personas);
+            return Ok(Displayed(personas));
         }
         catch (KeyNotFoundException ex) { return BadRequest(new { error = ex.Message }); }
     }
@@ -290,7 +328,7 @@ public class PersonasController(
         // fail-closed на гонку между резолвом и чтением.
         var scope = HttpContext.GetRequestScope();
         var persona = _personas.Get(id, scope.TenantOwnerId);
-        return persona is null ? NotFound() : Ok(persona);
+        return persona is null ? NotFound() : Ok(Displayed(persona));
     }
 
     /// <summary>
@@ -330,7 +368,7 @@ public class PersonasController(
     {
         var scope = HttpContext.GetRequestScope();
         if (_personas.Get(id, scope.TenantOwnerId) is null) return NotFound();
-        return Ok(_personas.MarkSectionsSeen(id, scope.TenantOwnerId));
+        return Ok(Displayed(_personas.MarkSectionsSeen(id, scope.TenantOwnerId)));
     }
 
     // Арендатор проекта, названного в ТЕЛЕ записывающего действия персон (W3-B3a, разрез §3.1
@@ -397,8 +435,10 @@ public class PersonasController(
             boundProjectId = req.ProjectId;
         }
         var (initiator, actor) = CallerSpendAttribution();
-        return await _crud.CreateAsync(tenant, req, CallerSessionId(), initiator, actor,
-            callerRole: callerRole, projectId: boundProjectId);
+        // Источники наследования (эпик 95956633): wire-поле запроса — дефолт по
+        // зоне применяет менеджер, здесь его только пробрасывают как есть
+        return Displayed(await _crud.CreateAsync(tenant, req, CallerSessionId(), initiator, actor,
+            callerRole: callerRole, projectId: boundProjectId, inheritance: req.Inheritance));
     }
 
     [HttpPut("{id}")]
@@ -428,8 +468,10 @@ public class PersonasController(
         var callerIsCuratorOfSubject = scope.Role == ProjectRole.Editor && ChildSubjectProjectOf(current) is not null;
         if (scope.Role != ProjectRole.Owner && ChangesOwnerSettings(current, req, callerIsCuratorOfSubject))
             return StatusCode(403, new { error = "Настройки персоны выбирает её владелец", code = OwnerSettingsGate.ErrorCode });
-        return await _crud.UpdateAsync(scope.TenantOwnerId, id, req, CallerSessionId(),
-            callerIsOwner: scope.Role == ProjectRole.Owner);
+        // Источники наследования (эпик 95956633): null — не менять, патч мержится
+        // пофлагово в менеджере
+        return Displayed(await _crud.UpdateAsync(scope.TenantOwnerId, id, req, CallerSessionId(),
+            callerIsOwner: scope.Role == ProjectRole.Owner, inheritance: req.Inheritance));
     }
 
     // Гейт тела «только владелец» (не право двери) — два класса полей, ADR-041 ред. 72 (КП-Б1):
@@ -442,13 +484,13 @@ public class PersonasController(
     // PersonaManager.Update:739-754), изменением считается только реальная разница значений.
     // Неразбираемое значение (уровень, профиль доступа) здесь не изменение: его 400 — дело сервиса,
     // гейт не должен менять 400 на 403.
-    private static bool ChangesOwnerSettings(
+    private bool ChangesOwnerSettings(
         Persona current, UpdatePersonaRequest req, bool callerIsCuratorOfSubjectProject) =>
         ChangesSubjectSettings(current, req)
         || (!callerIsCuratorOfSubjectProject && ChangesModelSettings(current, req));
 
     // «Зона и права» — только владелец: и в обычном общем проекте, и в проекте-предмете.
-    private static bool ChangesSubjectSettings(Persona current, UpdatePersonaRequest req)
+    private bool ChangesSubjectSettings(Persona current, UpdatePersonaRequest req)
     {
         if (req.Scope is { } scope && scope != current.Scope) return true;
         if (ChangedOwnerField(req.ProjectId, current.ProjectId)) return true;
@@ -459,8 +501,16 @@ public class PersonasController(
         // всегда: её смена подставляет шаблон в access/tools/disallowed (SpecialtyTemplatesService.cs:41,
         // SpecialtyCatalog.cs:37-38), поэтому сверяется полем напрямую, без симуляции эффекта шаблона:
         // запрос с той же специальностью шаблон не применяет (SpecialtyTemplatesService.cs:34) — отказом
-        // не считается.
-        if (req.Specialty is { } specialty && specialty != current.Specialty) return true;
+        // не считается. B1b: строка разбирается тем же разборщиком, что запись; сравнение —
+        // по эффективным ключам (SpecialtyKey ?? KeyOf(Specialty)). Неизвестное значение —
+        // не изменение: его 400 — дело сервиса, гейт не должен менять 400 на 403.
+        if (req.Specialty is { } requestedSpecialty)
+        {
+            var parsed = SpecialtyRefParser.Parse(requestedSpecialty, _specialtyRegistry);
+            if (!parsed.IsError && !string.Equals(parsed.Key,
+                    PersonaManager.PersonaSpecialtyKey(current), StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
         // Списки — сравнение с ЭФФЕКТИВНЫМ значением после записи, теми же нормализаторами, что у
         // писателя (PersonaManager.cs:772-776): полный набор allowed схлопывается в null, запреты живут
         // только при Custom (effectiveAccess — что реально останется после записи). Запрос, не меняющий
@@ -566,7 +616,7 @@ public class PersonasController(
     [HttpPost("{id}/make-default")]
     [ProjectScope(From = ScopeSource.Persona, Right = ProjectRight.ConfigurePersonas)]
     [DenyOnDelegatedTurn("Назначение дефолт-персоны")]
-    public Task<IActionResult> MakeDefault(string id)
+    public async Task<IActionResult> MakeDefault(string id)
     {
         // W3-B1c (разрез §3.1 строка POST {id}/make-default; И-2): ключ назначения — арендатор.
         // Right=ConfigurePersonas: в обычном проекте — только владелец (матрица: редактору и
@@ -578,9 +628,9 @@ public class PersonasController(
         // предмета (решение 70); смена репетитора — через профиль предмета, а не через make-default
         // проекта: здесь она была бы молчаливой подменой того, с кем ребёнок ведёт уроки.
         if (_personas.Get(id, scope.TenantOwnerId) is { } persona && ChildSubjectProjectOf(persona) is not null)
-            return Task.FromResult<IActionResult>(Conflict(ChildSubjectRefusal(
-                "Руководителя проекта-предмета назначает профиль предмета, не его двери")));
-        return _crud.MakeDefaultAsync(scope.TenantOwnerId, id, CallerSessionId());
+            return Conflict(ChildSubjectRefusal(
+                "Руководителя проекта-предмета назначает профиль предмета, не его двери"));
+        return Displayed(await _crud.MakeDefaultAsync(scope.TenantOwnerId, id, CallerSessionId()));
     }
 
     // Чаты, которые ведутся от лица этой персоны
@@ -728,7 +778,7 @@ public class PersonasController(
     {
         // W3-B3b (разрез §3.1 строка «POST {id}/avatar/select»; И-2): ключ — арендатор.
         var scope = HttpContext.GetRequestScope();
-        return await _crud.SelectAvatarAsync(scope.TenantOwnerId, id, req);
+        return Displayed(await _crud.SelectAvatarAsync(scope.TenantOwnerId, id, req));
     }
 
     // Отдать картинку аватара. JWT принимается и в query access_token (браузерный <img>).
@@ -757,6 +807,12 @@ public class PersonasController(
         // аватар проектной персоны лежит в пространстве владельца проекта.
         var scope = HttpContext.GetRequestScope();
         var persona = _personas.Get(id, scope.TenantOwnerId);
+        // Чтение картинки персоны остаётся за существующим путём (разрез 7c75c982): ручка
+        // отдаёт файл из записи персоны и не смотрит на признаки наследования —
+        // отображаемая картинка живёт в поле avatar ответа (PersonaDisplayResolver),
+        // а потребитель решает по kind, какой запрос слать. Хранилище картинок
+        // специальностей (волна 3) сюда не заходит: унаследованная картинка показывается
+        // фронтом из своего каталога specialties.
         if (persona is null || persona.Avatar.Kind != PersonaAvatarKind.Image
             || string.IsNullOrEmpty(persona.Avatar.ImageFile))
             return NotFound();
@@ -852,7 +908,7 @@ public class PersonasController(
 
         var updated = _personas.SetAvatarUploaded(id, scope.TenantOwnerId, imageName, originalName, cropState);
         await Broadcast(updated, "updated", id);
-        return Ok(updated);
+        return Ok(Displayed(updated));
     }
 
     // Перекроп сохранённого оригинала: новая кропнутая картинка + параметры.
@@ -880,7 +936,7 @@ public class PersonasController(
 
         var updated = _personas.SetAvatarRecropped(id, scope.TenantOwnerId, imageName, ImageAssetHelper.ParseCrop(crop));
         await Broadcast(updated, "updated", id);
-        return Ok(updated);
+        return Ok(Displayed(updated));
     }
 
     // Кандидаты для кнопки «Подобрать под персону»: три обычных голоса и отдельно один
@@ -1061,7 +1117,7 @@ public class PersonasController(
                 callerRole: callerRole, projectId: boundProjectId, ct: HttpContext.RequestAborted);
 
         await Broadcast(persona, "created", persona.Id);
-        return Ok(persona);
+        return Ok(Displayed(persona));
     }
 
     // AI-формирование команды: по промпту + контексту проекта (CLAUDE.md) LLM предлагает набор
@@ -2303,11 +2359,13 @@ public class PersonasController(
                 return Conflict(new
                 {
                     error = $"Персона @{handle} есть в нескольких проектах — уточни personaId",
+                    // Отображаемая роль (эпик 95956633, шаг 2): унаследованная — подпись
+                    // специальности, те же значения, что в списках REST
                     candidates = candidates.Select(p => new
                     {
                         id = p.Id,
                         name = p.Name,
-                        role = p.Role,
+                        role = Displayed(p).Role,
                         projectId = p.ProjectId,
                         projectName = p.ProjectId is null ? null : _projects.GetById(p.ProjectId)?.Name,
                     }),
@@ -2317,9 +2375,18 @@ public class PersonasController(
 
         try
         {
+            // B5 (фича «Запрещённые провайдеры в локальных проектах»): контекст запроса из
+            // локального проекта — модель персоны с запрещённым провайдером деградирует
+            // в дефолт CLI (признак localProject в PersonaAskService.AskAsync).
+            var askProjectId = projectId ?? persona.ProjectId;
+            var localProject = askProjectId is { } pid && _projects.GetById(pid) is { } askProject
+                && ProjectCapabilities.IsDeviceBound(askProject);
             var answer = await _ask.AskAsync(UserId, persona, req.Question, req.Context,
-                HttpContext.RequestAborted, AskCallerIsPrivateOrUnknown(CallerSessionId()));
-            return Ok(new { handle = persona.Handle, name = persona.Name, role = persona.Role, answer });
+                HttpContext.RequestAborted, AskCallerIsPrivateOrUnknown(CallerSessionId()),
+                localProject: localProject);
+            // Роль в конверте ответа — отображаемая (шаг 2 эпика 95956633): та же точка
+            // расчёта, что у списков REST
+            return Ok(new { handle = persona.Handle, name = persona.Name, role = Displayed(persona).Role, answer });
         }
         catch (Exception ex)
         {
@@ -2416,8 +2483,10 @@ public record CreatePersonaRequest(
     string? Access = null,
     // Свой список запрещённых инструментов (для custom)
     List<string>? DisallowedTools = null,
-    // Специальность персоны (функциональная роль для оркестрации); null/None — не задана
-    PersonaSpecialty? Specialty = null,
+    // Специальность персоны (функциональная роль для оркестрации), строкой: встроенный
+    // ключ каталога (camelCase, как раньше) или ключ специальности-данных реестра; null/пусто —
+    // не задана. Разбирается одним SpecialtyRefParser (B1b) в CRUD-сервисе, неизвестный → 400
+    string? Specialty = null,
     // Явные привязки при создании (валидируются до создания персоны)
     List<PersonaBindingRequest>? Bindings = null,
     // true — после создания подобрать привязки AI (за флагом persona-bindings, best-effort)
@@ -2462,7 +2531,13 @@ public record CreatePersonaRequest(
     // каталога /api/specialties/prompt-sections; неизвестный id или текст сверх 1024 символов —
     // 400 (нормализация PersonaManager, P1b), персона при этом не создана. null — «своих
     // секций нет», всё как у специальности (поведение прежних вызовов не меняется)
-    List<Services.Llm.PromptSectionOverride>? PromptSections = null);
+    List<Services.Llm.PromptSectionOverride>? PromptSections = null,
+    // Источники наследования роли и аватара (эпик 95956633, хвосты плана v2):
+    // {"role": true|false, "avatar": true|false} — каждый источник либо «как у
+    // специальности», либо своё. null — дефолт по зоне в PersonaManager.Create
+    // (проектная персона наследует оба источника, личные и сферные — свои
+    // значения); поведение вызовов без поля не меняется
+    Models.PersonaInheritance? Inheritance = null);
 
 public record UpdatePersonaRequest(
     string? Name,
@@ -2483,8 +2558,9 @@ public record UpdatePersonaRequest(
     string? Access = null,
     // Свой список запрещённых инструментов (для custom); null — не менять
     List<string>? DisallowedTools = null,
-    // Специальность персоны (функциональная роль); null — не менять, None — сбросить
-    PersonaSpecialty? Specialty = null,
+    // Специальность персоны строкой: null — не менять, «none»/пусто — сбросить, встроенный
+    // ключ — enum, ключ реестра — SpecialtyKey (разбор — SpecialtyRefParser, B1b)
+    string? Specialty = null,
     // Доступ ко всем проектам владельца (текущим и будущим); null — не менять.
     // Игнорируется (сбрасывается в false), если персона не Scope.Global
     bool? AllProjectsAccess = null,
@@ -2518,7 +2594,12 @@ public record UpdatePersonaRequest(
     // нормализация и отказ 400 — в PersonaManager); пустой список — явный сброс к «всё как у
     // специальности». При РЕАЛЬНОЙ смене specialty слой сбрасывается сам (§2.3), и ответ
     // несёт об этом строку notice (§2.3, P1d)
-    List<Services.Llm.PromptSectionOverride>? PromptSections = null);
+    List<Services.Llm.PromptSectionOverride>? PromptSections = null,
+    // Источники наследования роли и аватара (эпик 95956633, хвосты плана v2):
+    // null — не менять; объект — патч, мерж пофлаговый в PersonaManager.Update:
+    // независимые источники не трогают друг друга. Явная смена role/аватара
+    // снимает соответствующий флаг (504d81771)
+    Models.PersonaInheritance? Inheritance = null);
 
 // Private: чат создаётся приватным сразу (W4-B1b) — только для общего проекта, иначе 409
 // not_shared_project; тот же смысл и тот же отказ, что у тумблера и у POST /api/projects/{pid}/sessions

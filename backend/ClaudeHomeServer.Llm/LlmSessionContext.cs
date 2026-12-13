@@ -537,4 +537,12 @@ public sealed record LlmSessionContext(
     // (OrchestratorDirectiveContributor) читает этот флаг и не пересчитывает его. Свойство
     // ЗАПУСКА (не хода): смена между ходами меняет системный блок → сигнатура запуска →
     // CLI пересоздаётся штатным механизмом, prefix cache не страдает.
-    bool OrchestratorRole = false);
+    bool OrchestratorRole = false,
+    // Проект чата привязан к устройству — ЛОКАЛЬНЫЙ (ADR-016). Считает TurnLaunchContextFactory
+    // по ProjectCapabilities.IsDeviceBound (единственная проверка локальности); в контекст
+    // приходит булом, а не Project: вертикаль Llm не набирает зависимость от модели проекта
+    // (тот же приём, что у ServerContent/TranscriptOnServer). Нужен фолбэк-адаптеру для
+    // проектного допуска провайдеров (фича «Запрещённые провайдеры в локальных проектах», B2):
+    // флаг LlmProviders:<key>:HiddenInLocalProjects действует ТОЛЬКО при true.
+    // false — серверный проект или чат вне проекта: запрет не применяется.
+    bool IsLocalProject = false);

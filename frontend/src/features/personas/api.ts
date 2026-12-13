@@ -190,6 +190,22 @@ export const personasApi = {
       const params = new URLSearchParams();
       if (token) params.set('access_token', token);
       params.set('v', persona.avatar.imageFile);
+      // Унаследованная картинка (эпик 95956633): при inheritance.avatar=true бэковый
+      // ApplyToCopy подставляет в ответ avatar.imageFile — ФАЙЛ КАТАЛОГА специальности
+      // (SpecialtyAvatarSeam), и ручка персоны GET /personas/{id}/avatar его не знает
+      // (PersonasController отдаёт только собственный файл — иначе 404 → инициалы).
+      // Поэтому URL строим из каталога специальностей (контракт ?v=<file> — как у
+      // specialtyAvatarApi.specialtyAvatarUrl): GET /specialties/{key}/avatar. Без
+      // параметров size/t: миниатюр у картинок специальности нет — ручка отдаёт
+      // основной файл. Ключ — specialtyKey ?? specialty (то же правило, что
+      // specialtyOf из lib/specialties; не импортируем его: lib/specialties тянет
+      // lib/api → цикл модулей). Нет специальности ('none') — источника нет,
+      // штатный фолбэк (null → инициалы).
+      if (persona.inheritance?.avatar === true) {
+        const key = persona.specialtyKey ?? persona.specialty;
+        if (!key || key === 'none') return null;
+        return `/api/specialties/${encodeURIComponent(key)}/avatar?${params}`;
+      }
       if (size > 0) {
         params.set('size', String(size));
         // Версия схемы миниатюр: сменила URL у всех, кто закэшировал оригинал (см. константу).

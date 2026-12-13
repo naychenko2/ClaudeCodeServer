@@ -20,6 +20,17 @@ public static class WorkflowStagePresence
     public static readonly IReadOnlyList<string> All = [On, Optional, Off];
 }
 
+// Кто ведёт этап плана (разрез d605d245 §1.6, WorkflowStage.Executor): staff — штаб (план
+// пишет координатор чата-штаба), task — обычная plan-задача. Строки, а не enum (урок
+// WorkflowStagePresence). Белый список — WorkflowRules; дефолты разворачивает StageGates.
+public static class WorkflowStageExecutors
+{
+    public const string Staff = "staff";
+    public const string Task = "task";
+
+    public static readonly IReadOnlyList<string> All = [Staff, Task];
+}
+
 // Политика простоя исполнителя этапа (разрез §1, §3 «ClassifyStall», инвариант И3):
 // nudge-alert — как сейчас (толкач + уведомление); alert — без автохода;
 // stop-alert — остановка исполнителя существующим путём «Стоп» плюс уведомление.
@@ -60,6 +71,31 @@ public class WorkflowStage
     // Линия работы, только у step: back | front | other (лексика FeatureProjector.NormalizeLane).
     public string? Lane { get; set; }
     public string Presence { get; set; } = WorkflowStagePresence.On;
+    // ─── Интерактивные этапы (разрез d605d245 §2.1) ───
+    // Показ результата этапа (ключевой чат, страница фичи). Допустимы только у ролей
+    // interview|plan|design (WorkflowRules); у прочих — ошибка валидации. null — дефолт
+    // резолвера StageGates (Show=true). Аддитивное nullable-поле: WhenWritingNull — формат
+    // старых записей и бэкапа не меняется, BackupSchema.Version не растёт (образец —
+    // ConfirmationSource ниже).
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Show { get; set; }
+    // Требование согласования результата человеком (S-AP). Approval=true ⇒ Show=true
+    // (валидация WorkflowRules). null — дефолт StageGates (Approval у plan штаб-фичи).
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Approval { get; set; }
+    // Кто ведёт план: staff | task (WorkflowStageExecutors). Допустим только у ролей
+    // interview|plan|design; null — дефолт StageGates (staff у штаб-фичи, task у прочих).
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Executor { get; set; }
+    // Явный признак этапа поиска (B1, ревью-пара «поиск → проверка»): этап сдаёт кандидатов
+    // ревью, суждения о коде не выносит — закрывается без вердикта. Допустим только у review
+    // (валидация WorkflowRules); замораживается в RouteStage при подтверждении и копируется в
+    // StageSnapshot при создании задачи. Структурное правило «review → review» НЕ применяется:
+    // оно ловит pilot-double-local-review (у проверяющего там настоящий вердикт) и перечитывает
+    // старые accepted — запрещено брифом. Слепки без флага читаются как «не задано» (миграции
+    // нет). Аддитивное nullable-поле: WhenWritingNull — формат старых записей и бэкапа не меняется.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? NoVerdict { get; set; }
     // Кого звать: подсказка оркестратору и предзаполнение personaId (разрез §3 TaskManager.Create).
     // Взаимоисключимо с PersonaId (валидирует WorkflowRules).
     public PersonaSpecialty? Specialty { get; set; }
@@ -72,6 +108,17 @@ public class WorkflowStage
     public string? TierStrong { get; set; }
     public string? TierMedium { get; set; }
     public string? TierWeak { get; set; }
+    // Ячейки усилия по уровням (та же шкала ModelCellRules.EffortScale, что у персоны и
+    // специальности): этап закрепляет усилие ВЫБРАННОГО тира независимо от ячейки модели.
+    // Пустая ячейка = «не задано» — усилие берётся как раньше (персона, специальность).
+    // Проверка — WorkflowRules.Validate; нормализация — WorkflowTemplateStore.Normalize.
+    // Аддитивные nullable-поля: WhenWritingNull — формат старых записей не меняется.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EffortStrong { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EffortMedium { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EffortWeak { get; set; }
     // Уровень этапа: null — не задан (дальше персона → специальность → слоты).
     public ModelTier? DefaultTier { get; set; }
     // Только СУЖЕНИЕ прав поверх персоны (И5), никогда не расширение.
@@ -138,6 +185,11 @@ public class WorkflowProposal
     public bool NeedsHuman { get; set; } = true;
     // Причина сомнения — только из WorkflowDoubtReasons.All; любое другое значение → null.
     public string? DoubtReason { get; set; }
+    // Причины рекомендателя по каждому optional-этапу (разрез d605d245 §1.3): id этапа →
+    // короткий текст (≤120). Содержимое заполняет S-RC (WorkflowRecommender); здесь только
+    // поле. Аддитивное nullable-поле: WhenWritingNull — формат старых записей не меняется.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? StageReasons { get; set; }
 }
 
 // Белый список причин сомнения (M2): почему рекомендатель зовёт человека. Строки, а не enum
@@ -162,19 +214,152 @@ public static class WorkflowDoubtReasons
 // Источник подтверждения маршрута (FeatureWorkflow.ConfirmationSource, разрез 6c51a42a §1).
 // Строки, а не enum (урок WorkflowStagePresence). human — ручное подтверждение (REST confirm);
 // model — авто-выбор пригодного предложения модели; default — авто-выбор канонического «Полного
-// цикла», когда пригодного ответа не было. null — только записи до этой фичи: их источник выводится
-// из ConfirmedByUser/AutoConfirmed (тот же fallback, что читает фронт). Пишет только TaskManager.
+// цикла», когда пригодного ответа не было; agent — агентская смена маршрута по мандату человека
+// (разрез 6fa30f10 §1): НЕ автоподбор — AutoConfirmed у него false. null — только записи до этой
+// фичи: их источник выводится из ConfirmedByUser/AutoConfirmed (тот же fallback, что читает фронт).
+// Пишет только TaskManager.
 public static class WorkflowConfirmationSources
 {
     public const string Human = "human";
     public const string Model = "model";
     public const string Default = "default";
+    // M2 (разрез 6fa30f10 §1): агентская смена по мандату. Производные в единственной точке
+    // (TaskManager.ConfirmWorkflow): ConfirmedByUser = (source==human), AutoConfirmed =
+    // source∈{model,default} — agent автоподбором НЕ считается.
+    public const string Agent = "agent";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
-        Human, Model, Default,
+        Human, Model, Default, Agent,
     };
 }
+
+// Состояния мандата агентской смены маршрута (FeatureWorkflowMandate.State, разрез 6fa30f10 §1).
+// Строки, а не enum (урок WorkflowStagePresence). expired — производный, в State не входит:
+// now > ExpiresAt (срок абсолютный, переживает бэкап).
+public static class FeatureWorkflowMandateStates
+{
+    public const string Active = "active";
+    public const string Used = "used";
+    public const string Revoked = "revoked";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Active, Used, Revoked,
+    };
+}
+
+// Состояния заявки агентской смены маршрута (FeatureWorkflowChangeRequest.State, разрез §1).
+// pending — ждёт человека; approved — применена одобрением; rejected — отклонена (в том числе
+// при закрытии фичи); superseded — вытеснена новой заявкой или подтверждением человека.
+public static class FeatureWorkflowChangeRequestStates
+{
+    public const string Pending = "pending";
+    public const string Approved = "approved";
+    public const string Rejected = "rejected";
+    public const string Superseded = "superseded";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Pending, Approved, Rejected, Superseded,
+    };
+}
+
+// Вид записи журнала смены маршрута (FeatureWorkflowChange.Kind): change — обычная смена
+// маршрута; rollback — откат к прежнему маршруту (восстановление Previous целиком).
+public static class FeatureWorkflowChangeKinds
+{
+    public const string Change = "change";
+    public const string Rollback = "rollback";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Change, Rollback,
+    };
+}
+
+// Мандат агентской смены маршрута (TaskItem.WorkflowMandate, разрез 6fa30f10 §1): максимум один
+// активный на эпик, одноразовый. Выдаёт только человек (REST, M3); MCP-пути выдачи нет. Действует,
+// только пока отпечаток текущего маршрута равен BaseFingerprint — отдельной инвалидации при
+// смене маршрута не нужно. Аддитивные поля; WhenWritingNull — формат старых записей и бэкапа
+// не меняется, BackupSchema.Version не растёт.
+public class FeatureWorkflowMandate
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString();
+    public DateTime IssuedAt { get; set; }
+    // Кто выдал: id человека (sub JWT), не сервисный токен — проверяет выдающий слой (M3).
+    public string IssuedByUserId { get; set; } = "";
+    // Абсолютное время истечения (1..168 ч от выдачи, по умолчанию 24 ч).
+    public DateTime ExpiresAt { get; set; }
+    // Отпечаток маршрута на момент выдачи (WorkflowChangeRules.Fingerprint): смена маршрута
+    // любым путём делает мандат недействительным автоматически.
+    public string BaseFingerprint { get; set; } = "";
+    // Целевой шаблон и его область; null — тот же шаблон, разрешены только пропуски.
+    public string? TargetTemplateId { get; set; }
+    public string? TargetScope { get; set; }
+    // Что агент МОЖЕТ снять: подмножество optional-этапов цели.
+    public List<string> AllowedSkips { get; set; } = [];
+    // Мандат выдан одобрением заявки → применить можно ровно её отпечаток (цель, что в заявке).
+    public string? RequestId { get; set; }
+    public string? RequestFingerprint { get; set; }
+    // Текст человека (≤200) — зачем выдан.
+    public string? Reason { get; set; }
+    // FeatureWorkflowMandateStates; expired производный (now > ExpiresAt).
+    public string State { get; set; } = FeatureWorkflowMandateStates.Active;
+    public DateTime? UsedAt { get; set; }
+    public string? UsedChangeId { get; set; }
+}
+
+// Заявка агентской смены маршрута (TaskItem.WorkflowChangeRequest, разрез §1): максимум одна
+// pending на эпик, новая вытесняет прежнюю (superseded). Reason — НЕдоверенный текст агента
+// (≤500): показывается простым текстом, серверным диффом не заменяется.
+public class FeatureWorkflowChangeRequest
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString();
+    public DateTime RequestedAt { get; set; }
+    // Чат-источник хода агента и актор (null — из REST без чата).
+    public string? BySessionId { get; set; }
+    public string? ActorUserId { get; set; }
+    public string? PersonaId { get; set; }
+    public string TemplateId { get; set; } = "";
+    public string Scope { get; set; } = "global";
+    public List<string> Skipped { get; set; } = [];
+    public string Reason { get; set; } = "";
+    // Отпечаток маршрута на момент подачи заявки (CAS при одобрении: 409, если сменился).
+    public string BaseFingerprint { get; set; } = "";
+    // Отпечаток ЦЕЛЕВОГО маршрута, который агент просит.
+    public string Fingerprint { get; set; } = "";
+    // FeatureWorkflowChangeRequestStates.
+    public string State { get; set; } = FeatureWorkflowChangeRequestStates.Pending;
+}
+
+// Запись журнала смены маршрута (TaskItem.WorkflowHistory, разрез §1): последние 10, FIFO
+// (старше — отбрасываются при записи). Previous — ПОЛНАЯ копия маршрута, что действовал до
+// смены: на неё опирается откат (Rollback восстанавливает Previous целиком, Gates включительно).
+public class FeatureWorkflowChange
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString();
+    public DateTime At { get; set; }
+    // WorkflowConfirmationSources: human — подтверждение/откат/одобрение человека;
+    // agent — применение мандата агентом.
+    public string Source { get; set; } = WorkflowConfirmationSources.Human;
+    public string? ActorUserId { get; set; }
+    public string? SessionId { get; set; }
+    public string? PersonaId { get; set; }
+    public string? MandateId { get; set; }
+    public string? RequestId { get; set; }
+    public string? Reason { get; set; }
+    // Маршрут, что действовал ДО записи (для отката); клонируется при записи, не общий объект.
+    public FeatureWorkflow Previous { get; set; } = new();
+    // FeatureWorkflowChangeKinds.
+    public string Kind { get; set; } = FeatureWorkflowChangeKinds.Change;
+}
+
+// Оверрайд гейтов этапа человеком (F-A2-back, ADR-045 §2): Show/Approval этапов
+// interview|plan|design правятся в диалоге подтверждения маршрута и замораживаются в RouteStage.
+// Ключ — id этапа построенного маршрута; значение — что выставил человек (null — не менял).
+// Executor не перекрывается. Правила и ошибки — WorkflowGraph.ApplyGates (вертикаль Tasks).
+public record StageGateOverride(bool? Show, bool? Approval);
 
 // Подтверждённый человеком маршрут эпика (TaskItem.Workflow, разрез §1, инвариант И7): единственный
 // писатель — TaskManager.ConfirmWorkflow. Состав маршрута правкой шаблона не меняется.
@@ -205,6 +390,13 @@ public class FeatureWorkflow
     // «шаблон изменился» не отдаётся, пока версия шаблона не вырастет выше этого значения.
     // Пишет только TaskManager.KeepWorkflowVersion; новое подтверждение поле сбрасывает.
     public int? DismissedUpdateVersion { get; set; }
+    // F-A2-back (ADR-045 §2): оверрайды гейтов человека из диалога подтверждения маршрута.
+    // Применены к копиям этапов (WorkflowGraph.ApplyGates) и хранятся рядом с маршрутом, чтобы
+    // обновлением «до vN» наследовались — так же, как Skipped (B03). Только применённые оверрайды;
+    // null — оверрайдов не было. Аддитивное nullable-поле: WhenWritingNull — формат старых записей
+    // и бэкапа не меняется, BackupSchema.Version не растёт (образец — ConfirmationSource выше).
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, StageGateOverride>? Gates { get; set; }
 }
 
 // Этап подтверждённого маршрута (разрез 2 §1.2): After — уже после обхода снятых этапов.
@@ -218,6 +410,28 @@ public class RouteStage
     // правка шаблона после подтверждения меняла бы подтверждённый маршрут.
     public string? Title { get; set; }
     public List<string> After { get; set; } = [];
+    // ─── Заморозка атрибутов этапа (разрез d605d245 §1.7) ───
+    // Presence/Show/Approval/Executor копируются WorkflowGraph.Resolve рядом с Id/Role/Lane/Title
+    // в момент подтверждения (единственный писатель — TaskManager.ConfirmWorkflow). null —
+    // записи до v2: их дефолты разворачивает StageGates.For (единый резолвер, в бизнес-логике
+    // `if (route.Stages…Approval)` не заводим). Исключение — явный признак «Approval задан
+    // ЯВНО» (StageGates.IsApprovalExplicit): нужен S-AP для правила добавочного плана и
+    // читается из сырого поля, а не из резолвера (дефолт false неотличим от явного).
+    // Аддитивные nullable-поля: WhenWritingNull — формат старых записей не меняется.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Presence { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Show { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Approval { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Executor { get; set; }
+    // Признак поиска (B1): копируется WorkflowGraph.Resolve из этапа шаблона рядом с гейтами в
+    // момент подтверждения — правка шаблона после подтверждения признак не меняет. null —
+    // записи до этой фичи: читаются как «не поиск». Аддитивное nullable-поле: WhenWritingNull —
+    // формат старых записей и бэкапа не меняется.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? NoVerdict { get; set; }
 }
 
 // Слепок этапа на задаче фичи (TaskItem.Stage, разрез §1/§4, инварианты И3/И4): пишет только
@@ -239,10 +453,26 @@ public class StageSnapshot
     public string? TierStrong { get; set; }
     public string? TierMedium { get; set; }
     public string? TierWeak { get; set; }
+    // Ячейки усилия этапа (шкала ModelCellRules.EffortScale): копируются из шаблона при
+    // создании задачи и читаются резолвером из слепка (шаблон никогда не читается, И4).
+    // Слепки до этой фичи не содержат — читаются как «не задано» без миграции.
+    // Аддитивные nullable-поля: WhenWritingNull — формат старых записей не меняется.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EffortStrong { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EffortMedium { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EffortWeak { get; set; }
     public ModelTier? DefaultTier { get; set; }
     public List<string>? DisallowedTools { get; set; }
     public List<string>? McpAllow { get; set; }
     // Уже после WorkflowRules.NormalizeStall.
     public int? StallMinutes { get; set; }
     public string? StallPolicy { get; set; }
+    // Явный признак поиска (B1): копируется TaskManager.BuildStageSnapshot из замороженного
+    // RouteStage.NoVerdict; единственное основание отличать поиск от обычного ревью. Слепки
+    // до этой фичи поля не содержат — читаются как «не задано» без миграции. Аддитивное
+    // nullable-поле: WhenWritingNull — формат старых записей не меняется.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? NoVerdict { get; set; }
 }

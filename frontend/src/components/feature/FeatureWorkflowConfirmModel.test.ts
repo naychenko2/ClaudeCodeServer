@@ -14,10 +14,10 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-  applyConfirmed, applyRecommend, confirmBodyOf, confirmedLineText, confirmedRationaleOf,
+  applyConfirmed, applyRecommend, confirmBodyOf, confirmedByText, confirmedLineText, confirmedRationaleOf,
   confirmationSourceOf, defaultExplainText, initialRemovedIds, isAutoSelection, isRemovableStage,
-  pickInitialTemplate, routeBlockState, shownConfirmed, templateChanged, templateUpdateText,
-  type ConfirmedRoute,
+  lastChangeFromStore, mandateActive, onlyInterviewAdded, pickInitialTemplate, routeAgentBadgeText,
+  routeBlockState, shownConfirmed, templateChanged, templateUpdateText, type ConfirmedRoute,
 } from './FeatureWorkflowConfirmModel';
 import type { WorkflowStage, WorkflowTemplate, WorkflowTemplateEntry } from '../../features/workflowTemplates/types';
 
@@ -171,6 +171,39 @@ describe('templateChanged / строка «шаблон изменился»', (
     // Нечего сравнивать.
     expect(templateUpdateText(null, baseTemplate())).toBeNull();
     expect(templateUpdateText(CONFIRMED, null)).toBeNull();
+  });
+
+  // B03 (разрез d605d245 §1.7, доработка P2-1 пункт 2): подавление «добавлен только interview»
+  // живёт в ВИДИМОМ пути — строку считает этот же предикат, а не мёртвое серверное поле.
+  it('B03: добавлен только interview-этап — строка «шаблон изменился» не показывается', () => {
+    const withInterview = baseTemplate({
+      version: 4,
+      stages: [...baseTemplate().stages, st({ id: 'interview', role: 'interview', presence: 'optional' })],
+    });
+    // Состав маршрута действительно другой (этап добавился) — но это ровно interview.
+    expect(templateChanged(CONFIRMED, withInterview)).toBe(true);
+    expect(onlyInterviewAdded(CONFIRMED, withInterview)).toBe(true);
+    expect(templateUpdateText(CONFIRMED, withInterview)).toBeNull();
+  });
+
+  it('B03 не скрывает реальные изменения: не-interview или пропавший этап — строка есть', () => {
+    // Добавлен не-interview этап — подавления нет.
+    const withExtra = baseTemplate({
+      version: 4,
+      stages: [...baseTemplate().stages, st({ id: 'audit', role: 'review', presence: 'optional' })],
+    });
+    expect(onlyInterviewAdded(CONFIRMED, withExtra)).toBe(false);
+    expect(templateUpdateText(CONFIRMED, withExtra)).toBe('Шаблон изменился: v3 → v4, обновить маршрут?');
+    // interview добавлен, но этап маршрута пропал из шаблона — изменение настоящее.
+    const interviewAndRemoved = baseTemplate({
+      version: 4,
+      stages: [
+        ...baseTemplate().stages.filter(s => s.role !== 'review'),
+        st({ id: 'interview', role: 'interview', presence: 'optional' }),
+      ],
+    });
+    expect(onlyInterviewAdded(CONFIRMED, interviewAndRemoved)).toBe(false);
+    expect(templateUpdateText(CONFIRMED, interviewAndRemoved)).toBe('Шаблон изменился: v3 → v4, обновить маршрут?');
   });
 });
 
@@ -361,5 +394,76 @@ describe('B3: источник маршрута, бейдж «авто» и об
     const t = defaultExplainText();
     expect(t).toContain('не дала пригодного предложения');
     expect(t).toContain('Полный цикл');
+  });
+});
+
+describe('M6: источник agent, метка строки «Маршрут», срок мандата', () => {
+  it('confirmationSourceOf: source=agent — известный источник, не автоподбор', () => {
+    const r: ConfirmedRoute = { ...CONFIRMED, source: 'agent' };
+    expect(confirmationSourceOf(r)).toBe('agent');
+    // агентская смена по мандату — НЕ авто-выбор (autoConfirmed=false у записи бэка):
+    expect(isAutoSelection(r)).toBe(false);
+    expect(confirmedByText(r)).toBe('изменил агент');
+    // человеческий источник агентом не считается:
+    expect(isAutoSelection({ ...CONFIRMED, source: 'human' })).toBe(false);
+  });
+
+  it('confirmationSourceOf: агрегат epic.workflow (confirmationSource) читается — строка после агентской смены «изменил агент» (D1)', () => {
+    // GET /api/tasks/features/{id} отдаёт epic.workflow как есть: источник в confirmationSource
+    // (FeatureWorkflow.ConfirmationSource), а source даёт только GET /api/tasks/{id}/workflow.
+    // У agent-записи бэка AutoConfirmed=false (TaskManager.cs:1484) — без этой ветки фолбэк
+    // ронял раскрытый блок в «подтверждено человеком» при шапке «изменил агент» (QA 43fa6c1c).
+    const r: ConfirmedRoute = { ...CONFIRMED, confirmationSource: 'agent' };
+    expect(confirmationSourceOf(r)).toBe('agent');
+    expect(confirmedByText(r)).toBe('изменил агент');
+    expect(confirmedLineText(r, baseTemplate())).toContain('изменил агент');
+    expect(confirmedLineText(r, baseTemplate())).not.toContain('подтверждено человеком');
+    expect(isAutoSelection(r)).toBe(false);
+    // model/default из агрегата читаются так же; при наличии обоих полей source приоритетнее.
+    expect(confirmationSourceOf({ ...CONFIRMED, confirmationSource: 'default' })).toBe('default');
+    expect(confirmationSourceOf({ ...CONFIRMED, source: 'human', confirmationSource: 'agent' })).toBe('human');
+    // Незнакомая строка в агрегатном поле — тот же фолбэк, что и для source.
+    expect(confirmationSourceOf({ ...CONFIRMED, confirmationSource: 'robot', autoConfirmed: true })).toBe('model');
+  });
+
+  it('confirmationSourceOf: неизвестный source → как human, без падения', () => {
+    // Незнакомая строка (младший/старший сервер) — фолбэк, не отказ и не авто-выбор:
+    expect(confirmationSourceOf({ ...CONFIRMED, source: 'robot', autoConfirmed: true })).toBe('model');
+    expect(confirmationSourceOf({ ...CONFIRMED, source: 'robot' })).toBe('human');
+    expect(isAutoSelection({ ...CONFIRMED, source: 'robot' })).toBe(false);
+  });
+
+  it('routeAgentBadgeText: заявка важнее «изменил агент»; без метки — null', () => {
+    const pending = { state: 'pending' } as never;
+    const agentChange = { source: 'agent' } as never;
+    const humanChange = { source: 'human' } as never;
+    expect(routeAgentBadgeText(pending, agentChange)).toBe('заявка агента');
+    expect(routeAgentBadgeText(null, agentChange)).toBe('изменил агент');
+    expect(routeAgentBadgeText(null, humanChange)).toBeNull();
+    expect(routeAgentBadgeText(null, null)).toBeNull();
+    // Решённая заявка (не pending) метки не даёт:
+    expect(routeAgentBadgeText({ state: 'approved' } as never, null)).toBeNull();
+  });
+
+  it('lastChangeFromStore: журнал эпика — старые в начале, последняя в конце', () => {
+    const old = { id: 'a', source: 'human' } as never;
+    const latest = { id: 'b', source: 'agent' } as never;
+    expect(lastChangeFromStore([old, latest])).toEqual(latest);
+    expect(lastChangeFromStore([])).toBeNull();
+    expect(lastChangeFromStore(null)).toBeNull();
+  });
+
+  it('mandateActive: active и не истёк — да; истёк/revoked/битая дата — нет', () => {
+    const now = new Date('2026-12-12T12:00:00Z');
+    const base = {
+      id: 'm', issuedAt: '', issuedByUserId: 'u', baseFingerprint: '',
+      allowedSkips: [], state: 'active',
+    } as never;
+    expect(mandateActive({ ...base, expiresAt: '2026-12-13T12:00:00Z' } as never, now)).toBe(true);
+    // expired — производный: now > expiresAt.
+    expect(mandateActive({ ...base, expiresAt: '2026-12-12T11:00:00Z' } as never, now)).toBe(false);
+    expect(mandateActive({ ...base, state: 'revoked', expiresAt: '2026-12-13T12:00:00Z' } as never, now)).toBe(false);
+    expect(mandateActive({ ...base, expiresAt: 'не-дата' } as never, now)).toBe(false);
+    expect(mandateActive(null, now)).toBe(false);
   });
 });

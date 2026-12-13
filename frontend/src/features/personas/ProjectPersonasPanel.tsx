@@ -27,7 +27,7 @@ import { FS, SP } from '../../lib/design';
 import { EmptyState } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { PersonaAvatar } from './PersonaAvatar';
-import { useSpecialtyCatalog, ANY_SPECIALTY } from '../../lib/specialties';
+import { useSpecialtyCatalog, ANY_SPECIALTY, specialtyOf } from '../../lib/specialties';
 import { SkeletonRows, ScreenErrorTile, ListCaption } from '../../pages/workspace/sheetScreenKit';
 
 // Проектная вкладка «Команда»: САЙДБАРНЫЙ СПИСОК персон этого проекта.
@@ -360,9 +360,10 @@ export function ProjectTeamMobileList({ project, onOpenChat, onNew }: {
   // eslint-disable-next-line react-hooks/set-state-in-effect -- первичная загрузка списка
   useEffect(() => { void ensurePersonasLoaded(); load(); }, [load]);
 
-  // Незакрытые специальности: каталог минус specialty персон проекта
-  const covered = new Set(projectPersonas.map(p => p.specialty).filter((s): s is NonNullable<typeof s> => !!s && s !== 'none'));
-  // ANY_SPECIALTY ('any') не входит вunion PersonaSpecialty — сравниваем как строку
+  // Незакрытые специальности: каталог минус эффективный ключ специальности персон проекта
+  // (specialtyKey записи реестра сильнее встроенной specialty)
+  const covered = new Set(projectPersonas.map(specialtyOf).filter(s => s !== 'none'));
+  // ANY_SPECIALTY ('any') — не специальность персоны: сравниваем как строку
   const missing = (catalog ?? []).filter(e => String(e.key) !== ANY_SPECIALTY && !covered.has(e.key));
 
   if (state === 'loading') return <SkeletonRows count={5} height={72} />;

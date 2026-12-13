@@ -1,7 +1,7 @@
 import type { Mode } from '../lib/modes';
 import type { PromptCacheWire } from '../lib/promptCache';
 import type { RecallItem } from '../features/personas/types';
-import type { SessionTeamImplement, TeamEscalation, TeamEscalationAction, TeamEscalationKind, TeamImplementBudget, TeamImplementStage, TeamPlan, TeamWaveLiveness } from '../features/team/types';
+import type { SessionTeamImplement, TeamEscalation, TeamEscalationAction, TeamEscalationKind, TeamImplementStage, TeamPlan, TeamWaveLiveness } from '../features/team/types';
 import type { Task } from '../features/tasks/types';
 import type { ProviderFallbackOption } from '../features/spend/types';
 // ProjectCapabilitiesView читает SphereOverview (карточка сферы); сама матрица — в домене «Проекты».
@@ -692,10 +692,22 @@ export type ServerMessage = { sessionId: string } & (
   // Режим «Командная реализация»: приходит при каждом изменении (вкл/стадия/волна/авто/стоп)
   // modeLocked/planVersion — Э8: план-режим навязан чату (интервью/планирование),
   // версия текущего плана итерации
-  | { type: 'team_implement'; active: boolean; stage: TeamImplementStage | null; waveNumber: number; autoWaves: boolean; coordinatorPersonaId: string | null; plannerPersonaId: string | null; executorPersonaIds: string[] | null; budget: TeamImplementBudget | null; planCardId: string | null; plannedWaves?: number; coordinatorNoCode?: boolean; stopped?: boolean; modeLocked?: boolean; planVersion?: number }
+  // Бюджет итерации снят (фича «Снять бюджетные лимиты», 12.12.2026): поле budget с wire
+  // не приходит; старые события/снимки с ним читаются штатно — поле просто игнорируется
+  | { type: 'team_implement'; active: boolean; stage: TeamImplementStage | null; waveNumber: number; autoWaves: boolean; coordinatorPersonaId: string | null; plannerPersonaId: string | null; executorPersonaIds: string[] | null; planCardId: string | null; plannedWaves?: number; coordinatorNoCode?: boolean; stopped?: boolean; modeLocked?: boolean; planVersion?: number }
   // Карточка плана командной реализации. Переиздаётся при каждой правке (смена исполнителя,
   // решение человека) с тем же planId — клиент обновляет карточку, а не плодит дубли
   | { type: 'team_plan'; planId: string; plan: TeamPlan; resolved: boolean; approved: boolean | null; supersededBy?: number | null }
+  // Карточка результата этапа (S-DL): снимок задачи-артефакта (interview/plan/design) в
+  // ключевом чате фичи. Состав ровно тот же, что у StoredStageResultMessage. Id детерминированный
+  // (stage-result:{taskId}:v{N}) — ключ upsert'а: две доставки одного Done (событие + тик
+  // будильника фичи, история + live) дают одну карточку. State — снимок TaskItem.StageDecision.State
+  // на момент публикации; пусто — решение не требуется (легаси-маршрут без поля Approval):
+  // у карточки нет кнопок (Show ≠ Approval). Снимок в истории после решения НЕ обновляется —
+  // состояние сверяется с задачей (resultVersion, stageDecision из task_changed или GET).
+  // decidedBy/comment — снимок решения (StageDecision.By/Comment); null — решение не принято.
+  | { type: 'stage_result'; id: string; taskId: string; stageId: string; role: string; version: number;
+      state: string; summary: string; mockupPaths: string[]; decidedBy: string | null; comment: string | null }
   // Карточка остановки командной реализации: причина + кнопки решения. Переиздаётся при
   // ответе человека (resolved=true) с тем же escalationId — клиент обновляет карточку.
   // Поля плоские (в истории та же карточка лежит вложенным объектом escalation)
@@ -727,7 +739,7 @@ export type ServerMessage = { sessionId: string } & (
   // Полный снимок очереди сообщений занятой сессии (постановка/отмена/доставка).
   // kind: 'user' — сообщение человека из «честной очереди» (рисуется карточкой «Вы» с
   // вложениями и режимом, который вернётся в композер по «Стоп»); 'agent' — chats_send.
-  | { type: 'pending_messages'; items: { id: string; text: string; senderPersonaId?: string; senderOrigin?: string; enqueuedAt: string; senderChatName?: string; kind?: 'user' | 'agent'; attachedPaths?: string[]; mode?: string | null; waitingForDevice?: boolean; senderUserId?: string }[] }
+  | { type: 'pending_messages'; items: { id: string; text: string; senderPersonaId?: string; senderOrigin?: string; enqueuedAt: string; senderChatName?: string; kind?: 'user' | 'agent'; attachedPaths?: string[]; mode?: string | null; waitingForDevice?: boolean; preemptable?: boolean; senderUserId?: string }[] }
   // «Стоп» вернул прерванное пользовательское сообщение в композер (фича «честная
   // очередь»). text=null — восстанавливать нечего (прерван авто/агентский ход, очередь
   // пуста): композер не трогаем. Иначе — текст, вложения и режим, которые подставятся
@@ -955,6 +967,15 @@ export type ChatItem =
   // Карточка плана командной реализации: структурный план (под-задачи, исполнители,
   // волны) с кнопками «Запустить» / «Изменить план» / «Отменить». Сверяется по planId
   | { kind: 'team_plan'; planId: string; plan: TeamPlan; resolved: boolean; approved?: boolean | null; supersededBy?: number | null }
+  // Карточка результата этапа (S-DL): выжимка (summary) + ссылки на макеты + кнопки решения
+  // (Согласовать / На доработку). Сверяется по id (stage-result:{taskId}:v{N}) — две доставки
+  // одного Done дают одну карточку. state — состояние решения (pending|approved|returned|
+  // superseded; пусто — только показ без кнопок, Show ≠ Approval). Снимок state в истории
+  // после решения НЕ обновляется — карточка сверяется с задачей (resultVersion, stageDecision).
+  // supersededBy — версия, вытеснившая эту карточку (для подписи «смотрите vN ниже»)
+  | { kind: 'stage_result'; id: string; taskId: string; stageId: string; role: string; version: number;
+      state: string; summary: string; mockupPaths: string[]; decidedBy?: string | null; comment?: string | null;
+      supersededBy?: number | null }
   // Карточка остановки командной реализации: причина, суть и кнопки решения.
   // Сверяется по escalationId — ответ человека переиздаёт ту же карточку решённой
   | { kind: 'team_escalation'; escalationId: string; escalation: TeamEscalation }

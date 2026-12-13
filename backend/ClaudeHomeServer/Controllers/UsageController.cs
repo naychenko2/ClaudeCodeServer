@@ -1,3 +1,4 @@
+using System.Globalization;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Composition;
@@ -22,7 +23,9 @@ public class UsageController(UsageService usage, ClaudeSubscriptionPool? subscri
     // список места читается из стора как есть (порядок = приоритет), список движков для выбора
     // строится из реестра LocalEngines (только локальные, И3). Оба — синглтоны Llm (LlmSubsystem.cs:227, 284).
     LocalActionExecutorsStore executors, NamedLocalEngines namedEngines,
-    UsageResponseCache cache) : ControllerBase
+    // Точка правила «провайдер исчерпан по лимиту» — LlmProviderAvailability.ExhaustedProviders;
+    // здесь только проекция в wire-блок providerLimits и его хеш в отпечаток кэша.
+    LlmProviderAvailability availability, UsageResponseCache cache) : ControllerBase
 {
     // История снимков использования лимитов подписки + тариф + per-subscription (для экрана usage).
     // scope=limits — ЛЁГКИЙ ответ для шапки чата: только последний снимок на (подписку, окно),
@@ -35,12 +38,23 @@ public class UsageController(UsageService usage, ClaudeSubscriptionPool? subscri
     {
         var limits = string.Equals(scope, "limits", StringComparison.OrdinalIgnoreCase);
         var isAdmin = User.IsInRole("admin");
+        // Блок «провайдер исчерпан» считаем ДО поиска в кэше: истечение пометки не двигает
+        // версии пула/опроса, поэтому только хеш самого блока меняет отпечаток и сбрасывает
+        // залипший ответ. Снимок один на запрос — и отпечаток, и тело берут этот словарь.
+        var exhausted = availability.ExhaustedProviders();
+        var providerLimits = exhausted.Count == 0
+            ? null
+            : exhausted.ToDictionary(
+                kv => kv.Key,
+                kv => new ProviderLimitInfo(kv.Value?.ToString("o", CultureInfo.InvariantCulture)),
+                StringComparer.OrdinalIgnoreCase);
         var fingerprint = new UsageResponseCache.Fingerprint(
             Usage: usage.Version,
             Pool: subscriptionPool?.Version ?? 0,
             Poll: oauthUsage.Version,
             Plan: usage.PlanVersion,
-            Providers: UsageResponseCache.ProviderFingerprint(providers.All));
+            Providers: UsageResponseCache.ProviderFingerprint(providers.All),
+            Limits: UsageResponseCache.ProviderLimitsFingerprint(exhausted));
 
         if (limits && cache.TryGet("limits", isAdmin, fingerprint, out var cached))
             return Ok(cached);
@@ -109,12 +123,14 @@ public class UsageController(UsageService usage, ClaudeSubscriptionPool? subscri
             // чтобы бейдж не мигал между равными аккаунтами при обновлении экрана
             var poolResponse = new UsageResponse(all, plan, named, subscriptionPool.SoftThreshold, providerSnaps, ollamaInfo, pollStatuses,
                 RoutingTarget: subscriptionPool.PickForDisplay(),
-                WeeklyThreshold: subscriptionPool.WeeklyThreshold);
+                WeeklyThreshold: subscriptionPool.WeeklyThreshold,
+                ProviderLimits: providerLimits);
             if (limits) cache.Set("limits", isAdmin, fingerprint, poolResponse);
             return Ok(poolResponse);
         }
 
-        var response = new UsageResponse(all, plan, null, null, providerSnaps, ollamaInfo, pollStatuses);
+        var response = new UsageResponse(all, plan, null, null, providerSnaps, ollamaInfo, pollStatuses,
+            ProviderLimits: providerLimits);
         if (limits) cache.Set("limits", isAdmin, fingerprint, response);
         return Ok(response);
     }

@@ -656,7 +656,8 @@ public sealed partial class TestRunService
         TestRunPhase phase, RunState run, CancellationToken limit, CancellationToken callerCt)
     {
         var slot = await _pipeline.AcquireAsync(spec,
-            busy => run.Report(new TestRunProgress("queued", $"ждёт очереди сборок (занято {busy})")), limit);
+            busy => run.Report(new TestRunProgress("queued", $"ждёт очереди сборок (занято {busy})")), limit,
+            spec.FileName == "dotnet" ? "dotnet-test" : "node-test");
         if (slot is not null) return (slot, null);
         // «Погашен» здесь было бы враньём: процесса не было
         return (null, run.Result(null, phase) with
@@ -1167,8 +1168,10 @@ public sealed partial class TestRunService
     public string FormatResult(TestRunResult result) =>
         TestRunSummaryFormatter.Format(result, _options.MaxResultBytes, _options.CeilingSeconds);
 
-    // Строки vstest, по которым пропущенная по отпечатку сборка считается устаревшей
-    private static readonly string[] StaleBuildMarkers =
+    // Строки vstest, по которым пропущенная по отпечатку сборка считается устаревшей.
+    // Набор общий (internal, не копия): предгейт (PregateService.RunProcessAsync) по тем же
+    // строкам повторяет dotnet test --no-build один раз без флага
+    internal static readonly string[] StaleBuildMarkers =
         ["No test is available", "Could not find", "could not be loaded"];
 
     // Состояние одного прогона: хвост вывода, полный лог в файл, разбор строк фаз под вид

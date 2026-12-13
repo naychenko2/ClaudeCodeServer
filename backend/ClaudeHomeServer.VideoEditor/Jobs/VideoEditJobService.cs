@@ -212,7 +212,8 @@ public sealed class VideoEditJobService : IDisposable
             await RefreshModelsQuietly(engine, ct);
             model = VideoCatalog.Pick(engine, modelId, need);
             if (model is null)
-                return Fail<VideoQuoteResponse>(VideoEditorErrors.InvalidRequest, NoModelText(engine, need));
+                return Fail<VideoQuoteResponse>(VideoEditorErrors.InvalidRequest,
+                    SanaQuoteFrames(engine, modelId, need) ?? NoModelText(engine, need));
         }
         else
         {
@@ -222,7 +223,14 @@ public sealed class VideoEditJobService : IDisposable
                 .Select(e => (Engine: e, Model: VideoCatalog.Pick(e, modelId, need)))
                 .FirstOrDefault(p => p.Model is not null);
             if (engine is null || model is null)
+            {
+                // Явно выбранная и установленная SANA с кадрами: адресный 400 про кадры независимо
+                // от provider — под «Авто» общий «нет поставщика» вёл бы в тупик (хвосты b250a9b3 п.3)
+                var sanaText = candidates.Select(e => SanaQuoteFrames(e, modelId, need)).FirstOrDefault(t => t is not null);
+                if (sanaText is not null)
+                    return Fail<VideoQuoteResponse>(VideoEditorErrors.InvalidRequest, sanaText);
                 return Fail<VideoQuoteResponse>(VideoEditorErrors.ProviderUnavailable, "Сейчас нет доступного поставщика для этой сцены");
+            }
         }
 
         // Формат (ADR-025): желание запроса → сцены → префов; у старого клиента — прежнее поле aspect. Хранится желание,
@@ -1039,6 +1047,18 @@ public sealed class VideoEditJobService : IDisposable
             ? $"Неизвестный параметр «{unknown}» у модели {model.Id}"
               + (names.Count == 0 ? ". Частных параметров у неё нет." : ". Допустимые: " + string.Join(", ", names.Order()) + ".")
             : null;
+    }
+
+    // Явно выбранная SANA со сценой с кадрами: модель снимает только по тексту, поэтому отказ котировки
+    // называет сами кадры, а не «нет модели для этой сцены» — человек уберёт кадры и запросит снова,
+    // а не пойдёт искать другого поставщика. Кадр берётся из сцены или из контекста (need уже собран
+    // после подстановки кадров контекста). Модель не установлена на стенде — общий текст NoModelText
+    private static string? SanaQuoteFrames(IVideoEngine engine, string? modelId, VideoCatalog.Need need)
+    {
+        if (!string.Equals(engine.Key, VideoCatalog.LocalKey, StringComparison.OrdinalIgnoreCase)) return null;
+        if (!LocalVideoModels.IsSana25(modelId)) return null;
+        if (!engine.Models.Any(m => string.Equals(m.Id, LocalVideoModels.Sana25, StringComparison.OrdinalIgnoreCase))) return null;
+        return need.FrameA || need.FrameB ? "SANA-Video 2.5 снимает только по тексту: уберите кадры A и B" : null;
     }
 
     private static string NoModelText(IVideoEngine engine, VideoCatalog.Need need) =>

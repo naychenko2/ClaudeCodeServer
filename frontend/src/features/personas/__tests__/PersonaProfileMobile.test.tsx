@@ -84,6 +84,9 @@ vi.mock('../../../lib/models', () => ({
 vi.mock('../../../lib/specialties', () => ({
   useSpecialtyCatalog: () => null,
   specialtyLabel: (_catalog: unknown, key?: string) => key ?? '',
+  // Зеркало настоящего хелпера: ключ реестра сильнее встроенной специальности
+  specialtyOf: (p: { specialtyKey?: string | null; specialty?: string | null }) =>
+    p.specialtyKey ?? p.specialty ?? 'none',
 }));
 vi.mock('../../../lib/tts', () => ({
   previewVoice: () => Promise.resolve(),

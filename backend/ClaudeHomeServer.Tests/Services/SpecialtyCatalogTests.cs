@@ -1,5 +1,6 @@
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
+using ClaudeHomeServer.Services.Backup;
 using ClaudeHomeServer.Services.ProjectIcons;
 using FluentAssertions;
 
@@ -58,6 +59,17 @@ public class SpecialtyCatalogTests
                 $"имя значка «{entry.Icon}» роли «{entry.Label}» обязано существовать в установленном lucide-react");
         }
         roles.Should().HaveCount(14);
+    }
+
+    // Значки записей реестра рисует тот же фронт: разрешённое записи имя вне установленного
+    // lucide-react дало бы ошибку в консоли и пустой значок. Каталог покрыт выше, здесь
+    // сторож именно расширения белого списка записи (RegistryIcons).
+    [Fact]
+    public void AllowedIcons_ВсеЗначки_СуществуютВНабореLucide()
+    {
+        foreach (var icon in SpecialtyCatalog.AllowedIcons)
+            LucideGlyphs.Contains(icon).Should().BeTrue(
+                $"имя значка «{icon}» из белого списка записи обязано существовать в lucide-react");
     }
 
     [Fact]
@@ -184,4 +196,56 @@ public class SpecialtyCatalogTests
     [InlineData(PersonaSpecialty.DevopsExecutor)]
     public void CanWriteTasks_FalseДляОстальных(PersonaSpecialty specialty)
         => SpecialtyCatalog.CanWriteTasks(specialty).Should().BeFalse();
+
+    // B1a2: B1-хардкод снят, формат SpecialtyKey аддитивен — старого кода он не ломает.
+    [Fact]
+    public void BackupSchema_Версия12_СпециальностьКлючАддитивна()
+    {
+        BackupSchema.Version.Should().Be(12);
+    }
+
+    // --- Реестр специальностей-данных: «ключ известен» = каталог ∪ реестр ---
+
+    [Fact]
+    public void IsKnownKey_КаталогИРеестр_ИзвестныеНеОтбрасываются()
+    {
+        var registry = new RegistryStub(new SpecialtyDefinition
+        {
+            Key = "teamReviewer",
+            Label = "Тим-ревьюер",
+            Base = PersonaSpecialty.Reviewer,
+            Icon = "shield",
+            Color = "red",
+        });
+
+        SpecialtyCatalog.IsKnownKey("backendExecutor", registry).Should().BeTrue("встроенный ключ");
+        SpecialtyCatalog.IsKnownKey("teamReviewer", registry).Should().BeTrue("ключ реестра");
+        SpecialtyCatalog.IsKnownKey("teamreviewer", registry).Should().BeTrue("без учёта регистра");
+        SpecialtyCatalog.IsKnownKey("unknownKey", registry).Should().BeFalse();
+        SpecialtyCatalog.IsKnownKey("teamReviewer", null).Should().BeFalse("без реестра — только каталог");
+    }
+
+    private sealed class RegistryStub : ISpecialtyRegistry
+    {
+        private readonly Dictionary<string, SpecialtyDefinition> _entries;
+
+        public RegistryStub(params SpecialtyDefinition[] entries) =>
+            _entries = entries.ToDictionary(e => e.Key, StringComparer.OrdinalIgnoreCase);
+
+        public IReadOnlyList<SpecialtyDefinition> All() => _entries.Values.ToList();
+
+        public bool TryGetByKey(string? key, out SpecialtyDefinition definition)
+        {
+            if (!string.IsNullOrWhiteSpace(key)
+                && _entries.TryGetValue(key.Trim(), out var found))
+            {
+                definition = found;
+                return true;
+            }
+            definition = null!;
+            return false;
+        }
+
+        public ResolvedSpecialty Resolve(Persona persona) => throw new NotSupportedException();
+    }
 }

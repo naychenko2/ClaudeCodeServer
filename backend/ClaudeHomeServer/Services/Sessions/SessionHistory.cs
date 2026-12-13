@@ -446,7 +446,7 @@ public sealed class SessionHistory
     }
 
     // Синхронный собрат ListOpenEscalationsAsync (S6, фикс-волна). Нужен там, где
-    // async на запросном потоке недопустим (MVC-фильтр DenyOnDelegatedTurn → TeamBudgetService)
+    // async на запросном потоке недопустим (MVC-фильтр DenyOnDelegatedTurn → гейты штаба)
     // или где мы хотим объединить чтение с мутацией в одной WithTeamState-транзакции
     // (S4 — гонка возврата стадии). Реализация безопасна для синхронного вызова: у
     // активного чата читает Accumulator напрямую (исторически тот же путь без явного

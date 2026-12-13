@@ -64,13 +64,18 @@ public sealed class WikiChatStage2
     private readonly ISessionDirectory _sessions;
     private readonly string _dataDir;
     private readonly ILogger<WikiChatStage2>? _log;
+    private readonly IProjectManager? _projects;
 
+    // projects (B5, фича «Запрещённые провайдеры в локальных проектах») — опциональный стор
+    // проектов: по нему выставляется признак локального проекта в вызов раннера. Без него
+    // (ручная сборка в тестах) поведение как до фичи.
     public WikiChatStage2(ICheapTextRunner llm, ISessionDirectory sessions, IConfiguration config,
-        ILogger<WikiChatStage2>? log = null)
+        ILogger<WikiChatStage2>? log = null, IProjectManager? projects = null)
     {
         _llm = llm;
         _sessions = sessions;
         _log = log;
+        _projects = projects;
         var dataPath = config["DataPath"] ?? Path.Combine(AppContext.BaseDirectory, "data", "projects.json");
         _dataDir = Path.GetDirectoryName(Path.GetFullPath(dataPath))!;
     }
@@ -143,8 +148,15 @@ public sealed class WikiChatStage2
         long inputTokens = 0;
         try
         {
+            // B5: чат локального проекта — шаг запрещённого провайдера в цепочке
+            // пропускается так же, как недоступный
+            var localProject = _projects is not null
+                && session.ProjectId is { } pid
+                && _projects.GetById(pid) is { } project
+                && ProjectCapabilities.IsDeviceBound(project);
             var answer = await _llm.RunLocalOrChosenDetailedAsync(
-                LocalActionCatalog.WikiTriage, prompt, ownerId, jsonFormat: "json", ct: ct);
+                LocalActionCatalog.WikiTriage, prompt, ownerId, jsonFormat: "json",
+                localProject: localProject, ct: ct);
             text = answer?.Text;
             // Вход считается по факту вызова, а не по исходу вердикта: ответ, который модель
             // дала и который мы не разобрали, понёс расход так же, как принятый.

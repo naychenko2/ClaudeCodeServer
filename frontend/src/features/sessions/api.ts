@@ -94,9 +94,14 @@ export const sessionsApi = {
       request<void>(`/sessions/${encodeURIComponent(sessionId)}/pending/${encodeURIComponent(messageId)}`,
         { method: 'DELETE' }),
     // Прервать идущий ход и доставить ждущее сообщение сейчас. Обычная отправка ход не
-    // прерывает (он доживает сам) — это явный перебой по кнопке на карточке очереди
-    preemptForPending: (sessionId: string) =>
-      request<void>(`/sessions/${encodeURIComponent(sessionId)}/pending/preempt`, { method: 'POST' }),
+    // прерывает (он доживает сам) — это явный перебой по кнопке на карточке очереди.
+    // messageId — перебой ради КОНКРЕТНОЙ записи (она встаёт в голову очереди и уходит
+    // следующей); без id — прежняя голова очереди. 409 с body.code — честный отказ:
+    // сервер при нём ничего не прерывал.
+    preemptForPending: (sessionId: string, messageId?: string) =>
+      request<void>(`/sessions/${encodeURIComponent(sessionId)}/pending/preempt`
+        + (messageId ? `?messageId=${encodeURIComponent(messageId)}` : ''),
+        { method: 'POST' }),
     // Снимок промпта хода — что ушло модели (кнопка под постом). 404 — снимок вытеснен
     // ретеншном последних 50 ходов чата
     promptSnapshot: (sessionId: string, snapshotId: string) =>

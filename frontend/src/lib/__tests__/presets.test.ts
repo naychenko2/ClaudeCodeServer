@@ -26,6 +26,7 @@ vi.mock('../api', () => ({
 }));
 
 import type { SpecialtySettingsLayer, SpecialtySettingsResponse } from '../../types';
+import { withSpecialtyRecord } from '../presets';
 
 const EMPTY_LAYER: SpecialtySettingsLayer = {
   specialties: {}, defaultSpecialty: null, presets: [],
@@ -263,5 +264,46 @@ describe('стор presets — изоляция записи в чужой user-
     store.rollbackUserLayer('X', undefined);
     expect(store.hasUserLayer('X')).toBe(false);
     expect(store.getUserLayer('X')).toBeNull();
+  });
+});
+
+// И8: сохранение слоя специальности переносит записи ВСЕХ ключей текущего снимка,
+// включая записи реестра, которых нет в каталоге правки. Мутация «отфильтровать чужие
+// ключи слоя» обязана красить этот блок.
+describe('withSpecialtyRecord — чужие ключи слоя сохраняются (И8)', () => {
+  const customRec = {
+    access: 'readOnly' as const, tools: ['tasks'] as string[] | null, disallowedTools: null,
+    tierStrong: 'claude-opus-4-5',
+  };
+  const snapshot: SpecialtySettingsLayer = {
+    specialties: {
+      reviewer: { access: 'full', tools: null, disallowedTools: null, tierWeak: 'preset:p1' },
+      // Запись специальности-данных из реестра: в каталоге правки её может не быть
+      localCorrectnessReviewer: customRec,
+    },
+    defaultSpecialty: { access: 'full', tools: null, disallowedTools: null, defaultTier: 'medium' },
+    presets: [{ id: 'p1', name: 'Цепочка 1', description: null, steps: ['opus'] }],
+  };
+
+  it('снимок слоя с ключом, отсутствующим в списке правки, сохраняется целиком', () => {
+    const next = withSpecialtyRecord(snapshot, 'reviewer',
+      { access: 'custom', tools: ['notes'], disallowedTools: ['WebSearch'], tierStrong: 'opus' });
+
+    // Правленая запись заменена целиком…
+    expect(next.specialties.reviewer).toEqual({
+      access: 'custom', tools: ['notes'], disallowedTools: ['WebSearch'], tierStrong: 'opus',
+    });
+    // …а запись чужого (не каталожного) ключа, defaultSpecialty и пресеты — нетронуты
+    expect(next.specialties.localCorrectnessReviewer).toEqual(customRec);
+    expect(next.defaultSpecialty).toEqual(snapshot.defaultSpecialty);
+    expect(next.presets).toEqual(snapshot.presets);
+    // Исходный снимок не мутирован
+    expect(snapshot.specialties.reviewer.tierWeak).toBe('preset:p1');
+  });
+
+  it('null удаляет запись ключа, остальные ключи остаются', () => {
+    const next = withSpecialtyRecord(snapshot, 'reviewer', null);
+    expect(next.specialties.reviewer).toBeUndefined();
+    expect(next.specialties.localCorrectnessReviewer).toEqual(customRec);
   });
 });

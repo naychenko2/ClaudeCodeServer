@@ -753,6 +753,10 @@ export function featureGroupTreeRows(
     activeId: string | null;
     sortOrder?: ChatSortOrder;
     bgWorkIds?: ReadonlySet<string>;
+    // Ключевые чаты индекса — исключение из свёртки веток внутри группы (см.
+    // buildChatTreeRows.keyChatIds): вложенный ключевой чат виден и при свёрнутой
+    // ветке, featureGroupTreeRows первым переставляет только КОРНЕВОГО ключевого
+    keyChatIds?: ReadonlySet<string>;
   },
 ): ChatTreeRowData[] {
   // F2 (решение Андрея, 07.12, п. 2): ключевой чат виден в своей группе ПЕРВЫМ
@@ -769,6 +773,7 @@ export function featureGroupTreeRows(
     activeId: opts.activeId,
     sortOrder: opts.sortOrder,
     bgWorkIds: opts.bgWorkIds,
+    keyChatIds: opts.keyChatIds,
   }).rows;
   // Ключевой чат первым: его поддерево (только если оно корень, depth 0) — в начало.
   // Иначе (вложенный) перестановка оторвёт его от родителя — оставляем как есть.

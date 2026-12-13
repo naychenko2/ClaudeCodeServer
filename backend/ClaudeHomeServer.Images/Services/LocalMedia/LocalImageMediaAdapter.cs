@@ -10,7 +10,7 @@ namespace ClaudeHomeServer.Services.Images.LocalMedia;
 // задач и без записи в проект: задачу ведёт исполнитель редактора, а варианты он кладёт в свою
 // рабочую папку. Общее с local-media — тумблер LocalMedia:Enabled, потолок общей очереди
 // MaxComfyQueue и таблица замеров времени.
-public sealed class LocalImageMediaAdapter : ILocalImageMedia
+public sealed partial class LocalImageMediaAdapter : ILocalImageMedia
 {
     private const string OutputStem = "ie_";
     // Живость ComfyUI для каталога: свежий ответ держим 30 с, опрос — не дольше 2 с
@@ -155,6 +155,7 @@ public sealed class LocalImageMediaAdapter : ILocalImageMedia
 
     public int? EtaSeconds(LocalImageOp op, int count, int images, string? model) => op switch
     {
+        _ when LocalImageModels.NeedsInstall(model) => WorkerEta(op, model),
         LocalImageOp.Generate when images == 0 && ComfyWorkflows.IsKrea2(model) => LocalMediaService.Krea2GenerateEta(Math.Max(1, count)),
         LocalImageOp.Generate when images == 1 && ComfyWorkflows.IsKrea2(model) => LocalMediaService.Krea2StyleReferenceEta(Math.Max(1, count)),
         LocalImageOp.Generate when images == 0 && ComfyWorkflows.IsMoss(model) => LocalMediaService.MossGenerateEta(Math.Max(1, count)),
@@ -182,6 +183,8 @@ public sealed class LocalImageMediaAdapter : ILocalImageMedia
         var prompt = (request.Prompt ?? "").Trim();
         if (prompt.Length > ComfyWorkflows.MaxPromptLength)
             return LocalImageSubmitted.Fail($"Запрос длиннее {ComfyWorkflows.MaxPromptLength} символов.");
+        // Ideogram NF4 и BEN3 — не граф ComfyUI, а воркер в своём venv (узел CcsAudioWorker, та же очередь GPU)
+        if (LocalImageModels.NeedsInstall(request.Model)) return await SubmitWorkerAsync(request, prompt, options, ct);
         if (!LocalImageModels.IsKnown(request.Model))
             return LocalImageSubmitted.Fail($"Неизвестная модель «{request.Model}».");
         var images = request.Images ?? [];

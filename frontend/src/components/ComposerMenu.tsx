@@ -27,6 +27,11 @@ export interface ComposerMenuItem {
   // выбирает её владелец). Курсора и подсветки нет, клик ничего не делает — человек
   // видит, на чём идёт чат, и не может это сломать
   disabled?: boolean;
+  // Провайдер модели исчерпан по лимиту (блок providerLimits ответа /api/usage): текст
+  // и иконка приглушены, под именем подпись «Лимит исчерпан» — статус виден без цвета.
+  // Это НЕ disabled: клик, наведение и onChange работают как прежде — строку можно
+  // выбрать, фолбэк решает бэк
+  limited?: boolean;
 }
 
 export interface ComposerMenuGroup {
@@ -190,6 +195,9 @@ export function ComposerMenu({
               {g.items.map(it => {
                 const active = it.value === value;
                 const off = !!it.disabled;
+                // Исчерпанный провайдер: глушим текст и иконку и подписываем строку —
+                // только по цвету статус не читается. Выключенность это не отменяет
+                const limited = !!it.limited;
                 return (
                   <button
                     key={it.value}
@@ -206,17 +214,18 @@ export function ComposerMenu({
                     }}
                   >
                     {it.icon && (
-                      <span style={{ color: active ? C.accent : C.textMuted, display: 'flex', marginTop: 1, flexShrink: 0 }}>
+                      <span style={{ color: limited || !active ? C.textMuted : C.accent, display: 'flex', marginTop: 1, flexShrink: 0 }}>
                         {it.icon}
                       </span>
                     )}
                     <span style={{ flex: 1, minWidth: 0 }}>
                       <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         {/* Выключенная строка — глухая подпись (активная остаётся читаемой:
-                            это то, на чём сейчас идёт чат) */}
+                            это то, на чём сейчас идёт чат). Исчерпанный провайдер глушится
+                            всегда — статус строки от выбора не зависит */}
                         <span style={{
                           flex: it.hint ? '0 1 auto' : 1, minWidth: 0, fontSize: 13, fontWeight: 600,
-                          color: off && !active ? C.textMuted : C.textHeading,
+                          color: limited || (off && !active) ? C.textMuted : C.textHeading,
                           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                         }}>
                           {it.label}
@@ -240,6 +249,13 @@ export function ComposerMenu({
                         )}
                         {it.badge}
                       </span>
+                      {/* Подпись исчерпания — под именем, текстом: статус не должен
+                          читаться только цветом */}
+                      {limited && (
+                        <span style={{ display: 'block', fontSize: FS.xs, color: C.textMuted, marginTop: 1, lineHeight: 1.35 }}>
+                          Лимит исчерпан
+                        </span>
+                      )}
                       {it.description && (
                         <span style={{ display: 'block', fontSize: 11.5, color: C.textMuted, marginTop: 1, lineHeight: 1.35 }}>
                           {it.description}

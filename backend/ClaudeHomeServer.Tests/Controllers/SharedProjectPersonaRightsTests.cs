@@ -1218,6 +1218,76 @@ public class SharedProjectPersonaRightsTests : IClassFixture<TestWebApplicationF
         persona.Name.Should().Be(beforeName, "и имя из того же DTO не записано");
     }
 
+    // ── B1b (minor 2 ревью c408ff47): гейт «зона и права» для ключа реестра ─────────────────
+    //
+    // ChangesSubjectSettings разбирает строку specialty тем же разборщиком, что запись
+    // (SpecialtyRefParser с реестром), и сравнивает эффективные ключи. В обычном общем проекте
+    // Editor до гейта не доходит (дверь ConfigurePersonas отказывает раньше), поэтому решение
+    // гейта проверяется куратором проекта-предмета: двери право у него есть, а «зона и права» —
+    // нет. Если реестр в контроллере окажется null (опциональный параметр активации), ключ
+    // станет «неизвестным», то есть «не изменением», гейт пропустит, а PersonasCrudService
+    // (реестр из DI) запись выполнит — смена специальности в обход владельца. Мутация
+    // «Parse(..., null) в ChangesSubjectSettings» краснит первую проверку (куратор получает 200).
+    [Fact]
+    public async Task СменаСпециальностиНаКлючРеестра_Куратору403_Владельцу200()
+    {
+        // Запись реестра заводится напрямую в сторе хоста — та же фикстура, что у
+        // SpecialtiesCustomControllerTests; ключ уникален, по завершении удаляется.
+        var registry = _factory.Services.GetRequiredService<SpecialtyRegistryStore>();
+        var key = "zreg" + Guid.NewGuid().ToString("N")[..10];
+        registry.Upsert(key, new SpecialtyDefinition
+        {
+            Key = key,
+            Label = "Подпись " + key,
+            Description = "Тест гейта",
+            Base = PersonaSpecialty.Reviewer,
+            Icon = "shield",
+            Color = "red",
+        }).Should().BeNull("фикстура: запись реестра заведена");
+
+        try
+        {
+            // (1) Куратор проекта-предмета: дверь атрибута его пропускает, отказ даёт гейт тела —
+            // 403 owner_settings без следа в сторе (ни специальности, ни имени из того же DTO).
+            var (_, tutorId) = await ArrangeSubjectAsync();
+            var runId = RunId();
+            var beforeName = Personas.Get(tutorId, TenantId)!.Name;
+
+            var (status, code) = await SendAsync(SecondClient(), HttpMethod.Put, $"/api/personas/{tutorId}",
+                new { specialty = key, name = "Имя-" + runId });
+            status.Should().Be(403, "смена специальности на ключ реестра — не право куратора");
+            code.Should().Be(OwnerSettingsCode);
+
+            var refused = Personas.Get(tutorId, TenantId)!;
+            refused.SpecialtyKey.Should().BeNull("ключ реестра не записан");
+            refused.Specialty.Should().Be(PersonaSpecialty.None);
+            refused.Name.Should().Be(beforeName, "имя из того же DTO не записано");
+
+            // (2) Та же смена в обычном общем проекте: Editor отсекается дверью атрибута раньше
+            // гейта (ConfigurePersonas там равен Configure) — тоже 403.
+            var (_, sharedPersonaId) = await ArrangeAsync(Editor);
+            var (sharedStatus, sharedCode) = await SendAsync(SecondClient(), HttpMethod.Put,
+                $"/api/personas/{sharedPersonaId}", new { specialty = key });
+            sharedStatus.Should().Be(403, "Editor общего проекта: специальность — поле владельца");
+            sharedCode.Should().Be(NoRight);
+
+            // (3) Владелец проекта-предмета — 200: ключ реестра лёг в SpecialtyKey, встроенная
+            // специальность при нём — None (Д1).
+            var (ownerStatus, _) = await SendAsync(OwnerClient(), HttpMethod.Put,
+                $"/api/personas/{tutorId}", new { specialty = key });
+            (ownerStatus >= 200 && ownerStatus < 300).Should()
+                .BeTrue($"владелец выбирает специальность реестра → {ownerStatus}");
+            var updated = Personas.Get(tutorId, TenantId)!;
+            updated.SpecialtyKey.Should().Be(key, "ключ реестра лёг в SpecialtyKey");
+            updated.Specialty.Should().Be(PersonaSpecialty.None,
+                "Д1: при ключе реестра встроенная специальность — None");
+        }
+        finally
+        {
+            registry.Delete(key);
+        }
+    }
+
     [Fact]
     public async Task EditorОбщегоПроекта_МеняетМодельПерсоны_403()
     {

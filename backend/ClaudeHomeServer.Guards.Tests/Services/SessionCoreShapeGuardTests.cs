@@ -1246,6 +1246,9 @@ public class SessionCoreShapeGuardTests
                 // SendMessageAndWaitAsync) — он контракт фасада, а не «данные ядра»
                 "ClaudeHomeServer.Services.Sessions.DeliveryMode",
                 "ClaudeHomeServer.Services.Sessions.SendUserOutcome",
+                // B1: исход перебоя по id — возврат public-метода фасада PreemptForPending,
+                // его читает контроллер (204/409 с машинным кодом)
+                "ClaudeHomeServer.Services.Sessions.PendingPreemptOutcome",
                 "ClaudeHomeServer.Services.Sessions.SendAndWaitResult",
                 "ClaudeHomeServer.Services.Sessions.ReportUpResult",
                 "ClaudeHomeServer.Services.Sessions.AppendStoredOnceResult",

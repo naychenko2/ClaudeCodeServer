@@ -1015,6 +1015,10 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
     private int _turnMcpServerCount = -1;
     private long _turnPrevRunStopMs = -1;
     private long _turnRecallMemoryMs = -1;
+    // Пара усилия хода: сырое Session.Effort и значение после EffortFor, ушедшее в --effort.
+    // null — не запрашивалось/флаг не ставился; сброс — BeginStartTimings, пишет BuildArgs.
+    private string? _turnEffortRequested;
+    private string? _turnEffortApplied;
     private volatile IReadOnlyDictionary<string, long>? _turnSlowSections;
 
     private static long ElapsedMs(long fromTs) => (long)System.Diagnostics.Stopwatch.GetElapsedTime(fromTs).TotalMilliseconds;
@@ -1034,6 +1038,8 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         Volatile.Write(ref _turnMcpServerCount, -1);
         Volatile.Write(ref _turnPrevRunStopMs, -1);
         Volatile.Write(ref _turnRecallMemoryMs, -1);
+        Volatile.Write(ref _turnEffortRequested, null);
+        Volatile.Write(ref _turnEffortApplied, null);
         _turnSlowSections = null;
     }
 
@@ -1053,6 +1059,10 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
             // CP-M1: замер подбора личной памяти (пишется при сборке промпта из снимка
             // ContributorTimingsMs); -1 — вклада не было, null в паспорте, а не 0.
             RecallMemoryMs = N(Volatile.Read(ref _turnRecallMemoryMs)),
+            // B2: сырое усилие хода и то, что после EffortFor ушло в --effort; null — не
+            // запрашивали / флаг не ставился. Процесса не было (same-process ход) — тоже null.
+            EffortRequested = Volatile.Read(ref _turnEffortRequested),
+            EffortApplied = Volatile.Read(ref _turnEffortApplied),
             // Явный факт спавна этого хода: _turnSpawnTs ставит только NoteSpawn (единственный путь
             // запуска процесса), BeginStartTimings обнуляет. Не путать с SpawnToInitMs == null —
             // там «не спавняли» и «init не дошёл» смешаны в одно.
@@ -4215,7 +4225,15 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         // флаг не ставится, CLI берёт свой дефолт, как было до подмены. Подменять
         // неподдерживаемый провайдером уровень (напр. qwen3.8-27b не принимает «high») —
         // тоже здесь, без своей логики в OneShotClaudeRunner.
-        var effort = _providers?.EffortFor(EffectiveModel, Info.Effort);
+        var effortRequested = Info.Effort;
+        var effort = _providers?.EffortFor(EffectiveModel, effortRequested);
+        // Пара «запрошено × применено» — в паспорт хода (B2): подмена EffortFor видна только по
+        // их расхождению, а сырое Session.Effort само по себе подмену не доказывает. Пустое
+        // запрошенное пишем как null («не запрашивали»), пустое применённое — null («флага нет»).
+        Volatile.Write(ref _turnEffortRequested,
+            string.IsNullOrWhiteSpace(effortRequested) ? null : effortRequested);
+        Volatile.Write(ref _turnEffortApplied,
+            string.IsNullOrWhiteSpace(effort) ? null : effort);
         if (!string.IsNullOrEmpty(effort))
             args.AddRange(["--effort", effort!]);
 

@@ -159,7 +159,7 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
             Configured = current.Configured,
             Engine = current.Engine,
             EngineLabel = Label(labels?.EngineLabel),
-            Model = Label(labels?.Model) ?? current.Model,
+            Model = Label(labels?.Model) ?? Label(labels?.Title) ?? current.Model,
             TensorParallel = current.TensorParallel,
             Topology = Label(labels?.Topology),
             Status = current.Status,
@@ -369,7 +369,7 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
             Configured = current.Configured,
             Engine = current.Engine,
             EngineLabel = Label(spec?.EngineLabel),
-            Model = Label(spec?.ModelLabel) ?? current.Model,
+            Model = Label(spec?.ModelLabel) ?? Label(spec?.Title) ?? current.Model,
             TensorParallel = current.TensorParallel,
             Status = current.Status,
             ModelLive = namedIdentity?.ModelLive,
@@ -755,6 +755,8 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
             EtaSeconds = r.EtaSeconds,
             RemainingSeconds = r.RemainingSeconds,
             StartedAt = r.StartedAt?.ToUnixTimeMilliseconds(),
+            // М7ф: прогон поставлен медиа-шлюзом площадки — бейдж «Площадка» у строки
+            Gateway = r.Gateway,
         };
     }
 
@@ -775,6 +777,8 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
             Foreign = r.Foreign,
             EtaSeconds = r.EtaSeconds,
             StartInSeconds = r.StartInSeconds,
+            // М7ф: прогон поставлен медиа-шлюзом площадки — бейдж «Площадка» у строки
+            Gateway = r.Gateway,
         };
     }
 
@@ -1205,6 +1209,9 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
         public int? RemainingSeconds { get; init; }
         // unix-мс (long) момента начала; null — ещё не стартовал.
         public long? StartedAt { get; init; }
+        // М7ф: прогон поставлен медиа-шлюзом площадки (ComfyJobRow.Gateway) — только
+        // булево, без ключа и имени установки; фронт рисует бейдж «Площадка»
+        public bool Gateway { get; init; }
     }
 
     // Прогон в очереди ComfyUI. Position — 1-based позиция. Анонимизация как в MediaRunningDto.
@@ -1221,6 +1228,9 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
         public string? Foreign { get; init; }
         public int? EtaSeconds { get; init; }
         public int? StartInSeconds { get; init; }
+        // М7ф: прогон поставлен медиа-шлюзом площадки (ComfyJobRow.Gateway) — только
+        // булево, без ключа и имени установки; фронт рисует бейдж «Площадка»
+        public bool Gateway { get; init; }
     }
 
     // Завершённый за последний час прогон. Outcome — completed|failed|cancelled.

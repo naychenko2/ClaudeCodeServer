@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { CSSProperties, HTMLAttributes, MouseEvent, ReactNode } from 'react';
+import { useIsMobile } from '../../lib/breakpoints';
 import { C, R, FONT, FS, SHADOW, Z } from '../../lib/design';
 import { incPopupDepth } from '../../lib/popupEscape';
 import { IconButton } from './IconButton';
@@ -28,6 +29,26 @@ export function handleMenuEscape(e: { key: string; defaultPrevented: boolean; pr
   restoreFocus();
   return true;
 }
+
+// Решение Menu «я шторка» для пунктов внутри: MenuItem не знает о детекте экрана, а
+// передавать isMobile параметром в каждом из сотен мест вызова — значит получить
+// десктопные 37 px в мобильной шторке везде, где его забыли (дефект 48f310bf).
+// Вне Menu (и в десктопной карточке) — false: десктопный пункт не меняется.
+const MenuMobileContext = createContext(false);
+
+// Режим «шторка/карточка» для ВСЕХ Menu поддерева, когда у хозяина свой порог мобильности
+// (шапка чата: планшетная полоса MOBILE_MAX+1 … TABLET_WIDE_MIN−1 — шторка, kit знает
+// только MOBILE_MAX; порог шапки — TABLET_WIDE_MIN, breakpoints.ts). Явный isMobile у
+// Menu главнее, без провайдера (undefined) работает детект экрана. Приоритет:
+// isMobile → контекст → детект kit.
+// Чипы строки контекста живут ВНЕ шапки, провайдера у них нет: на планшетной полосе
+// их меню открываются карточкой — осознанно (другая поверхность), не «чинить». Так
+// меню шапки не зависят от того, что кто-то забыл пробросить проп
+// (R-МОБ-6-д2: «Теги чата» — третий такой случай).
+export const MenuModeContext = createContext<boolean | undefined>(undefined);
+
+// Высота строки пункта в мобильной шторке (тач-цель, primitives.md «Селект»)
+export const MENU_ITEM_MOBILE_MIN_HEIGHT = 44;
 
 // Горизонтальные рамки, в которых держится попап: обычно карточка панели, из шапки
 // которой его открыли (usePanelElement)
@@ -105,12 +126,19 @@ export function Menu({ onClose, align = 'right', top = 30, bottom, minWidth = 20
   header?: ReactNode;
   // Тач-ветка каркаса Г (primitives.md «Селект»): меню открывается шторкой MobileSheet
   // в половину экрана, а не карточкой-попапом. position-пропы (anchor/align/top/…)
-  // при этом игнорируются. Не задан — прежняя карточка (десктоп).
+  // при этом игнорируются. Не задан — Menu решает сам через useIsMobile (тот же порог,
+  // что у Select): явный проп главнее.
   isMobile?: boolean;
   children: ReactNode;
 }) {
   // Проверка на truthy, как в Modal: header={cond && <X/>} при ложном cond даёт false
   const hasHeader = Boolean(header);
+  // Мобильная ветка по образцу Select: хук зовётся безусловно (правило hooks),
+  // явный проп главнее — без пропа берётся детект экрана (тот же хук/порог,
+  // lib/breakpoints).
+  const detected = useIsMobile();
+  const ctxMode = useContext(MenuModeContext);
+  const mobile = isMobile ?? ctxMode ?? detected;
   const opener = useRef<Element | null>(typeof document !== 'undefined' ? document.activeElement : null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -118,7 +146,7 @@ export function Menu({ onClose, align = 'right', top = 30, bottom, minWidth = 20
     // На мобиле меню открывается шторкой MobileSheet — слой layerStack снимает Esc сам,
     // а поднятый счётчик попапов здесь вреден: getPopupDepth() > 0 гас бы Esc-обработчик
     // шторки. Десктопное меню остаётся попапом (Modal ждёт его первым).
-    if (isMobile) return;
+    if (mobile) return;
     const release = incPopupDepth();
     const handler = (e: KeyboardEvent) => {
       handleMenuEscape(e, () => onCloseRef.current(), () => {
@@ -128,12 +156,12 @@ export function Menu({ onClose, align = 'right', top = 30, bottom, minWidth = 20
     };
     document.addEventListener('keydown', handler);
     return () => { document.removeEventListener('keydown', handler); release(); };
-  }, [isMobile]);
+  }, [mobile]);
 
   // Тач-ветка: шторка MobileSheet в половину экрана (primitives.md «Селект»: список
   // строками 48, шторка на 10+ пунктах). Закрываясь, возвращает фокус на триггер —
   // как десктопное меню (handleMenuEscape).
-  if (isMobile) {
+  if (mobile) {
     return (
       <MobileSheet
         defaultHeight="half"
@@ -145,7 +173,7 @@ export function Menu({ onClose, align = 'right', top = 30, bottom, minWidth = 20
         headerSlot={hasHeader ? <div className="cc-menu-header" style={{ padding: '8px 16px' }}>{header}</div> : undefined}
         ariaLabel="Меню"
       >
-        {children}
+        <MenuMobileContext.Provider value>{children}</MenuMobileContext.Provider>
       </MobileSheet>
     );
   }
@@ -233,7 +261,7 @@ export function MenuSep() {
 export interface MenuItemAction { icon: ReactNode; title: string; onClick: () => void; disabled?: boolean }
 
 // Единый пункт выпадающего меню.
-export function MenuItem({ icon, iconSize = 15, iconTile, label, hint, hintWrap, onClick, danger, disabled, selected, wrapper, action, actions, isMobile }: {
+export function MenuItem({ icon, iconSize = 15, iconTile, label, hint, hintWrap, onClick, danger, disabled, selected, wrapper, action, actions, isMobile: isMobileProp }: {
   icon?: ReactNode;
   // Габарит слота иконки: миниатюре картинки в меню выбора («Что править?») 15 px мало
   iconSize?: number;
@@ -272,6 +300,9 @@ export function MenuItem({ icon, iconSize = 15, iconTile, label, hint, hintWrap,
   // состояние «текущее значение» меню выбора усилия (макет tier-effort-cell-v1)
   selected?: boolean;
 }) {
+  // Явный true сохраняется; явный false внутри мобильной шторки не отменяет её: строки там тач-размера всегда
+  const inMobileMenu = useContext(MenuMobileContext);
+  const isMobile = Boolean(isMobileProp) || inMobileMenu;
   const [hover, setHover] = useState(false);
   const acts: readonly MenuItemAction[] = [...(action ? [action] : []), ...(actions ?? [])];
   const hasAction = acts.length > 0;
@@ -285,6 +316,7 @@ export function MenuItem({ icon, iconSize = 15, iconTile, label, hint, hintWrap,
     border: 'none', borderRadius: R.md,
     padding: '9px 10px', cursor: disabled ? 'default' : 'pointer', color, fontSize: 13.5, fontFamily: FONT.sans,
     ...(selected && !disabled ? { fontWeight: 600 } : null),
+    ...(isMobile ? { minHeight: MENU_ITEM_MOBILE_MIN_HEIGHT } : null),
     ...(hasAction ? { flex: 1, minWidth: 0, paddingRight: 4 } : null),
   };
   const item = (

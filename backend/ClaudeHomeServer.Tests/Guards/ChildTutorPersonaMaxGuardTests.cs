@@ -454,6 +454,8 @@ public class ChildTutorPersonaMaxGuardTests : IClassFixture<ChildTutorPersonaMax
         [nameof(Persona.SectionsVersion)] = "поле ответа, в сторе не хранится",
         [nameof(Persona.ChangedByAdminSince)] = "поле ответа, в сторе не хранится",
         [nameof(Persona.Notice)] = "поле ответа (ставит PersonasCrudService на копии)",
+        [nameof(Persona.SpecialtyKey)] = "ключ специальности-данных: ход его пока не читает (B1a; поведение промпта — B1a2)",
+        [nameof(Persona.Inheritance)] = "источники наследования роли/аватара (эпик 95956633): ход пока не читает — разрешение значений живёт в точке отображения (шаг 2 плана эпика)",
         [nameof(Persona.UpdatedAt)] = "служебная метка времени записи",
     };
 

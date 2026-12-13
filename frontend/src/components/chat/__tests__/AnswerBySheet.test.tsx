@@ -75,6 +75,13 @@ vi.mock('../../../lib/models', () => ({
   modelFamily: () => null,
   // Из master: имя строки модели — из каталога (name), иначе подпись (label)
   modelRowLabel: (value: string, label: string, _description?: string, name?: string) => (name ?? '').trim() || label,
+  // Из R-МОБ-2-д: короткое имя кнопки композера и чипа «Чем» — из каталога,
+  // фолбэк modelLabel; без модели — «Модель»
+  modelNameFor: (value: string | null | undefined, models: { value: string; label: string; name?: string }[]) => {
+    if (!value) return 'Модель';
+    const m = models.find(x => x.value === value);
+    return m ? ((m.name ?? '').trim() || m.label) : value;
+  },
   versionHint: () => undefined,
 }));
 
@@ -289,7 +296,9 @@ describe('ДР-2: чип «Чем» строки контекста', () => {
     expect(answer).toBeTruthy();
     // «Где» — смысловая строка губы (ContextRowView), а не сосед чипа модели
     expect(q('[data-chip-where]')).toBeNull();
-    expect(q('[data-chip-answer-label]')?.textContent).toBe('gpt-5');
+    // R-МОБ-2-д: чип берёт имя из каталога (подпись «GPT-5»), как меню пикера, —
+    // не сырой id и не DisplayName
+    expect(q('[data-chip-answer-label]')?.textContent).toBe('GPT-5');
     // цель ряда ≥ 40 (primitives.md): высота чипа — 40px
     const h = Number(/(?:^|[^-])height:\s*([\d.]+)px/.exec(answer!.getAttribute('style') ?? '')?.[1] ?? 0);
     expect(h).toBeGreaterThanOrEqual(40);
@@ -306,6 +315,69 @@ describe('ДР-2: чип «Чем» строки контекста', () => {
     expect(q('[data-chip-answer-label]')?.textContent).toBe('Модель');
     await click(q('[data-chip-answer]'));
     expect(qa('[data-answer-tab]')).toHaveLength(3);
+  });
+});
+
+// — F1/ProjectPicker: проекция локального проекта — лист «Чем отвечает» и чип —
+// Вкладка «Модель» и чип читают строки только из проекции каталога (B4): запрещённый
+// провайдер (gpt) бэком убран из всех выходов, в листе и чипе его нет ни группой, ни
+// строкой, ни подписью — даже у сохранённой запрещённой модели («старый выбор»
+// подписывается нейтрально, сам выбор не меняется и onModelChange не вызывается).
+// Пока проекция грузится или упала — глобальные варианты НЕ подставляются.
+// Серверный проект (catalog null) сохраняет разрешённые варианты.
+
+describe('F1: проекция локального проекта — лист «Чем отвечает» и чип', () => {
+  // Проекция GET /api/models?projectId=: разрешены claude; gpt запрещён (в проекции
+  // его нет вовсе — providers, models, назначения)
+  const PROJECTION = {
+    models: [
+      { value: '', label: 'По умолчанию', provider: 'claude' },
+      { value: 'claude-sonnet', label: 'Claude Sonnet', provider: 'claude' },
+    ],
+    providers: { claude: { provider: 'claude', displayName: 'Claude', available: true } },
+    assignments: { chatNew: null, chatPersona: null },
+    status: 'ready',
+  } as unknown as import('../../../lib/modelCatalog').ModelCatalog;
+
+  it('запрещённых групп, строк и подписей 0 — включая сохранённую запрещённую модель; авто-смен 0', async () => {
+    const onModelChange = vi.fn();
+    await render(createElement(AnswerBySheet, baseAnswerBy({ model: 'gpt-5', onModelChange, catalog: PROJECTION })));
+    const rows = qa('[data-model-row]').map(r => r.getAttribute('data-model-row'));
+    expect(rows, 'строка запрещённой модели в листе').not.toContain('gpt-5');
+    const list = q('[data-model-picker-list]')!;
+    expect(list.textContent, 'подпись запрещённого провайдера в листе').not.toMatch(/gpt/i);
+    // разрешённые варианты проекции на месте
+    expect(rows).toEqual(expect.arrayContaining(['__default', 'claude-sonnet']));
+    // сохранённая запрещённая модель не подсвечена и НЕ меняется автоматически
+    expect(q('[data-model-row="gpt-5"]')).toBeNull();
+    expect(onModelChange, 'автоматических вызовов смены модели — 0').not.toHaveBeenCalled();
+  });
+
+  it('чип «Чем»: старый выбор — нейтральное «Модель», разрешённая модель видна', async () => {
+    await render(createElement(MobileModelChip, {
+      model: 'gpt-5',
+      answerBy: baseAnswerBy({ catalog: PROJECTION }),
+    }));
+    expect(q('[data-chip-answer-label]')?.textContent).toBe('Модель');
+    // второй чип в том же тесте — отдельный рендер; сверяем ПОСЛЕДНИЙ
+    await render(createElement(MobileModelChip, {
+      model: 'claude-sonnet',
+      answerBy: baseAnswerBy({ catalog: PROJECTION }),
+    }));
+    expect(qa('[data-chip-answer-label]').at(-1)?.textContent).toBe('Claude Sonnet');
+  });
+
+  it('загрузка и отказ — глобальные варианты не подставляются', async () => {
+    await render(createElement(AnswerBySheet, baseAnswerBy({
+      catalog: { models: [], providers: {}, assignments: {}, status: 'loading' },
+    })));
+    expect(qa('[data-model-row]'), 'строки глобального каталога при загрузке').toHaveLength(0);
+    expect(q('[data-model-picker-status="loading"]')).toBeTruthy();
+  });
+
+  it('серверный проект (catalog null) — разрешённый вариант сохраняется', async () => {
+    await render(createElement(AnswerBySheet, baseAnswerBy()));
+    expect(q('[data-model-row="gpt-5"]')).toBeTruthy();
   });
 });
 

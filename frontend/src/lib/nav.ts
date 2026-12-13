@@ -26,6 +26,9 @@ export interface NavSnapshot {
   // Под-адрес живёт прямо в снимке — раздел свой, а не режим «Персон».
   specialty?: string | null;     // ключ роли или null (витрина списка)
   specialtyEdit?: boolean;       // экран настройки роли (только админу)
+  // Создание специальности-данных (#/specialties/new, только админу). Отдельный
+  // признак, а не ключ «new»: «new» — маршрут, а не запись реестра.
+  specialtyCreate?: boolean;
 }
 
 // Hash-представление снапшота для адресной строки
@@ -44,6 +47,7 @@ function toHash(s: NavSnapshot): string {
       return s.persona ? `#/personas/${encodeURIComponent(s.persona)}` : '#/personas';
     }
     case 'specialties': {
+      if (s.specialtyCreate) return '#/specialties/new';
       if (!s.specialty) return '#/specialties';
       const base = `#/specialties/${encodeURIComponent(s.specialty)}`;
       return s.specialtyEdit ? `${base}/edit` : base;
@@ -85,6 +89,7 @@ export interface HashTarget {
   knowledgeId?: string;
   specialtyKey?: string;     // #/specialties/{roleKey}
   specialtyEdit?: boolean;   // #/specialties/{roleKey}/edit
+  specialtyCreate?: boolean; // #/specialties/new — создание специальности-данных
   chatId?: string;   // диплинк на конкретный чат: #/chats/{id} — глобальный, #/project/{id}/chat/{chatId} — проектный
   // #/telemetry/incident/{fingerprint} — карточка инцидента (уведомление об алерте);
   // #/telemetry/incidents — вкладка со списком (сводное уведомление о лавине)
@@ -138,6 +143,11 @@ export function parseHash(hash: string = window.location.hash): HashTarget | nul
     // Свой раздел, а не под-адрес «Персон»: #/specialties[/{roleKey}[/edit]]
     case 'specialties': {
       const target: HashTarget = { screen: 'specialties' };
+      // #/specialties/new — создание записи реестра (маршрут, не ключ специальности)
+      if (parts[1] === 'new' && !parts[2]) {
+        target.specialtyCreate = true;
+        return target;
+      }
       if (parts[1]) target.specialtyKey = decodeURIComponent(parts[1]);
       if (parts[2] === 'edit') target.specialtyEdit = true;
       return target;
@@ -231,7 +241,10 @@ export function snapshotFromHash(hash: string): NavSnapshot | null {
     case 'calendar': return { screen: 'calendar', board: t.board };
     case 'notes': return { screen: 'notes', note: t.noteId };
     case 'personas': return { screen: 'personas', persona: t.personaId, personaView: t.personaView };
-    case 'specialties': return { screen: 'specialties', specialty: t.specialtyKey, specialtyEdit: t.specialtyEdit };
+    case 'specialties': return {
+      screen: 'specialties', specialty: t.specialtyKey, specialtyEdit: t.specialtyEdit,
+      specialtyCreate: t.specialtyCreate,
+    };
     case 'knowledge': return { screen: 'knowledge', knowledge: t.knowledgeId };
     case 'spend': return { screen: 'spend' };
     case 'telemetry': return { screen: 'telemetry' };

@@ -111,9 +111,17 @@ export function templateSnapshot(t: WorkflowTemplate): string {
       // «грязной» и не доходила бы до кнопки «Сохранить».
       title: s.title ?? null,
       role: s.role, presence: s.presence,
+      // Интерактивные этапы (разрез d605d245 §2.1): правка тумблера «Показать»/
+      // «Требовать согласования»/«План ведёт» делает форму «грязной» — без этих
+      // полей снимок не заметил бы переключение и «Сохранить» осталось бы серым.
+      show: s.show ?? null, approval: s.approval ?? null, executor: s.executor ?? null,
       specialty: s.specialty ?? null, personaId: s.personaId ?? null,
       prompt: s.prompt ?? '', tierStrong: s.tierStrong ?? null, tierMedium: s.tierMedium ?? null,
       tierWeak: s.tierWeak ?? null, defaultTier: s.defaultTier ?? null, disallowedTools: s.disallowedTools ?? null,
+      // Ячейки effort этапа (пара «модель + усилие»): без них правка пикера усилия
+      // не делала бы форму «грязной» и «Сохранить» осталось бы серым.
+      effortStrong: s.effortStrong ?? null, effortMedium: s.effortMedium ?? null,
+      effortWeak: s.effortWeak ?? null,
       mcpAllow: s.mcpAllow ?? null, stallMinutes: s.stallMinutes ?? null,
       stallPolicy: s.stallPolicy ?? null,
     })),

@@ -1,3 +1,4 @@
+using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Turn;
@@ -11,8 +12,17 @@ namespace ClaudeHomeServer.Services.Tasks.Journal;
 //
 // Правила:
 // - Задача находится по sessionId через TaskManager.GetBySession (LinkedSessionId),
-//   без SessionManager. Чат без привязки (общий оркестраторский/ключевой/куратор) —
-//   ничего не делаем.
+//   без SessionManager. Эпик фичи часто НЕ привязан ни к одной сессии (заведён в чате
+//   архитектора/человека), но его ключевой чат — звено FeatureKeyChain (чат-запускающий
+//   исполнителей, epic.SourceSessionId, epic.ExecutorLaunchedBySessionId): именно туда
+//   идут доклады фичи и там человек отвечает. Если привязанной задачи с ожиданием нет —
+//   фолбэк: эпик фичи (Role=feature, скоуп владельца) с AwaitingHumanSince != null,
+//   у которого sessionId входит в цепочку FeatureKeyChain. Чат, не входящий ни в одну
+//   цепочку, и чужого владельца — не трогаем. Если чат входит в цепочки НЕСКОЛЬКИХ
+//   ждущих эпиков (оркестраторский чат — звено нескольких фич), снимается ожидание
+//   эпика с самым РАННИМ AwaitingHumanSince, при равенстве — лексикографически
+//   меньший Id: порядок обхода стора не гарантирован, без tiebreaker'а выбор цели
+//   был бы недетерминирован (ревью d1fe55e5, Major).
 // - Ключ владельца — из события: задачу ЧУЖОГО владельца не трогаем даже при совпадении
 //   SessionId (per-owner изоляция; TurnContext.OwnerId — единственный достоверный
 //   источник вне HTTP-запроса).
@@ -68,12 +78,23 @@ public sealed class AwaitingHumanAnswerSubscriber : IHostedService
             var ownerId = e.Turn.OwnerId;
             if (string.IsNullOrEmpty(ownerId)) return;
 
-            // Задача, к которой привязана сессия. Чат без привязки — ничего не делаем.
+            // Задача, к которой привязана сессия.
             var task = _tasks.GetBySession(sessionId);
-            if (task is null) return;
 
-            // Per-owner: задача чужого владельца не наша даже при совпадении SessionId.
-            if (task.OwnerId != ownerId) return;
+            // Per-owner: задача чужого владельца не наша даже при совпадении SessionId
+            // (и фолбэк по её чату не запускаем: чат чужой).
+            if (task is not null && task.OwnerId != ownerId) return;
+
+            // Привязанной задачи нет или она не ждёт человека — чат может быть ключевым
+            // чатом фичи, ожидание которой висит на ЭПИКЕ (LinkedSessionId у эпика null).
+            // Если привязанная задача САМА ждёт — ответ снимает ТОЛЬКО её, ожидание
+            // эпика вместе с ней не снимается: один ответ снимает одно ожидание,
+            // вопрос эпика — отдельный и без ответа на него фича не должна уходить
+            // в работу (ревью d1fe55e5, п. 4; закреплено тестом
+            // ПривязаннаяЗадачаЖдёт_ОтветСнимаетТолькоЕё_ОжиданиеЭпикаНеСнимает).
+            if (task is null || task.AwaitingHumanSince is null)
+                task = FindEpicInFeatureKeyChat(sessionId, ownerId);
+            if (task is null) return;
 
             // Момент ответа — время приёма события. Ожидание, поставленное позже этого
             // момента, ответ не снимает (решение — под _awaitLock стора, см. перегрузку).
@@ -93,5 +114,32 @@ public sealed class AwaitingHumanAnswerSubscriber : IHostedService
             // (и вещание — внутри того же try/catch).
             _log?.LogWarning(ex, "Ожидание человека: не удалось снять ответом в чате {Session}", e.Turn.SessionId);
         }
+    }
+
+    // Фолбэк: эпик фичи, у которого сессия — звено цепочки ключевого чата
+    // (FeatureKeyChain.Of: чат-запускающий исполнителей → epic.SourceSessionId →
+    // epic.ExecutorLaunchedBySessionId) и который ждёт человека. Скоуп владельца —
+    // из события: эпики чужих владельцев не рассматриваем (per-owner, как и у основной
+    // ветки); список берём из owner-индекса (GetByOwner), чтобы не читать чужих
+    // владельцев на каждое сообщение (ревью d1fe55e5, Minor).
+    // Выбор цели (ревью d1fe55e5, Major): оркестраторский чат по цепочке
+    // most-frequent входит сразу в несколько фич, поэтому из ВСЕХ подходящих
+    // ждущих эпиков берём одного — с самым ранним AwaitingHumanSince (самое
+    // давнее ожидание), при равенстве — лексикографически меньший Id. Результат
+    // предсказуем и не зависит от порядка обхода стора.
+    private TaskItem? FindEpicInFeatureKeyChat(string sessionId, string ownerId)
+    {
+        var own = _tasks.GetByOwner(ownerId);
+        return own
+            .Where(t => t.Role == TaskRoles.Feature && t.AwaitingHumanSince is not null)
+            .Where(epic =>
+            {
+                var featureTasks = own.Where(t => t.FeatureId == epic.Id).ToList();
+                return FeatureKeyChain.Of(epic, featureTasks).Contains(sessionId);
+            })
+            // Ordinal-компаратор: порядок id не должен зависеть от культуры.
+            .OrderBy(epic => epic.AwaitingHumanSince)
+            .ThenBy(epic => epic.Id, StringComparer.Ordinal)
+            .FirstOrDefault();
     }
 }

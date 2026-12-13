@@ -5,6 +5,7 @@ using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
+using ClaudeHomeServer.Services.Sessions;
 using ClaudeHomeServer.Services.Skills;
 using ClaudeHomeServer.Services.Notes;
 using ClaudeHomeServer.Services.Memory;
@@ -637,6 +638,40 @@ public class VoiceLocalTurnTests : IDisposable
 
         fake.LastTurnModelOverride.Should().Be("voice-other-provider",
             "тот же провайдер → override применяется, ход на модели места");
+    }
+
+    // Хвост R-R1B1 (пункт 4): сокращённый характер голосового хода наследует контракт
+    // специальности записи реестра через тот же Effective, что и рабочий промпт.
+    [Fact]
+    public void ХарактерПерсоны_НаследуетКонтрактЗаписиРеестра()
+    {
+        var preset = new PersonaContract
+        {
+            Character = "Ты — пилотный ревьюер корректности.",
+            Tone = "Кратко и предметно.",
+        };
+        var persona = new Persona
+        {
+            Name = "Пилот",
+            Specialty = PersonaSpecialty.None,
+            SpecialtyKey = "localCorrectnessReviewer",
+        };
+
+        var block = LocalVoiceTurn.PersonaVoiceCharacter(persona, preset);
+
+        block.Should().NotBeNull()
+            .And.Contain("Ты — пилотный ревьюер корректности.")
+            .And.Contain("Тон: Кратко и предметно.");
+
+        // Непустой слот персоны побеждает запись целиком
+        persona.Contract = new PersonaContract { Character = "Свой характер." };
+        LocalVoiceTurn.PersonaVoiceCharacter(persona, preset)
+            .Should().Contain("Свой характер.")
+            .And.NotContain("пилотный ревьюер корректности");
+
+        // Ни записи, ни контракта — добавлять нечего
+        LocalVoiceTurn.PersonaVoiceCharacter(new Persona { Name = "Без контракта" }, null)
+            .Should().BeNull();
     }
 
     // Перехватывающий адаптер: фиксирует turnModelOverride последнего вызова SendMessageAsync.

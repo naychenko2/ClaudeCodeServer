@@ -40,8 +40,9 @@ export function voiceSubtitle(v: AudioVoice): string {
   return v.kind === 'rvc' ? 'Модель RVC · voice.pth · voice.index' : `По записям · ${samplesCountText(v.samples.length)}`;
 }
 
-// ok — работает, stale — клон удалён, none — не создан, no — не умеет
-export type WhereStatus = 'ok' | 'stale' | 'none' | 'no';
+// ok — работает, stale — клон удалён, none — не создан, no — не умеет,
+// unavailable — настроен, но сейчас недоступен (строка есть, с причиной из каталога)
+export type WhereStatus = 'ok' | 'stale' | 'none' | 'no' | 'unavailable';
 
 export interface WhereRow {
   key: string;
@@ -64,46 +65,59 @@ const daysSince = (iso: string | null, now: Date) => {
 
 const stateOf = (v: AudioVoice, key: VoiceProviderState['provider']) => v.providers.find(p => p.provider === key);
 
-// Ключи поставщиков, что вернул серверный каталог (заведённые: у fal есть ключ, у Higgsfield
-// есть подключение). null — каталог ещё не загружен: таблица не показывается, чтобы не обещать
-// поставщика, которого может не быть (решение Андрея 11.12.2026: нет ключа — нет системы)
-export type ProviderKeys = ReadonlySet<string> | null;
+// Поставщики серверного каталога: ключ → доступность. Каталог отдаёт только НАСТРОЕННЫХ
+// (нет ключа/секции/эндпоинта — поставщика в каталоге нет вовсе, решение Андрея 11.12.2026);
+// available=false — настроен, но сейчас недоступен: строка есть, но с причиной, а не «работает».
+// null — каталог ещё не загружен: таблица не показывается, чтобы не обещать поставщика,
+// которого может не быть
+export interface CatalogProvider { available: boolean; reason: string | null }
+export type ProviderCatalog = ReadonlyMap<string, CatalogProvider> | null;
 
 // Таблица «Где работает» по кешу поставщиков. Клон у fal и Higgsfield создаётся при первом
 // запуске — до него строка «не создан», а не «не умеет». Строка есть только у поставщика из
-// каталога сервера: без ключа/подключения система в интерфейсе не показывается
-export function whereWorks(v: AudioVoice, keys: ProviderKeys, now = new Date()): WhereRow[] {
-  if (!keys) return [];
+// каталога сервера: без ключа/подключения система в интерфейсе не показывается; настроенный,
+// но недоступный — показан с причиной
+export function whereWorks(v: AudioVoice, catalog: ProviderCatalog, now = new Date()): WhereRow[] {
+  if (!catalog) return [];
+  // Настроен, но недоступен: причина из каталога (ключ есть, сервис не отвечает, кончилась квота)
+  const off = (key: string): string | null => {
+    const p = catalog.get(key);
+    return p && !p.available ? (p.reason ?? 'Поставщик сейчас недоступен') : null;
+  };
+  const withReason = (key: string, rows: WhereRow[]): WhereRow[] => {
+    const reason = off(key);
+    return reason ? rows.map(r => ({ ...r, status: 'unavailable' as const, note: reason })) : rows;
+  };
   if (v.kind === 'rvc') {
     // RVC — только локальные модели: без local в каталоге голосу работать негде
-    if (!keys.has('local')) return [];
+    if (!catalog.has('local')) return [];
     const rvc = stateOf(v, 'rvc');
     const trained = fmtDate(rvc?.createdAt ?? null);
-    return [
+    return withReason('local', [
       { key: 'local-rvc', label: 'Локально · RVC (смена голоса)', status: rvc?.state === 'ok' ? 'ok' : 'none',
         note: rvc?.state === 'ok' ? (trained ? `обучена ${trained}` : 'модель на месте') : 'нет пары .pth и .index' },
       { key: 'others', label: 'Остальные', status: 'no', note: 'модель RVC понимают только локальные' },
-    ];
+    ]);
   }
 
   const rows: WhereRow[] = [];
-  if (keys.has('local')) {
-    rows.push(
+  if (catalog.has('local')) {
+    rows.push(...withReason('local', [
       { key: 'local-tts', label: 'Локально · Qwen3-TTS, MOSS, Chatterbox', status: 'ok', note: 'по образцу на лету' },
       { key: 'local-vc', label: 'Локально · Seed-VC (смена голоса)', status: 'ok', note: 'образец 1–30 с' },
-    );
+    ]));
   }
-  if (keys.has('higgsfield')) {
+  if (catalog.has('higgsfield')) {
     const hf = stateOf(v, 'higgsfield');
-    rows.push(hf?.state === 'ok'
+    rows.push(...withReason('higgsfield', [hf?.state === 'ok'
       ? { key: 'higgsfield', label: 'Higgsfield · Seed Audio', status: 'ok', note: 'элемент воркспейса' }
-      : { key: 'higgsfield', label: 'Higgsfield · Seed Audio', status: 'none', note: 'элемент создастся при первом запуске' });
+      : { key: 'higgsfield', label: 'Higgsfield · Seed Audio', status: 'none', note: 'элемент создастся при первом запуске' }]));
   }
-  if (keys.has('fal')) {
+  if (catalog.has('fal')) {
     const mm = stateOf(v, 'minimax');
     const qwen = stateOf(v, 'falQwen');
     const mmDays = daysSince(mm?.lastUsedAt ?? mm?.createdAt ?? null, now);
-    rows.push(
+    rows.push(...withReason('fal', [
       mm?.state === 'stale'
         ? { key: 'minimax', label: 'fal · MiniMax клон', status: 'stale',
             note: mmDays !== null ? `MiniMax удалил клон: не использовался ${mmDays} ${plural(mmDays, 'день', 'дня', 'дней')}` : 'MiniMax мог удалить клон' }
@@ -113,20 +127,22 @@ export function whereWorks(v: AudioVoice, keys: ProviderKeys, now = new Date()):
       qwen?.state === 'ok'
         ? { key: 'falQwen', label: 'fal · Qwen3 клон', status: 'ok', note: 'эмбеддинг сохранён' }
         : { key: 'falQwen', label: 'fal · Qwen3 клон', status: 'none', note: 'эмбеддинг создастся при первом запуске' },
-    );
+    ]));
   }
-  if (keys.has('yandex')) {
-    rows.push({ key: 'yandex', label: 'Яндекс', status: 'no', note: 'Яндекс не клонирует голоса' });
+  if (catalog.has('yandex')) {
+    rows.push(...withReason('yandex', [
+      { key: 'yandex', label: 'Яндекс', status: 'no', note: 'Яндекс не клонирует голоса' },
+    ]));
   }
   return rows;
 }
 
 // Подсказка формы нового голоса: упоминаются только поставщики из каталога — без ключа системы нет
-export function newVoiceHint(keys: ProviderKeys): string | null {
-  if (!keys) return null;
+export function newVoiceHint(catalog: ProviderCatalog): string | null {
+  if (!catalog) return null;
   const parts: string[] = [];
-  if (keys.has('local')) parts.push('Голос сразу работает у локальных моделей и Seed-VC.');
-  const cloud = [keys.has('fal') && 'fal', keys.has('higgsfield') && 'Higgsfield'].filter((x): x is string => !!x);
+  if (catalog.has('local')) parts.push('Голос сразу работает у локальных моделей и Seed-VC.');
+  const cloud = [catalog.has('fal') && 'fal', catalog.has('higgsfield') && 'Higgsfield'].filter((x): x is string => !!x);
   if (cloud.length) parts.push(`У ${cloud.join(' и ')} клон создаётся при первом запуске — цену покажем заранее.`);
   return parts.length ? parts.join(' ') : null;
 }

@@ -78,7 +78,7 @@ public partial class SessionManagerHierarchyTests
     private bool GateDenies(string sessionId, string action, bool alsoWhenExecutorSuppressed = false,
         bool allowOnStickyRun = false) =>
         !DelegatedTurnGate.Decide(_sut, TestUserId, sessionId, action, alsoWhenExecutorSuppressed,
-            allowInTeamImplement: false, failOpenWhenUnknown: false, allowOnStickyRun: allowOnStickyRun).Allowed;
+            failOpenWhenUnknown: false, allowOnStickyRun: allowOnStickyRun).Allowed;
 
     // Все гейты, закрытые на делегированном прогоне, разом
     private async Task AssertDelegatedAsync(string sessionId, AdminByStoreHandler handler, bool denied, string because)

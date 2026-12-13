@@ -242,6 +242,11 @@ public class HygieneDayPassTests : IAsyncLifetime
         var svc = MakeService(repo);
         var opts = DayOptions(maxLight: 2);
 
+        // Обрыв на первом объекте усечённой пачки — не продвигать курсор за всю пачку.
+        var interrupted = await svc.RunDayPassAsync(DayOptions(maxLight: 2, lightBudget: 0), CancellationToken.None);
+        interrupted.Aborted.Should().Contain("бюджет");
+        File.Exists(svc.DayPassCursorPath()).Should().BeFalse();
+
         var first = await svc.RunDayPassAsync(opts, CancellationToken.None);
         first.Cleaned.Should().Be(2, "потолок дневного прохода — 2 дерева за проход");
         File.Exists(svc.DayPassCursorPath()).Should().BeTrue("упор в потолок: курсор продолжает");

@@ -30,6 +30,12 @@ public sealed class WorktreeBuildWarmup(
 {
     // Путь проекта от корня дерева — прогревается ровно то, что агенты гоняют чаще всего
     internal const string TestsProject = "backend/ClaudeHomeServer.Tests";
+
+    // Метка захвата и полоса в учёте гейта («BuildQueue operation=warmup lane=back …»):
+    // учёт один на всех держателей слота, по метке лог раскладывается по хозяевам
+    internal const string QueueOperation = "warmup";
+    private const string QueueLane = "back";
+
     private static readonly TimeSpan Timeout = TimeSpan.FromMinutes(15);
 
     private readonly HashSet<string> _warmed = new(StringComparer.Ordinal);
@@ -71,7 +77,7 @@ public sealed class WorktreeBuildWarmup(
 
             var spec = BuildSpec(root);
             // Слот на месте — стартуем прямо здесь: типичный случай не платит уходом в фон
-            if (Gate.TryAcquire(spec) is { } slot)
+            if (Gate.TryAcquire(spec, QueueOperation, QueueLane) is { } slot)
             {
                 Start(project, root, spec, slot);
                 return true;
@@ -88,7 +94,7 @@ public sealed class WorktreeBuildWarmup(
         }
     }
 
-    private void Start(Project project, string root, ProcessSpec spec, IDisposable slot)
+    private void Start(Project project, string root, ProcessSpec spec, BuildSlot slot)
     {
         // Слот освобождаем на ЛЮБОМ сбое старта, включая резолв среды проекта: не отданный
         // слот утекает до рестарта и навсегда опускает потолок. Дальше его держит наблюдатель
@@ -97,6 +103,9 @@ public sealed class WorktreeBuildWarmup(
         {
             var launcher = launchers.ForProject(project);
             var process = launcher.Start(spec);
+            // Учёт гейта получает признак «процесс запущен» — запись освобождения уйдёт
+            // со started=true
+            slot.MarkStarted();
             _ = Task.Run(() => WatchAsync(launcher, process, root, slot));
         }
         catch { slot.Dispose(); throw; }
@@ -106,7 +115,7 @@ public sealed class WorktreeBuildWarmup(
     {
         try
         {
-            var slot = await Gate.AcquireAsync(spec);
+            var slot = await Gate.AcquireAsync(spec, CancellationToken.None, QueueOperation, QueueLane);
             // Пока стояли в очереди, агент мог начать собирать это дерево сам (появился obj/)
             // или дерево снесли вместе с закрытой задачей — в обоих случаях прогрев уже не
             // ускоряет, а мешает: уступаем слот и расходимся. Причины разводим: «уже собирается»
@@ -128,7 +137,7 @@ public sealed class WorktreeBuildWarmup(
         }
     }
 
-    private async Task WatchAsync(IProcessLauncher launcher, Process process, string root, IDisposable slot)
+    private async Task WatchAsync(IProcessLauncher launcher, Process process, string root, BuildSlot slot)
     {
         var sw = Stopwatch.StartNew();
         try

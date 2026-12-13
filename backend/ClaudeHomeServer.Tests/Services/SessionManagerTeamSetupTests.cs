@@ -431,14 +431,11 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         ti.AutoWaves.Should().BeTrue("авто-волны включены по умолчанию");
         ReadWaveSnapshot(session.Id).WaveNumber.Should().Be(0, "волна не стартовала — step-задач нет");
         ti.ExecutorPersonaIds.Should().BeEmpty("пустой список = вся команда проекта");
-        // Потолки бюджета из плана
-        ti.Budget.MaxTasks.Should().Be(12);
-        ti.Budget.MaxWaves.Should().Be(4);
-        ti.Budget.MaxRuns.Should().Be(20);
-        ti.Budget.MaxRetries.Should().Be(3);
-        ti.Budget.MaxWakeups.Should().Be(10, "дефолт потолка срочных пробуждений координатора агентом");
-        // Поля «израсходовано» стартуют с нуля
-        ti.Budget.TasksUsed.Should().Be(0);
+        // Потолков бюджета нет (фича «Снять бюджетные лимиты», 12.12.2026) — осталась
+        // только серия пробуждений без прогресса, стартует с дефолта
+        ti.MaxWakeups.Should().Be(10, "дефолт серии пробуждений координатора агентом");
+        ti.WakeupsUsed.Should().Be(0, "серия стартует с нуля");
+        ti.WakeupGeneration.Should().Be(0);
         // Рассылка WS-события режима (последняя — после заведения штаб-фичи)
         var msg = Sent<TeamImplementMessage>().Last();
         msg.Type.Should().Be("team_implement");
@@ -602,7 +599,10 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
                 Phase = TeamImplementPhase.Confirming,
                 AutoWaves = false,
                 ExecutorPersonaIds = ["a", "b"],
-                Budget = new TeamImplementBudget { TasksUsed = 3, WavesUsed = 1 },
+                WakeupsUsed = 3,
+                MaxWakeups = 7,
+                WakeupGeneration = 2,
+                WakeupProgressKey = "t1:Working:|t2:Done:ok",
             }
         };
 
@@ -618,8 +618,11 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         ti.Phase.Should().Be(TeamImplementPhase.Confirming);
         ti.AutoWaves.Should().BeFalse();
         ti.ExecutorPersonaIds.Should().Equal("a", "b");
-        ti.Budget.TasksUsed.Should().Be(3);
-        ti.Budget.WavesUsed.Should().Be(1);
+        // Серия пробуждений переживает рестарт (бюджетных полей в модели больше нет)
+        ti.WakeupsUsed.Should().Be(3);
+        ti.MaxWakeups.Should().Be(7);
+        ti.WakeupGeneration.Should().Be(2);
+        ti.WakeupProgressKey.Should().Be("t1:Working:|t2:Done:ok");
     }
 
     // Дыра покрытия (волна 3): рестарт сервера ПОСРЕДИ интервью — SavedMode/PlanVersion/
@@ -986,8 +989,9 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         {
             var fid = s.TeamImplement!.FeatureId!;
             var step1 = CreateStep(s.ProjectId!, fid, s.Id, "шаг волны 1");
-            CreateStep(s.ProjectId!, fid, s.Id, "шаг волны 2", after: step1.Id);
-            return Task.CompletedTask;
+            var step2 = CreateStep(s.ProjectId!, fid, s.Id, "шаг волны 2", after: step1.Id);
+            // R-SA1 M1: хук отдаёт ФАКТИЧЕСКИ созданные задачи волны.
+            return Task.FromResult<IReadOnlyList<TaskItem>>([step1, step2]);
         };
 
         var updated = await _sut.RespondTeamPlanAsync(session.Id, plan!.Id, TeamPlanDecision.Run,
@@ -1001,8 +1005,6 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         // «из 2», а не «из 4».
         ReadStage(session.Id).Should().Be(TeamImplementStage.Wave);
         ReadWaveSnapshot(session.Id).PlannedWaves.Should().Be(2);
-        _sut.GetById(session.Id)!.TeamImplement!.Budget.MaxWaves
-            .Should().Be(4, "потолок бюджета к плановому числу волн отношения не имеет");
     }
 
     [Fact]
@@ -1013,7 +1015,7 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         var (plan, _) = await _sut.CreateTeamPlanAsync(session.Id, "Экспорт", TestUserId);
         // Хук раздачи (в бою его вешает TeamWaveService — цикл DI разорван им же)
         TeamImplementPlan? handed = null;
-        _sut.TeamHandlers.WaveStarter = (_, p, _) => { handed = p; return Task.CompletedTask; };
+        _sut.TeamHandlers.WaveStarter = (_, p, _) => { handed = p; return Task.FromResult<IReadOnlyList<TaskItem>>([]); };
 
         await _sut.RespondTeamPlanAsync(session.Id, plan!.Id, TeamPlanDecision.Run, userId: TestUserId);
 
@@ -1027,7 +1029,7 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         SetPlannerAnswer(backend, frontend);
         var (plan, _) = await _sut.CreateTeamPlanAsync(session.Id, "Экспорт", TestUserId);
         var called = false;
-        _sut.TeamHandlers.WaveStarter = (_, _, _) => { called = true; return Task.CompletedTask; };
+        _sut.TeamHandlers.WaveStarter = (_, _, _) => { called = true; return Task.FromResult<IReadOnlyList<TaskItem>>([]); };
 
         await _sut.RespondTeamPlanAsync(session.Id, plan!.Id, TeamPlanDecision.Cancel, userId: TestUserId);
 
@@ -1088,8 +1090,8 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
             // C1c (I5): волна вычисляется — раздача создаёт step-задачу, стадия Wave
             // считается проекцией (правило 5), а не записанной стадией.
             var fid = s.TeamImplement!.FeatureId!;
-            CreateStep(s.ProjectId!, fid, s.Id, "шаг волны");
-            return Task.CompletedTask;
+            // R-SA1 M1: хук отдаёт ФАКТИЧЕСКИ созданные задачи волны.
+            return Task.FromResult<IReadOnlyList<TaskItem>>([CreateStep(s.ProjectId!, fid, s.Id, "шаг волны")]);
         };
 
         var updated = await _sut.RespondTeamPlanAsync(session.Id, plan.Id, TeamPlanDecision.Run,
@@ -1145,8 +1147,11 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         card.Plan.Subtasks[0].ExecutorRationale.Should().NotBeEmpty("обоснование видно в данных карточки");
     }
 
+    // Гейт запуска стал ЧИСТЫМ (бюджет итерации снят, 12.12.2026): ни списаний, ни
+    // возвратов, ни карточек «бюджет исчерпан». Отказ — только по состояниям
+    // (Stopped, стадия, не-блокер карточка), имя метода историческое (TryConsume…).
     [Fact]
-    public async Task КвотаЗапуска_РежимИЦелыйБюджет_РазрешаетИСразуСчитаетРасход()
+    public async Task ГейтЗапуска_РежимИВолна_Разрешает()
     {
         var (session, _, _) = await MakeTeamStabAsync("ti-quota-ok");
         SetWaveStage(session.Id);
@@ -1154,77 +1159,28 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         var (verdict, reason) = _sut.TryConsumeTeamImplementRun(session.Id, TestUserId);
 
         verdict.Should().Be(SessionManager.TeamRunQuota.Allowed,
-            "на ходу-реакции штаба запрет заменён квотой — иначе автономный цикл невозможен");
+            "на ходу-реакции штаба запрет заменён гейтом состояний — иначе автономный цикл невозможен");
         reason.Should().BeNull();
-        _sut.GetById(session.Id)!.TeamImplement!.Budget.RunsUsed.Should().Be(1,
-            "счёт ведёт бэкенд в точке запуска, а не модель");
+        _sut.GetById(session.Id)!.TeamImplement!.WakeupsUsed.Should().Be(0,
+            "гейт запусков не потребляет серию пробуждений");
     }
 
     [Fact]
-    public async Task ГейтЗапуска_ОбычныйХодШтаба_ТожеРасходуетКвоту()
+    public async Task ГейтЗапуска_ОбычныйХодШтаба_ПропускаетИНеПотребляетНичего()
     {
-        // Дыра, которую чиним: на НЕреакционном ходу фильтр выходил до квоты, и координатор
-        // мог заспамить «создать задачу + запустить» мимо бюджета итерации
         var (session, _, _) = await MakeTeamStabAsync("ti-quota-human");
         SetWaveStage(session.Id);
         var context = MakeMcpCallContext(session.Id);
 
         ExecuteFilter().OnActionExecuting(context);
 
-        context.Result.Should().BeNull("бюджет цел — запуск разрешён");
-        var budget = _sut.GetById(session.Id)!.TeamImplement!.Budget;
-        budget.RunsUsed.Should().Be(1, "квота расходуется на любом ходу штаба, не только на реакционном");
-        budget.TasksUsed.Should().Be(1, "запущенная руками задача — такая же задача итерации");
-    }
-
-    [Fact]
-    public async Task ГейтЗапуска_ОбычныйХодШтабаПриВыбранномБюджете_Отказ()
-    {
-        var (session, _, _) = await MakeTeamStabAsync("ti-quota-human-out");
-        SetWaveStage(session.Id);
-        var budget = _sut.GetById(session.Id)!.TeamImplement!.Budget;
-        budget.RunsUsed = budget.MaxRuns;
-        var context = MakeMcpCallContext(session.Id);
-
-        ExecuteFilter().OnActionExecuting(context);
-
-        var result = context.Result.Should().BeOfType<Microsoft.AspNetCore.Mvc.ObjectResult>().Subject;
-        result.StatusCode.Should().Be(403);
-        budget.RunsUsed.Should().Be(budget.MaxRuns, "отказ ничего не расходует");
-    }
-
-    // Единственная кнопка, поднимающая потолки, — «Добавить бюджет» на карточке
-    // BudgetExhausted; попросить её координатор не может (в протоколе лишь deviation/check/
-    // clarify). Пока гейт молчал, штаб упирался в отказ бесконечно: человек жал «Разрешить»
-    // на карточке расхождения с планом, а та бюджет не трогает (прод 2026-08-08).
-    [Fact]
-    public async Task КвотаЗапуска_ВыбранныйБюджет_ПоднимаетКарточкуСКнопкойДобавитьБюджет()
-    {
-        var (session, _, _) = await MakeTeamStabAsync("ti-quota-card");
-        SetWaveStage(session.Id);
-        var budget = _sut.GetById(session.Id)!.TeamImplement!.Budget;
-        budget.WavesUsed = budget.MaxWaves;
-
-        // Ждём СОБЫТИЕ, а не время: карточка публикуется фоновой задачей (FireAndForget),
-        // и на голодном раннере CI пауза фиксированной длины давала бы плавающий провал
-        var raised = new TaskCompletionSource<TeamEscalation>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _sut.TeamHandlers.EscalationRaiser = (_, card) => { raised.TrySetResult(card); return Task.CompletedTask; };
-
-        var (verdict, _) = _sut.TryConsumeTeamImplementRun(session.Id, TestUserId);
-
-        verdict.Should().Be(SessionManager.TeamRunQuota.Exhausted);
-        var finished = await Task.WhenAny(raised.Task, Task.Delay(TimeSpan.FromSeconds(10)));
-        finished.Should().Be(raised.Task, "исчерпание бюджета обязано дойти до человека карточкой");
-        var escalation = await raised.Task;
-        escalation.Kind.Should().Be(TeamEscalationKind.BudgetExhausted);
-        escalation.Actions.Select(a => a.Id).Should().Contain("addBudget",
-            "потолки поднимает только эта кнопка — без неё штаб остаётся в тупике");
+        context.Result.Should().BeNull("штаб в волне — запуск разрешён, списаний больше нет");
     }
 
     // Прочие отказы гейта человек уже видит: «остановлено» и «ждёт решения» висят карточкой,
-    // неподтверждённый план — карточкой плана. Вторая карточка была бы спамом.
+    // неподтверждённый план — карточкой плана. Гейт чист и карточек не плодит.
     [Fact]
-    public async Task КвотаЗапуска_ОтказНеИзБюджета_КарточкуНеПлодит()
+    public async Task ГейтЗапуска_ОтказПоStopped_КарточкуНеПлодит()
     {
         var (session, _, _) = await MakeTeamStabAsync("ti-quota-card-none");
         SetWaveStage(session.Id);
@@ -1255,51 +1211,11 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
         context.Result.Should().BeNull("вне режима обычный ход как был разрешён, так и остался");
     }
 
-    // m3 (второй проход Глеба): OnActionExecuting списывает квоту АВАНСОМ, до попытки
-    // запуска — Execute может вернуть 404 (задача не найдена). Действие не состоялось,
-    // платить команде не с чего — OnActionExecuted обязан вернуть списанную единицу.
     [Fact]
-    public async Task ГейтЗапуска_ДействиеВернуло404_ВозвращаетСписаннуюКвоту()
+    public async Task ГейтЗапуска_ИзЧатаИсполненияПодШтабом_РешаетсяПоШтабу()
     {
-        var (session, _, _) = await MakeTeamStabAsync("ti-quota-refund-404");
-        SetWaveStage(session.Id);
-        var context = MakeMcpCallContext(session.Id);
-        var filter = ExecuteFilter();
-        filter.OnActionExecuting(context);
-        _sut.GetById(session.Id)!.TeamImplement!.Budget.RunsUsed.Should().Be(1, "квота списана авансом");
-
-        var executed = new Microsoft.AspNetCore.Mvc.Filters.ActionExecutedContext(
-            context, [], controller: new object())
-        { Result = new Microsoft.AspNetCore.Mvc.NotFoundResult() };
-        filter.OnActionExecuted(executed);
-
-        var budget = _sut.GetById(session.Id)!.TeamImplement!.Budget;
-        budget.RunsUsed.Should().Be(0, "действие не состоялось (404) — впустую списанная единица вернулась");
-        budget.TasksUsed.Should().Be(0);
-    }
-
-    [Fact]
-    public async Task ГейтЗапуска_ДействиеУспешно_КвотаОстаётсяСписанной()
-    {
-        var (session, _, _) = await MakeTeamStabAsync("ti-quota-refund-ok");
-        SetWaveStage(session.Id);
-        var context = MakeMcpCallContext(session.Id);
-        var filter = ExecuteFilter();
-        filter.OnActionExecuting(context);
-
-        var executed = new Microsoft.AspNetCore.Mvc.Filters.ActionExecutedContext(
-            context, [], controller: new object())
-        { Result = new Microsoft.AspNetCore.Mvc.OkObjectResult(new { }) };
-        filter.OnActionExecuted(executed);
-
-        _sut.GetById(session.Id)!.TeamImplement!.Budget.RunsUsed.Should().Be(1, "успех — единица расходуется честно");
-    }
-
-    [Fact]
-    public async Task КвотаЗапуска_ИзЧатаИсполненияПодШтабом_СписываетсяСБюджетаШтаба()
-    {
-        // Запуск второго уровня: исполнитель заводит задачу и запускает её из своего чата.
-        // Без подъёма к штабу это был бы обход бюджета этажом ниже.
+        // Запуск второго уровня: исполнитель запускает задачу из своего чата. Гейт поднимается
+        // к штабу по EffectiveParentSessionId — состояние проверяется состояния штаба.
         var (stab, _, _) = await MakeTeamStabAsync("ti-quota-child");
         SetWaveStage(stab.Id);
         var child = await _sut.CreateAsync(stab.ProjectId!, ClaudeMode.Auto);
@@ -1307,28 +1223,12 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
 
         var (verdict, _) = _sut.TryConsumeTeamImplementRun(child.Id, TestUserId);
 
-        verdict.Should().Be(SessionManager.TeamRunQuota.Allowed);
-        var budget = _sut.GetById(stab.Id)!.TeamImplement!.Budget;
-        budget.RunsUsed.Should().Be(1, "расход лёг на бюджет штаба, а не потерялся");
+        verdict.Should().Be(SessionManager.TeamRunQuota.Allowed,
+            "штаб в волне — запуск из чата-исполнения разрешён");
     }
 
     [Fact]
-    public async Task КвотаЗапуска_ИсчерпанныйБюджет_ОтказСПричиной()
-    {
-        var (session, _, _) = await MakeTeamStabAsync("ti-quota-out");
-        SetWaveStage(session.Id);
-        var budget = _sut.GetById(session.Id)!.TeamImplement!.Budget;
-        budget.RunsUsed = budget.MaxRuns;
-
-        var (verdict, reason) = _sut.TryConsumeTeamImplementRun(session.Id, TestUserId);
-
-        verdict.Should().Be(SessionManager.TeamRunQuota.Exhausted);
-        reason.Should().Contain("запусков исполнителей");
-        budget.RunsUsed.Should().Be(budget.MaxRuns, "отказ ничего не расходует");
-    }
-
-    [Fact]
-    public async Task КвотаЗапуска_ВнеРежимаПрактики_ГейтРаботаетКакРаньше()
+    public async Task ГейтЗапуска_ВнеРежимаПрактики_ГейтРаботаетКакРаньше()
     {
         var dir = MkProjectDir("ti-quota-plain");
         var project = _projectManager.Create("TI-QP", dir, TestUserId, TestUsername);
@@ -1341,13 +1241,12 @@ public class SessionManagerTeamSetupTests : SessionManagerTestBase
     }
 
     [Fact]
-    public async Task КвотаЗапуска_ЧужойВладелец_НеРаспознаётРежим()
+    public async Task ГейтЗапуска_ЧужойВладелец_НеРаспознаётРежим()
     {
         var (session, _, _) = await MakeTeamStabAsync("ti-quota-alien");
 
         var (verdict, _) = _sut.TryConsumeTeamImplementRun(session.Id, "another-user");
 
         verdict.Should().Be(SessionManager.TeamRunQuota.NotTeamMode);
-        _sut.GetById(session.Id)!.TeamImplement!.Budget.RunsUsed.Should().Be(0);
     }
 }

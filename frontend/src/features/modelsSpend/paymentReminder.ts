@@ -7,6 +7,7 @@
 // защита от возрастающего кэша: строка, вчерашняя «завтра», сегодня уже «через 2 дня»
 // и показана не должна.
 
+import { MOBILE_MAX, TABLET_MAX } from '../../lib/breakpoints';
 import { plural } from '../../lib/plural';
 import { formatAmount } from './plans';
 import type { PlansResponse, ReminderDue } from '../spend/types';
@@ -199,20 +200,22 @@ export function cacheCaption(asOf: string): string {
 }
 
 export interface BarLayout {
-  // ≤600: две строки — «лампа + текст», ниже действия (макет §7)
+  // ≤ MOBILE_MAX: две строки — «лампа + текст», ниже действия (макет §7)
   twoLine: boolean;
-  // Широкая подпись кнопки — только с 1200; ниже — «Оплачено» с полным aria-label
+  // Широкая подпись кнопки — только выше TABLET_MAX; ниже — «Оплачено» с полным aria-label
   confirmLabel: string;
-  // ≤600: «Открыть планы» — квадратная IconButton (тач-цель 40)
+  // ≤ MOBILE_MAX: «Открыть планы» — квадратная IconButton (тач-цель 40)
   ghostAsIcon: boolean;
-  // ≤600: кнопка подтверждения на всю ширину строки
+  // ≤ MOBILE_MAX: кнопка подтверждения на всю ширину строки
   confirmFullWidth: boolean;
 }
 
-// Раскладка по ширине окна (§7): ≥1200 | 601–1199 | ≤600
+// Раскладка по ширине окна (§7): полосы — те же токены, что у раскладки оболочки
+// (≤ MOBILE_MAX | ≤ TABLET_MAX | выше), своих чисел нет: иначе на 601–700 полоса
+// рисовалась бы «планшетной» при мобильной оболочке.
 export function barLayout(width: number): BarLayout {
-  if (width <= 600) return { twoLine: true, confirmLabel: 'Оплачено', ghostAsIcon: true, confirmFullWidth: true };
-  if (width < 1200) return { twoLine: false, confirmLabel: 'Оплачено', ghostAsIcon: false, confirmFullWidth: false };
+  if (width <= MOBILE_MAX) return { twoLine: true, confirmLabel: 'Оплачено', ghostAsIcon: true, confirmFullWidth: true };
+  if (width <= TABLET_MAX) return { twoLine: false, confirmLabel: 'Оплачено', ghostAsIcon: false, confirmFullWidth: false };
   return { twoLine: false, confirmLabel: 'Оплачено — новый период', ghostAsIcon: false, confirmFullWidth: false };
 }
 

@@ -9,15 +9,15 @@
 // персоны в общем проекте недоступны ни у кого (п.17 карты, та же граница, что в
 // CompanionSelector).
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check as CheckIcon, ChevronDown } from 'lucide-react';
 import type { Persona, TaskAssignee } from '../../types';
 import { C, FONT, R, SHADOW, Z } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { UserAvatar } from '../../components/ui/UserAvatar';
 import { api } from '../../lib/api';
-import { personaLabel } from '../../lib/personas';
-import { PersonaAvatar } from '../personas/PersonaAvatar';
+import { buildPersonaNumbers, personaLabel } from '../../lib/personaDisplay';
+import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
 import { ClaudeBadge, MeBadge } from './bits';
 import { isGlobalPersona, visibleIn } from '../../lib/personaZone';
 import { useSphereOf } from '../../lib/useSphereOf';
@@ -82,6 +82,8 @@ export function ExecutorPicker({ assignee, personaId, projectId, members, assign
 
   // Выбранная персона (если исполнитель — персона и она ещё доступна)
   const selectedPersona = personaId ? personas.find(p => p.id === personaId) ?? null : null;
+  // Номер внутри группы одинаковых ролей — общий примитив, не собираем в компоненте
+  const personaNumbers = useMemo(() => buildPersonaNumbers(personas), [personas]);
 
   // Общий проект: сигнал — сам присланный список (TaskEditForm даёт его только для
   // общего проекта). В нём глобальные персоны недоступны ни у кого (п.17 карты)
@@ -123,7 +125,7 @@ export function ExecutorPicker({ assignee, personaId, projectId, members, assign
               : <MeBadge size={34} />}
         <span style={{ flex: 1, minWidth: 0 }}>
           <span style={{ display: 'block', fontFamily: FONT.sans, fontSize: 14, fontWeight: 600, color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {selectedPersona ? personaLabel(selectedPersona) : selectedMember ? selectedMember.displayName : assignee === 'claude' ? 'AI' : 'Я'}
+            {selectedPersona ? personaLabel(selectedPersona, personaNumbers.get(selectedPersona.id)) : selectedMember ? selectedMember.displayName : assignee === 'claude' ? 'AI' : 'Я'}
           </span>
           <span style={{ display: 'block', fontFamily: FONT.sans, fontSize: 12, color: C.textMuted, marginTop: 1 }}>
             {selectedPersona ? 'Выполнит от своего лица' : selectedMember ? 'Задача на нём' : assignee === 'claude' ? 'Выполнит AI' : 'Задача на вас'}
@@ -174,7 +176,7 @@ export function ExecutorPicker({ assignee, personaId, projectId, members, assign
             <>
               <GroupHeader text="Команда проекта" />
               {projectPersonas.map(p => (
-                <PersonaItem key={p.id} persona={p} active={p.id === personaId}
+                <PersonaItem key={p.id} persona={p} number={personaNumbers.get(p.id)} active={p.id === personaId}
                   onClick={() => pick({ assignee: 'claude', personaId: p.id, assigneeUserId: '' })} />
               ))}
             </>
@@ -184,7 +186,7 @@ export function ExecutorPicker({ assignee, personaId, projectId, members, assign
             <>
               <GroupHeader text="Глобальные" />
               {globalPersonas.map(p => (
-                <PersonaItem key={p.id} persona={p} active={p.id === personaId}
+                <PersonaItem key={p.id} persona={p} number={personaNumbers.get(p.id)} active={p.id === personaId}
                   onClick={() => pick({ assignee: 'claude', personaId: p.id, assigneeUserId: '' })} />
               ))}
             </>
@@ -227,7 +229,7 @@ function BasicItem({ icon, label, active, onClick, testid }: { icon: React.React
 }
 
 // Пункт персоны
-function PersonaItem({ persona, active, onClick }: { persona: Persona; active: boolean; onClick: () => void }) {
+function PersonaItem({ persona, number, active, onClick }: { persona: Persona; number?: number; active: boolean; onClick: () => void }) {
   return (
     <button type="button" onClick={onClick}
       onMouseEnter={e => { if (!active) (e.currentTarget as HTMLElement).style.background = C.accentLight; }}
@@ -240,7 +242,7 @@ function PersonaItem({ persona, active, onClick }: { persona: Persona; active: b
     >
       <PersonaAvatar persona={persona} size={28} />
       <span style={{ flex: 1, minWidth: 0, fontFamily: FONT.sans, fontSize: 13, fontWeight: 600, color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-        {personaLabel(persona)}
+        {personaLabel(persona, number)}
       </span>
       {active && <Check />}
     </button>

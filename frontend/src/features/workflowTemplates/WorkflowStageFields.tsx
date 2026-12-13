@@ -1,5 +1,7 @@
 // Поля настройки этапа (F24, макет templates-editor.html T51–T61): имя, «после», присутствие,
 // исполнитель, промпт, модели по уровням, уровень по умолчанию, права, порог и действие при молчании.
+// Интерактивные этапы (разрез d605d245 §2.1, макет templates-editor-interview.html): у ролей
+// interview|plan|design — «Результат этапа» (Show/Approval) и у plan — «План ведёт» (executor).
 // Состояний черновика не держит (кроме набираемого текста id/«+ Инструмент» и режима исполнителя):
 // правка идёт через onChange родителя. Оболочка (шторка/экран) — в WorkflowStageSettings.
 
@@ -7,15 +9,16 @@ import { useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import { Button, Checkbox, Chip, Field, InlineSegmented, PillSwitch, Select, TextArea, TextField, Toggle } from '../../components/ui';
+import { Button, Checkbox, Chip, EffortPicker, Field, InlineSegmented, PillSwitch, Select, TextArea, TextField, Toggle } from '../../components/ui';
 import { RoutePicker } from '../../components/RoutePicker';
 import { useModels } from '../../lib/models';
 import { usePresets, routeDisplayLabel } from '../../lib/presets';
 import { TIER_TITLE, useTierModels, type ModelTierKey } from '../../lib/modelTiers';
 import { useIsMobile } from '../../lib/breakpoints';
+import { specialtyOf } from '../../lib/specialties';
 import type { Persona } from '../personas/types';
 import type { SpecialtyCatalogEntry } from '../specialties/types';
-import { PROMPT_LIMIT, STALL_POLICIES, STALL_RANGE_ERROR, TITLE_LIMIT, stallInRange, titleRequired } from './workflowTemplateModel';
+import { GATES_ROLES, PROMPT_LIMIT, STALL_POLICIES, STALL_RANGE_ERROR, TITLE_LIMIT, stallInRange, titleRequired } from './workflowTemplateModel';
 import { listOrNull, presenceEditable } from './workflowEditorLogic';
 import { afterOptions, normalizeStages } from './workflowGraphModel';
 import { NON_SKIPPABLE_HINT, STAGE_ROLE_LABEL } from './WorkflowStageRow';
@@ -165,6 +168,10 @@ export function StageFields({
         )}
       </Field>
 
+      {GATES_ROLES.includes(stage.role) && (
+        <StageGatesFields stage={stage} readOnly={readOnly} patch={patch} />
+      )}
+
       <ExecutorField stage={stage} specialties={specialties} personas={personas} readOnly={readOnly} patch={patch} />
 
       <Field
@@ -281,7 +288,7 @@ function ExecutorField({ stage, specialties, personas, readOnly, patch }: {
   const [picked, setPicked] = useState<'specialty' | 'persona' | null>(null);
   const mode = stage.personaId ? 'persona' : (picked ?? 'specialty');
   const spec = stage.specialty && stage.specialty !== 'none' ? stage.specialty : '';
-  const persona = stage.personaId ? personas.find(p => p.id === stage.personaId) : spec ? personas.find(p => p.specialty === spec) : undefined;
+  const persona = stage.personaId ? personas.find(p => p.id === stage.personaId) : spec ? personas.find(p => specialtyOf(p) === spec) : undefined;
   return (
     <Field
       label="Исполнитель"
@@ -323,20 +330,107 @@ function ExecutorField({ stage, specialties, personas, readOnly, patch }: {
   );
 }
 
+// «Результат этапа» интерактивных этапов (разрез d605d245 §2.1, макет
+// templates-editor-interview.html): «Показать в чате» и «Требовать согласования» —
+// РАЗДЕЛЬНЫЕ тумблеры; согласование требует показа — включённый «Требовать согласования»
+// запирает «Показать» включённым (тот же замок, что в макете syncLocks). У plan —
+// «План ведёт»: штаб или задача (executor). Значения полей нет (null) — тумблеры
+// показывают выключенное и при сохранении поле не отправляется: пустое = дефолт сервера.
+function StageGatesFields({ stage, readOnly, patch }: {
+  stage: WorkflowStage; readOnly: boolean; patch: Patch;
+}): React.ReactElement {
+  const isMobile = useIsMobile();
+  const showOn = stage.show === true;
+  const approvalOn = stage.approval === true;
+  // Замок макета: включённое согласование запирает «Показать» включённым.
+  const locked = approvalOn;
+  const rowStyle: React.CSSProperties = {
+    display: 'flex', gap: SP.md, alignItems: 'flex-start',
+    padding: `${SP.sm}px ${SP.md}px`, border: `1px solid ${C.borderLight}`,
+    borderRadius: R.lg, background: C.bgWhite,
+  };
+  const togglerow = (
+    key: string, checked: boolean, disabled: boolean, ariaLabel: string,
+    title: string, hint: string, onToggle: (v: boolean) => void, locknote?: string,
+  ) => (
+    <div key={key} style={rowStyle}>
+      <Toggle checked={checked} disabled={disabled} ariaLabel={ariaLabel} onChange={onToggle} />
+      <span style={{ minWidth: 0, flex: 1 }}>
+        <b style={{ color: C.textHeading, fontSize: FS.sm }}>{title}</b>
+        <span style={{ display: 'block', fontSize: FS.xs, color: C.textMuted, marginTop: 2 }}>{hint}</span>
+        {locknote && (
+          <span style={{ display: 'block', fontSize: FS.xs, color: C.warningText, marginTop: SP.xxs }}>{locknote}</span>
+        )}
+      </span>
+    </div>
+  );
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
+      <div style={{ fontFamily: FONT.serif, fontSize: FS.base, fontWeight: 600, color: C.textHeading }}>
+        Результат этапа
+      </div>
+      {stage.role === 'interview' && (
+        <div style={{
+          display: 'flex', gap: SP.sm, alignItems: 'flex-start', padding: `${SP.sm}px ${SP.md}px`,
+          border: `1px dashed ${C.planBorder}`, borderRadius: R.lg, background: C.planLight,
+          color: C.planText, fontSize: FS.sm,
+        }}>
+          <span>
+            <b>Интервью</b> — отдельный этап: разговор в ключевом чате фичи. Итог — «Бриф интервью»
+            для разбора, дизайна и плана. Задачу interview создаёт сервер, вручную её не заводят.
+          </span>
+        </div>
+      )}
+      {togglerow(
+        'show', showOn, readOnly || locked, 'Показать результат в чате',
+        'Показать в чате',
+        'Одна карточка результата в ключевом чате; та же версия всегда видна на странице фичи в «Материалах».',
+        v => patch({ show: v }),
+        locked ? 'Согласование требует показа' : undefined,
+      )}
+      {togglerow(
+        'approval', approvalOn, readOnly, 'Требовать согласования',
+        'Требовать согласования',
+        'Следующий этап не начнётся, пока владелец проекта не согласует результат. Согласование требует показа карточки — включите «Показать».',
+        // Включение согласования включает и показ (Approval=true ⇒ Show=true — правило
+        // серверного валидатора); выключение трогает только сам approval.
+        v => patch(v ? { approval: true, show: true } : { approval: v }),
+      )}
+      {stage.role === 'plan' && (
+        <Field
+          label="План ведёт"
+          hint="«Штаб» — планировщик собирает план, карточка штаба приходит в ключевой чат. «Задача» — план собирает исполнитель plan-задачи; карточка та же. Это настройка этапа, а не второй генератор."
+        >
+          <InlineSegmented<'staff' | 'task'>
+            value={stage.executor ?? 'staff'}
+            options={[{ value: 'staff', label: 'Штаб' }, { value: 'task', label: 'Задача' }]}
+            onChange={v => !readOnly && patch({ executor: v })}
+            disabled={readOnly}
+            isMobile={isMobile}
+          />
+        </Field>
+      )}
+      <span style={hintStyle}>Пусто — значение по умолчанию сервера: план штаб-фичи показывают и согласуют, прочие интерактивные этапы — показывают.</span>
+    </div>
+  );
+}
+
 // Три колонки Strong/Medium/Weak: пустая — «как у специальности · модель слота», своя — подпись «своя».
+// Под каждой моделью — EffortPicker (та же пара «модель + усилие», что у специальности и персоны):
+// усилие этапа закрепляется за тиром и применяется, даже если ячейка модели пуста.
 function ModelCells({ stage, readOnly, patch }: { stage: WorkflowStage; readOnly: boolean; patch: Patch }): React.ReactElement {
   const isMobile = useIsMobile();
   const models = useModels();
   const presets = usePresets();
   const slots = useTierModels();
   const chainCtx = { tierModels: {} as Record<ModelTierKey, string>, ollamaModel: undefined };
-  const cells: Array<{ tier: ModelTierKey; value: string; key: 'tierStrong' | 'tierMedium' | 'tierWeak' }> = [
-    { tier: 'strong', value: stage.tierStrong ?? '', key: 'tierStrong' },
-    { tier: 'medium', value: stage.tierMedium ?? '', key: 'tierMedium' },
-    { tier: 'weak', value: stage.tierWeak ?? '', key: 'tierWeak' },
+  const cells: Array<{ tier: ModelTierKey; value: string; effort: string; key: 'tierStrong' | 'tierMedium' | 'tierWeak'; effortKey: 'effortStrong' | 'effortMedium' | 'effortWeak' }> = [
+    { tier: 'strong', value: stage.tierStrong ?? '', effort: stage.effortStrong ?? '', key: 'tierStrong', effortKey: 'effortStrong' },
+    { tier: 'medium', value: stage.tierMedium ?? '', effort: stage.effortMedium ?? '', key: 'tierMedium', effortKey: 'effortMedium' },
+    { tier: 'weak', value: stage.tierWeak ?? '', effort: stage.effortWeak ?? '', key: 'tierWeak', effortKey: 'effortWeak' },
   ];
   return (
-    <Field label="Модели" hint="Пустая ячейка — как у исполнителя (специальность и персона).">
+    <Field label="Модели" hint="Пустая ячейка — как у исполнителя (специальность и персона). Усилие этапа применяется к выбранному тир, даже если ячейка модели пуста.">
       <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, minmax(0, 1fr))', gap: SP.sm }}>
         {cells.map(c => {
           const own = c.value !== '';
@@ -359,6 +453,16 @@ function ModelCells({ stage, readOnly, patch }: { stage: WorkflowStage; readOnly
                 fullWidth
                 dashed={!own}
                 cardTitle={TIER_TITLE[c.tier]}
+              />
+              <EffortPicker
+                value={c.effort}
+                onChange={v => patch({ [c.effortKey]: v || null })}
+                inheritedLabel="не задано"
+                inheritLabel="Не задано (как сейчас)"
+                inheritHint="Усилие берётся у исполнителя — персона, специальность"
+                ariaLabel={`Усилие этапа для уровня «${TIER_CELL_TITLE[c.tier]}»`}
+                disabled={readOnly}
+                isMobile={isMobile}
               />
             </div>
           );

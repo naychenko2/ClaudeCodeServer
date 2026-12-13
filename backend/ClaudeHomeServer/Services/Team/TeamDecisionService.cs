@@ -12,12 +12,12 @@ namespace ClaudeHomeServer.Services.Team;
 //
 // Волна Г:
 //   • StartTeamWorkAsync — маркер работы `<team:work/>` от координатора: готовит состояние
-//     режима (стадия Interview/Planning/Idle → Planning, новый бюджет на итерации Idle,
-//     погашение устаревшей карточки на Confirming) и зовёт RunTeamPlanningAsync. Точка
-//     входа для классификации вводной как работы — спека «Бюджет» сбрасывает потолки
-//     ИМЕННО здесь, а не на приёме сообщения (разговорный ход в Idle потолки не трогает).
+//     режима (стадия Interview/Planning/Idle → Planning, сброс серии пробуждений на
+//     итерации Idle, погашение устаревшей карточки на Confirming) и зовёт
+//     RunTeamPlanningAsync. Точка входа для классификации вводной как работы — сброс
+//     серии ИМЕННО здесь, а не на приёме сообщения (разговорный ход в Idle её не трогает).
 //   • CloseTeamTalkAsync — маркер разговора `<team:talk/>` от координатора: выход из
-//     интервью без работы, режим человека возвращается, бюджет не трогается. Третья
+//     интервью без работы, режим человека возвращается, серия не трогается. Третья
 //     дверь в мёртвую зону конвейера закрыта тем же предикатом и вызовом раздачи, что
 //     у двух других точек выхода из ожидания.
 //   • RespondTeamPlanAsync — реакция человека на карточку плана (Run/Reassign/Cancel/Edit):
@@ -33,9 +33,9 @@ namespace ClaudeHomeServer.Services.Team;
 //     сторожа (TeamWaveService.CheckAwaitingEscalationsAsync). Оба прячут развилку
 //     Accumulator/диск за публичными методами ядра (ListOpenEscalationsAsync и
 //     MarkEscalationRemindedAsync) — вертикаль не получает ни SessionEntry, ни Accumulator.
-//   • RespondTeamEscalationAsync — реакция человека по карточке остановки (addBudget /
-//     runNext / resume / retryPlan / finish / stop / keepFixing / skip / drop / editRest /
-//     answer). Самый крупный блок эскалаций: карточка гаснет, состояние правится
+//   • RespondTeamEscalationAsync — реакция человека по карточке остановки
+//     (runNext / resume / retryPlan / finish / stop / keepFixing / skip / drop / editRest /
+//     answer; неизвестное действие отклоняется ДО погашения карточки). Самый крупный блок эскалаций: карточка гаснет, состояние правится
 //     транзакцией, координатору уходит ход с текстом решения.
 //   • StopTeamImplementAsync — «Остановить» (кнопка человека): едет вместе с
 //     RespondTeamEscalationAsync, потому что это вторая половина той же кнопки: карточку
@@ -111,94 +111,238 @@ internal sealed class TeamDecisionService
     {
         if (_sessions.GetById(sessionId) is not { } session) return;
         if (session.TeamImplement is not { } team) return;
-        // Э8: интервью — легальная точка выхода в план (маркером его и закрывает координатор).
-        // Confirming (правка плана текстом, прод 2026-08-04): координатор получил правку и
-        // обязан пересобрать план маркером работы (PlanEditProtocol) — до фикса маркер здесь
-        // молча проглатывался, и человек оставался со старой карточкой.
-        // C1b1: стадия — через единый читатель (штаб-фича — проекция от фазы и фактов,
-        // легаси — сохранённая Stage).
-        var stage = TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log);
-        if ((team.Stopped && stage != TeamImplementStage.Idle)
-            || stage is not (TeamImplementStage.Interview
-                or TeamImplementStage.Planning or TeamImplementStage.Idle
-                or TeamImplementStage.Confirming))
+        // P1-1 (дефект 5b72a084 — дубль планирования): ОДИН вход в планирование на чат.
+        // Захват атомарный и берётся ЗДЕСЬ — до чтения стадии и до первого await: окно
+        // между чтением стадии и SetPlanningInFlight (флаг ставит только
+        // RunTeamPlanningAsync, TeamPlanService.cs:337) закрыто рантайм-меткой
+        // (ITeamRunState.TryClaimTeamPlanning, ключ — чат). Отклонённый вход ничего не
+        // пишет (версия, Replanning) — лог и выход, без исключения и карточки. Снятие —
+        // в finally при любом исходе: упал — вход снова открыт (retryPlan планирует снова).
+        if (!_run.TryClaimTeamPlanning(sessionId))
         {
-            _log.LogInformation("Маркер работы в чате-штабе {SessionId} пропущен: стадия {Stage}, остановка {Stopped}",
-                sessionId, stage, team.Stopped);
+            _log.LogInformation("Маркер работы в чате-штабе {SessionId} пропущен: вход в планирование уже занят другим вызовом",
+                sessionId);
             return;
         }
-
-        // Интервью закончено — идёт планирование. Фазу двигаем ДО вызова планировщика:
-        // он работает секунды, и всё это время бейдж обязан показывать «планирование», а не
-        // «интервью», в котором человек ждал бы новых вопросов. План-режим остаётся: обе
-        // стадии живут в одном непрерывном план-режиме.
-        // C1c (I5): стадия не хранится — «планирование» проекции дают planningInFlight и
-        // InProgress-задача плана (правило 3), которые RunTeamPlanningAsync ставит сам;
-        // в хранилище уходит только фаза.
-        if (stage == TeamImplementStage.Interview)
+        try
         {
-            _run.WithTeamState(sessionId, t =>
+            // Э8: интервью — легальная точка выхода в план (маркером его и закрывает координатор).
+            // Confirming (правка плана текстом, прод 2026-08-04): координатор получил правку и
+            // обязан пересобрать план маркером работы (PlanEditProtocol) — до фикса маркер здесь
+            // молча проглатывался, и человек оставался со старой карточкой.
+            // P1-1: Planning из допустимых УБРАН — план штаб-фичи строит сервер сам, и маркер
+            // в уже идущем планировании (planningInFlight или plan-задача InProgress дают
+            // вычисляемую стадию Planning, TeamStageProjection.cs:41) — дубль: второй
+            // планировщик и вторая карточка той же версии (репро 5b72a084).
+            // C1b1: стадия — через единый читатель (штаб-фича — проекция от фазы и фактов,
+            // легаси — сохранённая Stage).
+            var stage = TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log);
+            if ((team.Stopped && stage != TeamImplementStage.Idle)
+                || stage is not (TeamImplementStage.Interview
+                    or TeamImplementStage.Idle
+                    or TeamImplementStage.Confirming))
             {
-                t.Phase = TeamImplementPhase.None;
-                return true;
-            });
-            session.UpdatedAt = DateTime.UtcNow;
-            _dir.Persist();
-            await _state.BroadcastTeamImplementAsync(sessionId, session);
-        }
+                _log.LogInformation("Маркер работы в чате-штабе {SessionId} пропущен: стадия {Stage}, остановка {Stopped}",
+                    sessionId, stage, team.Stopped);
+                // AR1 (пункт б): отказ гарда — не только лог. Один служебный ход координатору
+                // на подряд идущие отказы одной стадии (метка чат+стадия в рантайме штаба,
+                // сбрасывается сменой стадии): человек обязан увидеть, почему перепланирование
+                // не началось, — молчаливый пропуск маркера и был вариантом (б) инцидента
+                // (чат фичи 95956633). Отказ по занятому входу (TryClaimTeamPlanning выше)
+                // остаётся тихим: планирование уже идёт.
+                if (_run.TryNotifyMarkerRejection(sessionId, stage))
+                {
+                    await _intake.SendOrEnqueueAsync(sessionId,
+                        TeamImplementPrompts.WorkMarkerRejectedTurn(stage, team.Stopped),
+                        senderPersonaId: null, silent: true, suppressTasksExecute: true);
+                }
+                return;
+            }
 
-        // Правка плана на подтверждении: тот же контур, что у clarify (Э8) — старая карточка
-        // гаснет как заменённая, новый план публикуется версией vN+1 с обязательным
-        // подтверждением. План-режим уже навязан (Confirming живёт в нём со стадии интервью).
-        if (stage == TeamImplementStage.Confirming)
+            // Интервью закончено — идёт планирование. Фазу двигаем ДО вызова планировщика:
+            // он работает секунды, и всё это время бейдж обязан показывать «планирование», а не
+            // «интервью», в котором человек ждал бы новых вопросов. План-режим остаётся: обе
+            // стадии живут в одном непрерывном план-режиме.
+            // C1c (I5): стадия не хранится — «планирование» проекции дают planningInFlight и
+            // InProgress-задача плана (правило 3), которые RunTeamPlanningAsync ставит сам;
+            // в хранилище уходит только фаза.
+            if (stage == TeamImplementStage.Interview)
+            {
+                // P2-2 (пункт 6, I1): гард интервью. Presence=on — интервью обязательно:
+                // маркер <team:work> до единого раунда отклоняется, координатору уходит
+                // реплика (сначала интервью, потом маркер). После раунда (или при optional) —
+                // пишется бриф (held): артефакт этапа закрывается текстом вводной. Этапа
+                // interview нет (off/легаси) — гард молчит, планирование идёт как обычно
+                // (пункт 7). Запись брифа не роняет ход штаба: артефакт вторичен работе.
+                if (team.FeatureId is { } gateFeatureId && _tasks is not null
+                    && ReadInterviewGate(gateFeatureId) is { } gate)
+                {
+                    if (gate.Presence == WorkflowStagePresence.On && team.InterviewRounds == 0)
+                    {
+                        _log.LogInformation(
+                            "Маркер работы в чате-штабе {SessionId} отклонён: интервью обязательно, раундов ещё не было",
+                            sessionId);
+                        await _intake.SendOrEnqueueAsync(sessionId,
+                            TeamImplementPrompts.InterviewRequiredTurn(),
+                            senderPersonaId: null, silent: true, suppressTasksExecute: true);
+                        return;
+                    }
+                    if (gate.HasTask)
+                    {
+                        try
+                        {
+                            _tasks.RecordInterviewBrief(gateFeatureId, request,
+                                InterviewBriefOutcomes.Held);
+                        }
+                        catch (Exception ex)
+                        {
+                            _log.LogWarning(ex, "Бриф интервью фичи {Epic} не записан (чат {SessionId})",
+                                gateFeatureId, sessionId);
+                        }
+                    }
+                }
+                _run.WithTeamState(sessionId, t =>
+                {
+                    t.Phase = TeamImplementPhase.None;
+                    return true;
+                });
+                session.UpdatedAt = DateTime.UtcNow;
+                _dir.Persist();
+                await _state.BroadcastTeamImplementAsync(sessionId, session);
+            }
+
+            // Правка плана на подтверждении: тот же контур, что у clarify (Э8) — старая карточка
+            // гаснет как заменённая, новый план публикуется версией vN+1 с обязательным
+            // подтверждением. План-режим уже навязан (Confirming живёт в нём со стадии интервью).
+            // P2-6 (доработка, пункт 2): в режиме task правка текстом — это возврат plan-задачи
+            // (returned) + ход доработки в её LinkedSessionId; карточка гаснет ТОЛЬКО после
+            // записанного решения (Applied) — при Stale/отказе действующая карточка сохраняется.
+            // Встроенный планировщик в режиме task не зовётся: план ведёт plan-задача.
+            if (stage == TeamImplementStage.Confirming)
+            {
+                if (_tasks is not null && team.FeatureId is { } textFeatureId
+                    && TeamPlanService.PlanLedByTask(_tasks, textFeatureId))
+                {
+                    var textPlanTask = _tasks.FindTaskModePlan(textFeatureId);
+                    if (textPlanTask?.ResultVersion is not int textVersion)
+                    {
+                        _log.LogInformation("Правка плана текстом в чате {SessionId} отклонена: " +
+                            "plan-задача без pending-решения не найдена — карточка сохранена", sessionId);
+                        return;
+                    }
+                    TaskManager.StageDecisionApply? applied;
+                    try
+                    {
+                        applied = _tasks.DecideStageResult(textPlanTask.Id, textVersion,
+                            StageDecisionStates.Returned, request.Trim(), "staff");
+                    }
+                    catch (Exception ex)
+                    {
+                        _log.LogWarning(ex, "Возврат plan-задачи {TaskId} (фича {FeatureId}) не записан",
+                            textPlanTask.Id, textFeatureId);
+                        applied = null;
+                    }
+                    if (applied?.Outcome != TaskManager.StageDecisionOutcomes.Applied)
+                    {
+                        _log.LogInformation("Правка плана текстом в чате {SessionId} отклонена: решение " +
+                            "по plan-задаче {TaskId} не применено ({Outcome}) — карточка сохранена",
+                            sessionId, textPlanTask.Id, applied?.Outcome);
+                        return;
+                    }
+                    // Ход доработки — в LinkedSessionId plan-задачи, только после Applied:
+                    // повтор того же решения (Unchanged/Stale) ход не дублирует.
+                    await SendReworkTurnAsync(applied.Task, textVersion, request.Trim());
+                    var textNextVersion = team.PlanVersion + 1;
+                    _run.WithTeamState(sessionId, t =>
+                    {
+                        t.Replanning = true;
+                        // C1c (I5): стадия и отсечки не хранятся — «планирование» даёт проекция
+                        // (planningInFlight, правило 3), отсечки сторожа вычисляются из задач.
+                        t.Phase = TeamImplementPhase.None;
+                        return true;
+                    });
+                    await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, textNextVersion);
+                    session.UpdatedAt = DateTime.UtcNow;
+                    _dir.Persist();
+                    await _state.BroadcastTeamImplementAsync(sessionId, session);
+                    return;
+                }
+
+                var nextVersion = team.PlanVersion + 1;
+                _run.WithTeamState(sessionId, t =>
+                {
+                    t.Replanning = true;
+                    // C1c (I5): стадия и отсечки не хранятся — «планирование» даёт проекция
+                    // (planningInFlight, правило 3), отсечки сторожа вычисляются из задач.
+                    t.Phase = TeamImplementPhase.None;
+                    return true;
+                });
+                await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
+                session.UpdatedAt = DateTime.UtcNow;
+                _dir.Persist();
+                await _state.BroadcastTeamImplementAsync(sessionId, session);
+            }
+
+            // M6: новая итерация в ожидании открывается ЗДЕСЬ — классификацией вводной как работы,
+            // а не приёмом сообщения (спека «Бюджет»: сброс — по вводной, которую координатор
+            // классифицировал как работу). Разговорный вопрос в Idle потолки не обнуляет,
+            // план-режим не навязывает и ложной эскалации не даёт.
+            if (stage == TeamImplementStage.Idle)
+            {
+                _run.WithTeamState(sessionId, t =>
+                {
+                    // Новая вводная — новая серия пробуждений без прогресса с нуля
+                    // (бюджет итерации снят, фича «Снять бюджетные лимиты», 12.12.2026).
+                    // Единая точка сброса под локом (доработка B1, пункт 4).
+                    TeamWakeupService.ResetSeriesLocked(t);
+                    // C1c (I5): счётчики и отсечки волны не хранятся — вычисляются из
+                    // step-задач (TeamStageReader.ReadWave); новая итерация не требует обнуления.
+                    // «Остановить» относилось к прошлой итерации — новая вводная её снимает
+                    t.Stopped = false;
+                    t.Phase = TeamImplementPhase.None;
+                    t.InterviewRounds = 0;
+                    t.Replanning = false;
+                    // P2-6 (доработка, пункт 1): состояние плана — признаку ТЕКУЩЕЙ итерации.
+                    // Новая итерация начинается с чистой карточки: версия плана обнуляется —
+                    // CAS адаптера (PlanVersion >= 1, TeamWaveService.cs:939) и гард идущей
+                    // итерации (ApprovedPlanVersion > 0, TeamWaveService.cs:920) привязаны к
+                    // итерации, подтверждение прошлой итерации не авторизует волну новой.
+                    // PlanCardId НЕ сбрасываем: карточка остаётся «текущей» до публикации
+                    // новой (additional-ветка staff-режима опирается на PlanCardId != null;
+                    // карточка прошлой итерации разрешена своим Run/Cancel и повторного Run
+                    // не даёт — ApplyPlanDecisionAsync фильтрует по !Resolved).
+                    t.PlanVersion = 0;
+                    t.ApprovedPlanVersion = 0;
+                    // Новая вводная после Idle (М6) — тоже НОВАЯ вводная в счёте IterationNumber,
+                    // отдельно от ResetTeamIterationOnUserInput (та ловит только самую первую):
+                    // без этого файл плана снова писался бы в тот же путь, что и у прошлой (прод
+                    // 2026-08-03, находка Веры).
+                    t.IterationNumber++;
+                    return true;
+                });
+                // Новая вводная из Idle гасит карточку прошлой серии «координатор крутится
+                // без прогресса» (путь погашения карточки, доработка B1, пункт 3) — тот же
+                // единый путь, что у ResetTeamIterationOnUserInput. Гашение — в фон.
+                FireAndForget(_sessions.TeamWakeups.AcknowledgeSpinningCardsAsync(sessionId,
+                        "новая вводная человека — серия пробуждений начата заново"),
+                    $"гашение карточки «координатор крутится без прогресса» ({sessionId})");
+                // План-режим — с классификации, а не с приёма сообщения: разговорный ход в
+                // ожидании идёт в режиме человека, селектор не лочится.
+                _state.EnterPlanPhaseMode(sessionId);
+                session.UpdatedAt = DateTime.UtcNow;
+                _dir.Persist();
+                await _state.BroadcastTeamImplementAsync(sessionId, session);
+            }
+
+            await _plan.RunTeamPlanningAsync(sessionId, request, feedback, _run.TurnStartedByHuman(sessionId));
+        }
+        finally
         {
-            var nextVersion = team.PlanVersion + 1;
-            _run.WithTeamState(sessionId, t =>
-            {
-                t.Replanning = true;
-                // C1c (I5): стадия и отсечки не хранятся — «планирование» даёт проекция
-                // (planningInFlight, правило 3), отсечки сторожа вычисляются из задач.
-                t.Phase = TeamImplementPhase.None;
-                return true;
-            });
-            await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
-            session.UpdatedAt = DateTime.UtcNow;
-            _dir.Persist();
-            await _state.BroadcastTeamImplementAsync(sessionId, session);
+            // Снятие при ЛЮБОМ исходе входа: и при отказе гарда стадии, и при успехе, и
+            // при исключении планировщика — иначе метка залипнет и все последующие входы
+            // в планирование чата будут отклонены (retryPlan планирует снова).
+            _run.RollbackTeamPlanningClaim(sessionId);
         }
-
-        // M6: новая итерация в ожидании открывается ЗДЕСЬ — классификацией вводной как работы,
-        // а не приёмом сообщения (спека «Бюджет»: сброс — по вводной, которую координатор
-        // классифицировал как работу). Разговорный вопрос в Idle потолки не обнуляет,
-        // план-режим не навязывает и ложной эскалации не даёт.
-        if (stage == TeamImplementStage.Idle)
-        {
-            _run.WithTeamState(sessionId, t =>
-            {
-                t.Budget = _state.NewTeamImplementBudget();
-                // C1c (I5): счётчики и отсечки волны не хранятся — вычисляются из
-                // step-задач (TeamStageReader.ReadWave); новая итерация не требует обнуления.
-                // «Остановить» относилось к прошлой итерации — новая вводная её снимает
-                t.Stopped = false;
-                t.Phase = TeamImplementPhase.None;
-                t.InterviewRounds = 0;
-                t.Replanning = false;
-                // Новая вводная после Idle (М6) — тоже НОВАЯ вводная в счёте IterationNumber,
-                // отдельно от ResetTeamIterationOnUserInput (та ловит только самую первую):
-                // без этого файл плана снова писался бы в тот же путь, что и у прошлой (прод
-                // 2026-08-03, находка Веры).
-                t.IterationNumber++;
-                return true;
-            });
-            // План-режим — с классификации, а не с приёма сообщения: разговорный ход в
-            // ожидании идёт в режиме человека, селектор не лочится.
-            _state.EnterPlanPhaseMode(sessionId);
-            session.UpdatedAt = DateTime.UtcNow;
-            _dir.Persist();
-            await _state.BroadcastTeamImplementAsync(sessionId, session);
-        }
-
-        await _plan.RunTeamPlanningAsync(sessionId, request, feedback, _run.TurnStartedByHuman(sessionId));
     }
 
     // Выход из интервью без работы (M6, маркер `<team:talk/>`): координатор честно разобрал
@@ -307,43 +451,145 @@ internal sealed class TeamDecisionService
             // Правка жива только для плана на подтверждении: запущенный план уже раздаёт
             // волны (остаток меняется карточкой «Изменить остаток плана»), а отменённый
             // нечему править. Отклоняем тихо: кнопка в этих стадиях не рендерится.
+            // P1-1: Planning из допустимых УБРАН — в уже идущем планировании править нечего
+            // (пересборку уже запустил первый вход: Replanning/planningInFlight), второй вход
+            // был бы дублем планировщика (репро 5b72a084).
             // C1b1: стадия — через единый читатель.
             var editStage = TeamStageReader.Read(sessionId, team, _history, _run, _tasks, _log);
-            if (editStage is not (TeamImplementStage.Confirming or TeamImplementStage.Planning))
+            if (editStage != TeamImplementStage.Confirming)
             {
                 _log.LogInformation("Правка плана {PlanId} в чате {SessionId} пропущена: стадия {Stage}",
                     planId, sessionId, editStage);
                 return null;
             }
 
-            // Правка видна в ленте и остаётся в истории: при серверном перехвате хода
-            // координатору не выдаётся, и без записи текст человека исчез бы из чата
-            // (раньше кнопка слала его обычным сообщением).
-            var editTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            await _history.AppendAsync(sessionId,
-                new StoredUserMessage(feedback.Trim(), timestamp: editTs, senderUserId: userId),
-                new UserMessageMessage(feedback.Trim(), null, null, false, Timestamp: editTs, SenderUserId: userId));
-
-            var nextVersion = team.PlanVersion + 1;
-            _run.WithTeamState(sessionId, t =>
+            // P1-1: захват входа в планирование — до первой записи ветки (AppendAsync) и до
+            // первого await: тот же рантайм-ключ, что у StartTeamWorkAsync (чат), окно между
+            // чтением стадии и SetPlanningInFlight закрыто. Отклонённая правка ничего не
+            // пишет (версия, Replanning, история); снятие — в finally при любом исходе.
+            if (!_run.TryClaimTeamPlanning(sessionId))
             {
-                // Тот же контур, что у clarify (Э8): следующий план — версия vN+1,
-                // подтверждение обязательно даже при включённых авто-волнах.
-                t.Replanning = true;
-                // C1c (I5): стадия не хранится — «планирование» даёт проекция
-                // (planningInFlight, правило 3); в хранилище остаётся фаза.
-                t.Phase = TeamImplementPhase.None;
-                return true;
-            });
-            await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
-            session.UpdatedAt = DateTime.UtcNow;
-            _dir.Persist();
-            await _state.BroadcastTeamImplementAsync(sessionId, session);
+                _log.LogInformation("Правка плана {PlanId} в чате {SessionId} пропущена: вход в планирование уже занят другим вызовом",
+                    planId, sessionId);
+                return null;
+            }
+            try
+            {
+                // Правка видна в ленте и остаётся в истории: при серверном перехвате хода
+                // координатору не выдаётся, и без записи текст человека исчез бы из чата
+                // (раньше кнопка слала его обычным сообщением).
+                var editTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                await _history.AppendAsync(sessionId,
+                    new StoredUserMessage(feedback.Trim(), timestamp: editTs, senderUserId: userId),
+                    new UserMessageMessage(feedback.Trim(), null, null, false, Timestamp: editTs, SenderUserId: userId));
 
-            // Планировщик зовётся напрямую: вводная — Request самой карточки (последняя
-            // накопленная постановка итерации), правка уходит отдельным блоком промпта.
-            await _plan.RunTeamPlanningAsync(sessionId, plan.Request, feedback, fromHuman: true);
-            return plan;
+                // P2-6 (доработка, пункт 2): в режиме task решение по plan-задаче ПИШЕТСЯ ДО
+                // гашения карточки и хода доработки: при Stale/отказе действующая карточка
+                // НЕ гаснет (перепланирование без решения по задаче — тупик). Ход доработки
+                // уходит в LinkedSessionId plan-задачи только после Applied — повтор того же
+                // решения (Unchanged/Stale) ход не дублирует.
+                if (_tasks is not null && session.TeamImplement?.FeatureId is { } editFeatureId
+                    && TeamPlanService.PlanLedByTask(_tasks, editFeatureId))
+                {
+                    var editPlanTask = _tasks.FindTaskModePlan(editFeatureId);
+                    if (editPlanTask?.ResultVersion is not int taskVersion)
+                    {
+                        _log.LogInformation("Правка плана {PlanId} в чате {SessionId} отклонена: " +
+                            "plan-задача без pending-решения не найдена — карточка сохранена",
+                            planId, sessionId);
+                        return null;
+                    }
+                    TaskManager.StageDecisionApply? applied;
+                    try
+                    {
+                        applied = _tasks.DecideStageResult(editPlanTask.Id, taskVersion,
+                            StageDecisionStates.Returned, feedback.Trim(), userId ?? "staff");
+                    }
+                    catch (Exception ex)
+                    {
+                        _log.LogWarning(ex, "Возврат plan-задачи {TaskId} (фича {FeatureId}) не записан — " +
+                            "карточка сохранена", editPlanTask.Id, editFeatureId);
+                        return null;
+                    }
+                    if (applied?.Outcome != TaskManager.StageDecisionOutcomes.Applied)
+                    {
+                        _log.LogInformation("Правка плана {PlanId} отклонена: решение по plan-задаче " +
+                            "{TaskId} не применено ({Outcome}) — карточка сохранена",
+                            planId, editPlanTask.Id, applied?.Outcome);
+                        return null;
+                    }
+
+                    // Ход доработки в LinkedSessionId plan-задачи (образец — TasksController.DecideStage).
+                    await SendReworkTurnAsync(applied.Task, taskVersion, feedback.Trim(), userId);
+
+                    var nextVersion = team.PlanVersion + 1;
+                    _run.WithTeamState(sessionId, t =>
+                    {
+                        // Тот же контур, что у clarify (Э8): следующий план — версия vN+1,
+                        // подтверждение обязательно даже при включённых авто-волнах.
+                        t.Replanning = true;
+                        // C1c (I5): стадия не хранится — «планирование» даёт проекция
+                        // (planningInFlight, правило 3); в хранилище остаётся фаза.
+                        t.Phase = TeamImplementPhase.None;
+                        return true;
+                    });
+                    await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
+                    session.UpdatedAt = DateTime.UtcNow;
+                    _dir.Persist();
+                    await _state.BroadcastTeamImplementAsync(sessionId, session);
+                    // Встроенный планировщик НЕ зовётся: план ведёт plan-задача — вердикт
+                    // returned открывает её заново, адаптер опубликует новую версию
+                    // (vN+1, Replanning выставлен выше) по её завершении.
+                    return plan;
+                }
+
+                // Staff-путь (S-AP, пункт 5, прежний порядок): «Изменить план» — возврат
+                // plan-артефакта на доработку (DecideStageResult returned, комментарий —
+                // правка человека). Артефакт ищется по маркеру версии плана: волна по этой
+                // версии ещё не стартовала (первый план на подтверждении) — возвращать
+                // нечего, перепланирование идёт как прежде. Сбой записи решения не роняет
+                // перепланирование: карточка уже погашена, планировщик уже зван — решение
+                // вторично.
+                var staffNextVersion = team.PlanVersion + 1;
+                _run.WithTeamState(sessionId, t =>
+                {
+                    t.Replanning = true;
+                    t.Phase = TeamImplementPhase.None;
+                    return true;
+                });
+                await _plan.SupersedeCurrentPlanCardAsync(sessionId, session, staffNextVersion);
+                session.UpdatedAt = DateTime.UtcNow;
+                _dir.Persist();
+                await _state.BroadcastTeamImplementAsync(sessionId, session);
+
+                if (_tasks is not null && session.TeamImplement?.FeatureId is { } staffFeatureId)
+                {
+                    var editArtifact = _tasks.FindStaffPlanArtifact(staffFeatureId, plan.Id, plan.Version);
+                    if (editArtifact?.ResultVersion is int editVersion
+                        && editArtifact.StageDecision?.State == StageDecisionStates.Pending)
+                    {
+                        try
+                        {
+                            _tasks.DecideStageResult(editArtifact.Id, editVersion,
+                                StageDecisionStates.Returned, feedback.Trim(), userId ?? "staff");
+                        }
+                        catch (Exception ex)
+                        {
+                            _log.LogWarning(ex, "Возврат plan-артефакта {ArtifactId} (план {PlanId}) не записан",
+                                editArtifact.Id, plan.Id);
+                        }
+                    }
+                }
+
+                // Планировщик зовётся напрямую: вводная — Request самой карточки (последняя
+                // накопленная постановка итерации), правка уходит отдельным блоком промпта.
+                await _plan.RunTeamPlanningAsync(sessionId, plan.Request, feedback, fromHuman: true);
+                return plan;
+            }
+            finally
+            {
+                _run.RollbackTeamPlanningClaim(sessionId);
+            }
         }
 
         if (decision == TeamPlanDecision.Reassign)
@@ -359,6 +605,58 @@ internal sealed class TeamDecisionService
         }
         else
             plan.Approved = decision == TeamPlanDecision.Run;
+
+        // SA1 (P2-6, режим task): «Запустить» на карточке — это и есть решение человека
+        // по версии плана, и вся Run-ветка целиком отдаётся ОДНОЙ функции продолжения
+        // (общей с REST-дверью «Согласовать», ContinueAfterPlanApprovedAsync): гашение
+        // карточки, ApprovedPlanVersion, бюджет M1, решение, волна под claim'ом. Исход
+        // функция переводит внутрь себя (логи); ответ штаба — прежняя карточка. Plan-задача
+        // ищется в ЛЮБОМ состоянии решения: кнопка обязана работать и после записанного
+        // REST-решения — повторный клик после сбоя раздачи штатный путь восстановления.
+        // R-SA1 (M3, доработка 0662ef4e): адресат — plan-задача НАЖАТОЙ карточки, связь
+        // подтверждает ЕДИНАЯ проверка (LinkPlanTaskToCard — она же у REST-двери):
+        // SourceTaskId — прямая связь, легаси-карточка без связи — однозначное
+        // сопоставление по версии. Неоднозначность (несколько задач одной версии) —
+        // отказ: карточка, решение и волна не трогаются. Plan-задача не найдена
+        // (NotFound: задач версии карточки нет — например, задача принадлежит другой
+        // итерации) — явный отказ, как у Ambiguous (доработка SA1): общий путь хаба
+        // НЕ источник адресации — FindTaskModePlan берёт ПЕРВУЮ pending plan-задачу
+        // без сверки версии и мог записать решение нажатой карточки чужой задаче.
+        if (decision == TeamPlanDecision.Run
+            && _tasks is not null
+            && session.TeamImplement?.FeatureId is { } saFeatureId
+            && TeamPlanService.PlanLedByTask(_tasks, saFeatureId))
+        {
+            var (link, saPlanTask) = LinkPlanTaskToCard(saFeatureId, plan);
+            if (link == PlanTaskLink.Ambiguous)
+            {
+                // Легаси-карточка, у фичи несколько plan-задач той же версии: какой задаче
+                // принадлежит карточка — неизвестно, запуск отклонён. Правка памяти выше
+                // откатывается: карточка не гаснет (FindActivePlanAsync отдаёт живой
+                // объект аккумулятора — без откатов бродкаст показал бы approved без
+                // записи на диске).
+                plan.Approved = null;
+                _log.LogWarning("Запуск по легаси-карточке плана {PlanId} (фича {FeatureId}, чат {SessionId}) отклонён: у фичи несколько plan-задач версии {Version} — связь карточки с задачей неоднозначна",
+                    plan.Id, saFeatureId, sessionId, plan.Version);
+                return null;
+            }
+            // Доработка SA1: NotFound (и Found без ResultVersion — версия карточки
+            // не определяема) — явный отказ, как у Ambiguous: карточка не гаснет,
+            // решение никуда не пишется, волна не раздаётся. Раньше такие случаи
+            // падали общим путём: карточка гасла, волна раздавалась, а решение
+            // адресовалось ПЕРВОЙ pending plan-задаче (FindTaskModePlan — без
+            // сверки версии). В режиме «план ведёт задача» отсутствие связи не
+            // может быть источником адресации.
+            if (saPlanTask is null || saPlanTask.ResultVersion is not int saVersion)
+            {
+                plan.Approved = null;
+                _log.LogWarning("Запуск по карточке плана {PlanId} (фича {FeatureId}, чат {SessionId}) отклонён: plan-задача карточки не найдена (связь: {Link}) — режим «план ведёт задача» требует plan-задачу, связанную с карточкой",
+                    plan.Id, saFeatureId, sessionId, link);
+                return null;
+            }
+            await ContinueAfterPlanApprovedAsync(sessionId, saPlanTask.Id, saVersion, userId);
+            return plan;
+        }
 
         var resolved = decision != TeamPlanDecision.Reassign;
         // Развилка «активный аккумулятор против диска» спрятана внутри ядра
@@ -380,43 +678,10 @@ internal sealed class TeamDecisionService
                 if (decision == TeamPlanDecision.Run)
                 {
                     // Э8: работа разрешена именно этой версии плана — по ней и только по ней
-                    // стартуют волны (гард в TeamWaveService).
+                    // стартуют волны (гард в TeamWaveService). Расширение бюджетных потолков
+                    // при подтверждении снято вместе с бюджетом (фича «Снять бюджетные
+                    // лимиты», 12.12.2026): волна идёт по плану без остаточных квот.
                     t.ApprovedPlanVersion = plan.Version;
-                    // M1 (фикс-волна 4 team-blocker-honest): план сверх остатка бюджета —
-                    // клик «Запустить» расширяет потолки ровно на недостающую разницу.
-                    // Считаем от ОСТАТКА, а не от потолка: до фикса дельты
-                    // считали `plan.Subtasks − MaxTasks`, игнорируя `TasksUsed`, и при
-                    // уже потраченных волнах расширение выходило нулевым — гейт
-                    // `ExceededReasonForWave` работал от остатка и поднимал карточку
-                    // «Бюджет исчерпан» на следующей волне (Глеб: «MaxWaves=2, WavesUsed=1,
-                    // план на 2 волны — потолки не сдвинулись, после волны 1 — карточка»).
-                    // Гейт и расчёт дельты ОБЯЗАНЫ ходить по одной арифметике: число
-                    // под-задач/волн, которые надо ещё вписать в остаток. Math.Max с
-                    // 0 — защита от отрицательного остатка в редких состояниях
-                    // (легаси-сессии без реинициализации счётчиков).
-                    // Автоматическое расширение ТОЛЬКО на подтверждении плана человеком:
-                    // сюда ходит только SessionHub.RespondTeamPlan с проверкой владельца,
-                    // агентский путь (chats_send → PublishTeamPlanAsync) сюда не ведёт.
-                    // Расширение происходит ДО старта волны — гейт
-                    // TeamWaveService.StartWaveCoreAsync сразу видит новые потолки в
-                    // Budget.ExceededReasonForWave и не поднимает карточку.
-                    // M2: тот же счётчик живёт у MaxRuns — RunsUsed растёт на каждую
-                    // под-задачу (TeamWaveService.StartWaveCoreAsync) и реизиссу
-                    // (DecideReissueAsync). План флагманского случая (9 волн / 27 задач)
-                    // при дефолте MaxRuns=20 упирался в третий счётчик на 6–7 волне.
-                    // Формула PlanShortfall — единая точка с TeamStateService.FillAfterBudgetAsync
-                    // (M1 фикс-волны 4 team-blocker-honest): то же выражение жило копией в двух
-                    // файлах — копии расходятся тихо, а расхождение здесь означает, что плашка
-                    // бюджета обещает человеку не то, что сделает запуск.
-                    var deltaTasks = TeamImplementBudget.PlanShortfall(
-                        t.Budget.MaxTasks, t.Budget.TasksUsed, plan.Subtasks.Count);
-                    var deltaWaves = TeamImplementBudget.PlanShortfall(
-                        t.Budget.MaxWaves, t.Budget.WavesUsed, plan.WaveCount);
-                    var deltaRuns = TeamImplementBudget.PlanShortfall(
-                        t.Budget.MaxRuns, t.Budget.RunsUsed, plan.Subtasks.Count);
-                    t.Budget.MaxTasks += deltaTasks;
-                    t.Budget.MaxWaves += deltaWaves;
-                    t.Budget.MaxRuns += deltaRuns;
                 }
                 // C1c (I5): плановое число волн не хранится — считается из снимка задач.
                 if (decision == TeamPlanDecision.Cancel) { t.PlanCardId = null; }
@@ -438,6 +703,20 @@ internal sealed class TeamDecisionService
         // задачи и исполнителей, которых SessionManager по построению не знает; обработчик
         // берём у TeamCoordinator через TeamHandlers (шаг 2г-4). Повод UserCommand:
         // «Запустить» — явное решение человека, гейт авто-волн не нужен.
+        // S-AP (пункт 5, уточнение по блокеру): «Запустить» на карточке плана штаба —
+        // это и есть решение человека по версии. Отдельного DecideStageResult здесь НЕТ:
+        // артефакта ещё нет до волны, поэтому решение пишет волна — RecordStaffPlan
+        // создаёт plan-артефакт уже approved, автор выводится по поводу UserCommand →
+        // человек (актор чата-штаба).
+        // Доработка SA1: здесь раньше стоял фолбэк режима «план ведёт задача» (P2-6) —
+        // утверждение ПЕРВОЙ pending plan-задачи (FindTaskModePlan, без сверки версии).
+        // Ветка Run режима task выше возвращает всегда: решение пишет
+        // ContinueAfterPlanApprovedAsync plan-задаче, СВЯЗАННОЙ с нажатой карточкой,
+        // а без связи запуск отклоняется. Блок стал недостижимым и был источником
+        // неверной адресации — удалён. Штатный путь плана штаба (PlanLedByTask=false)
+        // и REST-поведение не изменились.
+
+        // Повод UserCommand: явная кнопка человека, гейт авто-волн не нужен.
         if (decision == TeamPlanDecision.Run && _sessions.TeamHandlers.WaveStarter is { } starter)
         {
             try { await starter(session, plan, TeamWaveTrigger.UserCommand); }
@@ -447,6 +726,320 @@ internal sealed class TeamDecisionService
             }
         }
         return plan;
+    }
+
+    // ─── SA1: единое продолжение после согласования плана (дефект Д1) ────────────────
+    //
+    // «Запустить» на карточке (RespondTeamPlanAsync, Run) и «Согласовать» по plan-задаче
+    // (REST-дверь POST api/tasks/{id}/stage-decision, TasksController.DecideStage) — одно
+    // решение человека по той же версии плана, и продолжать реализацию они обязаны одинаково:
+    // погасить карточку, поставить ApprovedPlanVersion, расширить бюджет M1, записать
+    // решение и раздать волну. До SA1 REST-дверь писала только решение, и волну не звал
+    // никто — чат стоял, пока человек не напишет «продолжай».
+    //
+    // Исход (REST-поля continuation/continuationReason — wire-контракт):
+    //   started  — волна роздана ЭТИМ вызовом: волна вернула ФАКТИЧЕСКИ созданные задачи
+    //              (R-SA1 M1 — «started» значит РАЗДАЧУ, не запуск исполнителей: запуск
+    //              фоновый, гейт маршрута отрезает только запуск и виден человеку на задаче);
+    //   already  — параллельная дверь уже начала раздачу этой пары карточка+версия
+    //              (claim карточка+версия, R-SA1 B1);
+    //   refused  — stopped (практика на паузе), budget (волна сама подняла карточку
+    //              BudgetExhausted), failed (WaveStarter бросил, карточка/план отсутствуют,
+    //              версия решения не равна версии карточки (R-SA1 M3) либо волна не вернула
+    //              ни одной задачи (R-SA1 M1 — пусто/придержана); необработанное исключение
+    //              наружу не выходит — лог + failed);
+    //   none     — not_plan (задача не plan-артефакт штаб-фичи режима task либо не принадлежит
+    //              нажатой карточке (R-SA1 M3)) или no_staff (у фичи нет штаба — ход в
+    //              ключевой чат делает SA2).
+    // route_gate в контракте НЕТ (решение постановщика по R-SA1): не обещаем причину,
+    // которую ответ согласования не наблюдает. FeatureRouteLaunchRefusal — гейт ЗАПУСКА
+    // step-задач (волна их создаёт, запуск отрезается гейтом — штатный отказ виден
+    // человеку на карточке step-задачи), исход волны этот отказ не наблюдает.
+    //
+    // Однократность (I1): claim «раздача карточки {plan.Id} версии N начата» берётся
+    // атомарно под локом состояния штаба (ITeamRunState.TryClaimTeamWave — рантайм-метка
+    // по ключу КАРТОЧКА+версия на записи чата, не по экземпляру сервиса; R-SA1 B1 —
+    // ключ по plan.Id, поэтому план v1 новой итерации не конфликтует с резервом прежней
+    // карточки, а резервы чужих карточек снимаются при claim'е новой); проигравший
+    // получает already и WaveStarter не зовёт. Успех claim держит; любой другой исход
+    // снимает (finally) — решение человека сохранено, следующий клик раздачу дожимает
+    // (I2: решение пишется ДО раздачи, сбой раздачи его не откатывает и не превращает
+    // ответ в 500).
+    // Исход единой проверки связи карточки ↔ plan-задача (R-SA1 M3, доработка 0662ef4e).
+    private enum PlanTaskLink
+    {
+        // Кандидатов нет: у карточки нет связи и по её версии нет plan-задачи фичи
+        // (патология — маркер адаптера не записан, либо задача принадлежит другой
+        // итерации) либо SourceTaskId указывает на задачу, которой больше нет в роли
+        // plan. Хаб запуск отклоняет (доработка SA1), REST отвечает none/not_plan.
+        NotFound,
+        // Связь однозначна: прямая (SourceTaskId) или единственное сопоставление по
+        // версии (легаси-карточка).
+        Found,
+        // Легаси-карточка, у фичи несколько plan-задач одной версии: связь не
+        // подтверждается — вызывающий обязан отказать (совпадение номера версии само по
+        // себе связь не доказывает, ревью b6b43d8a).
+        Ambiguous,
+    }
+
+    // R-SA1 (M3, доработка 0662ef4e): ЕДИНАЯ проверка связи карточки с plan-задачей —
+    // через неё ходят ОБА входа: хаб «Запустить» (RespondTeamPlanAsync, Run-ветка) и
+    // продолжение после согласования (ContinueAfterPlanApprovedCoreAsync).
+    // SourceTaskId (адаптер пишет его при публикации карточки, TeamWaveService) — прямая
+    // связь: адресация по ИДЕНТИЧНОСТИ задачи (роль + маркер адаптера), снятость НЕ
+    // исключается — волна сама снимает plan-задачу при раздаче, и повтор после частичного
+    // сбоя обязан находить свою задачу (см. комментарий в теле).
+    // Легаси-карточка без связи — только ОДНОЗНАЧНОЕ сопоставление: ровно одна plan-задача
+    // фичи с ResultVersion, равным версии карточки. Несколько задач одной версии
+    // (прошлая итерация и текущая) неразличимы — Ambiguous, а не выбор «первой»:
+    // прежний fallback брал первую plan-задачу фичи без сверки версии и мог записать
+    // решение текущей карточки чужой задаче (ревью b6b43d8a).
+    private (PlanTaskLink Link, TaskItem? Task) LinkPlanTaskToCard(string featureId, TeamImplementPlan plan)
+    {
+        if (_tasks is null) return (PlanTaskLink.NotFound, null);
+        if (plan.SourceTaskId is { } sourceTaskId)
+        {
+            // Прямая связь — адресация по ИДЕНТИЧНОСТИ, не по живости: снятие (withdrawn)
+            // здесь НЕ исключается, потому что волна сама снимает plan-задачу при раздаче —
+            // RecordStaffPlan снимает замещённые планы (TaskManager.InsertWithPlanReplacement)
+            // — и повтор раздачи после частичного сбоя обязан находить СВОЮ задачу
+            // (SboidRazdachi/PovtorRazdannoyPosleRestarta: повтор — штатный путь
+            // восстановления, отказ по снятости сломал бы его).
+            var linked = _tasks.GetById(sourceTaskId);
+            return linked is { Role: TaskRoles.Plan } t
+                && t.Description?.Contains(TaskManager.PlanTaskMarkerPrefix, StringComparison.Ordinal) == true
+                ? (PlanTaskLink.Found, t)
+                : (PlanTaskLink.NotFound, null);
+        }
+        // Легаси-карточка: снятые (withdrawn) задачи КАНДИДАТАМИ не являются — снятая
+        // plan-задача заменена (её снимают и замена новым планом, и раздача волны через
+        // RecordStaffPlan), живой задачей карточки она быть не может.
+        var candidates = _tasks.GetPlanTasksByResultVersion(featureId, plan.Version)
+            .Where(t => t.Verification?.Verdict != TaskVerdicts.Withdrawn
+                && t.Description?.Contains(TaskManager.PlanTaskMarkerPrefix, StringComparison.Ordinal) == true)
+            .ToList();
+        return candidates.Count switch
+        {
+            1 => (PlanTaskLink.Found, candidates[0]),
+            > 1 => (PlanTaskLink.Ambiguous, null),
+            _ => (PlanTaskLink.NotFound, null),
+        };
+    }
+
+    public async Task<PlanContinuation> ContinueAfterPlanApprovedAsync(
+        string sessionId, string planTaskId, int version, string? actorUserId)
+    {
+        try
+        {
+            return await ContinueAfterPlanApprovedCoreAsync(sessionId, planTaskId, version, actorUserId);
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(ex, "Продолжение после согласования плана не удалось " +
+                "(чат {SessionId}, plan-задача {TaskId}, v{Version})", sessionId, planTaskId, version);
+            return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+        }
+    }
+
+    private async Task<PlanContinuation> ContinueAfterPlanApprovedCoreAsync(
+        string sessionId, string planTaskId, int version, string? actorUserId)
+    {
+        // Предусловия: штаб фичи и plan-задача режима task. Фича без штаба (и без подсистемы
+        // задач) — none/no_staff; не plan-артефакт штаб-фичи режима task — none/not_plan.
+        if (_sessions.GetById(sessionId) is not { } session
+            || session.TeamImplement is not { } team
+            || _tasks is null)
+            return new PlanContinuation(PlanContinuationOutcomes.None, PlanContinuationReasons.NoStaff);
+        if (_tasks.GetById(planTaskId) is not { } planTask
+            || planTask.Role != TaskRoles.Plan
+            || planTask.FeatureId is not { } featureId
+            || featureId != team.FeatureId
+            || planTask.Description?.Contains(TaskManager.PlanTaskMarkerPrefix, StringComparison.Ordinal) != true
+            || !TeamPlanService.PlanLedByTask(_tasks, featureId))
+            return new PlanContinuation(PlanContinuationOutcomes.None, PlanContinuationReasons.NotPlan);
+
+        // Устаревший вызов: решение уже записано для НОВОЙ версии (pending/approved) —
+        // раздачи нет. Двери устаревшую версию не пропускают (DecideStageResult → Stale/409
+        // на REST, гард устаревшей карточки на хабe); это защитный гард на гонку «решение
+        // изменилось между дверью и вызовом».
+        if (planTask.StageDecision is { } decided && decided.Version > version)
+        {
+            _log.LogInformation("Продолжение после согласования плана (чат {SessionId}, plan-задача {TaskId}, v{Version}) пропущено: уже записано более новое решение v{Current}",
+                sessionId, planTaskId, version, decided.Version);
+            return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+        }
+
+        // Карточка плана читается ДО claim'а (операция только на чтение — claim по-прежнему
+        // ДО первой ЗАПИСИ): ключ claim'а включает идентичность карточки (R-SA1 B1), а
+        // гарды версий — саму карточку. Читается швом, ВКЛЮЧАЯ разрешённую — повторная
+        // раздача после сбоя находит карточку, погашенную первым вызовом (REST-дверь
+        // объект карточки не имеет, хаб передаёт только id/версию; FindActivePlanAsync
+        // разрешённую не отдаёт — поэтому GetTeamPlanAsync).
+        if (team.PlanCardId is not { } planCardId)
+        {
+            _log.LogInformation("Продолжение после согласования плана (чат {SessionId}, plan-задача {TaskId}, v{Version}) пропущено: у штаба нет карточки плана",
+                sessionId, planTaskId, version);
+            return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+        }
+        var plan = await _history.GetTeamPlanAsync(sessionId, planCardId);
+        if (plan is null)
+        {
+            _log.LogInformation("Продолжение после согласования плана (чат {SessionId}, plan-задача {TaskId}, v{Version}) пропущено: карточка {PlanId} не найдена",
+                sessionId, planTaskId, version, planCardId);
+            return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+        }
+
+        // R-SA1 (M3): версия решения обязана совпадать с версией карточки — в режиме task
+        // ResultVersion plan-задачи и версия карточки плана одна величина (обе идут от
+        // итерации). Не совпала — вызов про ДРУГУЮ карточку/версию: решение, бюджет
+        // и волна не трогаются (защита от «старая plan-задача + текущая карточка»).
+        if (plan.Version != version)
+        {
+            _log.LogInformation("Продолжение после согласования плана (чат {SessionId}, plan-задача {TaskId}, v{Version}) пропущено: карточка {PlanId} — версии {CardVersion}",
+                sessionId, planTaskId, version, planCardId, plan.Version);
+            return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+        }
+
+        // R-SA1 (M3, доработка 0662ef4e): plan-задача обязана быть plan-задачей НАЖАТОЙ
+        // карточки, и связь подтверждается ЕДИНОЙ проверкой с хабом (LinkPlanTaskToCard):
+        // SourceTaskId — прямая связь, легаси-карточка без связи — однозначное
+        // сопоставление по версии. Задача вызывающего отличается от единственного
+        // кандидата либо сопоставление неоднозначно (несколько задач одной версии) —
+        // none/not_plan: чужую волну не продолжаем, решение и бюджет не трогаем
+        // (совпадение номера версии само по себе связь не доказывает, ревью b6b43d8a).
+        var (link, linkedTask) = LinkPlanTaskToCard(featureId, plan);
+        if (linkedTask is null || linkedTask.Id != planTaskId)
+        {
+            _log.LogInformation("Продолжение после согласования плана (чат {SessionId}, plan-задача {TaskId}, v{Version}) пропущено: карточка {PlanId} — связь с plan-задачей не однозначна ({Link})",
+                sessionId, planTaskId, version, planCardId, link);
+            return new PlanContinuation(PlanContinuationOutcomes.None, PlanContinuationReasons.NotPlan);
+        }
+
+        // Claim «раздача карточки {plan.Id} версии N начата» — ДО первой записи:
+        // проигравший из двух параллельных дверей получает already и не трогает ни
+        // карточку, ни состояние, ни волну. Ключ — КАРТОЧКА+версия (рантайм-метка под
+        // локом состояния штаба), не экземпляр сервиса: два разных плана v1 в одном чате
+        // не конфликтуют — каждая публикация даёт карточке новый plan.Id (R-SA1 B1),
+        // а повтор той же версии той же карточки (гонка хаб/REST) конфликтует, как прежде (I1).
+        if (!_run.TryClaimTeamWave(sessionId, plan.Id, version))
+        {
+            _log.LogInformation("Волна по плану {PlanId} v{Version} (чат {SessionId}) повторно не раздаётся: раздача уже начата другим вызовом",
+                plan.Id, version, sessionId);
+            return new PlanContinuation(PlanContinuationOutcomes.Already, null);
+        }
+
+        var started = false;
+        try
+        {
+            // 1. Гасим карточку тем же ApplyPlanDecisionAsync, что и хаб. Идемпотентно:
+            // false — карточку уже погасил первый вызов, продолжаем (повторный клик после
+            // сбоя — штатный путь восстановления).
+            plan.Approved = true;
+            await _sessions.ApplyPlanDecisionAsync(sessionId, planCardId, plan, resolved: true);
+
+            // 2. Э8 (ApprovedPlanVersion — волна стартует только по этой версии) +
+            // RestoreUserMode + персист + бродкаст — те же транзакции, что и Run-ветка
+            // хаба. Расширение бюджетных потолков (M1) снято вместе с бюджетом (фича
+            // «Снять бюджетные лимиты», 12.12.2026): волна идёт по плану без остаточных квот.
+            _run.WithTeamState(sessionId, t =>
+            {
+                t.Phase = TeamImplementPhase.None;
+                t.ApprovedPlanVersion = plan.Version;
+                return true;
+            });
+            _state.RestoreUserMode(sessionId);
+            session.UpdatedAt = DateTime.UtcNow;
+            _dir.Persist();
+            await _state.BroadcastTeamImplementAsync(sessionId, session);
+            await _sessions.BroadcastAsync(sessionId,
+                new TeamPlanMessage(planCardId, plan, true, true));
+
+            // 3. Решение (если ещё pending) — ДО раздачи (I2): сбой раздачи не теряет
+            // решение человека. На REST-пути дверь обычно уже записала его
+            // (Applied/Unchanged) — здесь это no-op.
+            if (planTask.StageDecision?.State == StageDecisionStates.Pending)
+            {
+                try
+                {
+                    _tasks.DecideStageResult(planTask.Id, version,
+                        StageDecisionStates.Approved, null, actorUserId ?? "staff");
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning(ex, "Утверждение plan-задачи {TaskId} (фича {FeatureId}) не записано — раздача волны продолжается",
+                        planTask.Id, featureId);
+                }
+            }
+
+            // 4. Пауза: решение записано, волна не раздана. Гард внутри волны не
+            // дублируется — проверка стоит здесь, чтобы WaveStarter НЕ вызывался вовсе;
+            // claim снят (finally), после «Продолжить» следующий клик раздаст.
+            if (team.Stopped)
+            {
+                _log.LogInformation("Волна по плану {PlanId} (чат {SessionId}) не раздана: практика остановлена человеком — решение сохранено",
+                    planCardId, sessionId);
+                return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Stopped);
+            }
+
+            if (_sessions.TeamHandlers.WaveStarter is not { } starter)
+            {
+                _log.LogWarning("Волна по плану {PlanId} (чат {SessionId}) не раздана: TeamWaveService не собран (WaveStarter не привязан)",
+                    planCardId, sessionId);
+                return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+            }
+
+            // 5. Волна. Повод UserCommand: явное решение человека (кнопка/согласование) —
+            // гейт авто-волн не нужен, как и у «Запустить» на карточке. Волна возвращает
+            // ФАКТИЧЕСКИ созданные задачи (R-SA1 M1). Наблюдение карточки BudgetExhausted
+            // снято вместе с бюджетом (фича «Снять бюджетные лимиты», 12.12.2026): волна
+            // карточек расхода больше не поднимает.
+            var createdTasks = await starter(session, plan, TeamWaveTrigger.UserCommand);
+
+            // R-SA1 (M1): started — ФАКТ раздачи этим вызовом: волна вернула созданные
+            // задачи. Молчаливо-пустой возврат волны (нечего раздавать, предыдущая волна
+            // не закрыта, гард придержал) — НЕ started: claim снят (finally), повтор
+            // дожимает. Гонку с «Остановить» закрывает собственный гард волны.
+            if (createdTasks.Count == 0)
+            {
+                _log.LogInformation("Волна по плану {PlanId} (чат {SessionId}) не стартовала: волна не вернула задач (нечего раздавать или уже роздано)",
+                    planCardId, sessionId);
+                return new PlanContinuation(PlanContinuationOutcomes.Refused, PlanContinuationReasons.Failed);
+            }
+
+            started = true;
+            return new PlanContinuation(PlanContinuationOutcomes.Started, null);
+        }
+        finally
+        {
+            // Claim снимается при ЛЮБОМ исходе, кроме успешной раздачи: при сбое следующий
+            // клик раздачу дожимает, при паузе/бюджете — после устранения причины. Успех
+            // claim держит: повтор той же версии вторую волну не поднимет (I1).
+            if (!started) _run.RollbackTeamWaveClaim(sessionId, plan.Id, version);
+        }
+    }
+
+    // Ход доработки в LinkedSessionId plan-задачи (P2-6, доработка, пункт 2; образец —
+    // TasksController.DecideStage: «доработочный ход» шлёт дверь, вертикаль задач не видит
+    // SessionManager). Зовётся ТОЛЬКО после Applied решения по задаче — повтор того же
+    // решения ход не дублирует. Чат мог быть удалён: SendOrEnqueueAsync на неизвестной
+    // сессии бросает — шлём только в живую сессию; сбой отправки не роняет уже записанное
+    // решение (лог).
+    private async Task SendReworkTurnAsync(TaskItem task, int version, string comment, string? userId = null)
+    {
+        if (task.LinkedSessionId is not { } reworkSessionId) return;
+        if (_sessions.GetById(reworkSessionId) is null) return;
+        try
+        {
+            await _sessions.SendOrEnqueueAsync(reworkSessionId,
+                $"Результат этапа «{task.Title}» возвращён на доработку "
+                + $"(версия {version}). Комментарий: {comment}",
+                senderUserId: userId);
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Ход доработки в чат {SessionId} plan-задачи {TaskId} не отправлен",
+                reworkSessionId, task.Id);
+        }
     }
 
     // Публикация карточки остановки: запись в ленту (переживает рестарт) + WS + стадия
@@ -500,11 +1093,11 @@ internal sealed class TeamDecisionService
             // интервью/подтверждения, фаза живёт до его ответа. Обнуление здесь стирало бы
             // «откуда ушли в ожидание» — возврат до первой волны обязан вернуть именно её
             // (Interview/Confirming по Phase), а не планирование по умолчанию. Терминальные
-            // карточки — исключение: после «Остановить», исчерпания бюджета или остановки
+            // карточки — исключение: после «Остановить» или остановки
             // фичи разговора, к которому можно вернуться, нет, фаза закрывается вместе с
-            // практикой.
+            // практикой. (BudgetExhausted — легаси-вид, снят 12.12.2026: открытые карточки
+            // этого вида закрываются нормализацией при загрузке истории, в фазу не пишутся.)
             if (escalation.Kind is TeamEscalationKind.Stopped
-                or TeamEscalationKind.BudgetExhausted
                 or TeamEscalationKind.FeatureStalled)
                 t.Phase = TeamImplementPhase.None;
             // C1c (I5): отсечки сторожа не хранятся — его активность вычисляется из задач
@@ -530,10 +1123,25 @@ internal sealed class TeamDecisionService
     public Task<bool> MarkTeamEscalationRemindedAsync(string sessionId, string escalationId) =>
         _sessions.MarkEscalationRemindedAsync(sessionId, escalationId);
 
+    // Белый список действий, которые диспетчер распознаёт (фича «Снять бюджетные лимиты»,
+    // 12.12.2026): объединение ВСЕХ списков TeamEscalationActions.For(kind) плюс
+    // «retryPlan» — кнопка «Повторить планирование», карточки которой выдают действия
+    // не через For. Снят только «addBudget» (кнопка «Добавить бюджет»): лёгкое
+    // легаси-действие получает штатный отказ до погашения карточки.
+    internal static readonly HashSet<string> KnownTeamActions = new(StringComparer.Ordinal)
+    {
+        // TeamEscalationActions.For(kind), все виды
+        "answer", "reassign", "drop", "skip", "finish", "allow", "keepPlan", "rebuildWave",
+        "keepFixing", "finishWithIssues", "restart", "runNext", "editRest", "resume", "stop",
+        "continue", "pause", "take_manual", "startFeature", "decline",
+        // выдаётся вне For — карточки сбоя планирования
+        "retryPlan",
+    };
+
     // Решение человека по карточке остановки (SessionHub.RespondTeamEscalation).
     // Кнопка — это ярлык: карточка гаснет, а координатору уходит ход с текстом решения,
     // как если бы человек написал его сам. Часть действий дополнительно двигает бэкенд:
-    // addBudget расширяет потолки, runNext раздаёт следующую волну, resume снимает «Стоп»,
+    // runNext раздаёт следующую волну, resume снимает «Стоп»,
     // retryPlan повторяет планирование по сохранённой вводной (без хода координатору).
     public async Task<bool> RespondTeamEscalationAsync(string sessionId, string escalationId,
         string? actionId, string? comment = null, string? userId = null, string? actorUserId = null)
@@ -541,6 +1149,21 @@ internal sealed class TeamDecisionService
         if (_sessions.GetById(sessionId) is not { } session) return false;
         var ownerId = _sessions.ResolveOwnerId(session);
         if (ownerId is null || (userId is not null && ownerId != userId)) return false;
+
+        // Отклонять старое действие ДО записи (фича «Снять бюджетные лимиты», 12.12.2026):
+        // actionId вне белого списка диспетчера (например «addBudget» легаси-карточки
+        // BudgetExhausted — кнопка «Добавить бюджет» снята вместе с бюджетом) получает
+        // штатный отказ: карточка НЕ гаснет, состояние и раздача не двигаются. Проверка —
+        // до ResolveEscalationAsync, иначе карточка уже погашена CAS'ом.
+        // Белый список — ГЛОБАЛЬНЫЙ, не по виду карточки: диспетчер принимает перекрёстные
+        // действия («retryPlan»/«finishWithIssues» по карточке WaveGate — ветка P23),
+        // а кнопки части карточек (retryPlan) вообще выдаются не через TeamEscalationActions.For.
+        if (actionId is not null && !KnownTeamActions.Contains(actionId))
+        {
+            _log.LogInformation("Действие «{Action}» по карточке {EscalationId} (чат {SessionId}) "
+                + "отклонено: неизвестное действие — карточка не погашена", actionId, escalationId, sessionId);
+            return false;
+        }
 
         // Развилка «активный аккумулятор против диска» спрятана внутри ядра
         // (ResolveEscalationAsync): вертикаль не получает ни SessionEntry, ни Accumulator,
@@ -596,16 +1219,9 @@ internal sealed class TeamDecisionService
             {
                 switch (actionId)
                 {
-                    // Добавить бюджет может ТОЛЬКО человек — этот путь идёт из хаба, у агента
-                    // такого инструмента нет. Иначе потолок обходился бы действием координатора.
-                    case "addBudget":
-                        var fresh = _state.NewTeamImplementBudget();
-                        team.Budget.MaxTasks += fresh.MaxTasks;
-                        team.Budget.MaxWaves += fresh.MaxWaves;
-                        team.Budget.MaxRuns += fresh.MaxRuns;
-                        team.Budget.MaxRetries += fresh.MaxRetries;
-                        team.Budget.MaxWakeups += fresh.MaxWakeups;
-                        break;
+                    // Ветки "addBudget" больше нет: бюджет итерации снят (12.12.2026),
+                    // старое действие отсекается проверкой неизвестного действия выше —
+                    // до погашения карточки.
                     case "resume":
                         team.Stopped = false;
                         break;
@@ -618,13 +1234,14 @@ internal sealed class TeamDecisionService
                 // Практика возвращается в работу: волны идут дальше, стадию вернём в «волна»
                 // (для «завершить» координатор сам подведёт итог — стадию двигать не станем;
                 // для «остановить» стадия остаётся прежней — работа не возобновляется).
+                // (Потолки бюджета при решениях не двигаются — бюджет снят, 12.12.2026.)
                 // P23 (прод 2026-08-12): но если все плановые волны уже закрыты — возвращать в Wave
                 // некуда, это вечная «волна N из N» без работы. В Idle: итерация завершена, режим
                 // ждёт новой вводной. Хода координатору здесь нет, поэтому не Checking (оно зависло
                 // бы без хода проверки), а сразу Idle — итог уже подведён в ходе работы волн.
                 // «Чинить дальше» (m4, второй проход Глеба) — координатор чинит и перепроверяет
                 // САМ, раздачи волны здесь нет (starter ниже зовётся только для
-                // runNext/addBudget/resume): уводить стадию в Wave означало бы, что упавший
+                // runNext/resume): уводить стадию в Wave означало бы, что упавший
                 // следующий ход не даст checkFailed (HandleTeamTurnEndAsync требует
                 // Stage == Checking), а сторож волн в Checking не смотрит — молчаливый тупик.
                 // C1c (I5): restored — вычисленная стадия возврата; в хранилище пишется
@@ -649,7 +1266,7 @@ internal sealed class TeamDecisionService
                     // «откуда ушли в ожидание» хранит Phase (разговорная фаза, C1a):
                     // интервью возвращается в интервью, подтверждение — в подтверждение,
                     // иначе в планирование.
-                    // Если волна реально стартует по этому решению (runNext/addBudget/resume
+                    // Если волна реально стартует по этому решению (runNext/resume
                     // с планом), стадию Wave выставит сама раздача (TeamWaveService.StartWaveCore).
                     _ => wave.WaveNumber == 0
                         ? RestoredPreWaveStage(team.Phase)
@@ -725,7 +1342,7 @@ internal sealed class TeamDecisionService
             && _sessions.TeamHandlers.WaveStarter is { } starter)
         {
             var plan = await _history.GetTeamPlanAsync(sessionId, planId);
-            var trigger = actionId is "runNext" or "addBudget" or "resume" or "restart"
+            var trigger = actionId is "runNext" or "resume" or "restart"
                 ? TeamWaveTrigger.UserCommand
                 : TeamWaveTrigger.StateCatchUp;
             // Действия, которые конвейер НЕ двигают: завершение, остановка, перепланирование.
@@ -760,6 +1377,75 @@ internal sealed class TeamDecisionService
             {
                 _log.LogError(ex, "Снятие под-задачи {TaskId} по решению человека (чат {SessionId}) не удалось",
                     droppedTaskId, sessionId);
+            }
+        }
+
+        // AR1 (пункт а): кнопка «Разрешить» по карточке PlanDeviation не должна зависеть
+        // от маркера <team:work> координатора. Факт инцидента (чат фичи 95956633): после
+        // «Разрешить» координатор доложил «перепланирование запущено», а плана не было до
+        // ручного «Продолжай». Что оборвало цепочку, НЕ установлено — варианта два:
+        // (а) маркера не было; (б) маркер был, и гард стадии молча его отклонил.
+        // Гарантия ниже не зависит от того, какой из вариантов имел место: она закрывает
+        // оба — серверный вход не ждёт маркера, а отказ гарда стал видимым
+        // (WorkMarkerRejectedTurn). Без активной волны
+        // (розданных незакрытых step-задач текущей итерации — 0, единый читатель
+        // TeamStageReader) и без нерозданного остатка (форму «закрытая волна + остаток»
+        // выше по потоку обслуживают раздача и гейт — это не мёртвая зона, а конец
+        // итерации) «Разрешить» входит в перепланирование на сервере тем же путём, что
+        // editRest. Если активная волна ЕСТЬ, allow ведёт себя как раньше (текстовый ход
+        // в общем хвосте): исполнителю разрешено выйти за план внутри волны. Двойной клик
+        // закрыт CAS ResolveEscalationAsync выше; вход в уже идущее планирование не
+        // дублируется (IsPlanningInFlight), а повторный вход в интервью идемпотентен сам
+        // (alreadyInterview в EnterInterviewAsync).
+        if (kind == TeamEscalationKind.PlanDeviation && actionId == "allow"
+            && session.TeamImplement is not null && !_run.IsPlanningInFlight(sessionId))
+        {
+            var waveNow = TeamStageReader.ReadWave(sessionId, session.TeamImplement, _tasks);
+            TeamImplementPlan? planNow = null;
+            if (session.TeamImplement.PlanCardId is { } allowPlanId)
+                planNow = await _history.GetTeamPlanAsync(sessionId, allowPlanId);
+            // Нерозданный остаток плана — не «конец итерации»: эту форму (закрытая волна +
+            // остаток) обслуживают раздача и гейт, предикат тот же, что у них.
+            var restPending = planNow is not null
+                && WaveStartPendingAfterDecision(planNow, waveNow);
+            var stageNow = TeamStageReader.Read(sessionId, session.TeamImplement,
+                _history, _run, _tasks, _log);
+            // Проверка (final-задача) — итерация ещё жива: «Разрешить» в проверке ведёт
+            // себя как раньше (общий хвост), перепланирование оборвало бы итоговую
+            // проверку (TeamWaveServiceTests.RespondEscalation_ВсеПлановыеВолныЗакрыты).
+            if (!waveNow.HasOpenWave && !restPending
+                && stageNow != TeamImplementStage.Checking)
+            {
+                if (session.TeamImplement.Stopped)
+                {
+                    // Остановленный штаб в перепланирование не входим (гард StartTeamWorkAsync
+                    // маркер всё равно не принял бы) — но и тишина недопустима: человек ждал
+                    // движения и обязан увидеть причину.
+                    await _intake.SendOrEnqueueAsync(sessionId,
+                        TeamImplementPrompts.WorkMarkerRejectedTurn(stageNow, stopped: true),
+                        senderPersonaId: null, silent: true, suppressTasksExecute: true);
+                    return true;
+                }
+                try
+                {
+                    await _sessions.EnterInterviewAsync(sessionId, "человек разрешил выход за план",
+                        withTurn: true);
+                }
+                catch (Exception ex)
+                {
+                    // Сбой входа: решение по карточке уже записано (CAS выше) и остаётся,
+                    // исключения наружу нет — но человек видит причину: перепланирование
+                    // не началось, а не висит в тишине.
+                    _log.LogError(ex, "Вход в перепланирование по кнопке «Разрешить» " +
+                        "(карточка {EscalationId}, чат {SessionId}) не удалась", escalationId, sessionId);
+                    await _intake.SendOrEnqueueAsync(sessionId,
+                        TeamImplementPrompts.WorkMarkerRejectedTurn(stageNow, stopped: false),
+                        senderPersonaId: null, silent: true, suppressTasksExecute: true);
+                }
+                // Как у editRest: фаза уже Interview — закрытие волны карточку больше не
+                // поднимет, а уже висящую устаревшую снимаем штатным путём.
+                await CloseStaleWaveGatesAsync(sessionId, actionId);
+                return true;
             }
         }
 
@@ -915,6 +1601,21 @@ internal sealed class TeamDecisionService
                 ? TeamImplementStage.Confirming
                 : TeamImplementStage.Planning;
 
+    // P2-2: гард интервью фичи (Presence этапа interview в маршруте + факт interview-задачи).
+    // null — маршрута нет или interview-этапа в нём нет (легаси-фича и фаст-трек: ведёт себя
+    // как optional, артефакт не создаётся — пункт 7). Вызывающий знает про привязку к штабу:
+    // staff=true (StageGates — единственный резолвер дефолтов).
+    private (string Presence, bool HasTask)? ReadInterviewGate(string epicId)
+    {
+        var route = _tasks!.GetById(epicId)?.Workflow;
+        if (route is null) return null;
+        var stage = route.Stages.FirstOrDefault(s => s.Role == TaskRoles.Interview);
+        if (stage is null) return null;
+        var presence = StageGates.For(route, stage.Id, staff: true)?.Presence ?? WorkflowStagePresence.On;
+        var hasTask = _tasks.GetAll().Any(t => t.Role == TaskRoles.Interview && t.FeatureId == epicId);
+        return (presence, hasTask);
+    }
+
     // === Волна 1 team-blocker-honest: единая точка снятия блокера по факту ===
     // Доклад-блокер одновременно поднимает карточку человеку и будит координатора; координатор
     // обычно снимает блокер сам (переписал постановку, ответил исполнителю, перезапустил его),
@@ -1045,4 +1746,56 @@ internal sealed class TeamDecisionService
             _log.LogWarning(e, "Ожидание человека: не удалось снять гашением блокера по задаче {TaskId}", taskId);
         }
     }
+
+    // Для fire-and-forget задач: ошибку логируем, а не теряем молча. Копия приватного
+    // хелпера TeamWakeupService — у вертикали свой логгер.
+    private void FireAndForget(Task task, string context) =>
+        task.ContinueWith(
+            t => _log.LogWarning(t.Exception, "{Context}", context),
+            TaskContinuationOptions.OnlyOnFaulted);
+}
+
+// Исход продолжения после согласования плана (SA1): REST-поля continuation /
+// continuationReason двери POST api/tasks/{id}/stage-decision — wire-контракт (значения
+// те же, что возвращает TeamDecisionService.ContinueAfterPlanApprovedAsync). Поля task и
+// outcome прежнего ответа не меняются.
+internal sealed record PlanContinuation(string Outcome, string? Reason);
+
+internal static class PlanContinuationOutcomes
+{
+    // Волна роздана этим вызовом: волна вернула ФАКТИЧЕСКИ созданные задачи (R-SA1 M1 —
+    // раздача, не запуск исполнителей).
+    public const string Started = "started";
+    // Параллельная дверь уже начала раздачу этой пары карточка+версия (claim карточка+версия,
+    // R-SA1 B1) — WaveStarter не вызывался.
+    public const string Already = "already";
+    // Продолжение не состоялось по исходу гардов: см. PlanContinuationReasons.
+    public const string Refused = "refused";
+    // Задача не plan-артефакт / у фичи нет ключевого чата для продолжения (SA2) —
+    // причина в PlanContinuationReasons.
+    public const string None = "none";
+}
+
+internal static class PlanContinuationReasons
+{
+    // Практика на паузе (team.Stopped): решение записано, волна не раздана.
+    public const string Stopped = "stopped";
+    // Бюджет сверх M1: волна сама подняла карточку BudgetExhausted (она не подавлена).
+    public const string Budget = "budget";
+    // Задача не plan-артефакт штаб-фичи режима task / не принадлежит нажатой карточке (M3).
+    public const string NotPlan = "not_plan";
+    // У фичи нет штаба, но продолжать нечем (SA2): задача не plan-артефакт или у эпика
+    // нет чата-источника — будить ключевой чат не по чему.
+    public const string NoStaff = "no_staff";
+    // Ключевой чат фичи (чат-источник эпика) удалён, не принадлежит владельцу фичи
+    // или другого проекта (SA2).
+    public const string NoChat = "no_chat";
+    // Сбой продолжения: WaveStarter бросил (решение сохранено, claim снят — следующий
+    // клик раздаёт), либо карточка/план отсутствуют, либо устаревший вызов, либо
+    // версия решения не равна версии карточки (M3), либо волна не вернула задач (M1).
+    public const string Failed = "failed";
+    // route_gate (FeatureRouteLaunchRefusal) в контракте НЕТ — решение постановщика
+    // по R-SA1: это гейт ЗАПУСКА step-задач, ответ согласования его не наблюдает
+    // (см. комментарий к ContinueAfterPlanApprovedAsync); штатный отказ виден
+    // человеку на карточке step-задачи.
 }

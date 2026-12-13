@@ -18,11 +18,11 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type {
   Persona, PersonaAccess, PersonaContract, PersonaScope,
-  PersonaSpecialty, PantheonTemplate, Project,
+  PantheonTemplate, Project,
 } from '../../types';
 import { api } from '../../lib/api';
 import { wizardAccessFields } from './personaInheritModel';
-import { specialtyLabel, useSpecialtyCatalog } from '../../lib/specialties';
+import { specialtyLabel, specialtyOf, useSpecialtyCatalog } from '../../lib/specialties';
 import { bumpPersonas, usePersonas } from '../../lib/personas';
 import { C, FONT, R } from '../../lib/design';
 import { Toolbar, PillSwitch } from '../../components/Toolbar';
@@ -135,7 +135,7 @@ export function PersonaWizard({ scope, projectId, sphereId, projects, onOpenStud
   const [tierStrong, setTierStrong] = useState('');
   const [tierMedium, setTierMedium] = useState('');
   const [tierWeak, setTierWeak] = useState('');
-  const [specialty, setSpecialty] = useState<PersonaSpecialty>('none');
+  const [specialty, setSpecialty] = useState<string>('none');
   const [greeting, setGreeting] = useState('');
   const [tools, setTools] = useState<string[]>(ALL_TOOL_KEYS);
   const [access, setAccess] = useState<PersonaAccess>('full');
@@ -148,7 +148,7 @@ export function PersonaWizard({ scope, projectId, sphereId, projects, onOpenStud
   // руками — спрашиваем подтверждение.
   const specialtyCatalog = useSpecialtyCatalog();
   const [rightsTouched, setRightsTouched] = useState(false);
-  const [pendingSpecialty, setPendingSpecialty] = useState<PersonaSpecialty | null>(null);
+  const [pendingSpecialty, setPendingSpecialty] = useState<string | null>(null);
   const [templateNote, setTemplateNote] = useState<string | null>(null);
 
   // AI-характер: генерация/улучшение — не требует существующей персоны
@@ -286,7 +286,7 @@ export function PersonaWizard({ scope, projectId, sphereId, projects, onOpenStud
     setTierStrong(p.tierStrong ?? '');
     setTierMedium(p.tierMedium ?? '');
     setTierWeak(p.tierWeak ?? '');
-    setSpecialty(p.specialty ?? 'none');
+    setSpecialty(specialtyOf(p));
     setGreeting(p.greeting ?? '');
     setColor(p.avatar?.color ?? 'orange');
     setTools(p.tools ?? ALL_TOOL_KEYS);
@@ -294,7 +294,7 @@ export function PersonaWizard({ scope, projectId, sphereId, projects, onOpenStud
     setDisallowedText((p.disallowedTools ?? []).join(', '));
     setMemoryEnabled(p.memoryEnabled ?? true);
     // Уже свои права у персоны со специальностью — не превращаем их обратно в наследование
-    setRightsTouched((p.specialty ?? 'none') !== 'none' && p.inheritsAccess === false);
+    setRightsTouched(specialtyOf(p) !== 'none' && p.inheritsAccess === false);
   }
 
   // Предзаполнение из шаблона роли (наш каталог или Пантеон OmO)
@@ -326,7 +326,7 @@ export function PersonaWizard({ scope, projectId, sphereId, projects, onOpenStud
   // Подстановка шаблона специальности в права и инструменты: поля формы заполняются
   // значениями шаблона, дальше правятся вручную. Источник правды — персона: при
   // сохранении уходят именно эти (возможно отредактированные) значения.
-  function applySpecialtyTemplate(next: PersonaSpecialty) {
+  function applySpecialtyTemplate(next: string) {
     const template = specialtyCatalog?.find(e => e.key === next)?.template ?? null;
     if (template) {
       setAccess(template.access);
@@ -340,7 +340,7 @@ export function PersonaWizard({ scope, projectId, sphereId, projects, onOpenStud
     setSpecialty(next);
   }
 
-  function changeSpecialty(next: PersonaSpecialty) {
+  function changeSpecialty(next: string) {
     if (next === specialty) return;
     const template = specialtyCatalog?.find(e => e.key === next)?.template ?? null;
     if (!template) {
@@ -792,7 +792,7 @@ export function PersonaWizard({ scope, projectId, sphereId, projects, onOpenStud
                     <TextField value={greeting} onChange={setGreeting} placeholder="Привет! Чем помочь?" voice />
                   </Field>
                   <Field label="Специальность" hint="Необязательно. От специальности поля моделей наследуют значения — выбрать можно и позже.">
-                    <select value={specialty} onChange={e => changeSpecialty(e.target.value as PersonaSpecialty)} style={selectStyle} aria-label="Специальность">
+                    <select value={specialty} onChange={e => changeSpecialty(e.target.value)} style={selectStyle} aria-label="Специальность">
                       <option value="none">Не задана</option>
                       {specialtyCatalog?.filter(e => e.key !== 'none').map(e => (
                         <option key={e.key} value={e.key}>{specialtyLabel(specialtyCatalog, e.key)}</option>

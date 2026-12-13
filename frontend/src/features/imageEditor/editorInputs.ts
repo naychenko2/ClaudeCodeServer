@@ -140,13 +140,15 @@ const QUICK_SKILL: Record<QuickAction, string> = {
 const cannot = (label: string) => (/модели$/i.test(label) ? 'не умеют' : 'не умеет');
 
 // Модель поставщика под операцию: выбранная, если умеет, иначе первая умеющая (как «Авто»
-// внутри поставщика). Возможности хоть одной модели неизвестны — «Авто», решит сервер
+// внутри поставщика). Возможности хоть одной модели неизвестны — «Авто», решит сервер.
+// Модель «только вручную» берётся лишь выбранной — в подбор она не попадает
 function pickQuickModel(p: ImageEditProvider, preferId: string, op: ImageEditOp): ImageEditModel | null {
   const models = p.models.filter(m => m.id !== AUTO_MODEL);
   const preferred = models.find(m => m.id === preferId && m.caps?.ops.includes(op));
   if (preferred) return preferred;
-  if (models.some(m => !m.caps)) return { id: AUTO_MODEL, label: 'Авто' };
-  return models.find(m => m.caps!.ops.includes(op)) ?? null;
+  const auto = models.filter(m => !m.manualOnly);
+  if (auto.some(m => !m.caps)) return { id: AUTO_MODEL, label: 'Авто' };
+  return auto.find(m => m.caps!.ops.includes(op)) ?? null;
 }
 
 function toRoute(p: ImageEditProvider, m: ImageEditModel, action: QuickAction, count: number): QuickRoute {

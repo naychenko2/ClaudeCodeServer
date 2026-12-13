@@ -24,8 +24,9 @@ import { FormatChip } from '../generation/format/FormatChip';
 import { groupExecutorRows, rowPriceShort, EXECUTOR_GROUP_LABEL, type ExecutorRow } from '../generation/ExecutorList';
 // ДР-2: чип «Чем» мобильной губы — шторка «Чем отвечает»
 import { AnswerBySheet, type AnswerBySheetProps } from './AnswerBySheet';
-import { ModelIcon, parseModelAlias } from '../ComposerModelPicker';
-import { modelLabel } from '../../lib/models';
+import { ModelIcon } from '../ComposerModelPicker';
+import { modelNameFor, useModels } from '../../lib/models';
+import { staleCatalogSelection } from '../../lib/modelCatalog';
 
 export const ROW_H = 30;
 export const ROW_H_MOBILE = 32;
@@ -824,11 +825,20 @@ export interface MobileModelChipProps {
 // строка укладывается в 28, а хост губы — в 48 px.
 export function MobileModelChip({ model, answerBy }: MobileModelChipProps) {
   const [answerByOpen, setAnswerByOpen] = useState(false);
-  // Короткое имя модели: у алиасов — провайдер («Сильная (GPT)» → «GPT»), иначе имя;
-  // без модели — «Модель» (как плашка десктопа)
-  const label = model ? modelLabel(model) : '';
-  const alias = model ? parseModelAlias(label) : null;
-  const shortName = alias ? alias.provider : (label || 'Модель');
+  // Короткое имя модели — из того же источника, что и кнопка композера с меню пикера
+  // (modelNameFor: Name каталога, фолбэк modelLabel): чип и меню называют модель
+  // одинаково — «Opus», а не DisplayName «Сильная» (репро d0274363, R-МОБ-2-д).
+  // Без модели — «Модель» (как плашка десктопа).
+  // Проекция локального проекта (F1): строки чипа — только из неё; сохранённая модель
+  // вне проекции (запрещена или ещё грузится) подписывается нейтрально — имя чата не
+  // показывается, сам выбор не меняется («старый выбор», OldSelection)
+  const models = useModels();
+  const catalog = answerBy.catalog ?? null;
+  const rows = catalog ? catalog.models : models;
+  // «Старый выбор» — общий хелпер modelCatalog (тот же, что у меню пикера), не инлайн-копия
+  const shortName = staleCatalogSelection(catalog, model)
+    ? 'Модель'
+    : modelNameFor(model, rows);
 
   return (
     <>
@@ -837,7 +847,7 @@ export function MobileModelChip({ model, answerBy }: MobileModelChipProps) {
         data-chip-answer=""
         aria-haspopup="dialog"
         aria-label={`Чем отвечает: ${shortName}`}
-        title={`Чем отвечает: ${label || 'модель по умолчанию'}`}
+        title={`Чем отвечает: ${model ? shortName : 'модель по умолчанию'}`}
         onClick={() => setAnswerByOpen(true)}
         style={{
           display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,

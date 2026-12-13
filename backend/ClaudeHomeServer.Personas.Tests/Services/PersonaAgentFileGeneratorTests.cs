@@ -10,10 +10,11 @@ namespace ClaudeHomeServer.Tests.Services;
 // Генерация .md-файла сабагента из персоны: frontmatter по фактической схеме CLI + тело
 public class PersonaAgentFileGeneratorTests
 {
-    private static PersonaAgentFileGenerator MakeGenerator()
+    private static PersonaAgentFileGenerator MakeGenerator(ISpecialtyRegistry? registry = null)
     {
         var config = TestConfig.Build();
-        return new PersonaAgentFileGenerator(new PersonaPromptBuilder(new LlmProviderRegistry(config)));
+        return new PersonaAgentFileGenerator(
+            new PersonaPromptBuilder(new LlmProviderRegistry(config), registry), registry);
     }
 
     // Контекст генерации: дефолт — web/codegraph выключены, tasks/notes включены,
@@ -271,5 +272,62 @@ public class PersonaAgentFileGeneratorTests
         claudeBody.Should().Be(deepseekBody);
         claude.Should().Contain("## Границы");   // NeverRules из универсального набора
         claude.Should().Contain("## Прагматизм"); // LeastChange
+    }
+
+    // И1: специальность-ключ реестра не замещает типы oh-my-claudecode (guard стоит до
+    // RoleFallback) и не получает write-доступ — поведение берётся у Base (Reviewer).
+    // Контракт записи доезжает до .md-файла (BuildForSubagent → BuildCore).
+    [Fact]
+    public void КлючРеестра_БезЗамещенияТиповITолькоЧтение()
+    {
+        var registry = new RegistryStub(new SpecialtyDefinition
+        {
+            Key = "localCorrectnessReviewer",
+            Label = "Локальный ревьюер корректности",
+            Base = PersonaSpecialty.Reviewer,
+            Icon = "shield",
+            Color = "red",
+            Contract = new PersonaContract { Character = "Свой характер пилота." },
+        });
+        var persona = MakePersona();
+        persona.Specialty = PersonaSpecialty.None;
+        persona.SpecialtyKey = "localCorrectnessReviewer";
+        persona.Contract = null; // слоты пусты — контракт берётся из записи реестра
+
+        var text = MakeGenerator(registry).Generate(persona, Ctx());
+
+        text.Should().NotContain("Замещает типы субагентов",
+            "специальность-ключ не участвует в автоназначении — маршрутная строка не появляется");
+        text.Should().Contain("maxTurns: 25");
+        text.Should().NotContain("Write").And.NotContain("Edit").And.NotContain("Bash");
+        text.Should().NotContain("## Рабочий доступ исполнителя");
+        text.Should().Contain("Свой характер пилота.");
+    }
+
+    private sealed class RegistryStub(params SpecialtyDefinition[] entries) : ISpecialtyRegistry
+    {
+        private readonly Dictionary<string, SpecialtyDefinition> _byKey =
+            entries.ToDictionary(e => e.Key, StringComparer.OrdinalIgnoreCase);
+
+        public IReadOnlyList<SpecialtyDefinition> All() => _byKey.Values.ToList();
+
+        public bool TryGetByKey(string? key, out SpecialtyDefinition definition)
+        {
+            definition = null!;
+            return !string.IsNullOrWhiteSpace(key) && _byKey.TryGetValue(key.Trim(), out definition!);
+        }
+
+        public ResolvedSpecialty Resolve(Persona persona)
+        {
+            var key = string.IsNullOrWhiteSpace(persona.SpecialtyKey)
+                ? SpecialtyCatalog.KeyOf(persona.Specialty)
+                : persona.SpecialtyKey.Trim();
+            if (TryGetByKey(key, out var definition))
+                return new ResolvedSpecialty(definition.Key, definition.Label, true,
+                    definition.Base, definition.Contract, definition);
+            if (SpecialtyCatalog.TryGetByKey(key, out var entry))
+                return new ResolvedSpecialty(entry.Key, entry.Label, false, entry.Specialty);
+            return new ResolvedSpecialty(key, key, false, PersonaSpecialty.None);
+        }
     }
 }

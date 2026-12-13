@@ -1,8 +1,11 @@
 // Подписи бейджа режима «Командная реализация»: «волна N из M» берёт M из планового
-// числа волн (plannedWaves), а не из потолка бюджета — иначе план в 2 волны показывался
-// бы как «волна 1 из 4» (потолок maxWaves).
+// числа волн (plannedWaves).
 import { describe, it, expect } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import type { ChatItem, ServerMessage, SessionTeamImplement, TeamEscalationKind, TeamPlan, TeamWaveLiveness, TeamWavePulse, TeamWaveTask } from '../../types';
+import { findOpenEscalations } from '../../components/chat/EscalationStickyBanner';
 import {
   teamImplementBadgeText, teamImplementStageShort, teamImplementTone,
   teamImplementBadgeAt, TEAM_IMPLEMENT_STOPPED_BADGE_FULL, TEAM_IMPLEMENT_STOPPED_BADGE_SHORT,
@@ -19,6 +22,7 @@ import {
   isEscalationAwaitingStage,
   isFeatureStalledEscalation, hasOpenFeatureStalledCard, teamEscalationCtxMode,
   isDiscussionOutcomeEscalation, hasOpenDiscussionOutcomeCard,
+  isTeamEscalationKindKnown,
 } from '../teamImplement';
 import { applyServerMessage, initialChatState, type ChatState } from '../chatReducer';
 
@@ -102,10 +106,6 @@ describe('бейдж при остановленной практике', () => 
   const waveState = (over: Partial<SessionTeamImplement> = {}): SessionTeamImplement => ({
     stage: 'wave', waveNumber: 1, plannedWaves: 2, autoWaves: true, stopped: false,
     executorPersonaIds: [], coordinatorNoCode: true, planVersion: 0,
-    budget: {
-      tasksUsed: 0, wavesUsed: 0, runsUsed: 0, retriesUsed: 0, wakeupsUsed: 0,
-      maxTasks: 6, maxWaves: 4, maxRuns: 20, maxRetries: 3, maxWakeups: 3,
-    },
     ...over,
   });
 
@@ -179,6 +179,16 @@ describe('карточка эскалации: тон и разбор детал
   it('waveAdded — штатный ход событий, информационная карточка', () => {
     expect(teamEscalationTone('waveAdded')).toBe('work');
     expect(teamEscalationInformational('waveAdded')).toBe(true);
+  });
+
+  // Серия пробуждений без прогресса (12.12.2026) — информационный вид (зеркало
+  // IsInformational бэка: WaveAdded ИЛИ CoordinatorSpinning). Тон — спокойный:
+  // янтарный warning читался бы «команда встала и ждёт тебя» (ревью 36eacca2, канд.4).
+  // Вид — знакомый фронту: карточка рисуется с actions, а не как незнакомая
+  it('coordinatorSpinning — спокойный тон, информационная и знакомая карточка', () => {
+    expect(teamEscalationTone('coordinatorSpinning')).toBe('muted');
+    expect(teamEscalationInformational('coordinatorSpinning')).toBe(true);
+    expect(isTeamEscalationKindKnown('coordinatorSpinning')).toBe(true);
   });
 
   it('остальные виды остаются как были, решения ждут только они', () => {
@@ -287,6 +297,32 @@ describe('isEscalationAwaitingStage — предикат полосы над к�
     }
   });
 
+  // Серия пробуждений без прогресса (12.12.2026) — второй информационный вид
+  // (зеркало IsInformational бэка: WaveAdded ИЛИ CoordinatorSpinning). Регрессия
+  // ревью 36eacca2 (канд.4): карточка-информация при стадии awaitingDecision
+  // попадала в полосу «Практика ждёт вашего решения» и вела к карточке без действий
+  it('coordinatorSpinning (информационная) никогда не считается открытой по полосе', () => {
+    for (const stage of ['planning', 'interview', 'awaitingDecision', 'wave', 'checking', 'idle', 'confirming'] as const) {
+      expect(isEscalationAwaitingStage(esc({ kind: 'coordinatorSpinning' }), stage)).toBe(false);
+    }
+  });
+
+  // Счётчик «ещё N» в полосе — (длина списка открытых − 1): спиннинг-карточка не
+  // попадает ни в полосу, ни в счётчик, а настоящая открытая карточка при этом видна
+  it('спиннинг-карточка не в полосе и не в счётчике «ещё N» — реальная карточка есть', () => {
+    const escItem = (id: string, kind: TeamEscalationKind): ChatItem => ({
+      kind: 'team_escalation', escalationId: id,
+      escalation: {
+        id, kind, title: `Карточка ${kind}`, details: '', actions: [],
+        wave: 0, resolved: false, chosenActionId: null,
+      },
+    });
+    const items = [escItem('e-spin', 'coordinatorSpinning'), escItem('e-block', 'blocker')];
+    const open = findOpenEscalations(items, 'awaitingDecision');
+    expect(open).toHaveLength(1);
+    expect(open[0].item.escalation.kind).toBe('blocker');
+  });
+
   // Стадии нет — режим выключен или ещё не пришла. Полоса висит только если есть
   // реальная стадия, иначе получалась бы ложь «ждём вашего решения» в обычном чате
   // (прод-инцидент: открытая team_escalation из истории, режима уже нет)
@@ -307,7 +343,7 @@ describe('isEscalationAwaitingStage — предикат полосы над к�
   it('все основные виды эскалации ждут awaitingDecision', () => {
     const kinds: TeamEscalationKind[] = [
       'blocker', 'taskFailed', 'planDeviation', 'checkFailed', 'productDecision',
-      'budgetExhausted', 'waveStalled', 'waveGate', 'stopped',
+      'waveStalled', 'waveGate', 'stopped',
     ];
     for (const kind of kinds) {
       expect(isEscalationAwaitingStage(esc({ kind }), 'awaitingDecision'))
@@ -350,11 +386,32 @@ describe('подпись свёрнутой карточки запущенно�
 });
 
 describe('тексты по спеке', () => {
-  // Пунктуация тултипа чипа «Авто» — дословно из team-implement-mode.md:
-  // Два предложения разделены точкой, а не склеены запятой: «Не спрашивать перед стартом.
-// Команда работает сама, пока хватает бюджета»
+  // Пунктуация тултипа чипа «Авто»: два предложения разделены точкой, а не склеены
+  // запятой: «Не спрашивать перед стартом. Команда работает сама, волна за волной».
+  // Бюджет итерации снят (фича «Снять бюджетные лимиты», 12.12.2026) — про остаток
+  // в тексте быть не должно
   it('тултип чипа «Авто» разделяет предложения точкой', () => {
     expect(TEAM_IMPLEMENT_AUTO_TITLE).toContain('стартом. Команда работает сама');
+    expect(TEAM_IMPLEMENT_AUTO_TITLE).not.toMatch(/бюджет/i);
+  });
+});
+
+// Снятие budgetExhausted (12.12.2026): объединение TeamEscalationKind сняло вид,
+// но в старых транскриптах он остаётся. Предикат неизвестного вида — основа правила
+// «текст без действий» в TeamEscalationView
+describe('isTeamEscalationKindKnown — виды, которые фронт знает', () => {
+  it('все виды объединения известны', () => {
+    const kinds: TeamEscalationKind[] = [
+      'blocker', 'taskFailed', 'planDeviation', 'checkFailed', 'productDecision',
+      'waveStalled', 'waveGate', 'stopped', 'waveAdded', 'needsClarification',
+      'feature_stalled', 'discussionOutcome',
+    ];
+    for (const kind of kinds) expect(isTeamEscalationKindKnown(kind)).toBe(true);
+  });
+
+  it('снятый budgetExhausted и незнакомый wire-токен — неизвестные виды', () => {
+    expect(isTeamEscalationKindKnown('budgetExhausted')).toBe(false);
+    expect(isTeamEscalationKindKnown('какой-то-новый-вид')).toBe(false);
   });
 });
 
@@ -365,10 +422,6 @@ describe('индикатор паузы планирования', () => {
   const state = (over: Partial<SessionTeamImplement> = {}): SessionTeamImplement => ({
     stage: 'planning', waveNumber: 0, plannedWaves: 0, autoWaves: true, stopped: false,
     executorPersonaIds: [], coordinatorNoCode: true, planVersion: 0,
-    budget: {
-      tasksUsed: 0, wavesUsed: 0, runsUsed: 0, retriesUsed: 0, wakeupsUsed: 0,
-      maxTasks: 6, maxWaves: 4, maxRuns: 20, maxRetries: 3, maxWakeups: 3,
-    },
     ...over,
   });
 
@@ -472,7 +525,7 @@ describe('индикатор планирования: поток событий
     ({
       type: 'team_implement', active: true, stage: 'planning', waveNumber: 0,
       autoWaves: true, coordinatorPersonaId: 'p-coord', plannerPersonaId: 'p-plan',
-      executorPersonaIds: ['p-1'], budget: null, planCardId: null, modeLocked: true,
+      executorPersonaIds: ['p-1'], planCardId: null, modeLocked: true,
       ...over,
     }) as unknown as ServerMessage;
 
@@ -611,10 +664,6 @@ describe('пульс волны: подпись бейджа — полная и
   const state = {
     stage: 'wave' as const, waveNumber: 1, plannedWaves: 2, autoWaves: true, stopped: false,
     executorPersonaIds: [], coordinatorNoCode: true, planVersion: 0,
-    budget: {
-      tasksUsed: 0, wavesUsed: 0, runsUsed: 0, retriesUsed: 0, wakeupsUsed: 0,
-      maxTasks: 6, maxWaves: 4, maxRuns: 20, maxRetries: 3, maxWakeups: 3,
-    },
   };
   const pulse = (liveness: TeamWaveLiveness, quietSeconds = 240): TeamWavePulse => ({
     stage: 'wave', waveNumber: 1, plannedWaves: 2,
@@ -705,7 +754,7 @@ describe('пульс волны: эфемерность — событие не 
     ({
       type: 'team_implement', active: true, stage: 'wave', waveNumber: 1, plannedWaves: 2,
       autoWaves: true, coordinatorPersonaId: 'p-coord', plannerPersonaId: 'p-plan',
-      executorPersonaIds: ['p-1'], budget: null, planCardId: null, modeLocked: false,
+      executorPersonaIds: ['p-1'], planCardId: null, modeLocked: false,
       ...over,
     }) as unknown as ServerMessage;
 
@@ -1119,5 +1168,104 @@ describe('карточка исхода обсуждения discussionOutcome (
     expect(teamEscalationCtxMode(false, [item('discussionOutcome', true)])).toBe(null);
     // В штабе все виды отвечаются как раньше — исход не исключение
     expect(teamEscalationCtxMode(true, [item('discussionOutcome', false)])).toBe('staff');
+  });
+});
+
+// --- Зеркало видов эскалации ↔ TeamEscalation.cs ---
+// Сторож по образцу PERSISTED_KINDS ↔ StoredMessage.cs (chatReducer.test.ts):
+// список видов живёт в ТРЁХ местах — объединение TeamEscalationKind (features/team/
+// types.ts), KNOWN_TEAM_ESCALATION_KINDS (lib/teamImplement.ts) и wire-токены
+// ToWireToken бэка (TeamEscalation.cs). Разъехались — карточка нового вида с бэка
+// молча становится «незнакомой» (только текст), либо фронт обещает действия,
+// которых у бэка нет. Источник правды — файлы репозитория: тест читает их сам,
+// а не копию списка. Путь к корню опознаётся по искомому файлу подъёмом вверх
+// (в worktree `.git` — файл, а не папка); разделители собирает path.join.
+const TEAM_ESCALATION_REL = path.join('backend', 'ClaudeHomeServer.Core', 'Models', 'TeamEscalation.cs');
+const TEAM_TYPES_REL = path.join('frontend', 'src', 'features', 'team', 'types.ts');
+const TEAM_LIB_REL = path.join('frontend', 'src', 'lib', 'teamImplement.ts');
+
+function repoFileUpwards(rel: string): string {
+  const start = path.dirname(fileURLToPath(import.meta.url));
+  for (let dir = start; ;) {
+    const candidate = path.join(dir, rel);
+    if (existsSync(candidate)) return candidate;
+    const parent = path.dirname(dir);
+    // Дошли до корня файловой системы — падаем с диагнозом, а не проходим тихо
+    if (parent === dir) throw new Error(
+      `Зеркало видов эскалации: от ${start} вверх до корня не найден ${rel}. ` +
+      'Файл переехал или переименован — почини путь, а не выключай сторож.');
+    dir = parent;
+  }
+}
+
+// Исключение: вид есть в enum бэка, но во фронтенде снят. Критерий — фронт трактует
+// его как НЕИЗВЕСТНЫЙ (текст карточки без действий). Появится следующий снятый вид —
+// вписать сюда с объяснением, иначе сторож покраснеет
+const REMOVED_FRONT_KINDS: Record<string, string> = {
+  budgetExhausted: 'вид снят вместе с бюджетом итерации (фича «Снять бюджетные лимиты», ' +
+    '12.12.2026): enum бэка остался ради чтения старых транскриптов',
+};
+
+// Wire-токены из ToWireToken бэка. Регулярка ловит ТОЛЬКО пары `Enum => "token"`
+// (ветки ToWireToken): в TeamEscalationActions.For за `=>` идёт `[` или перенос,
+// а IsInformational — без строк вовсе, поэтому там совпадений нет
+function backendWireTokens(): string[] {
+  const src = readFileSync(repoFileUpwards(TEAM_ESCALATION_REL), 'utf8');
+  const tokens = [...src.matchAll(/TeamEscalationKind\.([A-Za-z]+)\s*=>\s*"([^"]+)"/g)].map(m => m[2]);
+  // Регулярка жива: файл нашёлся, но разбор дал пустоту — значит изменился синтаксис,
+  // и сравнение ниже было бы сравнением с пустым списком
+  expect(tokens.length, `в ${TEAM_ESCALATION_REL} не разобрано ни одной пары ToWireToken — проверь регулярку`)
+    .toBeGreaterThan(10);
+  return tokens;
+}
+
+// Объединение TeamEscalationKind во фронте: строки `| 'token'` внутри объявления.
+// Граница блока — следующая ПУСТАЯ строка, а не первая `;`: в комментариях объединения
+// точка с запятой встречается («(ASK-карточки); без кнопок…») — по ней разбор обрезался бы
+function frontUnionKinds(): string[] {
+  const src = readFileSync(repoFileUpwards(TEAM_TYPES_REL), 'utf8');
+  const start = src.indexOf('export type TeamEscalationKind =');
+  if (start < 0) throw new Error(`в ${TEAM_TYPES_REL} не найдено объявление TeamEscalationKind`);
+  const end = src.indexOf('\n\n', start);
+  const block = end < 0 ? src.slice(start) : src.slice(start, end);
+  const kinds = [...block.matchAll(/^\s*\|\s*'([A-Za-z_]+)'/gm)].map(m => m[1]);
+  // Регулярка жива: объявление найдено, но ни один вид не разобран — синтаксис разъехался
+  if (kinds.length === 0) throw new Error(`в ${TEAM_TYPES_REL} в объявлении TeamEscalationKind не разобрано ни одного вида — проверь регулярку`);
+  return kinds;
+}
+
+// Зеркало KNOWN_TEAM_ESCALATION_KINDS в lib/teamImplement.ts
+function frontKnownKinds(): string[] {
+  const src = readFileSync(repoFileUpwards(TEAM_LIB_REL), 'utf8');
+  const m = src.match(/KNOWN_TEAM_ESCALATION_KINDS[\s\S]*?new Set\(\[([\s\S]*?)\]\)/);
+  if (!m) throw new Error(`в ${TEAM_LIB_REL} не найден KNOWN_TEAM_ESCALATION_KINDS`);
+  return [...m[1].matchAll(/'([A-Za-z_]+)'/g)].map(x => x[1]);
+}
+
+describe('Зеркало видов эскалации ↔ TeamEscalation.cs', () => {
+  it('объединение фронта совпадает с wire-токенами бэка (кроме снятых видов)', () => {
+    const back = new Set(backendWireTokens());
+    const union = frontUnionKinds();
+
+    // Протухшее исключение — такая же красная лампа, как расхождение списков
+    expect(Object.keys(REMOVED_FRONT_KINDS).filter(k => !back.has(k)),
+      `исключение REMOVED_FRONT_KINDS протухло: вида ${Object.keys(REMOVED_FRONT_KINDS).join(', ')} в ${TEAM_ESCALATION_REL} больше нет`)
+      .toEqual([]);
+
+    const missingOnFront = backendWireTokens().filter(k => !union.includes(k) && !(k in REMOVED_FRONT_KINDS));
+    expect(missingOnFront,
+      `бэкенд шлёт виды, которых нет в объединении ${TEAM_TYPES_REL}: ${missingOnFront.join(', ')}. ` +
+      'Добавить их в объединение и KNOWN_TEAM_ESCALATION_KINDS')
+      .toEqual([]);
+
+    const missingInBack = union.filter(k => !back.has(k));
+    expect(missingInBack,
+      `в объединении ${TEAM_TYPES_REL} есть виды без wire-токена в ${TEAM_ESCALATION_REL}: ${missingInBack.join(', ')}. ` +
+      'Бэкенд их не шлёт — убрать из объединения')
+      .toEqual([]);
+  });
+
+  it('KNOWN совпадает с объединением — ни вид не потерялся между зеркалами', () => {
+    expect([...frontUnionKinds()].sort()).toEqual([...frontKnownKinds()].sort());
   });
 });

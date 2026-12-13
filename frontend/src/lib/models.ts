@@ -3,8 +3,12 @@
 // ошибке — статический fallback. Паттерн стора — как у featureFlags.ts.
 // Пустое value → флаг --model не передаётся (дефолтная модель CLI).
 
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { api } from './api';
+import { getMeSnapshot } from './defaultPersona';
+import { getProjectCapabilities } from './projectCapabilities';
+import { PROJECT_CATALOG_LOADING, providerKeyOf, type ModelCatalog } from './modelCatalog';
+import type { Project } from '../types';
 
 export interface ModelOption {
   value: string;
@@ -129,30 +133,42 @@ const CLAUDE_DESC_RU: Record<string, string> = {
   'haiku': 'Самая быстрая · короткие ответы',
 };
 
+// Форма ответа GET /api/models (глобального и проектного — контракт один, проекция
+// отличается лишь составом строк): разбор строк в пикерные общий для обоих каталогов
+interface CatalogResponse {
+  models: { value: string; displayName: string; description?: string | null; provider?: string | null; contextWindow?: number | null; isCurated?: boolean; resolvedVersion?: string | null; supportsImages?: boolean | null; name?: string | null }[];
+  providers?: Record<string, ProviderCapabilities>;
+  assignments?: Record<string, string | null>;
+}
+
+// Строки каталога в пикерный вид. value 'default' у CLI означает «модель по умолчанию»
+// — маппим в '' (не передавать --model). Карта провайдеров нужна ДО разбора моделей:
+// ценовой класс модели берётся из capabilities её провайдера из этого же ответа.
+function toModelOptions(res: CatalogResponse, providers: Record<string, ProviderCapabilities>): ModelOption[] {
+  return res.models.map(m => ({
+    value: m.value === 'default' ? '' : m.value,
+    label: m.value === 'default' ? 'По умолчанию' : m.displayName,
+    // Claude: русский перевод по алиасу, иначе описание из CLI как есть
+    description: (m.provider ?? 'claude') === 'claude'
+      ? (CLAUDE_DESC_RU[modelFamily(m.value)] ?? m.description ?? undefined)
+      : (m.description ?? undefined),
+    provider: m.provider ?? undefined,
+    contextWindow: m.contextWindow ?? undefined,
+    curated: m.isCurated ?? true,
+    resolvedVersion: m.resolvedVersion ?? undefined,
+    supportsImages: m.supportsImages ?? undefined,
+    name: m.name ?? undefined,
+    // Цена модели — класс её провайдера (класс считает бэк, SpendCostTiers)
+    costTier: providers[m.provider ?? 'claude']?.costTier ?? null,
+  }));
+}
+
 // Загрузить список с сервера (вызывается при старте после проверки auth).
-// value 'default' у CLI означает «модель по умолчанию» — маппим в '' (не передавать --model).
 export async function loadModels(): Promise<void> {
   try {
     const res = await api.models.list();
-    // Карта провайдеров нужна ДО разбора моделей: ценовой класс модели берётся из
-    // capabilities её провайдера из этого же ответа
     const providers = res.providers ? { claude: CLAUDE_CAPS, ...res.providers } : _providers;
-    const opts: ModelOption[] = res.models.map(m => ({
-      value: m.value === 'default' ? '' : m.value,
-      label: m.value === 'default' ? 'По умолчанию' : m.displayName,
-      // Claude: русский перевод по алиасу, иначе описание из CLI как есть
-      description: (m.provider ?? 'claude') === 'claude'
-        ? (CLAUDE_DESC_RU[modelFamily(m.value)] ?? m.description ?? undefined)
-        : (m.description ?? undefined),
-      provider: m.provider ?? undefined,
-      contextWindow: m.contextWindow ?? undefined,
-      curated: m.isCurated ?? true,
-      resolvedVersion: m.resolvedVersion ?? undefined,
-      supportsImages: m.supportsImages ?? undefined,
-      name: m.name ?? undefined,
-      // Цена модели — класс её провайдера (класс считает бэк, SpendCostTiers)
-      costTier: providers[m.provider ?? 'claude']?.costTier ?? null,
-    }));
+    const opts = toModelOptions(res, providers);
     if (opts.length > 0) {
       _models = opts;
       _providers = providers;
@@ -162,6 +178,95 @@ export async function loadModels(): Promise<void> {
   } catch {
     // сервер недоступен/ошибка — остаёмся на fallback
   }
+}
+
+// ===== Проектный каталог (B4 → F1) =====
+// Ключ — владелец + projectId; глобальный каталог — отдельный слот (без ключа,
+// загрузка выше). Конкурентность (постановка F1): два проекта — отдельные запросы;
+// на ключ актуальна ПОСЛЕДНЯЯ версия запроса, поздний (старой версии) ответ
+// отбрасывается проверкой версии ниже. Пока грузится или при отказе — пустая
+// проекция: глобальные варианты не подставляются, исключение не улетает.
+
+const _projectCatalogs = new Map<string, ModelCatalog>();
+// Версия каждого начатого запроса по ключу: последняя — актуальная
+const _catalogVersions = new Map<string, number>();
+const _projectListeners = new Set<() => void>();
+
+function emitProjectCatalogs(): void {
+  _projectListeners.forEach(fn => fn());
+}
+
+// Ключ кэша проекции: владелец + projectId (снимок /auth/me — тот же человек, чьи
+// данные показывает вкладка; до прихода /me владелец пуст, ключ стабилен в рамках
+// сессии). Глобальный каталог ключа не имеет — слот отдельный.
+export function projectCatalogKey(projectId: string): string {
+  return `${getMeSnapshot().userId ?? ''}#${projectId}`;
+}
+
+export function getProjectCatalog(projectId: string): ModelCatalog | undefined {
+  return _projectCatalogs.get(projectCatalogKey(projectId));
+}
+
+export function subscribeProjectCatalogs(fn: () => void): () => void {
+  _projectListeners.add(fn);
+  return () => _projectListeners.delete(fn);
+}
+
+// Запросить проекцию проекта (GET /api/models?projectId=). Готовую (ready) не
+// перечитываем — запрос на каждый рендер не уходит. Версия: на ключ актуальна
+// последняя начатая версия запроса — поздний ответ старой версии отбрасывается
+// (мутация-сторож: убрать проверку версии в apply — ProjectCatalogRace краснеет).
+// Отказ — status 'error' и пустая проекция: промис не бросает.
+export function loadProjectCatalog(projectId: string): Promise<void> {
+  const key = projectCatalogKey(projectId);
+  if (_projectCatalogs.get(key)?.status === 'ready') return Promise.resolve();
+  const version = (_catalogVersions.get(key) ?? 0) + 1;
+  _catalogVersions.set(key, version);
+  _projectCatalogs.set(key, PROJECT_CATALOG_LOADING);
+  emitProjectCatalogs();
+  return (async () => {
+    let result: ModelCatalog;
+    try {
+      const res = await api.models.list(projectId);
+      const providers = { claude: CLAUDE_CAPS, ...(res.providers ?? {}) };
+      result = {
+        models: toModelOptions(res, providers),
+        providers,
+        assignments: res.assignments ?? {},
+        status: 'ready',
+      };
+    } catch {
+      result = { models: [], providers: {}, assignments: {}, status: 'error' };
+    }
+    // Проверка версии ответа: пока запрос шёл, по ключу могла начаться более новая
+    // версия — этот ответ поздний и стор НЕ трогает (иначе чужой/устаревший снимок).
+    if (_catalogVersions.get(key) !== version) return;
+    _projectCatalogs.set(key, result);
+    emitProjectCatalogs();
+  })();
+}
+
+// Реактивный проектный каталог для компонентов: подписка на стор и запуск загрузки
+// (один раз на ключ — повторные рендеры запрос не плодят, ready не перечитывается).
+// projectId null/undefined — чат вне проекции (серверный проект, личный чат):
+// null — пикер остаётся на глобальном каталоге без projectId.
+export function useProjectCatalog(projectId: string | null | undefined): ModelCatalog | null {
+  useEffect(() => {
+    if (projectId) void loadProjectCatalog(projectId);
+  }, [projectId]);
+  return useSyncExternalStore(
+    subscribeProjectCatalogs,
+    () => (projectId ? getProjectCatalog(projectId) ?? PROJECT_CATALOG_LOADING : null),
+    () => null,
+  );
+}
+
+// Область каталога пикера чата (F1): ЛОКАЛЬНЫЙ проект (host='device' в матрице
+// capabilities, ADR-016 §4 — не deviceId и не isLocal движка) запрашивает проекцию
+// GET /api/models?projectId=; серверный проект и личный чат (проекта нет) — глобальный
+// каталог без projectId.
+export function localProjectCatalogId(project: Project | null | undefined): string | null {
+  return project?.id && getProjectCapabilities(project).host === 'device' ? project.id : null;
 }
 
 // Модель, которая стоит за пунктом «По умолчанию» для места. Пусто — назначение ведёт
@@ -265,11 +370,10 @@ const VIRTUAL_PROVIDER_LABELS: Record<string, string> = {
   'openrouter-direct': 'OpenRouter · прямой вызов',
 };
 
-// Ключ провайдера из ключа аккаунта («opencode-go#2» → «opencode-go»); прочее — как есть
-export function providerKeyOf(key: string): string {
-  const i = key.indexOf('#');
-  return i < 0 ? key : key.slice(0, i);
-}
+// Ключ провайдера из ключа аккаунта («opencode-go#2» → «opencode-go»); прочее — как есть.
+// Реализация переехала в чистый модуль modelCatalog (хелперы providerLimit не тянут
+// тяжёлые зависимости этого файла); здесь — реэкспорт для существующих потребителей
+export { providerKeyOf };
 
 // Ключи, по которым запрашиваются лимиты провайдера: по ключу на аккаунт, если подписок
 // несколько, иначе сам провайдер
@@ -423,6 +527,18 @@ export function modelRowLabel(value: string, label: string, description?: string
     return value;
   }
   return rowName;
+}
+
+// Короткое имя модели для кнопки композера и чипа «Чем» мобильной губы (R-МОБ-2,
+// R-МОБ-2-д): тот же источник, что и строки меню пикера — modelRowLabel по каталогу
+// (поле Name, иначе эвристика по подписи/описанию), для моделей не из каталога —
+// modelLabel (DisplayName). Чип и меню должны называть модель одинаково: «Opus»,
+// а не «Сильная» — репро d0274363. Пустое значение (модель не выбрана) — «Модель»,
+// как плашка десктопа.
+export function modelNameFor(value: string | null | undefined, models: ModelOption[]): string {
+  if (!value) return 'Модель';
+  const m = models.find(x => x.value === value);
+  return m ? modelRowLabel(m.value, m.label, m.description, m.name) : modelLabel(value);
 }
 
 // Размер контекстного окна модели (токены) для индикатора заполнения.

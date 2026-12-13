@@ -273,6 +273,61 @@ public class HygieneTriggersTests : IDisposable
     }
 
     [Fact]
+    public async Task УступкаСборкам_ПродолжаетСНеобработанного_ПовторноНеЖдёт()
+    {
+        var gate = new BuildConcurrencyGate(2);
+        var spec = new ProcessSpec { FileName = "dotnet", Args = [], Heavy = true };
+        using var slot = gate.TryAcquire(spec)!;
+        var exec = new HygieneExecutor(new GitService(new LocalOnlyFactory()),
+            NullLogger<HygieneExecutor>.Instance) { Gate = gate };
+        var cursor = new HygieneCursor("p", "a", DateTime.UtcNow);
+        var checkedPaths = new List<string>();
+        var resumes = 0;
+        BuildSlot? next = null;
+        var result = await exec.ExecuteAsync([.. new[] { "a", "b", "c" }.Select(path =>
+                new HygieneCandidate("p", null, "root", path, null, HygieneAction.CleanArtifacts, "тест"))],
+            Options(), cursor, (c, _) =>
+            {
+                checkedPaths.Add(c.TreePath);
+                next = gate.TryAcquire(spec);
+                return Task.FromResult<string?>("дерево заняли");
+            }, CancellationToken.None, resumeAfterBuild: _ =>
+            {
+                resumes++;
+                slot.Dispose();
+                return Task.FromResult(true);
+            });
+        next?.Dispose();
+        resumes.Should().Be(1);
+        checkedPaths.Should().Equal("b");
+        result.Skipped.Should().Be(1);
+        result.Cleaned.Should().Be(0);
+        result.Cursor.Should().Be(cursor);
+        result.Aborted.Should().Contain("BuildConcurrencyGate");
+    }
+
+    [Fact]
+    public async Task УступкаСборкам_ОжиданиеНеОбнуляетБюджет()
+    {
+        var gate = new BuildConcurrencyGate(1);
+        using var slot = gate.TryAcquire(new ProcessSpec { FileName = "dotnet", Args = [], Heavy = true })!;
+        var now = DateTime.UtcNow;
+        var exec = new HygieneExecutor(new GitService(new LocalOnlyFactory()),
+            NullLogger<HygieneExecutor>.Instance) { Gate = gate, UtcNow = () => now };
+        var result = await exec.ExecuteAsync(
+            [new HygieneCandidate("p", null, "root", "wt", null, HygieneAction.CleanArtifacts, "тест")],
+            Options(), null, (_, _) => throw new InvalidOperationException("бюджет исчерпан"),
+            CancellationToken.None, resumeAfterBuild: _ =>
+            {
+                slot.Dispose();
+                now = now.AddDays(1);
+                return Task.FromResult(true);
+            });
+        result.Aborted.Should().Contain("бюджет прохода");
+        result.Cursor.Should().BeNull();
+    }
+
+    [Fact]
     public async Task УступкаСборкам_СвободныеСлоты_ПроходИдёт()
     {
         // Контроль: при свободных слотах (Available == Limit) уступки нет — проход не прерывается ею
@@ -294,6 +349,49 @@ public class HygieneTriggersTests : IDisposable
 
         outcome.Aborted.Should().BeNull("при Available == Limit уступки нет, проход дошёл до конца");
         outcome.Skipped.Should().Be(1, "объект пропущен перепроверкой, а не уступкой");
+    }
+
+    // Ручная чистка НЕ уступает тяжёлым сборкам (yieldToHeavyBuilds: false): гейт занят,
+    // но ручной проход удаляет объект плана. Мутация «убрать условие признака» в исполнителе
+    // краснит этот тест: проход обрывается уступкой, Removed = 0. Реальный git — снос
+    // force:false на чистом дереве; пути через Path.GetTempPath, без Task.Delay.
+    [Fact]
+    public async Task РучнойПроход_ПриЗанятомГейте_НеУступает_ИУдаляетОбъект()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "hygiene_manual_noyield_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var git = new GitService(new LocalOnlyFactory());
+            var repo = Path.Combine(root, "repo");
+            Directory.CreateDirectory(repo);
+            await git.InitAsync(null, repo);
+            CommitOld(repo, "base.txt", "a", "2026-01-01T00:00:00Z");
+            var wt = Path.Combine(root, "wt");
+            await git.WorktreeAddAsync(null, repo, wt, "feat/wt");
+
+            // Оба слота заняты: авто-проход здесь уступил бы (пара тестов выше, c4)
+            var gate = new BuildConcurrencyGate(2);
+            gate.TryAcquire(new ProcessSpec { FileName = "dotnet", Args = [], Heavy = true }).Should().NotBeNull();
+            gate.TryAcquire(new ProcessSpec { FileName = "dotnet", Args = [], Heavy = true }).Should().NotBeNull();
+            gate.Available.Should().Be(0);
+
+            var exec = new HygieneExecutor(git, NullLogger<HygieneExecutor>.Instance) { Gate = gate };
+            var candidates = new[]
+            {
+                new HygieneCandidate("p1", null, repo, wt, "sha", HygieneAction.RemoveWorktree, "тест"),
+            };
+
+            var outcome = await exec.ExecuteAsync(candidates, Options(), null,
+                (c, ct) => Task.FromResult<string?>(null), CancellationToken.None, yieldToHeavyBuilds: false);
+
+            outcome.Aborted.Should().BeNull("ручной проход не уступает сборкам");
+            outcome.Removed.Should().Be(1, "ручной проход удаляет объект плана при занятом гейте");
+            Directory.Exists(wt).Should().BeFalse("дерево worktree реально снесено");
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch (Exception) { /* временный каталог — не критично */ }
+        }
     }
 
     // === S7/c3: закрытие обычной задачи чистит артефакты на реальном git ===

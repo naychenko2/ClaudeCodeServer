@@ -15,8 +15,10 @@ const {
 type AudioVoice = import('./api').AudioVoice;
 
 const NOW = new Date('2026-10-01T12:00:00Z');
-// Все поставщики заведены: каталог сервера вернул каждый ключ
-const ALL_KEYS = new Set(['local', 'fal', 'higgsfield', 'yandex']);
+// Все поставщики заведены: каталог сервера вернул каждого, все доступны
+const cat = (...keys: string[]) =>
+  new Map(keys.map(k => [k, { available: true, reason: null as string | null }]));
+const ALL_KEYS = cat('local', 'fal', 'higgsfield', 'yandex');
 
 function voice(over: Partial<AudioVoice> = {}): AudioVoice {
   return {
@@ -69,26 +71,43 @@ describe('список голосов', () => {
     // Каталог не загружен — не обещаем ничего
     expect(whereWorks(voice(), null, NOW)).toEqual([]);
     // Пустой каталог (на площадке RR ключей нет) — таблица пуста
-    expect(whereWorks(voice(), new Set(), NOW)).toEqual([]);
+    expect(whereWorks(voice(), new Map(), NOW)).toEqual([]);
     // Только local: облачных строк нет, даже если клон у поставщика «не создан»
-    const local = whereWorks(voice(), new Set(['local']), NOW).map(r => r.key);
+    const local = whereWorks(voice(), cat('local'), NOW).map(r => r.key);
     expect(local).toEqual(['local-tts', 'local-vc']);
     // Только fal: строки fal есть, higgsfield и Яндекса нет
-    const fal = whereWorks(voice(), new Set(['fal']), NOW).map(r => r.key);
+    const fal = whereWorks(voice(), cat('fal'), NOW).map(r => r.key);
     expect(fal).toEqual(['minimax', 'falQwen']);
+    // Яндекса в каталоге нет (ключ не задан) — строки «Яндекс» нет вовсе, не «серая с пометкой»
+    expect(whereWorks(voice(), cat('local', 'fal'), NOW).map(r => r.key)).not.toContain('yandex');
     // RVC-голос без local в каталоге работать негде — таблица пуста
     const rvc = voice({ kind: 'rvc', providers: [{ provider: 'rvc', state: 'ok', createdAt: '2026-09-30T00:00:00Z', lastUsedAt: null }] });
-    expect(whereWorks(rvc, new Set(['fal']), NOW)).toEqual([]);
-    expect(whereWorks(rvc, new Set(['local']), NOW).map(r => r.key)).toEqual(['local-rvc', 'others']);
+    expect(whereWorks(rvc, cat('fal'), NOW)).toEqual([]);
+    expect(whereWorks(rvc, cat('local'), NOW).map(r => r.key)).toEqual(['local-rvc', 'others']);
+  });
+
+  it('«Где работает»: настроен, но недоступен — строка есть с причиной, а не «работает»', () => {
+    // Каталог: local настроен (тумблеры включены), но сервис не отвечает — available=false
+    const down = new Map([['local', { available: false, reason: 'Поставщик сейчас недоступен' }]]);
+    const rows = whereWorks(voice(), down, NOW);
+    expect(rows.map(r => r.status)).toEqual(['unavailable', 'unavailable']);
+    expect(rows[0].note).toBe('Поставщик сейчас недоступен');
+    // Причина из каталога проходит в строку как есть
+    const quota = new Map([['fal', { available: false, reason: 'Закончилась квота' }]]);
+    const fal = whereWorks(voice(), quota, NOW);
+    expect(fal.map(r => r.status)).toEqual(['unavailable', 'unavailable']);
+    expect(fal.every(r => r.note === 'Закончилась квота')).toBe(true);
+    // Доступный поставщик остаётся обычным: «работает»/«не создан»
+    expect(whereWorks(voice(), cat('local'), NOW).map(r => r.status)).toEqual(['ok', 'ok']);
   });
 
   it('подсказка формы нового голоса упоминает только заведённых поставщиков', () => {
     expect(newVoiceHint(null)).toBeNull();
-    expect(newVoiceHint(new Set())).toBeNull();
-    expect(newVoiceHint(new Set(['local']))).toBe('Голос сразу работает у локальных моделей и Seed-VC.');
-    expect(newVoiceHint(new Set(['fal'])))
+    expect(newVoiceHint(new Map())).toBeNull();
+    expect(newVoiceHint(cat('local'))).toBe('Голос сразу работает у локальных моделей и Seed-VC.');
+    expect(newVoiceHint(cat('fal')))
       .toBe('У fal клон создаётся при первом запуске — цену покажем заранее.');
-    expect(newVoiceHint(new Set(['fal', 'higgsfield'])))
+    expect(newVoiceHint(cat('fal', 'higgsfield')))
       .toBe('У fal и Higgsfield клон создаётся при первом запуске — цену покажем заранее.');
     expect(newVoiceHint(ALL_KEYS))
       .toBe('Голос сразу работает у локальных моделей и Seed-VC. У fal и Higgsfield клон создаётся при первом запуске — цену покажем заранее.');

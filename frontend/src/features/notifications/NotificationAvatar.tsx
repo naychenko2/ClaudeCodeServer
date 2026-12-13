@@ -1,17 +1,10 @@
 import { C, R, FONT } from '../../lib/design';
 import { agentDotColor } from '../../components/AgentSelector';
-import { PersonaAvatar } from '../personas/PersonaAvatar';
-import { getPersonaById, usePersonasVersion } from '../../lib/personas';
+import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
+import { getPersonaById, personaInitials, usePersonasVersion } from '../../lib/personas';
+import { personaLabel } from '../../lib/personaDisplay';
 import { KIND_META, TOAST_META } from './kindMeta';
 import type { NotificationKind } from '../../types';
-
-// Инициалы из имени: две первые буквы (по словам, иначе первые две буквы слова)
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return '?';
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return (parts[0][0] + parts[1][0]).toUpperCase();
-}
 
 // Аватар уведомления. Форма несёт различие «кто написал»:
 //  • персона → КРУГ (лицо): живая персона из стора рендерится полноценным PersonaAvatar
@@ -43,7 +36,7 @@ export function NotificationAvatar({ personaId, personaName, personaColor, kind,
           fontFamily: FONT.sans, fontWeight: 700, fontSize: Math.round(size * 0.4), lineHeight: 1,
         }}
       >
-        {initials(personaName)}
+        {personaInitials(personaName)}
       </div>
     );
   }
@@ -92,9 +85,7 @@ export function hasPersona(n: { personaId?: string; personaName?: string }): boo
 // имя/роль хранятся в самом уведомлении, переживают удаление персоны)
 export function notifPersonaLabel(n: { personaName?: string; personaRole?: string }): string {
   if (!n.personaName) return '';
-  return n.personaRole && n.personaRole.trim()
-    ? `${n.personaRole.trim()} (${n.personaName})`
-    : n.personaName;
+  return personaLabel({ role: n.personaRole, name: n.personaName });
 }
 
 // Токен цвета акцента уведомления: персона → её цвет, иначе цвет вида

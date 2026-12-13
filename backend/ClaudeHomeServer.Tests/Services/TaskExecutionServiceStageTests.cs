@@ -264,6 +264,52 @@ public class TaskExecutionServiceStageTests : IDisposable
         ex.Should().NotBeOfType<FeatureRouteLaunchException>();
     }
 
+    // --- S-AP (A6): гейт согласования с ОДНИМ родителем --------------------------
+    // Артефакт, завершающийся ДО решения (plan-задача режима task): Update Done → pending
+    // (явный Approval маршрута). Запуск step-задачи (единственный родитель — plan, After.Count==1)
+    // блокируется НА ОБЕИХ входах: ExecuteAsync (гейт до claim'а) и ExecuteClaimedAsync
+    // (повторный гейт после claim'а). Мутация «гейт только при ≥2 родителях» красит тест.
+    [Fact]
+    public async Task Execute_РодительЖдётСогласования_ОдинРодитель_ОтказНаОбоихВходах()
+    {
+        var epic = _tasks.Create(null, Owner, new CreateTaskRequest("фича", Role: TaskRoles.Feature));
+        _tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
+        {
+            TemplateId = "tpl-approval", Scope = "global", ConfirmedVersion = 1, ConfirmedAt = DateTime.UtcNow,
+            Stages =
+            [
+                new() { Id = "plan", Role = TaskRoles.Plan, Approval = true },
+                new() { Id = "step", Role = TaskRoles.Step, After = ["plan"] },
+            ],
+        });
+        // Артефакт, завершающийся ДО решения: plan-задача режима task → Done → pending.
+        var artifact = _tasks.Create(null, Owner, new CreateTaskRequest("План фичи",
+            FeatureId: epic.Id, Role: TaskRoles.Plan, StageId: "plan"));
+        Done(artifact);
+        _tasks.GetById(artifact.Id)!.StageDecision!.State.Should().Be(StageDecisionStates.Pending);
+
+        var step = _tasks.Create(null, Owner, new CreateTaskRequest("шаг", FeatureId: epic.Id,
+            Role: TaskRoles.Step, StageId: "step", Assignee: TaskItemAssignee.Claude));
+
+        // Вход 1: ExecuteAsync — отказ ДО claim'а и подъёма процесса.
+        var act = async () => await _sut.ExecuteAsync(step, auto: false);
+        (await act.Should().ThrowAsync<FeatureRouteLaunchException>()).Which.Message
+            .Should().Contain("ждёт согласования").And.Contain("v1");
+        _tasks.GetById(step.Id)!.ClaudeStartedAt.Should().BeNull("отказ — до подъёма процесса");
+
+        // Вход 2: ExecuteClaimedAsync (повторный гейт после claim'а) — тот же отказ.
+        var act2 = async () => await ExecuteClaimed(step);
+        (await act2.Should().ThrowAsync<FeatureRouteLaunchException>()).Which.Message
+            .Should().Contain("ждёт согласования");
+        _tasks.GetById(step.Id)!.ClaudeStartedAt.Should().BeNull("исполнитель не стартовал");
+
+        // После согласования человека гейт открыт: запуск уходит дальше гейта
+        // (дальше — подъём процесса, в тесте его нет; отказ маршрута не приходит).
+        _tasks.DecideStageResult(artifact.Id, 1, StageDecisionStates.Approved, null, Owner);
+        var ex = await Record.ExceptionAsync(async () => await _sut.ExecuteAsync(step, auto: false));
+        ex.Should().NotBeOfType<FeatureRouteLaunchException>();
+    }
+
     // --- Повторный гейт после claim'а (R-B3, major) ----------------------------
     // ExecuteClaimedAsync зовём напрямую, как в Hold_RecheckAfterClaim_RefusesBeforeFirstTurn:
     // claim взят, первый гейт ПРОЙДЕН (утверждаем его явно), состояние меняется между ними.

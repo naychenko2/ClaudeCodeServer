@@ -386,6 +386,16 @@ JSON ниже — единственное описание формы для ф
             "wireParam": "resolution"
           } }
       ]
+    },
+    {
+      "key": "local",
+      "label": "Локальные модели",
+      "priceUnit": "free",
+      "available": true,
+      "models": [
+        { "id": "sana-video-2.5", "label": "SANA-Video 2.5", "durations": [5], "aspects": ["16:9"], "sound": true, "lastFrame": false,
+          "experimental": true, "textOnly": true }
+      ]
     }
   ],
   "autoModelId": "auto",
@@ -393,6 +403,9 @@ JSON ниже — единственное описание формы для ф
   "autoProviders": ["local", "fal", "higgsfield"]
 }
 ```
+
+`textOnly` — модель снимает только по тексту: кадры A и B не принимает. Признак стоит у моделей, не берущих кадр;
+у остальных поле не пишется — формат старых записей каталога не меняется.
 
 #### VideoSceneDto
 

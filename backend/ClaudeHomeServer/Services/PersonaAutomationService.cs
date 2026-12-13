@@ -166,7 +166,7 @@ public sealed class PersonaAutomationService : IDisposable, Execution.IDeviceOnl
         // моделей» — CheapTextRunner.RunAsync внутри EventFailsGateAsync. Фейл-открыто:
         // сомнение/ошибка/недоступность → реагируем как обычно.
         if (!bypassThrottle && rule.Condition?.OnlyIf is { } onlyIf && !string.IsNullOrWhiteSpace(onlyIf)
-            && await EventFailsGateAsync(rule, ev, onlyIf, persona.OwnerId))
+            && await EventFailsGateAsync(rule, ev, onlyIf, persona.OwnerId, IsRuleProjectLocal(persona)))
         {
             MarkResult(state, "gated");
             return;
@@ -247,9 +247,18 @@ public sealed class PersonaAutomationService : IDisposable, Execution.IDeviceOnl
         MarkResult(state, "fired");
     }
 
+    // B5 (фича «Запрещённые провайдеры в локальных проектах»): проектный чат правила —
+    // локальный ли (тот же резолв, что у RuleDeviceGate: OwnProjectId персоны → реестр →
+    // ProjectCapabilities). Шаг запрещённого провайдера в цепочке раннера пропускается.
+    private bool IsRuleProjectLocal(Persona persona) =>
+        PersonaZone.OwnProjectId(persona) is { } pid
+        && _projects.GetById(pid) is { } project
+        && ProjectCapabilities.IsDeviceBound(project);
+
     // true = событие УВЕРЕННО не удовлетворяет условию OnlyIf (гейт отсекает платный ход).
     // Любая неопределённость/ошибка → false (реагируем как раньше). Локальная модель.
-    private async Task<bool> EventFailsGateAsync(PersonaAutomationRule rule, TriggerEvent ev, string onlyIf, string? ownerId)
+    private async Task<bool> EventFailsGateAsync(PersonaAutomationRule rule, TriggerEvent ev, string onlyIf,
+        string? ownerId, bool localProject = false)
     {
         try
         {
@@ -257,7 +266,9 @@ public sealed class PersonaAutomationService : IDisposable, Execution.IDeviceOnl
                 "Правило проактивности срабатывает только при выполнении условия. Реши, удовлетворяет ли " +
                 "СОБЫТИЕ этому условию. Ответь СТРОГО одним словом: yes или no.\n\n" +
                 $"Условие: {onlyIf}\n\nСобытие: {ev.Summary}";
-            var raw = await _cheap.RunAsync(Llm.LocalActionCatalog.AutomationGate, prompt, ownerId: ownerId);
+            var raw = await _cheap.RunAsync(Llm.LocalActionCatalog.AutomationGate, prompt,
+                fallbackModel: null, ownerId: ownerId, jsonFormat: null,
+                localProject: localProject, ct: default);
             var ans = raw.Trim().ToLowerInvariant();
             var no = ans.StartsWith("no") || ans.Contains("нет");
             var yes = ans.StartsWith("yes") || ans.Contains("да");
@@ -375,7 +386,10 @@ public sealed class PersonaAutomationService : IDisposable, Execution.IDeviceOnl
                 title = "Новое сообщение";
                 // Осмысленную суть пытаемся собрать локальной моделью из последнего ответа;
                 // без локали/при ошибке — понятный шаблон с названием правила.
-                body = await TrySummarizeLastReplyAsync(session.Id, ownerId)
+                body = await TrySummarizeLastReplyAsync(session.Id, ownerId,
+                    localProject: session.ProjectId is { } pid
+                        && _projects.GetById(pid) is { } project
+                        && ProjectCapabilities.IsDeviceBound(project))
                     ?? (rule is null ? "Ответ по правилу автоматизации"
                                      : $"Ответ по правилу «{rule.Name}»");
             }
@@ -412,7 +426,8 @@ public sealed class PersonaAutomationService : IDisposable, Execution.IDeviceOnl
     // Краткая осмысленная суть уведомления из последнего ответа персоны — исполнителем,
     // назначенным месту notification-summary в «Поставщиках моделей» (локаль/direct-модель/
     // слот). best-effort: ошибка/пусто → null, вызывающий оставляет шаблонный текст.
-    private async Task<string?> TrySummarizeLastReplyAsync(string sessionId, string? ownerId)
+    private async Task<string?> TrySummarizeLastReplyAsync(string sessionId, string? ownerId,
+        bool localProject = false)
     {
         try
         {
@@ -425,7 +440,10 @@ public sealed class PersonaAutomationService : IDisposable, Execution.IDeviceOnl
                 "Ниже — ответ ассистента пользователю. Сожми его СУТЬ в одно короткое предложение " +
                 "(до 120 символов) по-русски, чтобы было понятно из уведомления. " +
                 "Без вступлений и кавычек — только суть.\n\n" + Truncate(reply, 4000);
-            var summary = (await _cheap.RunAsync(Llm.LocalActionCatalog.NotificationSummary, prompt, ownerId: ownerId))?.Trim();
+            // B5: локальный проект чата — шаг запрещённого провайдера в цепочке пропускается
+            var summary = (await _cheap.RunAsync(Llm.LocalActionCatalog.NotificationSummary, prompt,
+                fallbackModel: null, ownerId: ownerId, jsonFormat: null,
+                localProject: localProject, ct: default))?.Trim();
             return string.IsNullOrWhiteSpace(summary) ? null : Truncate(summary, 200);
         }
         catch (Exception ex) { _log.LogDebug(ex, "суть уведомления для сессии {Session}", sessionId); return null; }

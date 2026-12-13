@@ -16,7 +16,7 @@ import { usePersonas, personaLabel } from '../../lib/personas';
 import { projectColor } from '../../lib/tasks';
 import { C, FONT, R, SHADOW } from '../../lib/design';
 import { PersonaAvatar } from './PersonaAvatar';
-import { useSpecialtyCatalog, specialtyLabel } from '../../lib/specialties';
+import { useSpecialtyCatalog, specialtyLabel, specialtyOf } from '../../lib/specialties';
 import { TeamMemoryPanel } from './TeamMemoryPanel';
 import { Modal, IconButton, Button, Menu, MenuItem, WaitingIndicator, ConfirmDialog } from '../../components/ui';
 import { Toolbar, PillSwitch, tbBtnPrimary } from '../../components/Toolbar';
@@ -436,7 +436,7 @@ function OverviewPanel(props: {
                   <PersonaAvatar persona={p} size={32} />
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ fontSize: 13, fontWeight: 600, color: C.textHeading, fontFamily: FONT.sans, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{personaLabel(p)}</div>
-                    {p.specialty && p.specialty !== 'none' && <span style={specialtyBadge}>{specialtyLabel(specialtyCatalog, p.specialty)}</span>}
+                    {specialtyOf(p) !== 'none' && <span style={specialtyBadge}>{specialtyLabel(specialtyCatalog, specialtyOf(p))}</span>}
                   </div>
                   <StatusDot status={status} />
                 </button>
@@ -683,7 +683,7 @@ function FormTeamDialog({ project, onClose, onCreated }: { project: Project; onC
         if (!m.on) continue;
         await api.personas.create({
           name: m.name?.trim() || 'Персона', role: m.role, description: m.description,
-          contract: { character: m.character, tone: m.tone }, specialty: m.specialty as Persona['specialty'] | undefined,
+          contract: { character: m.character, tone: m.tone }, specialty: m.specialty || undefined,
           scope: 'project', projectId: project.id, color: m.color, greeting: m.greeting, memoryEnabled: true,
           autoAvatar: true, avatarPrompt: m.avatarPrompt,
         });

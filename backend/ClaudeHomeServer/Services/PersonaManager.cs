@@ -201,11 +201,34 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
     // секций, которые у каждой «своё» (слой PromptSections нормализован: только реальные подмены)
     public IReadOnlyList<(string PersonaId, string Name, int OwnSections)> SpecialtyInheritors(
         string ownerId, PersonaSpecialty specialty) =>
-        specialty == PersonaSpecialty.None ? [] : _personas.Values
-            .Where(p => p.OwnerId == ownerId && p.Specialty == specialty)
+        specialty == PersonaSpecialty.None
+            ? []
+            : SpecialtyInheritors(ownerId, SpecialtyCatalog.KeyOf(specialty));
+
+    // То же по ключу-строке (B1a): специальность-данные реестра не имеет значения enum,
+    // поэтому наследники ищутся по эффективному ключу персоны (SpecialtyKey ?? каталог).
+    public IReadOnlyList<(string PersonaId, string Name, int OwnSections)> SpecialtyInheritors(
+        string ownerId, string specialtyKey)
+    {
+        var key = specialtyKey?.Trim() ?? "";
+        if (key.Length == 0
+            || string.Equals(key, SpecialtyCatalog.KeyOf(PersonaSpecialty.None), StringComparison.OrdinalIgnoreCase))
+            return [];
+        return _personas.Values
+            .Where(p => p.OwnerId == ownerId
+                && string.Equals(PersonaSpecialtyKey(p), key, StringComparison.OrdinalIgnoreCase))
             .OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase)
             .Select(p => (p.Id, p.Name, p.PromptSections?.Count ?? 0))
             .ToList();
+    }
+
+    // Эффективный ключ специальности персоны (SpecialtyKey ?? ключ встроенной): единая
+    // точка сравнения «та же специальность / смена» для записи (B1b). internal — им
+    // пользуются CRUD-сервис и REST-гейт тела той же сборки.
+    internal static string PersonaSpecialtyKey(Persona p) =>
+        string.IsNullOrWhiteSpace(p.SpecialtyKey)
+            ? SpecialtyCatalog.KeyOf(p.Specialty)
+            : p.SpecialtyKey.Trim();
 
     private Persona HydrateAccess(Persona p)
     {
@@ -472,8 +495,12 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
     // Признак сброса — ровно тот же, что у мутации в Update: РЕАЛЬНАЯ смена специальности у
     // персоны, у которой слой был. Одна функция на писателя и на ответ: иначе текст «сброшены»
     // мог бы прозвучать о правке, которая ничего не сбрасывала (Г4).
-    internal static bool ResetsPromptSections(Persona persona, PersonaSpecialty? requestedSpecialty) =>
-        requestedSpecialty is { } s && s != persona.Specialty && persona.PromptSections is { Count: > 0 };
+    // requestedKey (B1b) — эффективный ключ новой специальности (встроенный или реестра),
+    // сравнивается с эффективным ключом персоны (SpecialtyKey ?? KeyOf(Specialty)).
+    internal static bool ResetsPromptSections(Persona persona, string? requestedKey) =>
+        !string.IsNullOrWhiteSpace(requestedKey)
+        && !string.Equals(PersonaSpecialtyKey(persona), requestedKey.Trim(), StringComparison.OrdinalIgnoreCase)
+        && persona.PromptSections is { Count: > 0 };
 
     // Нормализация слоя секций промпта персоны (разрез 2, §2.2 и Г4) — по образцу NormalizeContract:
     // id — только из каталога SpecialtyPromptPresets, текст — в общем с UI счётчиком лимите
@@ -570,6 +597,19 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         return clean is { Count: > 0 } ? clean : null;
     }
 
+    // Д1 (B1b): нормализация пары «enum + ключ реестра» на записи. Ключ встроенной
+    // специальности в SpecialtyKey НЕ хранится (становится enum, ключ = null); непустой
+    // ключ реестра означает Specialty = None. Обеспечивает только PersonaManager: REST и
+    // MCP приходят сюда через разборщик, но прямой вызов тоже обязан соблюсти инвариант.
+    internal static (PersonaSpecialty Specialty, string? SpecialtyKey) NormalizeSpecialtyRef(
+        PersonaSpecialty specialty, string? specialtyKey)
+    {
+        var key = specialtyKey?.Trim();
+        if (string.IsNullOrEmpty(key)) return (specialty, null);
+        if (SpecialtyCatalog.TryGetByKey(key, out var builtin)) return (builtin.Specialty, null);
+        return (PersonaSpecialty.None, key);
+    }
+
     public Persona Create(string userId, string name, string? role, string? description, string? systemPrompt,
         string? model, string? effort, PersonaScope scope, string? projectId,
         string? color, string? greeting, bool memoryEnabled, List<string>? tools = null,
@@ -580,8 +620,16 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         string? tierStrong = null, string? tierMedium = null, string? tierWeak = null,
         string? effortStrong = null, string? effortMedium = null, string? effortWeak = null,
         bool? lightContext = null, PersonaGender? gender = null, string? sphereId = null,
-        bool? inheritsAccess = null, List<PromptSectionOverride>? promptSections = null)
+        bool? inheritsAccess = null, List<PromptSectionOverride>? promptSections = null,
+        // B1a: ключ специальности-данных из реестра; null/пусто — ключ выводится из Specialty
+        string? specialtyKey = null,
+        // Источники наследования роли и аватара (эпик 95956633): null — дефолт
+        // по зоне (см. PersonaInheritance.DefaultFor в теле метода)
+        PersonaInheritance? inheritance = null)
     {
+        // Д1: ключ встроенной специальности в SpecialtyKey не хранится, непустой ключ
+        // реестра означает Specialty = None
+        var (normalizedSpecialty, normalizedSpecialtyKey) = NormalizeSpecialtyRef(specialty, specialtyKey);
         var persona = new Persona
         {
             OwnerId = userId,
@@ -607,7 +655,8 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
             EffortMedium = ModelCellRules.NormalizeEffortCell(effortMedium),
             EffortWeak = ModelCellRules.NormalizeEffortCell(effortWeak),
             Effort = effort,
-            Specialty = specialty,
+            Specialty = normalizedSpecialty,
+            SpecialtyKey = normalizedSpecialtyKey,
             Scope = scope,
             ProjectId = scope == PersonaScope.Project ? projectId : null,
             SphereId = scope == PersonaScope.Sphere && !string.IsNullOrEmpty(sphereId) ? sphereId : null,
@@ -633,8 +682,18 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
             // pantheon/connect, ai/quick-create, ai/team, Onboarding не меняется); передан —
             // нормализованный набор по каталогу
             PromptSections = NormalizePromptSections(promptSections),
+            // Источники наследования роли и аватара (эпик 95956633): не передан —
+            // дефолт по зоне: проектная персона наследует оба источника «как у
+            // специальности», собственные и сферные остаются со своими значениями
+            // (флаг не пишется — их умолчания не меняются)
+            Inheritance = PersonaInheritance.Normalize(inheritance)
+                ?? PersonaInheritance.DefaultFor(scope),
             Avatar = new PersonaAvatar { Kind = PersonaAvatarKind.Initials, Color = color },
         };
+        // Явная непустая роль — значение человека: источник «роль как у специальности»
+        // снят (инвариант эпик 95956633: явное действие человека побеждает наследование)
+        if (!string.IsNullOrWhiteSpace(role) && persona.Inheritance is { Role: true })
+            persona.Inheritance.Role = false;
         // Генерация handle и вставка атомарны: без лока два одновременных Create
         // с одинаковым именем вычислили бы один и тот же слаг (гонка TOCTOU)
         lock (_saveLock)
@@ -1034,7 +1093,13 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         string? tierStrong = null, string? tierMedium = null, string? tierWeak = null,
         string? effortStrong = null, string? effortMedium = null, string? effortWeak = null,
         bool? lightContext = null, PersonaGender? gender = null, string? sphereId = null,
-        bool? inheritsAccess = null, List<PromptSectionOverride>? promptSections = null)
+        bool? inheritsAccess = null, List<PromptSectionOverride>? promptSections = null,
+        // B1b: ключ специальности-данных из реестра (смена на «свою» специальность);
+        // null — не менять, встроенная/None меняется параметром specialty
+        string? specialtyKey = null,
+        // Источники наследования роли и аватара (эпик 95956633): null — не менять;
+        // патч мержится пофлагово (null-слот — «не менять»)
+        PersonaInheritance? inheritance = null)
     {
         var persona = GetRaw(id, userId)
             ?? throw new KeyNotFoundException($"Персона не найдена: {id}");
@@ -1110,12 +1175,33 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
             // гонки «смена специальности ∥ свои секции» — одна из двух сериализаций целиком.
             // Признак — ResetsPromptSections: та же функция, которой ответ REST/MCP (P1d)
             // сообщает сброс человеку; без слоя в записи сбрасывать нечего — мутация молчит.
-            if (ResetsPromptSections(persona, specialty)) persona.PromptSections = null;
+            // Специальность (B1b): задан ровно один из параметров — specialty (встроенная/None)
+            // либо specialtyKey (ключ реестра); Д1 нормализует пару. «Смена» — сравнение
+            // эффективных ключей (SpecialtyKey ?? KeyOf(Specialty)).
+            var specialtyChanged = false;
+            if (specialtyKey is not null)
+            {
+                var normalized = NormalizeSpecialtyRef(PersonaSpecialty.None, specialtyKey);
+                var newKey = normalized.SpecialtyKey ?? SpecialtyCatalog.KeyOf(normalized.Specialty);
+                if (ResetsPromptSections(persona, newKey)) persona.PromptSections = null;
+                specialtyChanged = !string.Equals(PersonaSpecialtyKey(persona), newKey,
+                    StringComparison.OrdinalIgnoreCase);
+                persona.Specialty = normalized.Specialty;
+                persona.SpecialtyKey = normalized.SpecialtyKey;
+            }
+            else if (specialty is not null)
+            {
+                var newKey = SpecialtyCatalog.KeyOf(specialty.Value);
+                if (ResetsPromptSections(persona, newKey)) persona.PromptSections = null;
+                specialtyChanged = !string.Equals(PersonaSpecialtyKey(persona), newKey,
+                    StringComparison.OrdinalIgnoreCase);
+                persona.Specialty = specialty.Value;
+                persona.SpecialtyKey = null;
+            }
             if (promptSections is not null) persona.PromptSections = normalizedSections;
             // База «секции просмотрены» привязана к набору СТАРОЙ специальности: после смены хеш
             // другой, и без сброса все секции получили бы ложное «обновилось от специальности».
-            if (specialty is not null && specialty != persona.Specialty) persona.SectionsSeenVersion = null;
-            if (specialty is not null) persona.Specialty = specialty.Value;
+            if (specialtyChanged) persona.SectionsSeenVersion = null;
             if (scope is not null)
             {
                 persona.Scope = scope.Value;
@@ -1145,6 +1231,23 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
                 else if (inheritsAccess.Value) persona.AccessCopiedAt = null;
                 persona.InheritsAccess = inheritsAccess.Value;
             }
+            // Источники наследования роли и аватара (эпик 95956633): null — не менять
+            // (запись без признака остаётся с собственными значениями, частичная
+            // правка флаг не переворачивает); патч мержится пофлагово — независимые
+            // источники не трогают друг друга. Различитель и @handle при этом НЕ
+            // пересчитываются: закреплены при создании (эпик 95956633)
+            if (inheritance is not null)
+                persona.Inheritance = PersonaInheritance.Merge(persona.Inheritance, inheritance);
+            // Явная непустая роль ЭТОГО обновления — значение человека: источник
+            // «роль как у специальности» снят (инвариант эпик 95956633). Пустая роль
+            // (сброс) флаг НЕ снимает; ПЕРЕДАННАЯ НЕПУСТАЯ роль снимает — не любое
+            // непустое значение в записи: иначе явный патч флага {Role:true} (возврат
+            // к «как у специальности», дефект eb8856f6) тут же снимался бы же правилом,
+            // и вернуть источник было бы нечем — «возврат только через явную патч-запись
+            // флага» выполнялось бы лишь при пустой роли
+            if (role is not null && !string.IsNullOrWhiteSpace(persona.Role)
+                && persona.Inheritance is { Role: true })
+                persona.Inheritance.Role = false;
             // null — не менять; явный Unspecified — сбросить сигнал рода
             if (gender is not null) persona.Gender = gender.Value;
             // null — не менять; список — установить (полный набор нормализуется в null)
@@ -1364,6 +1467,10 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         persona.Avatar.ImageFile = imageFile;
         persona.Avatar.OriginalFile = null;
         persona.Avatar.Crop = null;
+        // Явная смена аватара — действие человека побеждает наследование: источник
+        // «картинка как у специальности» снят (инвариант эпик 95956633: наследование
+        // действует, пока человек не переопределил). У персон без признака нечего снимать
+        if (persona.Inheritance is { Avatar: true }) persona.Inheritance.Avatar = false;
         persona.UpdatedAt = DateTime.UtcNow;
         Save();
         return Hydrate(persona);
@@ -1382,6 +1489,9 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         persona.Avatar.ImageFile = imageFile;
         persona.Avatar.OriginalFile = originalFile;
         persona.Avatar.Crop = crop;
+        // Явная смена аватара — действие человека побеждает наследование: источник
+        // «картинка как у специальности» снят (см. SetAvatarImage)
+        if (persona.Inheritance is { Avatar: true }) persona.Inheritance.Avatar = false;
         persona.UpdatedAt = DateTime.UtcNow;
         Save();
         return Hydrate(persona);
@@ -1397,6 +1507,9 @@ public class PersonaManager : IPersonaLookup, IPersonaResolver, IPersonaAvatarSt
         persona.Avatar.Kind = PersonaAvatarKind.Image;
         persona.Avatar.ImageFile = imageFile;
         persona.Avatar.Crop = crop;
+        // Явная смена аватара — действие человека побеждает наследование: источник
+        // «картинка как у специальности» снят (см. SetAvatarImage)
+        if (persona.Inheritance is { Avatar: true }) persona.Inheritance.Avatar = false;
         persona.UpdatedAt = DateTime.UtcNow;
         Save();
         return Hydrate(persona);

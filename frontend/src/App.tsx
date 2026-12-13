@@ -70,10 +70,10 @@ import { CalendarPage } from './features/tasks/CalendarPage'
 // Раздел «Заметки» приходит из реестра подсистем (manifest.tab, ленивый компонент):
 // прямой импорт страницы здесь больше не нужен — каркас резолвит его по ключу
 // раздела. См. lib/subsystems/registry.
-import { PersonasPage } from './features/personas/PersonasPage'
+import { PersonasStudioScreen } from './pages/personas/PersonasStudioScreen'
 import { ensureNotificationsSubscribed } from './lib/notifications'
 import { KnowledgePage } from './features/knowledge/KnowledgePage'
-import { SpecialtiesPage } from './features/personas/SpecialtiesPage'
+import { SpecialtiesStudioScreen } from './pages/specialties/SpecialtiesStudioScreen'
 import { NotificationsPage } from './features/notifications/NotificationsPage'
 import { HomePage } from './pages/HomePage'
 import { WallPage } from './pages/WallPage'
@@ -115,6 +115,47 @@ function isDevUiKitHash(): boolean {
 
 function isDevTeamPlanSimHash(): boolean {
   return window.location.hash === '#/team-plan-sim';
+}
+
+// Ревью ee2959e0 (возврат QA-2): соответствует ли снимок текущему адресу. Внешняя
+// смена hash (вставка адреса в строку, кликовая ссылка) в браузере порождает
+// popstate РАНЬШЕ hashchange (порядок ["popstate","hashchange"]), но запись
+// истории при этом НЕ новая: браузер переиспользует текущую, и её снимок
+// принадлежит СТАРОМУ адресу. Настоящий обход истории («назад/вперёд») —
+// обратный случай: снимок записан в ту же запись, что и её hash (navPush/
+// navReplace пишут их вместе через toHash), поэтому поля совпадают.
+// Без этой сверки гейт обхода глушил ВНЕШНИЙ hashchange целиком: ветки
+// глубоких адресов (чат, фича, специальности) видели маркер и выходили —
+// раздел не открывался вовсе.
+function snapshotMatchesHash(s: NavSnapshot | null, hash: string): boolean {
+  const t = parseHash(hash);
+  if (!s || !t || s.screen !== t.screen) return false;
+  if (s.screen === 'project') {
+    // Адрес несёт только id проекта: полное совпадение снимка невозможно,
+    // сверяем глубокие поля, которые toHash кладёт сегментами. Приоритет
+    // сегментов у toHash: task > file > board > feature > chatId — chatId
+    // попадает в адрес, только когда ни одно из полей выше не задано.
+    // Страница фичи из чата несёт в снимке {feature, chatId} (navPush
+    // WorkspacePage), а в адресе — лишь /feature/{fid}: сверять chatId,
+    // которого в адресе нет, значит НИКОГДА не совпадать со своей же
+    // записью — настоящий обход истории к такой записи не ставил бы маркер
+    // обхода, гейт пропускал бы cc-open-url, и страница повторо-открывалась
+    // бы (дубль записи, стёртый указатель «← К чату»). Поэтому chatId
+    // сверяем только когда toHash его действительно кладёт в адрес.
+    const chatIdInHash = !s.task && !s.file && !s.board && !s.feature;
+    return (chatIdInHash ? (s.chatId ?? null) === (t.chatId ?? null) : true)
+      && (s.task ?? null) === (t.taskId ?? null)
+      && (s.file ?? null) === (t.file ?? null)
+      && (s.board ?? false) === (t.board ?? false)
+      && (s.feature ?? null) === (t.featureId ?? null)
+      && (s.persona ?? null) === (t.personaId ?? null);
+  }
+  if (s.screen === 'specialties') {
+    return (s.specialty ?? null) === (t.specialtyKey ?? null)
+      && !!s.specialtyEdit === !!t.specialtyEdit
+      && !!s.specialtyCreate === !!t.specialtyCreate;
+  }
+  return true;
 }
 
 // Dev-only витрины служебных экранов, которые иначе видно лишь при стечении
@@ -428,7 +469,7 @@ export default function App() {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Переход к чату проектной персоны из раздела «Персоны»: открываем её проект.
-  // Стартовую сессию PersonasPage кладёт в sessionStorage (cc_pending_session) — её
+  // Стартовую сессию студия персон кладёт в sessionStorage (cc_pending_session) — её
   // подхватывает WorkspacePage при монтировании.
   useEffect(() => {
     const open = (e: Event) => {
@@ -678,6 +719,9 @@ export default function App() {
     if (seed.screen === 'specialties' && initialHash?.screen === 'specialties') {
       seed.specialty = initialHash.specialtyKey ?? null
       seed.specialtyEdit = !!initialHash.specialtyEdit
+      // #/specialties/new — создание записи реестра (F2b): без переноса в снимок
+      // сид схлопнул бы адрес до #/specialties и форма не открылась бы по ссылке
+      seed.specialtyCreate = !!initialHash.specialtyCreate
     }
     // Диплинк #/calendar/board: сохраняем доску, чтобы URL пережил перезагрузку
     if (seed.screen === 'calendar' && initialHash?.screen === 'calendar' && initialHash.board) seed.board = true
@@ -724,10 +768,14 @@ export default function App() {
   // Вложенную навигацию (sidebar/chat/file) обрабатывает WorkspacePage из того же popstate.
   useEffect(() => {
     const onPop = (e: PopStateEvent) => {
-      // QA-D2b: наш обход истории — hashchange того же цикла событий относится к нему
-      historyTraversalRef.current = true
-      setTimeout(() => { historyTraversalRef.current = false }, 0)
+      // QA-D2b: наш обход истории — hashchange того же цикла событий относится к нему.
+      // Ревью ee2959e0: маркер ставится, ТОЛЬКО когда снимок в записи соответствует
+      // текущему адресу (snapshotMatchesHash): внешний hashchange тоже приносит
+      // popstate, но снимок в переиспользованной записи — от старого адреса, и без
+      // сверки гейт глушил внешнюю смену целиком
       const s = e.state as NavSnapshot | null
+      historyTraversalRef.current = snapshotMatchesHash(s, window.location.hash)
+      setTimeout(() => { historyTraversalRef.current = false }, 0)
       // Уход из зоны проектов кнопкой «назад» — та же память режима, что при клике
       // по пилюле (switchHubTab): клик «Проекты» из другого раздела вернёт туда,
       // где были до ухода. Внутренняя навигация зоны ('project'/'projects') не считается
@@ -1006,6 +1054,25 @@ export default function App() {
         if (hubTab !== 'projects' || project) switchHubTabRef.current?.('projects')
         return
       }
+      if (target.screen === 'specialties') {
+        // Диплинк раздела «Специальности» с под-адресом: #/specialties/{key} — профиль роли,
+        // .../{key}/edit — форма настройки, /new — создание (ee2959e0). Под-адрес обязан
+        // ехать в снимке: switchHubTab пишет голый {screen:'specialties'} и схлопывает
+        // адрес до #/specialties ЕЩЁ до монтирования студии — экран читал бы уже обрезанный
+        // hash, и /edit с /new не открывались бы. Смена таба — switchHubTab (он же пишет
+        // свой снимок), поверх него перетираем запись полным под-адресом; navReplace,
+        // потому что запись создал сам браузер (внешняя смена hash), а не наш navPush.
+        // Обход истории пропускаем: снимок с под-адресом восстановил popstate.
+        if (historyTraversalRef.current) return
+        if (hubTab !== 'specialties') switchHubTabRef.current?.('specialties')
+        navReplace({
+          screen: 'specialties',
+          specialty: target.specialtyKey ?? null,
+          specialtyEdit: !!target.specialtyEdit,
+          specialtyCreate: !!target.specialtyCreate,
+        })
+        return
+      }
       // Маппинг экранов хаба → HubTabValue.
       let next: HubTabValue | null = null
       switch (target.screen) {
@@ -1016,7 +1083,6 @@ export default function App() {
         case 'calendar': next = 'calendar'; break
         case 'notes': next = notesOn ? NOTES_TAB : 'chats'; break
         case 'personas': next = 'personas'; break
-        case 'specialties': next = 'specialties'; break
         case 'knowledge': next = 'knowledge'; break
         case 'spend': next = SPEND_TAB; break
         case 'telemetry': next = 'telemetry'; break
@@ -1668,9 +1734,9 @@ export default function App() {
                     : <SubsystemDisabledState title={getSubsystem(activeSubsystemKey)?.title} />}
                 </Suspense>
             : effectiveHubTab === 'personas'
-              ? <PersonasPage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
+              ? <PersonasStudioScreen auth={auth} onLogout={logout} onHubTab={switchHubTab} project={project} />
             : effectiveHubTab === 'specialties'
-              ? <SpecialtiesPage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
+              ? <SpecialtiesStudioScreen auth={auth} onLogout={logout} onHubTab={switchHubTab} />
             : effectiveHubTab === 'knowledge'
               ? <KnowledgePage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
             : effectiveHubTab === 'telemetry'

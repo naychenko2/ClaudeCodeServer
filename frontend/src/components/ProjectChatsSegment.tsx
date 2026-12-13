@@ -177,12 +177,22 @@ export function ProjectChatsSegment({
     return vis;
   }, [sessions, needle]);
 
+  // Ключевые чаты индекса (feature.keySessionId) — исключение из свёртки
+  // родительской ветки: ключевой чат виден и при свёрнутой ветке (решение
+  // владельца 12.12; подача раньше keyChatIds не передавала — 8283d92f)
+  const keyChatIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const f of features) if (f.keySessionId) ids.add(f.keySessionId);
+    return ids;
+  }, [features]);
+
   const { rows } = useMemo(() => buildChatTreeRows(sessions, {
     isVisible: c => !visibleIds || visibleIds.has(c.id),
     collapsedIds,
     expandedIds,
     activeId: currentSessionId,
-  }), [sessions, visibleIds, collapsedIds, expandedIds, currentSessionId]);
+    keyChatIds,
+  }), [sessions, visibleIds, collapsedIds, expandedIds, currentSessionId, keyChatIds]);
   const tree = useMemo(() => nestTreeRows(rows), [rows]);
   // Строка по id чата: глубина нужна строке-переходу (корень 56, ветка 48)
   const rowById = useMemo(() => new Map(rows.map(r => [r.chat.id, r])), [rows]);

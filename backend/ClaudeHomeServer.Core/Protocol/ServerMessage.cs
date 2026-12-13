@@ -58,11 +58,16 @@ public record PendingMessagesMessage(IReadOnlyList<PendingMessageDto> Items)
 // SenderUserId — человек-автор пользовательского сообщения (у агентских null, в JSON не пишется).
 // WaitingForDevice — сообщение ждёт устройство локального проекта (ADR-016, план §5): лежит
 // на сессии, уйдёт в работу при выходе устройства в онлайн.
+// Preemptable — запись можно перебить по id (кнопка «Прервать и отправить»): признак приходит
+// с сервера, клиент кнопку не вычисляет сам. Источник — QueuedMessage.Preemptable, одна
+// точка правды с PreemptForPending; ждущие устройство — всегда false (у них свой исход
+// already_delivered: запись лежит вне Pending).
 public record PendingMessageDto(string Id, string Text, string? SenderPersonaId,
     string? SenderOrigin, DateTime EnqueuedAt, string? SenderChatName = null,
     string Kind = "agent", IReadOnlyList<string>? AttachedPaths = null, string? Mode = null,
     bool WaitingForDevice = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SenderUserId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SenderUserId = null,
+    bool Preemptable = false);
 
 // «Стоп» вернул текст в композер (фича «честная очередь»). Payload null — восстанавливать
 // нечего (прерван авто/агентский ход, пользовательских в очереди не было): клиент просто
@@ -571,6 +576,24 @@ public record FeatureWorkflowConfirmedMessage(string FeatureId, string? ProjectI
     long Timestamp)
     : ServerMessage("feature_workflow_confirmed");
 
+// Живая пара карточки результата этапа (S-DL, разрез d605d245 §4): состав — ровно тот же,
+// что у StoredStageResultMessage (живая лента и перезагрузка по истории показывают одно и то
+// же). Вещается после удачной записи в историю (AppendStoredOnceAsync); дубль карточки живой
+// ленты не получает (Duplicate). Id детерминированный (stage-result:{taskId}:v{N}) — клиент
+// сверяет карточку по нему, две доставки одного Done дают одну карточку.
+public record StageResultMessage(
+    string Id,
+    string TaskId,
+    string StageId,
+    string Role,
+    int Version,
+    string State,
+    string Summary,
+    IReadOnlyList<string> MockupPaths,
+    string? DecidedBy,
+    string? Comment)
+    : ServerMessage("stage_result");
+
 // Состав контекста чата сменился (фича chat-context): полный снимок списка материалов —
 // как pending_messages, клиент может подключиться в любой момент, а список короткий
 // (потолок 50 на PUT), поэтому дельту не гоняем. SessionId — в базовом поле, рассылка
@@ -666,7 +689,8 @@ public record TeamImplementMessage(
         string? CoordinatorPersonaId,
         string? PlannerPersonaId,
         IReadOnlyList<string>? ExecutorPersonaIds,
-        Models.TeamImplementBudget? Budget,
+        // Бюджет итерации снят (фича «Снять бюджетные лимиты», 12.12.2026): поля Budget
+        // в снимке больше нет — бейдж и панель бюджета на фронте убираются шагом F1.
         string? PlanCardId,
         int PlannedWaves = 0,
         bool CoordinatorNoCode = true,

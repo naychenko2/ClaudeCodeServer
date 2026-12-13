@@ -290,6 +290,57 @@ public class FeaturePlansTests
         paths.Should().Contain("docs/mockups/ok.md");
     }
 
+    // ── S-DL: версия и состояние решения этапа в списке документов ───────────────────────────
+
+    // interview/plan/design несут версию (ResultVersion), состояние решения (StageDecision.State)
+    // и автора решения — с задачи-артефакта (единственный стор), не из карточки в чате.
+    // Порядок списка: cut → interview → design → plan → consult.
+    [Fact]
+    public void Проектор_ВерсияИСостояниеРешения()
+    {
+        var epic = Epic("epic");
+        var iv = Child("iv", "epic", TaskRoles.Interview, "Бриф интервью",
+            resultMarkdown: "Бриф: цель — срез состояния фичи.",
+            createdAt: new DateTime(2026, 10, 1, 9, 0, 0),
+            completedAt: new DateTime(2026, 10, 1, 10, 0, 0));
+        iv.ResultVersion = 2;
+        iv.StageDecision = new StageDecision
+        {
+            Version = 2, State = StageDecisionStates.Pending, By = "", At = T0,
+        };
+        var ds = Child("ds", "epic", TaskRoles.Design, "Макет",
+            resultMarkdown: "Макеты: docs/mockups/panel.html.",
+            createdAt: new DateTime(2026, 10, 1, 11, 0, 0),
+            completedAt: new DateTime(2026, 10, 1, 12, 0, 0));
+        ds.ResultVersion = 1;
+        var pl = Child("pl", "epic", TaskRoles.Plan, "План",
+            resultMarkdown: "План собран.",
+            createdAt: new DateTime(2026, 10, 1, 13, 0, 0),
+            completedAt: new DateTime(2026, 10, 1, 14, 0, 0));
+        pl.ResultVersion = 1;
+        pl.StageDecision = new StageDecision
+        {
+            Version = 1, State = StageDecisionStates.Approved, By = "user-1", At = T0,
+        };
+
+        var plans = FeatureProjector.BuildPlans(Run(epic, pl, ds, iv));
+
+        // Порядок: interview → design → plan.
+        plans.Select(p => p.TaskId).Should().Equal("iv", "ds", "pl");
+        // Версия и состояние решения — с задачи; у design решения нет (поле не задано).
+        plans[0].Version.Should().Be(2);
+        plans[0].DecisionState.Should().Be(StageDecisionStates.Pending);
+        plans[0].DecisionBy.Should().BeNull("решение не принято: By пустой");
+        plans[1].Version.Should().Be(1);
+        plans[1].DecisionState.Should().BeNull();
+        plans[2].Version.Should().Be(1);
+        plans[2].DecisionState.Should().Be(StageDecisionStates.Approved);
+        plans[2].DecisionBy.Should().Be("user-1");
+        // Содержимое и макеты — как раньше: hasText из ResultMarkdown, пути — из текста.
+        plans[0].HasText.Should().BeTrue();
+        plans[1].MockupPaths.Should().Equal("docs/mockups/panel.html");
+    }
+
     // ── 8. М5: LinkedFiles задачи доезжают в mockupPaths (документы вне docs/mockups) ──────
 
     // Задача role=plan приложила ADR и спеку через linkedFiles — раньше эти пути терялись

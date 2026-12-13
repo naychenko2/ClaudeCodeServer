@@ -62,6 +62,10 @@ OPS = {
     # путь к весам из workers.json (loras_root обязан совпасть с folder_paths loras)
     "lora_train": "lora",
     "lora_delete": "lora",
+    # Картинки вне venv ComfyUI (2026-12-10), только ручной выбор в «Картинках»: Ideogram 4.6 NF4 —
+    # патченный рантайм NF4; BEN3 — ONNX на CPU (семейство с "cpu": true, VRAM не трогает)
+    "image_ideogram": "ideogram",
+    "remove_bg_ben3": "ben3",
 }
 
 OUTPUT_SUBFOLDER = "ccs-local-media"
@@ -209,7 +213,9 @@ class CcsAudioWorker:
         os.makedirs(out_dir, exist_ok=True)
 
         need_mb = family.get("vram_mb") if soft else None
-        _free_vram(need_mb)
+        # CPU-семейство видеокарту не берёт: выгружать модели ComfyUI ради него незачем
+        if not family.get("cpu"):
+            _free_vram(need_mb)
 
         job = {"op": op, "params": params, "inputs": in_paths, "out_dir": out_dir, "prefix": prefix}
         fd, job_path = tempfile.mkstemp(prefix="ccs-audio-", suffix=".json")

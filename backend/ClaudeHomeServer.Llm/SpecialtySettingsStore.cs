@@ -166,12 +166,19 @@ public sealed class SpecialtySettingsStore
     // (юнит-тесты) — по форме id
     private readonly LlmProviderRegistry? _providers;
 
+    // Реестр специальностей-данных (B1a): ключи его записей — известные специальности для
+    // валидации/нормализации слоя и для резолва поведения (секции, права) от Base. null —
+    // только встроенный каталог (юнит-тесты без реестра).
+    private readonly ISpecialtyRegistry? _registry;
+
     public SpecialtySettingsStore(IConfiguration config, IUserStore users,
-        ILogger<SpecialtySettingsStore>? log = null, LlmProviderRegistry? providers = null)
+        ILogger<SpecialtySettingsStore>? log = null, LlmProviderRegistry? providers = null,
+        ISpecialtyRegistry? registry = null)
     {
         _providers = providers;
         _log = log;
         _users = users;
+        _registry = registry;
         // Путь выводим ТОЛЬКО от DataPath (как LocalActionOverridesStore): иначе стор
         // лёг бы рядом с исполняемым файлом и терялся при деплое
         var dataPath = config["DataPath"] ?? Path.Combine(AppContext.BaseDirectory, "data", "projects.json");
@@ -186,18 +193,28 @@ public sealed class SpecialtySettingsStore
     // Настройка шаблона специальности из глобального слоя. null — настройки нет
     // (шаблон берётся из дефолтов кода SpecialtyCatalog).
     public SpecialtyTemplateSettings? TemplateSettings(string ownerId, PersonaSpecialty specialty)
+        => TemplateSettings(ownerId, SpecialtyCatalog.KeyOf(specialty));
+
+    // То же по ключу-строке: ключ реестра специальностей-данных или встроенный ключ каталога.
+    public SpecialtyTemplateSettings? TemplateSettings(string ownerId, string specialtyKey)
     {
-        var key = SpecialtyCatalog.KeyOf(specialty);
+        var key = CanonicalKey(specialtyKey);
         return _file.Global.Specialties.TryGetValue(key, out var settings) ? settings : null;
     }
 
     // Эффективный шаблон специальности: глобальная настройка либо дефолт кода;
     // null — шаблона нет вовсе (специальность без шаблона).
     public SpecialtyTemplate? EffectiveTemplate(string ownerId, PersonaSpecialty specialty)
+        => EffectiveTemplate(ownerId, SpecialtyCatalog.KeyOf(specialty));
+
+    // Ключ реестра без записи настроек наследует шаблон прав своей встроенной базы
+    // (Base записи); ключ каталога — свой шаблон; неизвестный ключ — шаблона нет.
+    public SpecialtyTemplate? EffectiveTemplate(string ownerId, string specialtyKey)
     {
-        if (TemplateSettings(ownerId, specialty) is { } settings)
+        if (TemplateSettings(ownerId, specialtyKey) is { } settings)
             return new SpecialtyTemplate(settings.Access, settings.Tools, settings.DisallowedTools);
-        return SpecialtyCatalog.Get(specialty).DefaultTemplate;
+        var behaviour = BehaviourOf(specialtyKey);
+        return behaviour == PersonaSpecialty.None ? null : SpecialtyCatalog.Get(behaviour).DefaultTemplate;
     }
 
     // Пресеты инстанса: набор один — глобальный (личные и назначенные слои сняты в v5).
@@ -223,8 +240,14 @@ public sealed class SpecialtySettingsStore
     // рассматриваются разворачивателем (UserModelTierResolver) — здесь отдаём матрицу как
     // есть, пустые ячейки в ней означают «спроси следующую».
     public IReadOnlyList<TierMatrix> SpecialtyMatrices(string ownerId, PersonaSpecialty specialty)
+        => SpecialtyMatrices(ownerId, SpecialtyCatalog.KeyOf(specialty));
+
+    // То же по ключу-строке. Для ключа реестра без своей записи матриц — только
+    // DefaultSpecialty: наследования матриц от Base НЕТ (осознанно: уровни записи реестра
+    // задаются явно, иначе база молча диктовала бы модели пользовательской специальности).
+    public IReadOnlyList<TierMatrix> SpecialtyMatrices(string ownerId, string specialtyKey)
     {
-        var key = SpecialtyCatalog.KeyOf(specialty);
+        var key = CanonicalKey(specialtyKey);
         var global = _file.Global;
         var result = new List<TierMatrix>(2);
         if (global.Specialties.GetValueOrDefault(key) is { } spec)
@@ -248,8 +271,13 @@ public sealed class SpecialtySettingsStore
     // специальности, если у задачи/персоны нет своего. Запись специальности, затем
     // DefaultSpecialty глобального слоя. null — уровень не задан специальностью.
     public ModelTier? SpecialtyDefaultTier(string ownerId, PersonaSpecialty specialty)
+        => SpecialtyDefaultTier(ownerId, SpecialtyCatalog.KeyOf(specialty));
+
+    // То же по ключу-строке: запись специальности (в т.ч. ключа реестра), затем
+    // DefaultSpecialty. Наследования уровня от Base записи НЕТ.
+    public ModelTier? SpecialtyDefaultTier(string ownerId, string specialtyKey)
     {
-        var key = SpecialtyCatalog.KeyOf(specialty);
+        var key = CanonicalKey(specialtyKey);
         var global = _file.Global;
         if (global.Specialties.GetValueOrDefault(key)?.DefaultTier is { } tier) return tier;
         return global.DefaultSpecialty?.DefaultTier;
@@ -275,24 +303,46 @@ public sealed class SpecialtySettingsStore
     // только когда непустой. Чтение — тот же volatile-снимок _file, без блокировок.
     public IReadOnlyList<EffectivePromptSection> EffectivePromptSectionStates(
         string ownerId, PersonaSpecialty specialty)
+        => EffectivePromptSectionStates(ownerId, SpecialtyCatalog.KeyOf(specialty));
+
+    // То же по ключу-строке: код-дефолты секций берутся из записи реестра (promptSections,
+    // B1a2), а незаданное — у поведения ключа (Base записи либо встроенная специальность);
+    // слой настроек — по самому ключу.
+    public IReadOnlyList<EffectivePromptSection> EffectivePromptSectionStates(
+        string ownerId, string specialtyKey)
     {
-        if (specialty == PersonaSpecialty.None) return [];
-        var key = SpecialtyCatalog.KeyOf(specialty);
+        var key = CanonicalKey(specialtyKey);
+        var behaviour = BehaviourOf(specialtyKey);
+        if (behaviour == PersonaSpecialty.None) return [];
         var record = _file.Global.Specialties.GetValueOrDefault(key);
+        var entry = RegistryEntry(specialtyKey);
 
         var codeStates = new List<EffectivePromptSection>(SpecialtyPromptPresets.Sections.Count);
         foreach (var meta in SpecialtyPromptPresets.Sections)
+        {
+            // Секция записи задана — её включённость/текст и есть дефолт; не задана или
+            // текст пуст — значение базового поведения (наследование от базы).
+            var own = entry?.PromptSections?.FirstOrDefault(
+                p => string.Equals(p.Id, meta.Id, StringComparison.OrdinalIgnoreCase));
+            var text = string.IsNullOrWhiteSpace(own?.Text)
+                ? SpecialtyPromptPresets.DefaultText(meta.Id, behaviour)
+                : own.Text;
             codeStates.Add(new EffectivePromptSection(
                 meta.Id,
-                SpecialtyPromptPresets.DefaultEnabled(meta.Id, specialty),
-                SpecialtyPromptPresets.DefaultText(meta.Id, specialty),
+                own?.Enabled ?? SpecialtyPromptPresets.DefaultEnabled(meta.Id, behaviour),
+                text,
                 SectionSource.Code, SectionSource.Code));
+        }
 
         var overrides = record?.PromptSections?
             .Select(p => new PromptSectionOverride(p.Id, p.Enabled, p.Text))
             .ToList();
         return PromptSectionOverlay.Apply(codeStates, overrides, SectionSource.Global);
     }
+
+    // Запись реестра специальностей-данных по ключу; null — встроенная/неизвестная.
+    private SpecialtyDefinition? RegistryEntry(string specialtyKey) =>
+        _registry?.TryGetByKey(specialtyKey?.Trim(), out var definition) == true ? definition : null;
 
     // Эффективные секции промпта специальности (контракт вклейки в системный промпт):
     // только включённые, в порядке каталога, с уже развёрнутым текстом.
@@ -305,11 +355,53 @@ public sealed class SpecialtySettingsStore
     // переопределение уровней моделей не должно сносить типовые умения, и наоборот.
     public IReadOnlyList<SpecialtyDefaultBinding> EffectiveDefaultBindings(
         string ownerId, PersonaSpecialty specialty)
+        => EffectiveDefaultBindings(ownerId, SpecialtyCatalog.KeyOf(specialty));
+
+    // То же по ключу-строке: слой записи ключа, иначе типовой профиль поведения (Base
+    // записи реестра либо встроенная специальность).
+    public IReadOnlyList<SpecialtyDefaultBinding> EffectiveDefaultBindings(
+        string ownerId, string specialtyKey)
     {
-        if (specialty == PersonaSpecialty.None) return [];
-        var key = SpecialtyCatalog.KeyOf(specialty);
-        return _file.Global.Specialties.GetValueOrDefault(key)?.DefaultBindings
-            ?? SpecialtyPromptPresets.DefaultBindingsProfile(specialty);
+        var key = CanonicalKey(specialtyKey);
+        if (_file.Global.Specialties.GetValueOrDefault(key)?.DefaultBindings is { } own) return own;
+        var behaviour = BehaviourOf(specialtyKey);
+        return behaviour == PersonaSpecialty.None
+            ? []
+            : SpecialtyPromptPresets.DefaultBindingsProfile(behaviour);
+    }
+
+    // Канонический ключ специальности: реестр данных сильнее каталога (запись реестра может
+    // делить ключ со встроенной — тогда она и есть «специальность-данные», см. Resolve),
+    // затем встроенный каталог; неизвестный ключ остаётся как есть (trim).
+    private string CanonicalKey(string specialtyKey) =>
+        TryKnownKey(specialtyKey, out var key) ? key : specialtyKey?.Trim() ?? "";
+
+    // Известный ключ → канонический вид (реестр данных сильнее каталога, как в CanonicalKey).
+    private bool TryKnownKey(string? specialtyKey, out string canonical)
+    {
+        var key = specialtyKey?.Trim() ?? "";
+        if (_registry?.TryGetByKey(key, out var definition) == true)
+        {
+            canonical = definition.Key;
+            return true;
+        }
+        if (SpecialtyCatalog.TryGetByKey(key, out var entry))
+        {
+            canonical = entry.Key;
+            return true;
+        }
+        canonical = key;
+        return false;
+    }
+
+    // Поведение ключа: Base записи реестра, иначе встроенная специальность каталога,
+    // иначе None (fail-closed). Пустой ключ — None.
+    private PersonaSpecialty BehaviourOf(string specialtyKey)
+    {
+        var key = specialtyKey?.Trim() ?? "";
+        if (_registry?.TryGetByKey(key, out var definition) == true) return definition.Base;
+        if (SpecialtyCatalog.TryGetByKey(key, out var entry)) return entry.Specialty;
+        return PersonaSpecialty.None;
     }
 
     // Разворот маршрута в цепочку шагов (ADR-007 §3). Единая точка разворачивания цепочки:
@@ -392,7 +484,7 @@ public sealed class SpecialtySettingsStore
     // Заменить глобальный слой. null-ошибка = слой валиден.
     public string? SetGlobal(SpecialtySettingsLayer layer)
     {
-        var error = ValidateLayer(layer);
+        var error = ValidateLayer(layer, _registry);
         if (error is not null) return error;
         lock (_writeLock)
         {
@@ -410,7 +502,7 @@ public sealed class SpecialtySettingsStore
     // операций PresetStore, которые адресуют слой по признаку найденного пресета.
     public string? SetOwner(string ownerId, SpecialtySettingsLayer layer)
     {
-        var error = ValidateLayer(layer);
+        var error = ValidateLayer(layer, _registry);
         if (error is not null) return error;
         lock (_writeLock)
         {
@@ -429,7 +521,7 @@ public sealed class SpecialtySettingsStore
     public string? SetUser(string userId, SpecialtySettingsLayer layer)
     {
         if (string.IsNullOrEmpty(userId)) return "Не указан пользователь";
-        var error = ValidateLayer(layer);
+        var error = ValidateLayer(layer, _registry);
         if (error is not null) return error;
         lock (_writeLock)
         {
@@ -441,6 +533,24 @@ public sealed class SpecialtySettingsStore
         }
         _log?.LogInformation("Настройки специальностей пользователя обновлены (user={User})", userId);
         return null;
+    }
+
+    // Удалить запись настроек ОДНОГО ключа (B1b: удаление специальности реестра вместе с её
+    // настройками). Ключ неизвестен или записи нет — false, не ошибка: DELETE реестра и так
+    // решает, что удалять, а гонку двух DELETE разводит стор реестра. Другие ключи не трогаются.
+    public bool RemoveSpecialty(string specialtyKey)
+    {
+        var key = CanonicalKey(specialtyKey);
+        if (key.Length == 0) return false;
+        lock (_writeLock)
+        {
+            var next = Clone(_file);
+            if (!next.Global.Specialties.Remove(key)) return false;
+            next.Version = FormatVersion;
+            Persist(next);
+        }
+        _log?.LogInformation("Удалена запись настроек специальности (ключ={Key})", key);
+        return true;
     }
 
     // --- Сброс уровней к наследованию ---
@@ -548,11 +658,17 @@ public sealed class SpecialtySettingsStore
     // Права дефолта кода для записи: каталожный шаблон специальности. Каталожного дефолта
     // нет (и у «любой специальности» его нет вовсе) → «полный доступ без ограничений»
     // (Access=Full, Tools=null, DisallowedTools=null) — именно к нему возвращает сброс.
-    private static (PersonaAccess Access, List<string>? Tools, List<string>? Disallowed) DefaultRights(
+    private (PersonaAccess Access, List<string>? Tools, List<string>? Disallowed) DefaultRights(
         string specKey)
     {
-        if (!IsAnyKey(specKey) && SpecialtyCatalog.TryGetByKey(specKey, out var entry)
-            && entry.DefaultTemplate is { } tmpl)
+        if (IsAnyKey(specKey)) return (PersonaAccess.Full, null, null);
+        // Ключ реестра данных: нижний слой — шаблон его встроенной базы (Base), иначе
+        // сброс моделей считал бы права записи «своими» и оставлял мёртвую запись.
+        if (_registry?.TryGetByKey(specKey, out var definition) == true)
+            return SpecialtyCatalog.Get(definition.Base).DefaultTemplate is { } baseTmpl
+                ? (baseTmpl.Access, baseTmpl.Tools?.ToList(), baseTmpl.DisallowedTools?.ToList())
+                : (PersonaAccess.Full, null, null);
+        if (SpecialtyCatalog.TryGetByKey(specKey, out var entry) && entry.DefaultTemplate is { } tmpl)
             return (tmpl.Access, tmpl.Tools?.ToList(), tmpl.DisallowedTools?.ToList());
         return (PersonaAccess.Full, null, null);
     }
@@ -579,10 +695,12 @@ public sealed class SpecialtySettingsStore
     // --- Валидация и нормализация ---
 
     // null — слой валиден; иначе текст ошибки (контроллер отдаёт его как 400).
-    public static string? ValidateLayer(SpecialtySettingsLayer layer)
+    // registry — реестр специальностей-данных: его ключи тоже известные (И8, ключ реестра
+    // не должен получать 400). Без реестра (юнит-тесты) — только встроенный каталог.
+    public static string? ValidateLayer(SpecialtySettingsLayer layer, ISpecialtyRegistry? registry = null)
     {
         foreach (var key in layer.Specialties.Keys)
-            if (!SpecialtyCatalog.TryGetByKey(key, out _))
+            if (!SpecialtyCatalog.IsKnownKey(key, registry))
                 return $"Неизвестная специальность: {key}";
 
         foreach (var (key, settings) in layer.Specialties)
@@ -628,9 +746,19 @@ public sealed class SpecialtySettingsStore
             if (ModelCellRules.ValidateEffortCell(cell) is { } effortError)
                 return $"Специальность «{name}»: {effortError}";
 
+        return ValidatePromptAndBindings(settings.PromptSections, settings.DefaultBindings, name);
+    }
+
+    // Секции промпта и типовой профиль умений — та же проверка для слоя настроек и для
+    // записи реестра специальностей-данных (B1b): второй копии быть не должно, иначе
+    // форма специальности принимала бы то, что отвергнет PUT settings/global и наоборот.
+    public static string? ValidatePromptAndBindings(
+        IReadOnlyList<SpecialtyPromptSectionSettings>? promptSections,
+        IReadOnlyList<SpecialtyDefaultBinding>? defaultBindings, string name)
+    {
         // Секции промптов: id из каталога, без дублей, текст в лимите (общий с UI счётчиком)
         var seenSections = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var section in settings.PromptSections ?? [])
+        foreach (var section in promptSections ?? [])
         {
             if (!SpecialtyPromptPresets.TryGetSection(section.Id, out var meta))
                 return $"Специальность «{name}»: неизвестная секция промпта: {section.Id}";
@@ -641,9 +769,9 @@ public sealed class SpecialtySettingsStore
         }
 
         // Типовой профиль умений: валидные тип/режим, имя скилла — только у «Навыка»
-        if (settings.DefaultBindings is { Count: > SpecialtyPromptPresets.MaxDefaultBindings })
+        if (defaultBindings is { Count: > SpecialtyPromptPresets.MaxDefaultBindings })
             return $"Специальность «{name}»: типовых умений не больше {SpecialtyPromptPresets.MaxDefaultBindings}";
-        foreach (var binding in settings.DefaultBindings ?? [])
+        foreach (var binding in defaultBindings ?? [])
         {
             if (!Enum.IsDefined(binding.Type))
                 return $"Специальность «{name}»: неизвестный тип типового умения";
@@ -667,8 +795,12 @@ public sealed class SpecialtySettingsStore
         var specialties = new Dictionary<string, SpecialtyTemplateSettings>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, settings) in layer.Specialties)
         {
-            if (!SpecialtyCatalog.TryGetByKey(key, out var entry)) continue;
-            specialties[entry.Key] = NormalizeTemplate(settings);
+            // Ключ реестра данных — известный наравне с встроенным каталогом (И8):
+            // нормализация не должна его выбрасывать, иначе Load→Save молча теряет настройку.
+            if (_registry?.TryGetByKey(key, out var definition) == true)
+                specialties[definition.Key] = NormalizeTemplate(settings);
+            else if (SpecialtyCatalog.TryGetByKey(key, out var entry))
+                specialties[entry.Key] = NormalizeTemplate(settings);
         }
 
         return new SpecialtySettingsLayer
@@ -1037,7 +1169,7 @@ public sealed class SpecialtySettingsStore
         return file;
     }
 
-    private static SpecialtySettingsLayer MigrateLayer(JsonNode? node)
+    private SpecialtySettingsLayer MigrateLayer(JsonNode? node)
     {
         var layer = new SpecialtySettingsLayer();
         if (node is null) return layer;
@@ -1049,8 +1181,8 @@ public sealed class SpecialtySettingsStore
             foreach (var (key, specNode) in specs)
             {
                 if (specNode?.Deserialize<SpecialtyTemplateSettings>(JsonOpts) is { } tmpl
-                    && SpecialtyCatalog.TryGetByKey(key, out var entry))
-                    layer.Specialties[entry.Key] = tmpl;
+                    && TryKnownKey(key, out var canonical))
+                    layer.Specialties[canonical] = tmpl;
             }
         }
 
@@ -1081,9 +1213,9 @@ public sealed class SpecialtySettingsStore
                     }
                     else
                     {
-                        if (!SpecialtyCatalog.TryGetByKey(specialty!, out var entry)) continue;
-                        if (!assigned.Add(entry.Key)) continue;
-                        layer.Specialties[entry.Key] = ApplyRoute(layer.Specialties.GetValueOrDefault(entry.Key), routeTrim);
+                        if (!TryKnownKey(specialty, out var canonical)) continue;
+                        if (!assigned.Add(canonical)) continue;
+                        layer.Specialties[canonical] = ApplyRoute(layer.Specialties.GetValueOrDefault(canonical), routeTrim);
                     }
                 }
             }

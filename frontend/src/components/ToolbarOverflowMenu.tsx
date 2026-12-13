@@ -144,19 +144,26 @@ export function ToolbarOverflowMenu({
       const oy = getComputedStyle(el).overflowY;
       if (oy === 'auto' || oy === 'scroll') scrollParents.push(el);
     }
-    document.addEventListener('mousedown', onDown);
+    // На мобиле меню — боттом-шит (портал в body): закрывается по фону своим
+    // механизмом MobileSheet. Глобальный mousedown здесь вредит: шит не входит ни
+    // в rootRef (обёртка триггера), ни в menuRef (навешен только на десктопную
+    // карточку), поэтому тап по пункту считался бы кликом «вне» и снимал шторку
+    // на mousedown — до click дело не доходило, действие пункта не срабатывало
+    // вовсе (дефект ccee2e31). Тот же гейт, что в AvatarMenu: закрытие по внешнему
+    // mousedown — только на десктопе
+    if (!isMobile) document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
     scrollParents.forEach(t => t.addEventListener('scroll', close));
     window.addEventListener('resize', close);
     return () => {
-      document.removeEventListener('mousedown', onDown);
+      if (!isMobile) document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
       scrollParents.forEach(t => t.removeEventListener('scroll', close));
       window.removeEventListener('resize', close);
     };
     // close стабилен по составу (setOpen/setAnchor) — в зависимостях не нужен, иначе
     // эффект пересоздавался бы каждый рендер
-  }, [open]);
+  }, [open, isMobile]);
 
   // Замер после открытия: список влез — снимаем прокрутку, чтобы поповер образца
   // мог выйти за карточку (иначе он срезается её кромкой и виден полоской)

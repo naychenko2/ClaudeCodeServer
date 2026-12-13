@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -463,7 +464,9 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // остановки исполнителя: см. комментарий у TaskExecutionService.HasLiveDelegatedTask,
     // который фильтрует по тому же набору. Здесь отдаём ВСЕ задачи чата — фильтр на стороне
     // вызывающего, чтобы один линейный проход по стору остался здесь.
-    public IReadOnlyCollection<TaskItem> GetBySourceSession(string sourceSessionId) =>
+    // virtual — тестовый шов гонки серии пробуждений (оракул снимка продвижения
+    // держится до коммита списания): тот же приём, что у GetAll ниже.
+    public virtual IReadOnlyCollection<TaskItem> GetBySourceSession(string sourceSessionId) =>
         _tasks.Values.Where(t => t.SourceSessionId == sourceSessionId).ToList();
 
     // Все задачи всех владельцев — для фоновых сверок (пинок простоя локальных исполнителей).
@@ -490,8 +493,28 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     public IReadOnlyCollection<TaskItem> GetBySourceNote(string ownerId, string noteId) =>
         OwnerTasks(ownerId).Where(t => t.SourceNoteId == noteId).ToList();
 
+    // allowServerRoles (доработка P2-1 пункт 4): серверный путь — разрешает серверные роли
+    // (TaskRoles.ServerOnly, interview). Внешние двери (MCP/REST Create) его не передают:
+    // валидатор отклоняет interview (роли нет в TaskRoles.All), enum MCP не расширен. Сервер
+    // заводит interview-задачу сам (RecordInterviewStart, P2-2) — внутренний путь при этом
+    // по-прежнему валидируемый (ValidateFeatureFields с расширенным набором AllInternal).
     public TaskItem Create(string? projectId, string ownerId, CreateTaskRequest req,
-        BoardColumn? targetColumn = null)
+        BoardColumn? targetColumn = null, bool allowServerRoles = false) =>
+        CreateInternal(projectId, ownerId, req, targetColumn, allowServerRoles, resultVersion: null,
+            staffPlanWriter: false);
+
+    // resultVersion (доработка P2-3, M-1): версия результата проставляется ДО первой записи
+    // стора — Create сам запланировал запись (ScheduleSave в конце), а при SaveDebounceMs=0
+    // записывает синхронно, поэтому простановка версии после возврата оставляла бы первую
+    // запись на диске без версии. Внешние двери её не передают (нового поля на CreateTaskRequest
+    // нет) — внутреннее окно передаёт только RecordStaffPlan, писатель артефакта плана.
+    //
+    // staffPlanWriter (P2-4): внутренний флаг единственного писателя plan-задачи штаб-фичи.
+    // Публичная дверь Create его не передаёт (fail-closed): гейт ValidateFeatureFields по нему
+    // не срабатывает только у RecordStaffPlan. Метод private — снаружи путь не выставить.
+    private TaskItem CreateInternal(string? projectId, string ownerId, CreateTaskRequest req,
+        BoardColumn? targetColumn, bool allowServerRoles, int? resultVersion,
+        bool staffPlanWriter = false)
     {
         // Клиентский id (офлайн-создание) с идемпотентностью: повтор POST с тем же id
         // при потерянном ack возвращает существующую задачу — без дубля. Если id занят
@@ -613,7 +636,9 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // доработки с ревью (enforceReworkReviewOf) проверяется всегда.
         ValidateFeatureFields(task.FeatureId, task.Role, task.Verification?.Verdict,
             task.ReviewOf, task.PersonaId, ownerId,
-            planSteps: task.PlanSteps, enforceReworkReviewOf: true);
+            planSteps: task.PlanSteps, enforceReworkReviewOf: true,
+            allowServerRoles: allowServerRoles,
+            staffPlanWriter: staffPlanWriter, planStepsWritten: task.PlanSteps is not null);
         // Маршрут эпика: этап, снятый маршрутом, → отказ; слепок этапа и предзаполнение personaId.
         if (task.PlanSteps is not null) EnsurePlanStepsInRoute(task.FeatureId, task.PlanSteps);
         ApplyWorkflowStage(task, explicitRole: Trimmed(req.Role), explicitStageId: Trimmed(req.StageId));
@@ -630,6 +655,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             task.Verification = null;
             task.Outcome = null;
         }
+        // B1: поиск, рождённый закрытым (BornDone), вердикта-суждения не несёт: явный отказ
+        // ДО вставки в словарь (та же единственная точка, что у UpdateCore; поправка 13.12 п.3 —
+        // accepted молча не нормализуем). Слепок этапа уже выставлен (ApplyWorkflowStage выше).
+        SearchReviewPair.EnsureNoJudgmentVerdict(task, task.Verification);
         // Самоснятие при рождении (§8.4 путь 5): тот же гард, что в Update. Вердикт живёт только
         // у рождённой закрытой задачи (обнулён выше) — гард смотрит на оставленный вердикт.
         // Исполнитель здесь — создатель, назначивший задачу себе (task.PersonaId == CreatedByPersonaId):
@@ -637,6 +666,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         EnsureSelfWithdrawalAllowed(task.Role, task.Verification,
             isAgentCall: !req.CreatedByHuman,
             callerIsExecutor: task.PersonaId is not null && task.PersonaId == req.CreatedByPersonaId);
+        // Версия результата — до вставки и до ScheduleSave ниже (доработка P2-3, M-1):
+        // первая запись стора уже содержит версию, повтор после рестарта находит
+        // артефакт с версией, а не без неё.
+        if (resultVersion is { } rv) task.ResultVersion = rv;
         InsertWithPlanReplacement(task, ownerId);
         // created: эпик фичи — первая запись её журнала (журнал точный, только если
         // начинается с created; дочерние задачи фичи created не пишут).
@@ -659,6 +692,419 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         LogTask(task, ProjectEventTypes.TaskCreated, $"Создана задача «{task.Title}»");
         return task;
     }
+
+    // ─── P2-3: артефакт плана штаб-фичи (RecordStaffPlan) ─────────────────────────────
+
+    // Маркер версии плана штаб-фичи в описании задачи (образец — <!-- ccs-feature-start:…,
+    // <!-- ccs-interview:... -->): ключ идемпотентности живёт в СТОРЕ ЗАДАЧ — переживает
+    // рестарт сервера, в памяти ничего не хранится. Один артефакт на версию: planId + version.
+    public const string StaffPlanMarkerPrefix = "<!-- ccs-team-plan:";
+
+    internal static string StaffPlanMarker(string planId, int version) =>
+        $"{StaffPlanMarkerPrefix}{planId}:v{version} -->";
+
+    // Замок артефакта плана штаб-фичи (P2-3, образец — _interviewLock «замок задач P2-2»):
+    // поиск маркера и вставка идут под ним, иначе два одновременных RecordStaffPlan с одним
+    // маркером оба увидят «артефакта нет» и создадут дубль (мутация «поиск маркера вне замка»
+    // краснеет гоночным тестом). Ключ — маркер, а не экземпляр плана.
+    private readonly Lock _staffPlanLock = new();
+
+    // Тестовый шов атомарности (образец — InterviewStartInterleaveHook): внутри _staffPlanLock,
+    // ПОСЛЕ поиска маркера и ДО вставки. Другой вызов не может встать между поиском и вставкой —
+    // он ждёт этот же замок.
+    internal Action? StaffPlanInterleaveHook { get; set; }
+
+    // Разбор маркера описания: (plan.Id, Version). null — маркера нет или не разобрать.
+    // plan.Id — GUID и «:v» не содержит, поэтому разделитель ищется ПОСЛЕДНИМ.
+    private static (string PlanId, int Version)? ParseStaffPlanMarker(string? description)
+    {
+        if (description is null) return null;
+        var start = description.IndexOf(StaffPlanMarkerPrefix, StringComparison.Ordinal);
+        if (start < 0) return null;
+        var body = description.Substring(start + StaffPlanMarkerPrefix.Length);
+        var end = body.IndexOf(" -->", StringComparison.Ordinal);
+        if (end < 0) return null;
+        var inner = body.Substring(0, end);
+        var vSep = inner.LastIndexOf(":v", StringComparison.Ordinal);
+        if (vSep <= 0 || !int.TryParse(inner.Substring(vSep + 2), out var version)) return null;
+        return (inner.Substring(0, vSep), version);
+    }
+
+    // Задача — артефакт какой-либо версии плана штаб-фичи (role=plan с маркером в описании)
+    private static bool IsStaffPlanArtifact(TaskItem task) =>
+        task.Role == TaskRoles.Plan
+        && task.Description?.Contains(StaffPlanMarkerPrefix, StringComparison.Ordinal) == true;
+
+    // S-DL: задача — артефакт интерактивного этапа фичи (interview/plan/design): под неё
+    // публикуется карточка результата этапа (stage_result) и страница фичи несёт версию и
+    // решение. Штабной артефакт плана (маркер в описании) ИСКЛЮЧЁН: его карточка —
+    // TeamPlanMessage (пункт 6 разреза S-DL), stage_result у него не заводится.
+    public static bool IsStageArtifact(TaskItem task) =>
+        task.FeatureId is not null
+        && task.Role is TaskRoles.Interview or TaskRoles.Plan or TaskRoles.Design
+        && !IsStaffPlanArtifact(task);
+
+    // S-BND: правило показа карточки результата этапа (Show=on) — единый резолвер
+    // StageGates (записи без поля — дефолт true). У эпика без маршрута (легаси) Show
+    // считается включённым. Чистая функция: замков и версий нет — id карточки и upsert
+    // остаются на вызывающих. Шов для root-слоя: TaskExecutionService и FeatureWatchService
+    // не ссылаются на StageGates напрямую (граница root→Tasks).
+    public static bool IsStageResultShown(TaskItem? epic, TaskItem task)
+    {
+        if (task.FeatureId is null) return false;
+        if (epic?.Workflow is not { } workflow) return true;
+        var gates = StageGates.For(workflow, task.Stage?.StageId ?? "", staff: false);
+        return gates is not { Show: false };
+    }
+
+    // S-BND: пути макетов карточки результата этапа — шов root-слоя к FeatureProjector
+    // (проекция read-only, состав и порядок путей не меняются).
+    public static List<string> StageResultMockupPaths(TaskItem task) => FeatureProjector.MockupPaths(task);
+
+    // Артефакт плана штаб-фичи (P2-3, F2): role=plan, Status=Done, PlanSteps из ВСЕХ под-задач
+    // этой версии (StepRef=subtask.Id, Title=subtask.Title; Lane не задаётся — у под-задачи
+    // линии нет). Создаётся ДО step-задач (порядок контракта: план → шаги). Единственный писатель
+    // артефакта плана штаб-фичи: волна (TeamWaveService.StartWaveCoreAsync) зовёт этот метод,
+    // инлайн-создание/закрытие plan-задач в волне удалено.
+    //
+    // Идемпотентность — по маркеру в сторе задач: артефакт этой версии уже есть (повторный
+    // клик, рестарт сервера, вторая волна той же версии) — не создаётся, возвращается как есть.
+    // Прошлые артефакты фичи (другой planId или меньшая Version) снимаются withdrawn с пометкой
+    // «заменено {id}» — ПОСЛЕ создания нового (пометка несёт id замены); ранний выход «уже есть»
+    // ДОВОДИТ снятие: сбой между созданием и снятием не должен оставлять на повторе два активных
+    // артефакта фичи. Артефакты СВЕЖЕ текущего (тот же planId с большей Version) не трогаются:
+    // снятие задним числом затёрло бы более новую версию.
+    //
+    // planId/version берёт вызывающий из ПЕРЕЧИТАННОГО канонического плана — метод не «исправляет»
+    // версию сам. null — эпик фичи не найден (или это не эпик): артефакт не записан, вызывающий
+    // логирует и возвращает пустую волну.
+    //
+    // ResultVersion=1 и StageDecision=approved СРАЗУ (S-AP, уточнение по блокеру 10.12):
+    // «Запустить» на карточке плана — это и есть решение человека по версии; волна зовётся
+    // ПОСЛЕ клика и пишет артефакт уже согласованным в той же транзакции. approvedBy — автор
+    // решения: человек (актор клика «Запустить») либо "auto" (авто-утверждённый добавочный
+    // план старого маршрута). pending у штабного артефакта не ставится НИКОГДА: общий переход
+    // в Done с pending (ApplyStageResultVersion) — для артефактов, завершающихся ДО решения
+    // (interview/design/plan-задача режима task), штабной артефакт — исключение. Поэтому
+    // гейт FeatureRouteLaunchRefusal не запирает свою же волну: артефакт approved ещё до
+    // создания step-задач.
+    // projectId/ownerId — проект и владелец записи артефакта: по умолчанию у эпика (прод:
+    // эпик живёт в проекте фичи). Волна штаба передаёт проект/владельца СЕССИИ: в тестовом
+    // хосте эпик заводится вне проекта (TeamWaveServiceTests.MakeStabAsync), а артефакт обязан
+    // лечь в проект штаба — прежний инлайн-код создавал его с session.ProjectId (P1-2).
+    public TaskItem? RecordStaffPlan(string featureId, string planId, int version,
+        List<PlannedStep> steps, string? sourceSessionId = null,
+        string? createdByPersonaId = null, string? createdByActorUserId = null,
+        string? projectId = null, string? ownerId = null, string approvedBy = "auto")
+    {
+        var epic = GetById(featureId);
+        if (epic is null || epic.Role != TaskRoles.Feature) return null;
+
+        lock (_staffPlanLock)
+        {
+            var marker = StaffPlanMarker(planId, version);
+            var featureTasks = _tasks.Values.Where(t => t.FeatureId == featureId).ToList();
+
+            var previous = featureTasks
+                .Where(t => IsStaffPlanArtifact(t)
+                    && ParseStaffPlanMarker(t.Description) is { } parsed
+                    && (parsed.PlanId != planId || parsed.Version < version))
+                .ToList();
+
+            var existing = featureTasks.FirstOrDefault(t => t.Role == TaskRoles.Plan
+                    && t.Description?.Contains(marker, StringComparison.Ordinal) == true);
+
+            if (existing is not null)
+            {
+                // Повтор после сбоя: артефакт этой версии УЖЕ в сторе, но снятие прошлых могло
+                // не состояться — ранний выход обязан довести его (снятие идемпотентно: уже
+                // снятому повторно ставится тот же вердикт; previous ограничен план-артефактами
+                // этой фичи — чужие задачи не трогаются).
+                WithdrawPreviousStaffPlans(previous, existing.Id);
+                return existing;
+            }
+
+            // Тест-шов атомарности: между «маркера нет» и вставкой другой вызов не встанет —
+            // он ждёт этот же замок (прод-путь — null).
+            StaffPlanInterleaveHook?.Invoke();
+
+            // Версия результата этапа-артефакта (поле P2-1): артефакт рождается с версией 1;
+            // решение по нему ставит S-AP — StageDecision остаётся пустым. Версия передаётся
+            // в Create (доработка P2-3, M-1): проставляется ДО первой записи стора, а не после
+            // возврата — первая запись на диске уже содержит версию (повтор после открытия
+            // стора новым экземпляром TaskManager находит артефакт с версией).
+            var artifact = CreateInternal(projectId ?? epic.ProjectId, ownerId ?? epic.OwnerId ?? "", new CreateTaskRequest(
+                Title: $"Артефакт плана: версия {version}",
+                Description: $"Артефакт согласованной версии плана (чат-штаб {sourceSessionId}, план {planId}, "
+                           + $"версия {version}). Шагов: {steps.Count}.\n\n{marker}",
+                Status: TaskItemStatus.Done,
+                FeatureId: featureId,
+                Role: TaskRoles.Plan,
+                // PlanSteps — из ВСЕХ под-задач версии (Lane не задаётся — у под-задачи линии нет)
+                PlanSteps: steps,
+                SourceSessionId: sourceSessionId,
+                CreatedByPersonaId: createdByPersonaId,
+                CreatedByActorUserId: createdByActorUserId,
+                Labels: ["Командная реализация"]),
+                targetColumn: null, allowServerRoles: false, resultVersion: 1,
+                staffPlanWriter: true);
+
+            // S-AP (уточнение по блокеру): штабной артефакт рождается УЖЕ approved —
+            // «Запустить» на карточке есть решение человека по версии, волна зовётся после
+            // клика. Версия результата=1 передана в Create ДО первой записи стора (M-1);
+            // решение пишется здесь же, до выхода из замка, — первая запись на диске уже
+            // содержит StageDecision. pending не ставится никогда (см. комментарий метода).
+            artifact.StageDecision = new StageDecision
+            {
+                Version = 1,
+                State = StageDecisionStates.Approved,
+                By = approvedBy,
+                At = DateTime.UtcNow,
+            };
+
+            WithdrawPreviousStaffPlans(previous, artifact.Id);
+            return artifact;
+        }
+    }
+
+    // Снятие прошлых артефактов плана штаб-фичи: вердикт withdrawn + пометка
+    // «заменено {replacementId}». Повторное снятие идемпотентно (тот же вердикт).
+    // S-AP (пункт 1): карточка старой версии помечается superseded — появилась новая версия,
+    // решение по старой устарело. Пометка ставится только если решение было (старый маршрут
+    // без решения не синтезирует его); ставится ДО снятия, потому что Update на незакрытой
+    // задаче обнуляет вердикт (инвариант «вердикт только у закрытой») — а StageDecision
+    // Update не трогает, пометка переживает снятие.
+    private void WithdrawPreviousStaffPlans(List<TaskItem> previous, string replacementId)
+    {
+        bool supersededAny = false;
+        foreach (var old in previous)
+        {
+            if (old.StageDecision is { } d && d.State != StageDecisionStates.Superseded)
+            {
+                old.StageDecision = new StageDecision
+                {
+                    Version = d.Version,
+                    State = StageDecisionStates.Superseded,
+                    By = d.By,
+                    At = DateTime.UtcNow,
+                    Comment = d.Comment,
+                };
+                supersededAny = true;
+            }
+            // Внутренний путь единственного писателя (P2-4): снятие прошлых артефактов —
+            // часть RecordStaffPlan, гейт withdrawn его не запирает.
+            UpdateInternal(old.Id, new UpdateTaskRequest(
+                Verification: new TaskVerification
+                {
+                    VerifiedAt = DateTime.UtcNow,
+                    Verdict = TaskVerdicts.Withdrawn,
+                    Notes = $"заменено {replacementId}",
+                }), staffPlanWriter: true);
+        }
+        if (supersededAny) ScheduleSave();
+    }
+
+    // ─── S-AP: решение по результату этапа (DecideStageResult) ────────────────────────────
+
+    // Итог DecideStageResult: Applied — решение применено; Unchanged — идемпотентный повтор
+    // того же решения той же версии (200 без изменений); Stale — версия не совпала с
+    // ResultVersion или решение уже не pending (на двери — 409 stale_version).
+    public sealed record StageDecisionApply(TaskItem Task, string Outcome);
+
+    public static class StageDecisionOutcomes
+    {
+        public const string Applied = "applied";
+        public const string Unchanged = "unchanged";
+        public const string Stale = "stale";
+    }
+
+    // Лок решения по задаче: два параллельных решения одной версии (approve ∥ return)
+    // сериализуются — ровно одно применено, второе видит State != pending и получает Stale.
+    // Ключ — id задачи (не экземпляр вызывающего и не TaskManager): гонка мерится парой
+    // «задача+версия», а не тем, из какого потока/экземпляра пришёл вызов.
+    private readonly ConcurrentDictionary<string, Lock> _stageDecisionLocks = new(StringComparer.Ordinal);
+
+    // Тестовый шов атомарности (образец — StaffPlanInterleaveHook): внутри лока задачи,
+    // ДО чтения StageDecision. Другой вызов не встанет между чтением и записью решения.
+    internal Action? StageDecisionInterleaveHook { get; set; }
+
+    // Лимит комментария возврата (пункт 1 задачи): 1..4000 символов после Trim.
+    public const int StageDecisionCommentMaxLength = 4000;
+
+    // Единственный писатель решения по результату этапа (инвариант S-AP): человек решает
+    // через REST-дверь (POST api/tasks/{id}/stage-decision) и хаб (Run/Edit карточки плана
+    // штаба); MCP-инструмента нет, tasks_update/tasks_complete полей решения не несут.
+    //
+    // version обязателен: несовпадение с ResultVersion или StageDecision.State != pending →
+    // Stale (409 на двери). Повтор того же решения той же версии → Unchanged (идемпотентно,
+    // состояние не меняется). returned требует комментарий 1..4000 и переводит задачу в
+    // InProgress (доработка идёт в её LinkedSessionId — ход шлёт вызывающий: вертикаль Tasks
+    // не видит SessionManager); следующий Done даёт ResultVersion+1 (ApplyStageResultVersion),
+    // карточка старой версии помечается superseded (WithdrawPreviousStaffPlans / замена
+    // решения новой версией).
+    //
+    // Решение переживает рестарт: пишется в стор задач (ScheduleSave), при загрузке читается
+    // как есть — принятое решение не теряется.
+    // null — задача не найдена. Неверное decision/пустый комментарий/пустой actor —
+    // InvalidOperationException (400-семантика, как у прочих гейтов TaskManager).
+    public StageDecisionApply? DecideStageResult(string taskId, int version, string decision,
+        string? comment, string actor)
+    {
+        if (decision is not (StageDecisionStates.Approved or StageDecisionStates.Returned
+                or StageDecisionStates.Superseded))
+            throw new InvalidOperationException(
+                $"Недопустимое решение «{decision}». Допустимые: approved, returned, superseded.");
+        var cleanComment = comment?.Trim();
+        if (decision == StageDecisionStates.Returned
+            && (cleanComment is null || cleanComment.Length < 1
+                || cleanComment.Length > StageDecisionCommentMaxLength))
+            throw new InvalidOperationException(
+                $"Возврат на доработку требует комментарий от 1 до {StageDecisionCommentMaxLength} символов.");
+        if (string.IsNullOrWhiteSpace(actor))
+            throw new InvalidOperationException("Решение по результату этапа требует автора (actor).");
+
+        var taskLock = _stageDecisionLocks.GetOrAdd(taskId, _ => new Lock());
+        lock (taskLock)
+        {
+            var task = _tasks.GetValueOrDefault(taskId);
+            if (task is null) return null;
+            // Тест-шов атомарности: между «прочитали решение» и записью другой вызов не
+            // встанет — он ждёт этот же лок (прод-путь — null).
+            StageDecisionInterleaveHook?.Invoke();
+
+            // Идемпотентный повтор: то же решение той же версии — 200 без изменений
+            // (проверяется ДО гарда устаревания: после применения State уже не pending).
+            if (task.StageDecision is { } current
+                && current.Version == version && current.State == decision)
+                return new StageDecisionApply(task, StageDecisionOutcomes.Unchanged);
+
+            // Гард устаревания: версия не совпала или решение уже не pending.
+            if (task.ResultVersion != version || task.StageDecision?.State != StageDecisionStates.Pending)
+                return new StageDecisionApply(task, StageDecisionOutcomes.Stale);
+
+            var now = DateTime.UtcNow;
+            var before = Capture(task);
+            task.StageDecision = new StageDecision
+            {
+                Version = version,
+                State = decision,
+                By = actor,
+                At = now,
+                Comment = decision == StageDecisionStates.Returned ? cleanComment : null,
+            };
+            task.UpdatedAt = now;
+            // Ожидание «согласование vN» снято решением — гасится здесь же (пара полей
+            // целиком; журнал waiting_cleared пишет WriteJournalTransitions ниже).
+            if (task.AwaitingHumanSince is not null)
+            {
+                task.AwaitingHumanSince = null;
+                task.AwaitingHumanReason = null;
+            }
+            if (decision == StageDecisionStates.Returned)
+            {
+                // Возврат на доработку: задача открывается заново — тот же сброс следов
+                // закрытого цикла, что у переоткрытия в Update (иначе повторный запуск
+                // исполнителя отказывает «доклад уже доставлен»).
+                task.Status = TaskItemStatus.InProgress;
+                task.CompletedAt = null;
+                task.ColumnId = null;
+                task.Verification = null;
+                task.Outcome = null;
+                task.CompletionDelivered = false;
+                task.ReportReactionPendingAt = null;
+                task.ReportReactionPendingReason = null;
+                task.ClaudeResult = null;
+                task.ClaudeStartedAt = null;
+            }
+            WriteJournalTransitions(task, before);
+            ScheduleSave();
+            return new StageDecisionApply(task, StageDecisionOutcomes.Applied);
+        }
+    }
+
+    // S-AP (пункт 2): общий переход артефакта этапа в Done. bumpVersion — ResultVersion++
+    // (инкремент делает сам переходящий в Done: RecordInterviewBrief и Update-переоткрытие;
+    // RecordStaffPlan передаёт версию=1 в Create ДО первой записи стора — доработка P2-3 M-1,
+    // поэтому bumpVersion=false). Решение — по СЫРОМУ полю маршрута (RouteStage.Approval):
+    // true → StageDecision={N,pending} + ожидание «согласование vN»; false → approved/auto;
+    // поле отсутствует (старый маршрут) → решения нет (легаси-поведение: резолвер
+    // StageGates неотличим от явного — дефолт staff+plan=true запер бы старые фичи без
+    // возможности согласовать, карточка плана у них уже разрешена).
+    private void ApplyStageResultVersion(TaskItem task, bool bumpVersion)
+    {
+        if (bumpVersion) task.ResultVersion = (task.ResultVersion ?? 0) + 1;
+        var approval = StageApprovalOf(task);
+        if (approval is null || task.ResultVersion is not int v) return;
+        var now = DateTime.UtcNow;
+        task.StageDecision = approval == true
+            ? new StageDecision { Version = v, State = StageDecisionStates.Pending, By = "", At = now }
+            : new StageDecision { Version = v, State = StageDecisionStates.Approved, By = "auto", At = now };
+        if (approval == true) SetAwaitingHuman(task.Id, $"согласование v{v}");
+    }
+
+    // Approval этапа-артефакта: СЫРОЕ поле RouteStage.Approval закреплённого маршрута эпика
+    // (не резолвер StageGates — см. ApplyStageResultVersion). null — у задачи нет слепка
+    // этапа, у эпика нет маршрута или у этапа поле не задано.
+    private bool? StageApprovalOf(TaskItem task)
+    {
+        if (task.Stage is not { } stage || task.FeatureId is not { } featureId) return null;
+        var epic = _tasks.GetValueOrDefault(featureId);
+        return epic?.Workflow?.Stages.FirstOrDefault(s => s.Id == stage.StageId)?.Approval;
+    }
+
+    // S-AP (пункт 5): поиск артефакта плана штаб-фичи по маркеру версии (хаб Run/Edit —
+    // DecideStageResult на нём). null — артефакта этой версии нет (волна ещё не стартовала
+    // или фичи нет): вызывающий пропускает решение, перепланирование не блокирует.
+    public TaskItem? FindStaffPlanArtifact(string featureId, string planId, int version)
+    {
+        var marker = StaffPlanMarker(planId, version);
+        return _tasks.Values.FirstOrDefault(t => t.FeatureId == featureId
+            && t.Role == TaskRoles.Plan
+            && t.Description?.Contains(marker, StringComparison.Ordinal) == true);
+    }
+
+    // P2-6 (режим Executor=task): маркер адаптера «plan-задача → карточка плана» в описании
+    // plan-задачи. Пишет его TeamWaveService ПОСЛЕ публикации карточки: повторная доставка
+    // завершения (resume, повторный доклад) вторую карточку не публикует. Префикс вынесен
+    // в константу, потому что поиск (FindTaskModePlan) сверяется по нему, а не по полному
+    // маркеру с id задачи.
+    public const string PlanTaskMarkerPrefix = "<!-- ccs-team-plan-task:";
+    public static string PlanTaskMarker(string taskId) =>
+        $"<!-- ccs-team-plan-task:{taskId} -->";
+
+    // P2-6 (S-AP, режим task): plan-задача, ожидающая решения человека — role=plan с
+    // маркером адаптера в описании и StageDecision pending. Решение по ней пишут Run/Edit
+    // карточки плана штаба (DecideStageResult): в режиме task карточка и plan-задача —
+    // один и тот же артефакт этапа. null — такой задачи нет (решать нечего: маршрут без
+    // явного Approval, решение уже принято или карточка ещё не опубликована).
+    public TaskItem? FindTaskModePlan(string featureId) =>
+        _tasks.Values.FirstOrDefault(t => t.FeatureId == featureId
+            && t.Role == TaskRoles.Plan
+            && t.Description?.Contains(PlanTaskMarkerPrefix, StringComparison.Ordinal) == true
+            && t.StageDecision?.State == StageDecisionStates.Pending);
+
+    // Доработка 0662ef4e (взамен снятого FindTaskModePlanAny): plan-задачи фичи с
+    // заданной версией результата — набор кандидатов на ОДНОЗНАЧНОЕ сопоставление
+    // легаси-карточки с plan-задачей (TeamDecisionService.LinkPlanTaskToCard). Роль
+    // отфильтрована здесь по смыслу имени; маркер адаптера и снятие (withdrawn)
+    // проверяет вызывающий — единая проверка связи живёт у него.
+    public IReadOnlyCollection<TaskItem> GetPlanTasksByResultVersion(string featureId, int resultVersion) =>
+        _tasks.Values.Where(t => t.FeatureId == featureId
+            && t.Role == TaskRoles.Plan
+            && t.ResultVersion == resultVersion).ToList();
+
+    // R-SA1 (M2): step-задача волны по идентичности «план+шаг» — пара (FeatureId, StepRef).
+    // StepRef = id под-задачи плана: стабилен и уникален между перепланированиями (на нём
+    // склеивается доработка со своим шагом, см. TeamWaveService, создание step-задач),
+    // поэтому внутри фичи пара однозначно опознаёт ОДНУ step-задачу. Нужна для
+    // дедупликации повторной раздачи волны: обрыв между Create задачи и сохранением
+    // ссылки на под-задачу в карточке не должен порождать дубль при повторе.
+    // Снятые (withdrawn) задачи не кандидаты на склейку — повтор создаст новую.
+    public TaskItem? FindStepTaskByRef(string featureId, string stepRef) =>
+        _tasks.Values.FirstOrDefault(t => t.FeatureId == featureId
+            && t.Role == TaskRoles.Step
+            && t.StepRef == stepRef
+            && t.Verification?.Verdict != TaskVerdicts.Withdrawn);
 
     // ─── Маршрут процесса фичи (разрез workflow §1, §3, §4) ──────────────────────────
     // Замок маршрута: чтение epic.Workflow в Create и запись в ConfirmWorkflow/SetWorkflowProposal —
@@ -788,6 +1234,9 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 StageId = routeStage.Id,
                 Lane = routeStage.Lane,
                 After = routeStage.After.ToList(),
+                // Признак поиска (B1) читается из ЗАМОРОЖЕННОГО маршрута, а не из шаблона:
+                // слепок не зависит от наличия шаблона (ветка выше — шаблон удалён).
+                NoVerdict = routeStage.NoVerdict,
             };
         }
         return new StageSnapshot
@@ -798,12 +1247,16 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             StageId = routeStage.Id,
             Lane = routeStage.Lane,
             After = routeStage.After.ToList(),
+            NoVerdict = routeStage.NoVerdict,
             Specialty = stage.Specialty,
             PersonaId = Trimmed(stage.PersonaId),
             Prompt = stage.Prompt,
             TierStrong = stage.TierStrong,
             TierMedium = stage.TierMedium,
             TierWeak = stage.TierWeak,
+            EffortStrong = stage.EffortStrong,
+            EffortMedium = stage.EffortMedium,
+            EffortWeak = stage.EffortWeak,
             DefaultTier = stage.DefaultTier,
             DisallowedTools = stage.DisallowedTools?.ToList(),
             McpAllow = stage.McpAllow?.ToList(),
@@ -889,6 +1342,23 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         }
     }
 
+    // P2-4: маршрут эпика ведёт план штабом — область гейта plan-задачи штаб-фичи. Читается
+    // СЫРОЕ поле RouteStage.Executor, а не резолвер StageGates.For: дефолт резолвера
+    // (staff && isPlan) неотличим от явного (комментарий StageGates.cs:5–19). ЯВНЫЙ Executor
+    // этапа plan решает раньше признака шаблона: "task" — план ведёт задача (гейта нет,
+    // в том числе у builtin-team), "staff" — штаб. Fallback по TemplateId — только когда
+    // поля Executor нет (старые маршруты builtin-team до v2): builtin-team ИЛИ этап plan
+    // с ЯВНО Executor="staff". Для builtin-full-cycle/fast-track/parallel без поля гейта
+    // нет — там план по-прежнему заводят задачей.
+    private static bool RoutePlanIsStaff(FeatureWorkflow? route)
+    {
+        if (route is null) return false;
+        var planExecutor = route.Stages.FirstOrDefault(s => s.Role == TaskRoles.Plan)?.Executor;
+        if (!string.IsNullOrWhiteSpace(planExecutor))
+            return string.Equals(planExecutor, WorkflowStageExecutors.Staff, StringComparison.Ordinal);
+        return string.Equals(route.TemplateId, "builtin-team", StringComparison.Ordinal);
+    }
+
     // Единственный писатель epic.WorkflowProposal (И7): рекомендатель (B4a).
     public TaskItem? SetWorkflowProposal(string epicId, WorkflowProposal? proposal)
     {
@@ -934,22 +1404,160 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     public TaskItem? ConfirmWorkflow(string epicId, FeatureWorkflow workflow, bool onlyIfUnconfirmed = false,
         string? source = null)
     {
+        var result = ConfirmCore(epicId, workflow, onlyIfUnconfirmed, source, false, null);
+        return result.Applied ? result.Epic : null;
+    }
+
+    // F-A2-back (ADR-045 §2): requireUnconfirmed — гейты человека (Show/Approval) меняются только
+    // ДО подтверждения маршрута. Проверка «маршрут уже есть» делается ВНУТРИ замка, а не чтением
+    // эпика в контроллере до записи: иначе автоподтверждение между проверкой и записью затёрлось бы
+    // гейтами человека. Отказ отличим от «эпик не найден» по alreadyConfirmed. НЕ переиспользует
+    // onlyIfUnconfirmed: от него зависят autoConfirmOn и сборка отчёта автоподтверждения — ручное
+    // подтверждение отчёта не должно строить.
+    public TaskItem? ConfirmWorkflow(string epicId, FeatureWorkflow workflow, bool onlyIfUnconfirmed,
+        string? source, bool requireUnconfirmed, out bool alreadyConfirmed)
+    {
+        var result = ConfirmCore(epicId, workflow, onlyIfUnconfirmed, source, requireUnconfirmed, null);
+        alreadyConfirmed = result.AlreadyConfirmed;
+        return result.Applied ? result.Epic : null;
+    }
+
+    // ─── M2 (разрез 6fa30f10 §3 «Атомарность»): ядро подтверждения с контекстом смены ────────
+    // И7 сохраняется: писатель epic.Workflow по-прежнему ровно ОДНА точка — ConfirmCore; все
+    // агентские/человеческие смены (ApplyWorkflowChange, ApproveRequest, Rollback) идут через неё.
+    // Контекст (WorkflowChangeContext) добавляет к записи:
+    //  1. CAS: ExpectedFingerprint сверяется ВНУТРИ замка с отпечатком текущего маршрута —
+    //     устаревшая preparation отклоняется кодом route_changed, без исключения наружу;
+    //  2. повторная проверка мандата (Covers): active, срок, база, цель, пропуски, не-делегированный ход;
+    //  3. правила §4 (WorkflowChangeRules.Check) — только для агентского пути (source=agent):
+    //     человеческий confirm и откат их НЕ получают (разрез §6);
+    //  4. мандат → used, запись журнала с Previous, погашение pending-заявки.
+    // Сигналы — как раньше: вне замка и только после удачного Flush.
+    private WorkflowChangeResult ConfirmCore(string epicId, FeatureWorkflow workflow, bool onlyIfUnconfirmed,
+        string? source, bool requireUnconfirmed, WorkflowChangeContext? change)
+    {
         var epic = GetById(epicId);
-        if (epic is null || epic.Role != TaskRoles.Feature) return null;
-        if (source is not null && !WorkflowConfirmationSources.All.Contains(source)) return null;
+        if (epic is null || epic.Role != TaskRoles.Feature)
+            return new WorkflowChangeResult { Code = WorkflowChangeCodes.NotFound, Error = "Фича не найдена" };
+        if (source is not null && !WorkflowConfirmationSources.All.Contains(source))
+            return new WorkflowChangeResult { Code = WorkflowChangeCodes.BadSource, Error = "Неизвестный источник подтверждения" };
+        // R-M2 §1: источник agent — только через ApplyWorkflowChange с контекстом смены. Публичные
+        // overload'ы зовут ConfirmCore с change: null — там пропускаются CAS, проверка мандата и
+        // §4, а журнал и погашение не пишутся; дверь «agent без контекста» заменала бы маршрут
+        // произвольно и без следа. Инвариант: любая запись с source=agent требует контекста
+        // смены — отказ до замка и до любой записи.
+        if (source == WorkflowConfirmationSources.Agent && change is null)
+            return new WorkflowChangeResult
+            {
+                Code = WorkflowChangeCodes.BadSource,
+                Error = "Агентское подтверждение возможно только со сменой маршрута (ApplyWorkflowChange).",
+            };
         // Ось владельца читается ДО лока: это настройка человека, а не состояние задачи, и держать
         // чужой лок (UserStore) под нашим — второй порядок обхода без нужды.
         var autoConfirmOn = onlyIfUnconfirmed && WorkflowAutoConfirmEnabled(epic.OwnerId ?? "");
         FeatureWorkflowReport? report = null;
+        var changeId = (string?)null;
         lock (_workflowLock)
         {
-            if (onlyIfUnconfirmed && epic.Workflow is not null) return null;
+            if ((onlyIfUnconfirmed || requireUnconfirmed) && epic.Workflow is not null)
+                return new WorkflowChangeResult { AlreadyConfirmed = true, Epic = epic };
             ConfirmWorkflowInterleaveHook?.Invoke();
+            var previous = epic.Workflow;
+            // Мандатная смена: CAS и повторная проверка мандата — ВНУТРИ замка (устаревшая
+            // preparation и переподтверждённый человеком маршрут отклоняются здесь же).
+            if (change is not null)
+            {
+                if (previous is null)
+                    return new WorkflowChangeResult
+                    {
+                        Code = WorkflowChangeCodes.RouteChanged, Epic = epic,
+                        Error = "Маршрут не подтверждён: агентская смена невозможна.",
+                    };
+                if (!string.Equals(WorkflowChangeRules.Fingerprint(previous), change.ExpectedFingerprint,
+                        StringComparison.Ordinal))
+                    return new WorkflowChangeResult
+                    {
+                        Code = WorkflowChangeCodes.RouteChanged, Epic = epic,
+                        Error = "Маршрут изменился с момента подготовки смены.",
+                    };
+                if (change.MandateId is not null)
+                {
+                    var mandate = epic.WorkflowMandate;
+                    if (mandate is null || mandate.Id != change.MandateId
+                        || mandate.State != FeatureWorkflowMandateStates.Active)
+                        return new WorkflowChangeResult
+                        {
+                            Code = WorkflowChangeCodes.MandateInvalid, Epic = epic,
+                            Error = "Мандат не найден, не активен или уже израсходован.",
+                        };
+                    // Covers повторяет active/срок/базу и добавляет цель, пропуски и
+                    // не-делегированный ход: повторная проверка под замком — после CAS.
+                    if (!WorkflowChangeRules.Covers(mandate, previous, workflow, change.Delegated, DateTime.UtcNow))
+                        return new WorkflowChangeResult
+                        {
+                            Code = WorkflowChangeCodes.MandateInvalid, Epic = epic,
+                            Error = "Мандат не покрывает запрошенную смену маршрута.",
+                        };
+                }
+                // Запреты §4 — только агентский путь: человеческий confirm и откат их не получают.
+                if (source == WorkflowConfirmationSources.Agent)
+                {
+                    var ruleErrors = WorkflowChangeRules.Check(previous, workflow, FeatureTasksOf(epicId));
+                    if (ruleErrors.Count > 0)
+                        return new WorkflowChangeResult
+                        {
+                            Code = WorkflowChangeCodes.RulesDenied, Epic = epic,
+                            Error = string.Join(" ", ruleErrors),
+                        };
+                }
+            }
             if (source is not null)
             {
                 workflow.ConfirmationSource = source;
                 workflow.ConfirmedByUser = source == WorkflowConfirmationSources.Human;
-                workflow.AutoConfirmed = source != WorkflowConfirmationSources.Human;
+                // M2: agent — НЕ автоподбор, поэтому AutoConfirmed только у model/default
+                // (ранее — «всё, что не human»).
+                workflow.AutoConfirmed = source is WorkflowConfirmationSources.Model or WorkflowConfirmationSources.Default;
+            }
+            // M2 (разрез §2): журнал и гашение — при ЛЮБОЙ подтверждённой смене маршрута, что
+            // застала прежний маршрут. Авто-путь сюда не доходит: onlyIfUnconfirmed требует
+            // отсутствия маршрута. Ручной confirm без контекста тоже пишет журнал (Source=human) —
+            // откат доступен и для ручных смен.
+            if (previous is not null && (change is not null || source == WorkflowConfirmationSources.Human))
+            {
+                changeId = Guid.NewGuid().ToString();
+                var entry = new FeatureWorkflowChange
+                {
+                    Id = changeId,
+                    At = DateTime.UtcNow,
+                    Source = source ?? WorkflowConfirmationSources.Human,
+                    ActorUserId = change?.ActorUserId,
+                    SessionId = change?.SessionId,
+                    PersonaId = change?.PersonaId,
+                    MandateId = change?.MandateId,
+                    RequestId = change?.RequestId,
+                    Reason = change?.Reason,
+                    Previous = CloneRoute(previous),
+                    Kind = change?.Kind ?? FeatureWorkflowChangeKinds.Change,
+                };
+                var history = epic.WorkflowHistory ??= [];
+                history.Add(entry);
+                // FIFO: хвост журнала — последние MaxHistoryEntries записей.
+                while (history.Count > WorkflowChangeRules.MaxHistoryEntries) history.RemoveAt(0);
+                // Мандат одноразовый: применённый → used.
+                if (change?.MandateId is { } mandateId
+                    && epic.WorkflowMandate is { } used && used.Id == mandateId)
+                {
+                    used.State = FeatureWorkflowMandateStates.Used;
+                    used.UsedAt = entry.At;
+                    used.UsedChangeId = entry.Id;
+                }
+                // Заявка: одобрение применяет ровно её (approved); любая другая pending —
+                // superseded (новая заявка или подтверждение человека).
+                if (epic.WorkflowChangeRequest is { State: FeatureWorkflowChangeRequestStates.Pending } request)
+                    request.State = change?.RequestId is { } requestId && requestId == request.Id
+                        ? FeatureWorkflowChangeRequestStates.Approved
+                        : FeatureWorkflowChangeRequestStates.Superseded;
             }
             if (autoConfirmOn && epic.SourceSessionId is { Length: > 0 } sourceSession)
                 report = BuildWorkflowReportLocked(epic, workflow, sourceSession);
@@ -957,6 +1565,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             if (report is not null) epic.WorkflowReport = report;
             epic.UpdatedAt = DateTime.UtcNow;
         }
+        var outcome = new WorkflowChangeResult { Applied = true, ChangeId = changeId, Epic = epic };
         ScheduleSave();
         // Оба сигнала — вне _workflowLock и только после удачного Flush: одного на оба (разрез
         // 6c51a42a §3 и B3 «Персоны заводят фичи сами», продолжение). Сигнал, построенный по
@@ -973,7 +1582,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         catch (Exception ex)
         {
             _log?.LogWarning(ex, "маршрут {Epic}: состояние не доехало до диска — ни сигнала продолжения, ни сигнала доставки; отчёт остаётся pending", epicId);
-            return epic;
+            return outcome;
         }
         try { WorkflowRouteRecorded?.Invoke(epic); }
         catch (Exception ex)
@@ -989,7 +1598,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 _log?.LogWarning(ex, "отчёт маршрута {Epic}: сигнал подписчику доставки не дошёл — пойдёт по pending", epicId);
             }
         }
-        return epic;
+        return outcome;
     }
 
     // Снимок авто-выбора для отчёта (разрез 6c51a42a §4): источник, шаблон и его теперешнее имя,
@@ -1072,6 +1681,457 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         }
         ScheduleSave();
         return epic;
+    }
+
+    // ─── M2 (разрез 6fa30f10 §1–§3): мандат, заявка, журнал, откат ────────────────────────────
+    // Все методы пишут только поля мандата/заявки/журнала на эпике под _workflowLock; epic.Workflow
+    // пишет по-прежнему ровно одна точка — ConfirmCore (И7). Отказы — результат-отказ с кодом
+    // (WorkflowChangeCodes), без исключений наружу: коды маппят вызывающие слои (M3 REST → 400/409).
+
+    // Закрытие эпика (Done) гасит механизм смены маршрута: активный мандат → revoked,
+    // pending-заявка → rejected. Вызывается из Update на переходе эпика в Done (единый путь
+    // закрытия — через Update); под _workflowLock, как и остальные писатели этих полей.
+    private void ExtinguishRouteChangeMechanismLocked(TaskItem epic)
+    {
+        if (epic.WorkflowMandate is { State: FeatureWorkflowMandateStates.Active })
+            epic.WorkflowMandate.State = FeatureWorkflowMandateStates.Revoked;
+        if (epic.WorkflowChangeRequest is { State: FeatureWorkflowChangeRequestStates.Pending })
+            epic.WorkflowChangeRequest.State = FeatureWorkflowChangeRequestStates.Rejected;
+    }
+
+    // Выдача мандата (разрез §2): только человеком, только на подтверждённый открытый эпик.
+    // Цель (target — построенный WorkflowRouteBuilder целевой маршрут) проходит проверки §4
+    // (WorkflowChangeRules.Check) при выдаче; повторная проверка — при применении (ConfirmCore).
+    // BaseFingerprint мандата обязан совпадать с отпечатком текущего маршрута (fail-closed):
+    // мандат, выданный под устаревший маршрут, не принимается. Прежний активный → revoked.
+    public WorkflowChangeResult IssueMandate(string epicId, FeatureWorkflow target, FeatureWorkflowMandate mandate)
+    {
+        var epic = GetById(epicId);
+        if (epic is null || epic.Role != TaskRoles.Feature)
+            return new WorkflowChangeResult { Code = WorkflowChangeCodes.NotFound, Error = "Фича не найдена" };
+        lock (_workflowLock)
+        {
+            if (epic.Status == TaskItemStatus.Done)
+                return new WorkflowChangeResult { Code = WorkflowChangeCodes.FeatureClosed, Epic = epic, Error = "Фича закрыта" };
+            var current = epic.Workflow;
+            if (current is null)
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.RouteNotConfirmed, Epic = epic,
+                    Error = "Маршрут не подтверждён: мандат выдаётся на подтверждённый маршрут.",
+                };
+            if (!string.Equals(mandate.BaseFingerprint, WorkflowChangeRules.Fingerprint(current), StringComparison.Ordinal))
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.RouteChanged, Epic = epic,
+                    Error = "Отпечаток мандата не совпадает с текущим маршрутом.",
+                };
+            var ruleErrors = WorkflowChangeRules.Check(current, target, FeatureTasksOf(epicId));
+            if (ruleErrors.Count > 0)
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.RulesDenied, Epic = epic, Error = string.Join(" ", ruleErrors),
+                };
+            if (epic.WorkflowMandate is { State: FeatureWorkflowMandateStates.Active } previousMandate)
+                previousMandate.State = FeatureWorkflowMandateStates.Revoked;
+            mandate.State = FeatureWorkflowMandateStates.Active;
+            epic.WorkflowMandate = mandate;
+            epic.UpdatedAt = DateTime.UtcNow;
+        }
+        ScheduleSave();
+        return new WorkflowChangeResult { Applied = true, Epic = epic };
+    }
+
+    // Отзыв мандата: активный → revoked (использованный/отозванный не трогается).
+    public TaskItem? RevokeMandate(string epicId)
+    {
+        var epic = GetById(epicId);
+        if (epic is null || epic.Role != TaskRoles.Feature) return null;
+        var changed = false;
+        lock (_workflowLock)
+        {
+            if (epic.WorkflowMandate is { State: FeatureWorkflowMandateStates.Active })
+            {
+                epic.WorkflowMandate.State = FeatureWorkflowMandateStates.Revoked;
+                epic.UpdatedAt = DateTime.UtcNow;
+                changed = true;
+            }
+        }
+        if (changed) ScheduleSave();
+        return epic;
+    }
+
+    // Подача заявки агентом без покрытия мандатом: одна pending на эпик, новая вытесняет прежнюю
+    // (superseded). Маршрут не пишет — только заявка (решение человека — ApproveRequest/Reject).
+    public WorkflowChangeResult SubmitWorkflowChangeRequest(string epicId, FeatureWorkflowChangeRequest request)
+    {
+        var epic = GetById(epicId);
+        if (epic is null || epic.Role != TaskRoles.Feature)
+            return new WorkflowChangeResult { Code = WorkflowChangeCodes.NotFound, Error = "Фича не найдена" };
+        lock (_workflowLock)
+        {
+            if (epic.Status == TaskItemStatus.Done)
+                return new WorkflowChangeResult { Code = WorkflowChangeCodes.FeatureClosed, Epic = epic, Error = "Фича закрыта" };
+            if (epic.WorkflowChangeRequest is { State: FeatureWorkflowChangeRequestStates.Pending } previousRequest)
+                previousRequest.State = FeatureWorkflowChangeRequestStates.Superseded;
+            request.State = FeatureWorkflowChangeRequestStates.Pending;
+            epic.WorkflowChangeRequest = request;
+            epic.UpdatedAt = DateTime.UtcNow;
+        }
+        ScheduleSave();
+        return new WorkflowChangeResult { Applied = true, Epic = epic };
+    }
+
+    // Одобрение заявки человеком: применяет ЕЁ сразу (разрез §2): источник human, в журнале
+    // RequestId; цель строится из полей заявки тем же WorkflowRouteBuilder, что и confirm (Г1).
+    // CAS по отпечатку базы заявки: маршрут сменился с подачи — отказ route_changed (409 на REST).
+    // Финал M3: дополнительно сверяется отпечаток ЦЕЛИ (request.Fingerprint) с целью,
+    // перестроенной по текущей версии шаблона, — правка шаблона после подачи не проходит.
+    public WorkflowChangeResult ApproveRequest(string epicId, string requestId)
+    {
+        var epic = GetById(epicId);
+        if (epic is null || epic.Role != TaskRoles.Feature)
+            return new WorkflowChangeResult { Code = WorkflowChangeCodes.NotFound, Error = "Фича не найдена" };
+        lock (_workflowLock)
+        {
+            if (epic.WorkflowChangeRequest is not { } request || request.Id != requestId
+                || request.State != FeatureWorkflowChangeRequestStates.Pending)
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.NotPending, Epic = epic,
+                    Error = "Заявка не найдена или уже не ожидает решения.",
+                };
+            var current = epic.Workflow;
+            if (current is null
+                || !string.Equals(WorkflowChangeRules.Fingerprint(current), request.BaseFingerprint, StringComparison.Ordinal))
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.RouteChanged, Epic = epic,
+                    Error = "Маршрут изменился с момента подачи заявки.",
+                };
+            if (_workflows is null)
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.InvalidTarget, Epic = epic,
+                    Error = "Каталог шаблонов не подключён: заявку применить нельзя.",
+                };
+            var built = WorkflowRouteBuilder.Build(_workflows, epic, request.TemplateId, request.Skipped, null);
+            if (built is WorkflowRouteBuilder.Result.Fail fail)
+                return new WorkflowChangeResult { Code = WorkflowChangeCodes.InvalidTarget, Epic = epic, Error = fail.Error };
+            var done = (WorkflowRouteBuilder.Result.Done)built;
+            var target = new FeatureWorkflow
+            {
+                TemplateId = done.Entry.Template.Id,
+                Scope = done.Entry.Scope == WorkflowTemplateScope.Project ? "project" : "global",
+                Stages = done.Stages,
+                Skipped = done.Skipped,
+                Gates = done.AppliedGates,
+                ConfirmedVersion = done.Entry.Template.Version,
+                ConfirmedAt = DateTime.UtcNow,
+            };
+            // Финал M3 (вердикт 2408ee6c §1): одобрение применяет ровно ту цель, отпечаток
+            // которой зафиксирован при подаче заявки. Цель перестроена по ТЕКУЩЕЙ версии
+            // шаблона; ConfirmedVersion входит в отпечаток, поэтому любая правка шаблона
+            // (включая переписывание без final/merge) даёт расхождение → отказ route_changed
+            // (409 на REST), ничего не применяем. Пустой отпечаток (заявка без цели) тоже
+            // не подтверждён: доказать «ровно её» нечем — тот же отказ.
+            if (!string.Equals(WorkflowChangeRules.Fingerprint(target), request.Fingerprint,
+                    StringComparison.Ordinal))
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.RouteChanged, Epic = epic,
+                    Error = "Шаблон переписан с момента подачи заявки: цель одобрения не совпадает.",
+                };
+            // Запись — тем же ConfirmCore (И7): CAS по базе заявки повторётся под замком;
+            // в журнале Change.RequestId → запись approved, Previous — текущий маршрут.
+            return ConfirmCore(epicId, target, false, WorkflowConfirmationSources.Human, false,
+                new WorkflowChangeContext
+                {
+                    ExpectedFingerprint = request.BaseFingerprint,
+                    RequestId = request.Id,
+                    ActorUserId = request.ActorUserId,
+                    SessionId = request.BySessionId,
+                    PersonaId = request.PersonaId,
+                    Reason = request.Reason,
+                });
+        }
+    }
+
+    // Отклонение заявки: pending → rejected (причина — на совести вызывающего слоя, в модели
+    // поля для неё нет: Reason заявки — текст агента, не человека). Решение «применено ли»
+    // принимается ПОД замком и возвращается результатом (как у остальных методов M2): повторный
+    // отказ или не та заявка — NotPending без записи; вызывающему слою не нужно дочитывать
+    // состояние после вызова, где конкурентная подача новой заявки дала бы ложный вердикт.
+    public WorkflowChangeResult RejectRequest(string epicId, string requestId)
+    {
+        var epic = GetById(epicId);
+        if (epic is null || epic.Role != TaskRoles.Feature)
+            return new WorkflowChangeResult { Code = WorkflowChangeCodes.NotFound, Error = "Фича не найдена" };
+        var changed = false;
+        lock (_workflowLock)
+        {
+            if (epic.WorkflowChangeRequest is { } request && request.Id == requestId
+                && request.State == FeatureWorkflowChangeRequestStates.Pending)
+            {
+                request.State = FeatureWorkflowChangeRequestStates.Rejected;
+                epic.UpdatedAt = DateTime.UtcNow;
+                changed = true;
+            }
+        }
+        if (changed) ScheduleSave();
+        return changed
+            ? new WorkflowChangeResult { Applied = true, Epic = epic }
+            : new WorkflowChangeResult
+            {
+                Code = WorkflowChangeCodes.NotPending, Epic = epic,
+                Error = "Заявка не найдена или уже не ожидает решения.",
+            };
+    }
+
+    // Откат к прежнему маршруту (разрез §2, §5 «любая смена откатывается одним кликом»):
+    // только ПОСЛЕДНЯЯ запись журнала; восстанавливает её Previous ЦЕЛИКОМ, Gates включительно
+    // (возврат к собственному прежнему состоянию человека — это не изменение гейтов). Если
+    // маршрут после этой записи уже менялся, на журнале стоит новая запись — «последняя»
+    // проверка её и отклоняет (409 на REST); KeepWorkflowVersion отпечаток не двигает.
+    public WorkflowChangeResult Rollback(string epicId, string changeId)
+    {
+        var epic = GetById(epicId);
+        if (epic is null || epic.Role != TaskRoles.Feature)
+            return new WorkflowChangeResult { Code = WorkflowChangeCodes.NotFound, Error = "Фича не найдена" };
+        lock (_workflowLock)
+        {
+            var history = epic.WorkflowHistory;
+            var current = epic.Workflow;
+            if (current is null || history is null || history.Count == 0 || history[^1].Id != changeId)
+                return new WorkflowChangeResult
+                {
+                    Code = WorkflowChangeCodes.NotLastChange, Epic = epic,
+                    Error = "Откат доступен только для последней записи журнала.",
+                };
+            var restored = CloneRoute(history[^1].Previous);
+            return ConfirmCore(epicId, restored, false, WorkflowConfirmationSources.Human, false,
+                new WorkflowChangeContext
+                {
+                    ExpectedFingerprint = WorkflowChangeRules.Fingerprint(current),
+                    Kind = FeatureWorkflowChangeKinds.Rollback,
+                });
+        }
+    }
+
+    // Агентская смена маршрута по мандату (разрез §3): покрывающий вызывающий слой (MCP) уже
+    // проверил Covers и правила; ConfirmCore повторяет их под замком (CAS, мандат, Check).
+    // Делегированный ход не применяет ничего — только заявка (решение вызывающего слоя).
+    public WorkflowChangeResult ApplyWorkflowChange(string epicId, FeatureWorkflow target, WorkflowChangeContext change)
+    {
+        if (change.MandateId is null)
+            return new WorkflowChangeResult
+            {
+                Code = WorkflowChangeCodes.MandateInvalid,
+                Error = "Агентская смена маршрута применяется только по мандату.",
+            };
+        return ConfirmCore(epicId, target, false, WorkflowConfirmationSources.Agent, false, change);
+    }
+
+    // Задачи фичи для проверки миграции (Check §4): живые и закрытые; сироты слепков
+    // (StageId пуст) исключаются внутри Check.
+    private List<TaskItem> FeatureTasksOf(string epicId) =>
+        _tasks.Values.Where(t => t.FeatureId == epicId).ToList();
+
+    // Полная копия маршрута для журнала (Previous): без клонирования журнал хранил бы ссылку на
+    // объект, который следующий ConfirmCore заменит в epic.Workflow, — откат восстановил бы не то.
+    private static FeatureWorkflow CloneRoute(FeatureWorkflow r) => new()
+    {
+        TemplateId = r.TemplateId,
+        Scope = r.Scope,
+        Stages = r.Stages.Select(s => new RouteStage
+        {
+            Id = s.Id, Role = s.Role, Lane = s.Lane, Title = s.Title,
+            After = [.. s.After],
+            Presence = s.Presence, Show = s.Show, Approval = s.Approval, Executor = s.Executor,
+        }).ToList(),
+        Skipped = [.. r.Skipped],
+        ConfirmedVersion = r.ConfirmedVersion,
+        ConfirmedAt = r.ConfirmedAt,
+        ConfirmedByUser = r.ConfirmedByUser,
+        AutoConfirmed = r.AutoConfirmed,
+        ConfirmationSource = r.ConfirmationSource,
+        DismissedUpdateVersion = r.DismissedUpdateVersion,
+        Gates = r.Gates is null ? null : new Dictionary<string, StageGateOverride>(r.Gates, StringComparer.Ordinal),
+    };
+
+    // ─── P2-2: этап «Интервью» — артефакт и бриф (разрез d605d245 §1.1) ────────────────
+    // Инвариант: interview-задачу пишут ТОЛЬКО RecordInterviewStart/RecordInterviewBrief.
+    // Внешние двери (MCP/REST Create/Update) роль interview отклоняют (ValidateFeatureFields:
+    // роли нет в TaskRoles.All, allowServerRoles=false), а tasks_complete interview-задачи
+    // переадресуется в RecordInterviewBrief из ключевого чата (ранняя ветка Update — до
+    // мутаций, отказ не оставляет полузаписанного артефакта). Ключ идемпотентности — маркер
+    // в Description: живёт в сторе задач, переживает рестарт (образец — <!-- ccs-feature-start:… -->,
+    // FeatureStartSaga.cs:288).
+    //
+    // Замок — _interviewLock (замок задач P2-2): поиск маркера и вставка идут под ним,
+    // иначе два одновременных старта оба увидят «эпика нет» и создадут дубль (мутация
+    // «поиск маркера вне замка» краснеет тестом Интервью_ДваСтарта_ОднаЗадача).
+    private readonly Lock _interviewLock = new();
+
+    // Префикс маркера interview-задачи: <!-- ccs-interview:{epicId}:{stageId} -->.
+    public const string InterviewMarkerPrefix = "<!-- ccs-interview:";
+
+    // Тестовый шов (образец — ConfirmWorkflowInterleaveHook): внутри _interviewLock, ПОСЛЕ
+    // поиска маркера и ДО вставки. Нужен, чтобы проверить саму атомарность: другой старт не
+    // может встать между поиском и вставкой — он ждёт этот же замок. Мутация «поиск маркера
+    // вне замка» красит Интервью_ДваСтарта_ОднаЗадача (второй старт видит пустой поиск).
+    internal Action? InterviewStartInterleaveHook { get; set; }
+
+    internal static string InterviewMarker(string epicId, string stageId) =>
+        $"{InterviewMarkerPrefix}{epicId}:{stageId} -->";
+
+    // Interview-задача фичи (на фичу не больше одной — WorkflowRules.SingleRoles).
+    // Вызывается ПОД _interviewLock: вне замка поиск не атомарен с вставкой.
+    private TaskItem? FindInterviewTask(string epicId) =>
+        _tasks.Values.FirstOrDefault(t => t.Role == TaskRoles.Interview && t.FeatureId == epicId);
+
+    // Presence этапа interview в маршруте эпика (StageGates — единственный резолвер
+    // дефолтов). null — маршрута нет или interview-этапа в нём нет: легаси-фича ведёт
+    // себя как optional, артефакт не создаётся (P2-2 пункт 7).
+    internal string? InterviewPresence(TaskItem epic)
+    {
+        var route = epic.Workflow;
+        if (route is null) return null;
+        var stage = route.Stages.FirstOrDefault(s => s.Role == TaskRoles.Interview);
+        if (stage is null) return null;
+        return StageGates.For(route, stage.Id, staff: true)?.Presence;
+    }
+
+    // Вход этапа в работу (P2-2 пункт 1): создаёт задачу role=interview (FeatureId,
+    // Stage.StageId из маршрута эпика, LinkedSessionId = ключевой чат, Status=InProgress).
+    // Повторный вызов возвращает ту же задачу по маркеру эпика+этапа — два одновременных
+    // старта дают одну задачу (ключ — маркер, а не экземпляр; поиск и вставка под замком).
+    //
+    // R-P2-2 (критерий c2): LinkedSessionId — КЛЮЧЕВОЙ чат фичи по штатному правилу
+    // FeatureKeyChain.FirstLive (первое живое звено цепочки), а не чат создания эпика:
+    // эпик часто заводят в чате человека, а фичу ведёт оркестратор из своего чата, и
+    // бриф закрывается именно из него. Боевой путь (TeamEnableService) передаёт ключ,
+    // вычисленный по живому справочнику сессий; keySessionId=null — справочника нет
+    // (прямая сборка, тесты): берётся первое звено цепочки (FirstLive с тривиальным
+    // предикатом — живость без справочника не проверить). Пустая цепочка → null:
+    // тогда закрывать интервью не из какого чата — переадресация Update отказывает,
+    // карточка цела (fail-closed).
+    public TaskItem RecordInterviewStart(string epicId, string stageId, string? keySessionId = null)
+    {
+        var epic = GetById(epicId);
+        if (epic is null || epic.Role != TaskRoles.Feature)
+            throw new InvalidOperationException($"Интервью требует эпик фичи: «{epicId}» не найден или это не эпик.");
+        if (string.IsNullOrWhiteSpace(stageId))
+            throw new InvalidOperationException("Интервью требует id этапа маршрута (stageId).");
+
+        lock (_interviewLock)
+        {
+            var marker = InterviewMarker(epicId, stageId.Trim());
+            var existing = FindInterviewTask(epicId);
+            if (existing is not null)
+            {
+                if (existing.Description?.Contains(marker, StringComparison.Ordinal) == true)
+                    return existing;
+                // Интервью-задача другого этапа той же фичи: правило «интервью не больше
+                // одного» нарушено — это инвариант данных, а не штатный повтор.
+                throw new InvalidOperationException(
+                    $"У фичи «{epicId}» уже есть интервью-задача «{existing.Id}» "
+                    + $"этапа «{existing.Stage?.StageId}» — второй этап interview заводится только после её закрытия.");
+            }
+            // Тест-шов атомарности: между «маркера нет» и вставкой другой старт не встанет —
+            // он ждёт этот же замок (прод-путь — null).
+            InterviewStartInterleaveHook?.Invoke();
+            // Ключевой чат фичи (R-P2-2): переданный боевым путём (с живостью) или первое
+            // звено цепочки — вычисление не копируется, зовётся штатный FeatureKeyChain.
+            var featureTasks = _tasks.Values.Where(t => t.FeatureId == epicId).ToList();
+            var linkedSessionId = keySessionId
+                ?? FeatureKeyChain.FirstLive(FeatureKeyChain.Of(epic, featureTasks), _ => true);
+            return Create(epic.ProjectId, epic.OwnerId ?? "", new CreateTaskRequest(
+                Title: $"Интервью: {epic.Title}",
+                Description: marker,
+                Status: TaskItemStatus.InProgress,
+                LinkedSessionId: linkedSessionId,
+                FeatureId: epicId,
+                Role: TaskRoles.Interview,
+                StageId: stageId.Trim()),
+                allowServerRoles: true);
+        }
+    }
+
+    // Запись брифа интервью (P2-2 пункт 2): ResultMarkdown = бриф, Status=Done,
+    // ResultVersion++. skipped допустим только с причиной 1..200 символов (иначе отказ
+    // ДО мутаций — полузаписанного артефакта не остаётся) и только когда этап interview
+    // не обязателен (Presence != on); причина попадает в бриф и карточку. Повторный вызов
+    // по уже Done-задаче ничего не перезаписывает (идемпотентность: два брифа — одна
+    // версия); устаревший бриф от старой версии новой не затирает.
+    // null — у фичи нет interview-задачи (легаси без interview-этапа: артефакт не создаётся).
+    public TaskItem? RecordInterviewBrief(string epicId, string text, string outcome, string? reason = null)
+    {
+        if (outcome != InterviewBriefOutcomes.Held && outcome != InterviewBriefOutcomes.Skipped)
+            throw new InvalidOperationException(
+                $"Недопустимый исход интервью «{outcome}». Допустимые: {InterviewBriefOutcomes.Held}, "
+                + $"{InterviewBriefOutcomes.Skipped}.");
+        var cleanReason = reason?.Trim();
+        if (outcome == InterviewBriefOutcomes.Skipped
+            && (cleanReason is null
+                || cleanReason.Length < FeatureInterviewBrief.ReasonMinLength
+                || cleanReason.Length > FeatureInterviewBrief.ReasonMaxLength))
+            throw new InvalidOperationException(
+                $"Пропуск интервью требует причину от {FeatureInterviewBrief.ReasonMinLength} "
+                + $"до {FeatureInterviewBrief.ReasonMaxLength} символов.");
+
+        lock (_interviewLock)
+        {
+            var epic = GetById(epicId);
+            if (epic is null || epic.Role != TaskRoles.Feature) return null;
+            var task = FindInterviewTask(epicId);
+            if (task is null) return null;
+            // Идемпотентность: бриф уже записан — повтор не перезаписывает (устаревший
+            // бриф от старой версии не затирает новую; два брифа — одна версия).
+            if (task.Status == TaskItemStatus.Done) return task;
+
+            // Пропуск обязательного этапа — отказ до мутаций (карточка целая).
+            if (outcome == InterviewBriefOutcomes.Skipped
+                && InterviewPresence(epic) == WorkflowStagePresence.On)
+                throw new InvalidOperationException(
+                    "Интервью этой фичи обязательно (Presence=on): пропуск не допускается.");
+
+            var before = Capture(task);
+            task.ResultMarkdown = outcome == InterviewBriefOutcomes.Skipped
+                ? BuildSkippedBrief(cleanReason!, text)
+                : text;
+            task.Status = TaskItemStatus.Done;
+            task.CompletedAt = DateTime.UtcNow;
+            // Версия результата этапа-артефакта (P2-1 поле): ++ при переходе в Done.
+            task.ResultVersion = (task.ResultVersion ?? 0) + 1;
+            // S-AP (пункт 2): общий переход в Done — решение по этапу маршрута
+            // (pending/approved-auto). Версия уже инкрементирована выше — bumpVersion=false.
+            ApplyStageResultVersion(task, bumpVersion: false);
+            task.UpdatedAt = DateTime.UtcNow;
+            // SetAwaitingHuman уже записал «waiting» — снимок выравниваем, чтобы
+            // WriteJournalTransitions не дублировал его.
+            before.AwaitingHumanSince = task.AwaitingHumanSince;
+            before.AwaitingHumanReason = task.AwaitingHumanReason;
+            WriteJournalTransitions(task, before);
+            ScheduleSave();
+            LogTask(task, ProjectEventTypes.TaskCompleted, $"Записан бриф интервью «{task.Title}»");
+            return task;
+        }
+    }
+
+    // ResultMarkdown пропущенного интервью: метка + причина одной строкой (читатель
+    // FeatureInterviewBrief.ParseReason), затем необязательный текст контекста.
+    internal static string BuildSkippedBrief(string reason, string? text)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(FeatureInterviewBrief.SkippedMarker);
+        sb.AppendLine(FeatureInterviewBrief.ReasonPrefix + reason);
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            sb.AppendLine();
+            sb.AppendLine(text.Trim());
+        }
+        return sb.ToString();
     }
 
     // Локи по FeatureId (не по экземпляру менеджера и не глобальный): сериализуют только создание
@@ -1291,12 +2351,24 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         List<string>? reviewOf, string? personaId, string ownerId,
         List<PlannedStep>? planSteps = null, bool enforceReworkReviewOf = false,
         string? roleBefore = null, string? featureIdBefore = null, bool checkReviewPrefix = true,
-        HashSet<string>? legacyStepRefs = null)
+        HashSet<string>? legacyStepRefs = null, bool allowServerRoles = false,
+        bool staffPlanWriter = false, bool planStepsWritten = false)
     {
-        // role — только из списка TaskRoles
-        if (role is not null && !TaskRoles.All.Contains(role))
+        // role — только из списка: внешний путь — TaskRoles.All; серверный (allowServerRoles,
+        // доработка P2-1 пункт 4) — расширенный набор AllInternal (серверные роли, interview).
+        // Внутренний путь при этом валидируемый: тот же валидатор, только набор шире.
+        var allowedRoles = allowServerRoles ? TaskRoles.AllInternal : TaskRoles.All;
+        if (role is not null && !allowedRoles.Contains(role))
             throw new InvalidOperationException(
-                $"Недопустимая роль фичи «{role}». Допустимые: {string.Join(", ", TaskRoles.All)}.");
+                $"Недопустимая роль фичи «{role}». Допустимые: {string.Join(", ", allowedRoles)}.");
+
+        // P2-2: interview-задачу пишут только серверные пути (RecordInterviewStart/Brief):
+        // внешняя дверь не превращает задачу в interview (роли нет в All — отказ выше) и не
+        // выводит из interview. Переадресация tasks_complete из ключевого чата обработана
+        // раньше в Update (до мутаций и до валидатора) и сюда не доходит.
+        if (!allowServerRoles && roleBefore == TaskRoles.Interview)
+            throw new InvalidOperationException(
+                "Задачу interview пишет только сервер: роль меняется внутренним путём (RecordInterview*).");
 
         // Привязанная к фиче роль (не feature/cut/plan) обязана указывать на живой эпик:
         // иначе задача «висяк» — роль есть, а фичи нет (fail-closed, шаг 1.2). featureId
@@ -1326,6 +2398,32 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             if (epic.Role != TaskRoles.Feature)
                 throw new InvalidOperationException($"Это не эпик фичи: у задачи «{featureId}» роль ≠ feature.");
 
+            // P2-4: plan-задачу штаб-фичи пишет ТОЛЬКО RecordStaffPlan (внутренний путь,
+            // staffPlanWriter — публичные двери его не передают). Публичная дверь не может
+            // создать/превратить задачу в role=plan у эпика, чей маршрут ведёт план штабом
+            // (RoutePlanIsStaff), и не может писать ей PlanSteps. Область гейта — только штабной
+            // маршрут: для builtin-full-cycle/fast-track/parallel без поля Executor план по-прежнему
+            // заводят задачей; Executor="task" — гейта нет. Дефекты не задеты: автоназначенная
+            // роль дефекта qa (CreateInternal, блок «Дефект внутри фичи») сюда не попадает —
+            // гейт смотрит только на role=plan.
+            if (!staffPlanWriter && role == TaskRoles.Plan && RoutePlanIsStaff(epic.Workflow))
+            {
+                // Создание (Create: roleBefore=null) и превращение/перенос (роль или фича
+                // сменились) — отказ. Правка уже существующей plan-задачи (роль и фича не
+                // меняются) не срабатывает: это не запись плана, а редактирование карточки.
+                if (roleBefore is null || roleBefore != TaskRoles.Plan || featureIdBefore != featureId)
+                    throw new InvalidOperationException(
+                        "Plan-задачу штаб-фичи пишет только штаб: план создаёт волна после согласования "
+                        + "плана (RecordStaffPlan).");
+                // PlanSteps — только через писателя. Пустой список — тоже запись (снятие шагов
+                // артефакта), поэтому условие planStepsWritten && planSteps is not null, а не
+                // planSteps.Count > 0.
+                if (planStepsWritten && planSteps is not null)
+                    throw new InvalidOperationException(
+                        "PlanSteps plan-задачи штаб-фичи пишет только штаб (RecordStaffPlan): "
+                        + "шаги плана — состав артефакта согласованной версии.");
+            }
+
             // role=merge: фича обязана быть Ready — финал принят (тот же хелпер, что в проекторе).
             // Гард Ready — для СОЗДАНИЯ и СМЕНЫ роли на merge (roleBefore != merge).
             // Перенос уже существующей merge-задачи в другую фичу запрещён целиком: Done-merge
@@ -1346,6 +2444,24 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 throw new InvalidOperationException(
                     "Фича ещё не готова к мержу: финал не принят. Кусок работы (частичный мерж, выкатка части) "
                     + "заводите без роли, с featureId эпика. Закрыть фичу без финала может человек — закрытием эпика.");
+        }
+
+        // P2-4 (доработка): plan-артефакт штаб-фичи привязан к своей фиче. Перенос plan-задачи,
+        // которую ПИСАЛ штаб (roleBefore=plan, исходная фича штабная по RoutePlanIsStaff),
+        // в другую фичу — в том числе снятие привязки (featureId=null) — запрещён: гейт выше
+        // смотрит только на ЦЕЛЕВУЮ фичу, нештабная цель (или её отсутствие) его не запирает,
+        // и артефакт уходил бы из-под штабного гейта. Обычные планы (исходная фича не штабная)
+        // не запрещены. Внутренний писатель (staffPlanWriter — RecordStaffPlan, включая снятие
+        // предшественников) не задет. Проверка до мутаций: отказ оставляет исходную привязку
+        // и PlanSteps неизменными. Образец — запрет переноса merge выше.
+        if (!staffPlanWriter && roleBefore == TaskRoles.Plan && featureIdBefore != featureId)
+        {
+            var sourceEpic = featureIdBefore is null ? null : GetById(featureIdBefore);
+            if (sourceEpic is not null && RoutePlanIsStaff(sourceEpic.Workflow))
+                throw new InvalidOperationException(
+                    "Plan-задача штаб-фичи привязана к своей фиче: перенос в другую фичу или "
+                    + "снятие привязки запрещены. Новую версию плана пишет штаб (RecordStaffPlan) "
+                    + "внутри той же фичи.");
         }
 
         // reviewOf: каждая ссылка — на задачу той же фичи (featureId) и того же владельца
@@ -1526,10 +2642,61 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // видит (личная задача, внутренний путь): поведение прежнее, фолбэк — OwnerId записи.
     public TaskItem? Update(string id, UpdateTaskRequest req, BoardColumn? effectiveColumn = null,
         bool isAgentCall = false, bool callerIsExecutor = false, bool denyFeatureClose = false,
-        bool denyFeatureReopen = false, string? tenantOwnerId = null)
+        bool denyFeatureReopen = false, string? tenantOwnerId = null, string? callerSessionId = null) =>
+        UpdateInternal(id, req, effectiveColumn, isAgentCall, callerIsExecutor, denyFeatureClose,
+            denyFeatureReopen, tenantOwnerId, callerSessionId, staffPlanWriter: false);
+
+    // Замок закрытия по ключу задачи (B1 CloseRace): два одновременных закрытия одной карточки
+    // (Update ∥ tasks_complete через барьер) сериализуются по ключу задачи — состояние
+    // перечитывается под замком, поэтому запоздалая запись не восстановит снятый вердикт, а
+    // переход в Done пишется в журнал один раз. Ключ — id задачи (образец — _stageDecisionLocks).
+    private readonly ConcurrentDictionary<string, Lock> _closeLocks = new(StringComparer.Ordinal);
+
+    // Тестовый шов атомарности (образец — StageDecisionInterleaveHook): внутри замка закрытия,
+    // ДО перечитывания состояния. Другой вызов не встанет между чтением и записью — он ждёт
+    // этот же замок (прод-путь — null).
+    internal Action? CloseInterleaveHook { get; set; }
+
+    // staffPlanWriter (P2-4): внутренний флаг единственного писателя plan-задачи штаб-фичи
+    // (WithdrawPreviousStaffPlans из RecordStaffPlan). Публичная дверь Update его не передаёт
+    // (fail-closed): гейты withdrawn и planSteps по нему не срабатывают только у внутреннего
+    // пути. Метод private — снаружи путь не выставить.
+    private TaskItem? UpdateInternal(string id, UpdateTaskRequest req, BoardColumn? effectiveColumn = null,
+        bool isAgentCall = false, bool callerIsExecutor = false, bool denyFeatureClose = false,
+        bool denyFeatureReopen = false, string? tenantOwnerId = null, string? callerSessionId = null,
+        bool staffPlanWriter = false)
+    {
+        if (_tasks.GetValueOrDefault(id) is null) return null;
+        // Закрытие (переход в Done) сериализуется по ключу задачи (B1): остальное правка идёт
+        // как раньше — закрытие единственная ситуация двух писателей об одной и той же записи.
+        // Под замком состояние перечитывается (тело UpdateCore читает задачу своей первой
+        // строкой), поэтому запоздалая запись вердикта отклоняется до мутации (B1) и переход
+        // в Done записывается в журнал один раз.
+        if (req.Status != TaskItemStatus.Done)
+            return UpdateCore(id, req, effectiveColumn, isAgentCall, callerIsExecutor,
+                denyFeatureClose, denyFeatureReopen, tenantOwnerId, callerSessionId, staffPlanWriter);
+        var closeLock = _closeLocks.GetOrAdd(id, _ => new Lock());
+        lock (closeLock)
+        {
+            CloseInterleaveHook?.Invoke();
+            return UpdateCore(id, req, effectiveColumn, isAgentCall, callerIsExecutor,
+                denyFeatureClose, denyFeatureReopen, tenantOwnerId, callerSessionId, staffPlanWriter);
+        }
+    }
+
+    private TaskItem? UpdateCore(string id, UpdateTaskRequest req, BoardColumn? effectiveColumn = null,
+        bool isAgentCall = false, bool callerIsExecutor = false, bool denyFeatureClose = false,
+        bool denyFeatureReopen = false, string? tenantOwnerId = null, string? callerSessionId = null,
+        bool staffPlanWriter = false)
     {
         var task = _tasks.GetValueOrDefault(id);
         if (task is null) return null;
+        // B1: этап поиска не выносит суждения о коде — ЕДИНСТВЕННАЯ точка до всех гейтов и
+        // записей: REST PUT, tasks_update, tasks_complete и внутреннее Update покрыты ею.
+        // Присланный вердикт-суждение (accepted/accepted_with_remarks/returned) ОТКЛОНЯЕТСЯ
+        // явно до мутации (поправка 13.12 п.3: молча не нормализуем — агент не узнал бы, что
+        // разметка не легла); поиск закрывается без вердикта, withdrawn разрешён.
+        SearchReviewPair.EnsureNoJudgmentVerdict(task, req.Verification);
         // Эпик фичи закрывает только человек: чат-исполнитель любой задачи и делегированный ход (вызыватель
         // считает denyFeatureClose) переводить role=feature в Done не вправе. Проверка до мутаций.
         if (denyFeatureClose && task.Role == TaskRoles.Feature
@@ -1541,6 +2708,32 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         if (denyFeatureReopen && task.Role == TaskRoles.Feature
             && task.Status == TaskItemStatus.Done && req.Status is not null && req.Status != TaskItemStatus.Done)
             throw new FeatureReopenDeniedException();
+
+        // P2-2 (пункт 2): tasks_complete interview-задачи переадресуется в RecordInterviewBrief —
+        // бриф пишут только серверные пути (инвариант). Из ключевого чата (LinkedSessionId) —
+        // бриф записывается (held, повтор идемпотентен); из чужого чата, из REST-пути без
+        // сессии-вызова или с вердиктом проверки — отказ. Проверка ДО мутаций: отказ не
+        // оставляет полузаписанного артефакта, а карточка цела.
+        if (task.Role == TaskRoles.Interview && req.Status == TaskItemStatus.Done)
+        {
+            if (req.Verification is not null)
+                throw new InvalidOperationException(
+                    "Интервью-артефакт закрывается брифом: вердикт проверки ему не назначается.");
+            if (string.IsNullOrEmpty(callerSessionId) || callerSessionId != task.LinkedSessionId)
+                throw new InvalidOperationException(
+                    "Завершить интервью-задачу может только ключевой чат фичи (её LinkedSessionId).");
+            return RecordInterviewBrief(task.FeatureId!, req.ResultMarkdown ?? "",
+                InterviewBriefOutcomes.Held) ?? task;
+        }
+        // S-AP (пункт 7): правка результата Done-артефакта, ждущего согласования,
+        // отклоняется — сначала возврат на доработку (DecideStageResult returned).
+        // Проверка ДО мутаций: карточка цела. Интервью выше уже переадресовано в
+        // RecordInterviewBrief (идемпотентный повтор), здесь — plan/design-артефакты.
+        if (task.Status == TaskItemStatus.Done
+            && task.StageDecision?.State == StageDecisionStates.Pending
+            && (req.ResultMarkdown is not null || req.PlanSteps is not null))
+            throw new InvalidOperationException(
+                "Результат ждёт согласования; верните на доработку.");
         var statusBefore = task.Status;
         // Снимок 6 полей ДО мутации — для журнала фичи (WriteJournalTransitions перед ScheduleSave).
         var before = Capture(task);
@@ -1694,7 +2887,8 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             checkReviewPrefix: req.PlanSteps is not null,
             legacyStepRefs: req.PlanSteps is null || task.PlanSteps is null ? null
                 : task.PlanSteps.Where(s => s.IsStep && !string.IsNullOrWhiteSpace(s.StepRef))
-                    .Select(s => s.StepRef.Trim()).ToHashSet(FeatureStepAccounting.StepKeyComparer));
+                    .Select(s => s.StepRef.Trim()).ToHashSet(FeatureStepAccounting.StepKeyComparer),
+            staffPlanWriter: staffPlanWriter, planStepsWritten: req.PlanSteps is not null);
         EnsureRoleChangeInRoute(effFeatureId, effRole, req.Lane is null ? task.Lane : Trimmed(req.Lane), task.Role, task.FeatureId);
         if (req.PlanSteps is not null && effPlanSteps is not null) EnsurePlanStepsInRoute(effFeatureId, effPlanSteps);
         EnsureReturnReason(req.Verification);
@@ -1707,6 +2901,18 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // ходе, — тоже снятие шага. Только вердикт из req: унаследованный хранимый — не постановка
         // (переоткрытие из Done обнуляет его ниже, путь 13 без изменений).
         EnsureSelfWithdrawalAllowed(effRole, req.Verification, isAgentCall, callerIsExecutor);
+
+        // P2-4: публичные двери не снимают plan-задачу штаб-фичи вердиктом withdrawn —
+        // единственный писатель RecordStaffPlan (WithdrawPreviousStaffPlans, staffPlanWriter):
+        // новая версия плана снимает прежняя сама. Вердикт берётся ТОЛЬКО из req: унаследованный
+        // хранимый — не постановка (образец — EnsureSelfWithdrawalAllowed); переоткрытие из Done
+        // обнуляет вердикт общим блоком ниже и сюда не приходит.
+        if (!staffPlanWriter && req.Verification?.Verdict == TaskVerdicts.Withdrawn
+            && effRole == TaskRoles.Plan && effFeatureId is not null
+            && RoutePlanIsStaff(GetById(effFeatureId)?.Workflow))
+            throw new InvalidOperationException(
+                "Plan-задачу штаб-фичи снимает только штаб: новая версия плана заменяет прежнюю сама "
+                + "(RecordStaffPlan).");
 
         // Человек-исполнитель (S2b-2a): задача с персоной-исполнителем человеку не отдаётся.
         // Назначить человека — значит поставить Assignee=Me (смысл AssigneeUserId — только при
@@ -1831,7 +3037,25 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             // W4-HOLD-B2: закрытие эпика снимает удержание — закрытую фичу нельзя держать
             // на паузе (tasks_complete/PUT без отдельной ручки; hold-ручки сюда не доходят:
             // merged/closed → 409). Поле гасится здесь же — в той же функции перехода в Done.
-            if (task.Role == TaskRoles.Feature) task.Hold = null;
+            // M2 (разрез 6fa30f10 §7): закрытая фича не применяет смену по мандату и не ждёт
+            // решения по заявке — активный мандат → revoked, pending-заявка → rejected.
+            if (task.Role == TaskRoles.Feature)
+            {
+                task.Hold = null;
+                lock (_workflowLock) ExtinguishRouteChangeMechanismLocked(task);
+            }
+            // S-AP (пункт 2): общий переход в Done для plan/design-артефактов —
+            // ResultVersion++ и решение по этапу маршрута (pending/approved-auto). Бриф
+            // интервью инкрементирует версию сам (RecordInterviewBrief, переадресация
+            // выше); plan-артефакт штаба рождается с версией (RecordStaffPlan).
+            if (task.Role is TaskRoles.Plan or TaskRoles.Design)
+            {
+                ApplyStageResultVersion(task, bumpVersion: true);
+                // SetAwaitingHuman уже записал «waiting» — снимок выравниваем, чтобы
+                // финальный WriteJournalTransitions не дублировал его.
+                before.AwaitingHumanSince = task.AwaitingHumanSince;
+                before.AwaitingHumanReason = task.AwaitingHumanReason;
+            }
         }
         else if (task.Status != TaskItemStatus.Done)
         {
@@ -2046,8 +3270,13 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 .Where(t => string.Equals(t.FeatureId, featureId, StringComparison.Ordinal))
                 .ToList();
             var steps = featureTasks.Where(t => t.Role is TaskRoles.Step or TaskRoles.Rework).ToList();
+            // B1: тот же учёт, что показал ключи фронту (проектор исключает задачи-поиски из
+            // витков) — второй точки правды «какой ревью-виток живой» здесь нет: поиск по
+            // явному флагу слепка хвост и снятие не решает.
             var verdictTasks = featureTasks
-                .Where(t => t.Role is TaskRoles.Review or TaskRoles.Qa or TaskRoles.Final).ToList();
+                .Where(t => t.Role is TaskRoles.Review or TaskRoles.Qa or TaskRoles.Final)
+                .Where(t => !SearchReviewPair.IsSearchStage(t))
+                .ToList();
             var index = FeatureStepAccounting.IndexChains(steps, verdictTasks);
 
             // Перепроверка хвоста под тем же замком, где пишется снятие: решает тот же проход учёта,
@@ -2810,9 +4039,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 ? null
                 : "маршрут фичи не подтверждён — подтвердите его на странице фичи";
 
-        // Гейт слияния: узел с ≥2 предшественниками ждёт их все
+        // Гейты согласования и слияния: обеим нужен маршрут, слепок этапа задачи и
+        // не-освобождённая роль (rework/consult/дефекты — как у гейта слияния, §1.8).
         if (epic.Workflow is not { } route
-            || task.Stage is not { } stage || stage.After.Count < 2
+            || task.Stage is not { } stage
             || MergeGateExemptRoles.Contains(task.Role) || task.Kind == TaskKind.Defect)
             return null;
 
@@ -2821,6 +4051,30 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // для гейта: отказ «ветка не начата» (оговорка хвоста ревью X-1.4, поведение
         // зафиксировано тестом в TaskManagerReviewTailsTests).
         var featureTasks = OwnerTasks(epic.OwnerId).Where(t => t.FeatureId == epic.Id).ToList();
+
+        // Гейт согласования (S-AP, пункт 3): для ЛЮБОГО числа родителей (не только ≥2):
+        // если у родителя-этапа Approval задан ЯВНО true и последняя версия его артефакта
+        // не approved — запуск ждёт решения человека. Проверка по СЫРОМУ полю маршрута
+        // (StageGates.IsApprovalExplicit): старый маршрут без поля гейта не получает
+        // (легаси-поведение). Артефакт — последняя Done-задача фичи этого этапа
+        // (ResultVersion); артефакта нет — этап ещё не дал результат, ветку закрывает
+        // гейт слияния ниже.
+        foreach (var parentId in stage.After)
+        {
+            var parentStage = route.Stages.FirstOrDefault(s => s.Id == parentId);
+            if (parentStage is null || !StageGates.IsApprovalExplicit(parentStage)) continue;
+            var artifact = featureTasks
+                .Where(t => t.Stage?.StageId == parentId
+                    && t.Status == TaskItemStatus.Done && t.ResultVersion is not null)
+                .OrderByDescending(t => t.ResultVersion).ThenByDescending(t => t.CreatedAt)
+                .FirstOrDefault();
+            if (artifact is null
+                || artifact.StageDecision?.State == StageDecisionStates.Approved) continue;
+            return $"этап «{parentStage.Title}» ждёт согласования человеком (v{artifact.ResultVersion})";
+        }
+
+        // Гейт слияния: узел с ≥2 предшественниками ждёт их все
+        if (stage.After.Count < 2) return null;
         var states = WorkflowGraph.States(route.Stages, featureTasks);
         foreach (var parent in stage.After)
         {
@@ -2890,7 +4144,11 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // доставить доклад нужно ровно один раз. true — вызывающий занял флаг первым (доставляет),
     // false — уже занят (пропуск). Save — ВНЕ лока: не завязываемся на реентрантность
     // System.Threading.Lock (Save берёт тот же _saveLock).
-    public bool TryMarkCompletionDelivered(string id)
+    // persistNow (S1): замок реакции сдачи step/rework обязан пережить рестарт до её
+    // отправки — иначе окно W3 (флаг в памяти, реакция ушла, tasks.json не записан) даёт
+    // повторную реакцию после падения. Флаг ставится под _saveLock, Flush берёт тот же лок
+    // сам — поэтому вызывается ВНЕ его (как существующий Flush у маршрута, см. ConfirmWorkflow).
+    public bool TryMarkCompletionDelivered(string id, bool persistNow = false)
     {
         bool claimed;
         var before = default(TaskTransition);
@@ -2905,6 +4163,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         }
         if (task is not null) WriteJournalTransitions(task, before);
         ScheduleSave();
+        if (persistNow) Flush();
         return claimed;
     }
 
@@ -2926,22 +4185,32 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     }
 
     // Атомарный Take: возвращает задачи фичи владельца с живой пометкой и снимает её.
+    // Результат — ReportReactionTake (Core/Models): задача + ИСХОДНАЯ причина пометки
+    // (Take снимает поля с задачи, поэтому причина едет рядом — S2).
     // Второй вызов получает пусто (CAS) — два параллельных снятия паузы называют доклад
     // ровно в одной карточке снятия. Под тем же _saveLock, что TryMarkCompletionDelivered;
     // журнал и Save — вне лока (Lock не реентерабелен, Save берёт тот же _saveLock).
+    // reasons (S2) — необязательный фильтр по причинам пометки: снятие паузы
+    // (ResumeFeatureTurnsAfterHold) передаёт ТОЛЬКО feature_paused — снятие паузы при ещё
+    // стоящем AwaitingHuman не будит оркестратора по сдачам, ждущим человека; шаг 0
+    // будильника не передаёт ничего (берёт все причины). Причина null (легаси-записи до
+    // поля) трактуется как feature_paused.
     // Шов перед локом — барьер двух параллельных снятий в тестах (гонка Take); в проде null.
     internal Func<Task>? ReportReactionTakeInterleaveHook { get; set; }
-    public async Task<IReadOnlyList<TaskItem>> TakeReportReactionsPending(string featureId, string ownerId)
+    public async Task<IReadOnlyList<ReportReactionTake>> TakeReportReactionsPending(
+        string featureId, string ownerId, IReadOnlySet<string>? reasons = null)
     {
         if (ReportReactionTakeInterleaveHook is { } hook) await hook();
-        var taken = new List<TaskItem>();
+        var taken = new List<ReportReactionTake>();
         var snapshots = new List<(TaskItem Task, TaskTransition Snapshot)>();
         lock (_saveLock)
         {
             foreach (var t in _tasks.Values)
             {
                 if (t.FeatureId != featureId || t.OwnerId != ownerId || t.ReportReactionPendingAt is null) continue;
-                taken.Add(t);
+                var reason = t.ReportReactionPendingReason ?? DelegatorReportReasonCodes.FeaturePaused;
+                if (reasons is not null && !reasons.Contains(reason)) continue;
+                taken.Add(new ReportReactionTake(t, reason));
                 snapshots.Add((t, Capture(t)));
                 t.ReportReactionPendingAt = null;
                 t.ReportReactionPendingReason = null;
@@ -3903,3 +5172,50 @@ public record UpdateSubtaskRequest(string Id, string Title, bool IsDone);
 /// появился живой виток или вердикт). «Не применено» — ответ вызывающему (он решает заново по
 /// свежему состоянию), а не сбой: состояние фичи изменилось между его снимком и замком стора.</summary>
 public sealed record MergeTailResult(IReadOnlyList<TaskItem> Withdrawn, IReadOnlyList<string> NotAppliedKeys);
+
+// Коды отказа операций смены маршрута (M2, разрез 6fa30f10 §3): вызывающий слой маппит их в
+// HTTP/MCP-ответ (route_changed/mandate_invalid → 409, rules_denied/not_found → 400/404).
+// Исключений наружу нет — только результат-отказ.
+public static class WorkflowChangeCodes
+{
+    public const string RouteChanged = "route_changed";
+    public const string MandateInvalid = "mandate_invalid";
+    public const string RulesDenied = "rules_denied";
+    public const string RouteNotConfirmed = "route_not_confirmed";
+    public const string FeatureClosed = "feature_closed";
+    public const string NotPending = "not_pending";
+    public const string NotLastChange = "not_last_change";
+    public const string InvalidTarget = "invalid_target";
+    public const string NotFound = "not_found";
+    public const string BadSource = "bad_source";
+}
+
+// Контекст смены маршрута для ConfirmCore (разрез §3 «Атомарность»): ExpectedFingerprint —
+// отпечаток маршрута, под который готовилась смена (CAS внутри замка); MandateId — мандат,
+// по которому применяется цель; RequestId — заявка, которую одобряют; Actor/Session/Persona/
+// Reason — атрибуция журнальной записи; Kind — change | rollback.
+public sealed record WorkflowChangeContext
+{
+    public required string ExpectedFingerprint { get; init; }
+    public string? MandateId { get; init; }
+    public string? RequestId { get; init; }
+    public string? ActorUserId { get; init; }
+    public string? SessionId { get; init; }
+    public string? PersonaId { get; init; }
+    public string? Reason { get; init; }
+    public string Kind { get; init; } = FeatureWorkflowChangeKinds.Change;
+    // Делегированный ход (признак DelegatedTurnGate): исполнитель шага ничего не применяет.
+    public bool Delegated { get; init; }
+}
+
+// Результат операций смены маршрута: Applied + код отказа (WorkflowChangeCodes) с текстом.
+// Epic заполнен даже при отказе (состояние не изменилось) — вызывающему удобно читать журнал.
+public sealed record WorkflowChangeResult
+{
+    public bool Applied { get; init; }
+    public string? Code { get; init; }
+    public string? Error { get; init; }
+    public string? ChangeId { get; init; }
+    public bool AlreadyConfirmed { get; init; }
+    public TaskItem? Epic { get; init; }
+}

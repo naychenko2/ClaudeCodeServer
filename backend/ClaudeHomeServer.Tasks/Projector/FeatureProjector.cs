@@ -70,10 +70,22 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
 
         var steps = children.Where(t => t.Role is TaskRoles.Step or TaskRoles.Rework).ToList();
         var reviews = children.Where(t => t.Role == TaskRoles.Review).ToList();
+        // B1: id задач-поисков (ревью-пара «Поиск → Проверка», явный флаг NoVerdict в слепке
+        // этапа — SearchReviewPair). Этап поиска не выносит суждения о коде: в знаменатель
+        // вердиктов (verdictBearing/прогресс), в витки (verdictTasks → FeatureStepAccounting),
+        // в возвраты по источникам и в исход стадии он не входит. Признак — флаг, а не имя и
+        // не структура рёбер: записи без слепка и слепки до фичи поиском не считаются
+        // (легаси-семантика цела, старые accepted перечитываются как раньше).
+        var searchIds = reviews
+            .Where(t => SearchReviewPair.IsSearchStage(t))
+            .Select(t => t.Id)
+            .ToHashSet(StringComparer.Ordinal);
         var qa = children.Where(t => t.Role == TaskRoles.Qa).ToList();
         var final = children.LastOrDefault(t => t.Role == TaskRoles.Final);
         var merge = children.LastOrDefault(t => t.Role == TaskRoles.Merge);
         var cut = children.Where(t => t.Role is TaskRoles.Cut or TaskRoles.Consult).ToList();
+        // Интервью (S-DL): артефакт брифа — в списке документов фичи наравне с design/plan.
+        var interview = children.Where(t => t.Role == TaskRoles.Interview).ToList();
         var design = children.Where(t => t.Role == TaskRoles.Design).ToList();
         var plan = children.Where(t => t.Role == TaskRoles.Plan).ToList();
         // Безролевые задачи (role=null): ни в одну стадию не попадают, но обязаны быть в
@@ -109,7 +121,8 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         // Финалов может быть несколько (круги): счётчики считают ВСЕ, как и цепочки шагов, —
         // одна правда о возвратах; «последний финал» нужен только состоянию и текущей стадии.
         var allFinals = children.Where(t => t.Role == TaskRoles.Final).ToList();
-        var verdictBearing = reviews.Concat(qa).Concat(allFinals).ToList();
+        // B1: поиск — не виток-вердикт: в счётчики и прогресс (знаменатель вердиктов) не входит.
+        var verdictBearing = reviews.Where(t => !searchIds.Contains(t.Id)).Concat(qa).Concat(allFinals).ToList();
         var verdicts = new FeatureVerdicts
         {
             Accepted = verdictBearing.Count(t => t.Verification?.Verdict == TaskVerdicts.Accepted),
@@ -129,7 +142,9 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         // ─── Б2: цепочки шагов, источники возврата, линии ─────────────────────────────────
         // Задачи, несущие вердикт витка (ревью/проверка/финал) — для витков и возвратов.
         // Финалов может быть несколько (круги): в учёт шагов идут все — прошлый возврат тоже виток.
-        var verdictTasks = reviews.Concat(qa).Concat(children.Where(t => t.Role == TaskRoles.Final)).ToList();
+        // B1: этап поиска витком не считается — у цепочки шагов витков поиска нет (0 лишних кругов).
+        var verdictTasks = reviews.Where(t => !searchIds.Contains(t.Id))
+            .Concat(qa).Concat(children.Where(t => t.Role == TaskRoles.Final)).ToList();
 
         // Цепочки: по одной на шаг (stepRef). Шаг = stepRef; в цепочку входят задача шага
         // (role=step) и её доработки (role=rework, тот же stepRef), в порядке времени.
@@ -141,7 +156,9 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         var tracker = FeatureTracker.Build(epic, children, accounting, nowUtc, sessions);
 
         // Возвраты по источникам (ревью/проверка/финал): число возвратов и сколько открыто.
-        var returnsBySource = BuildReturnsBySource(reviews, qa, allFinals, steps);
+        // B1: поиск возвратов не даёт — в источниках он не участвует.
+        var returnsBySource = BuildReturnsBySource(
+            reviews.Where(t => !searchIds.Contains(t.Id)).ToList(), qa, allFinals, steps);
 
         // Линии (back/front/прочее): исполнители и счётчики.
         var lanes = accounting.Lanes;
@@ -492,7 +509,9 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
             switch (key)
             {
                 case "prod":
-                    int returns = reviews.Count(t => t.Verification?.Verdict is TaskVerdicts.Returned or TaskVerdicts.AcceptedWithRemarks)
+                    // B1: возвраты поиска в число проходов не входят (поиск не возвращает код).
+                    int returns = reviews.Count(t => !searchIds.Contains(t.Id)
+                            && t.Verification?.Verdict is TaskVerdicts.Returned or TaskVerdicts.AcceptedWithRemarks)
                         + qa.Count(t => t.Verification?.Verdict is TaskVerdicts.Returned or TaskVerdicts.AcceptedWithRemarks);
                     returns += allFinals.Count(t => t.Verification?.Verdict is TaskVerdicts.Returned or TaskVerdicts.AcceptedWithRemarks);
                     passes = 1 + returns;
@@ -635,7 +654,7 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
                 // Б5: исполнители, число задач и исход последней по времени закрытой задачи стадии.
                 PersonaIds = personaIds,
                 TaskCount = tasks.Count,
-                Verdict = StageVerdict(tasks),
+                Verdict = StageVerdict(tasks, searchIds),
                 // Б2: границы, длительность (объединение интервалов), пересечение, исполнители.
                 FirstStartedAt = firstStartedAt,
                 // Конец стадии — только у закрытой (для минут/пересечений); край полосы Ганта
@@ -757,6 +776,7 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
             Progress = progress,
             Ready = ready,
             Cut = cut,
+            Interview = interview,
             Design = design,
             Plan = plan,
             ActivePlanIds = accounting.ActivePlanIds,
@@ -1083,7 +1103,7 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
     // distinct регистронезависимо, порядок появления (сначала текст, потом linkedFiles),
     // пути с «..» отброшены.
     //
-    // Порядок списка: роль (cut → design → plan → consult), внутри роли — по CreatedAt.
+    // Порядок списка: роль (cut → interview → design → plan → consult), внутри роли — по CreatedAt.
     // Общий потолок — 30 путей на фичу (FeatureMaterials.Cap), а не 20 на задачу: кандидаты
     // обходятся свежие-сверху (по CreatedAt desc) — пути свежих задач занимают бюджет первыми,
     // старые обрезаются. Внутри задачи порядок кандидатов сохраняется.
@@ -1091,18 +1111,21 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
     {
         ArgumentNullException.ThrowIfNull(run);
 
-        // cut/consult — из run.Cut (там обе роли); design — из run.Design; plan — из run.Plan.
-        // Роль — из TaskItem.Role как есть (у задач run.Cut/run.Design/run.Plan она всегда
-        // non-null: cut/consult/design/plan).
+        // cut/consult — из run.Cut (там обе роли); interview — из run.Interview; design —
+        // из run.Design; plan — из run.Plan. Роль — из TaskItem.Role как есть (у задач
+        // run.Cut/run.Interview/run.Design/run.Plan она всегда non-null: cut/consult/
+        // interview/design/plan).
         var cut = run.Cut.Where(t => t.Role == TaskRoles.Cut).ToList();
+        var interview = run.Interview.Where(t => t.Role == TaskRoles.Interview).ToList();
         var design = run.Design.Where(t => t.Role == TaskRoles.Design).ToList();
         var consult = run.Cut.Where(t => t.Role == TaskRoles.Consult).ToList();
         var plan = run.Plan.Where(t => t.Role == TaskRoles.Plan).ToList();
 
-        // Порядок: cut → design → plan → consult; внутри роли — по CreatedAt (OrderBy стабилен:
-        // равные CreatedAt сохраняют порядок, в котором задачи дал вызывающий).
+        // Порядок: cut → interview → design → plan → consult; внутри роли — по CreatedAt
+        // (OrderBy стабилен: равные CreatedAt сохраняют порядок, в котором задачи дал вызывающий).
         var ordered = new List<TaskItem>();
         ordered.AddRange(cut.OrderBy(t => t.CreatedAt));
+        ordered.AddRange(interview.OrderBy(t => t.CreatedAt));
         ordered.AddRange(design.OrderBy(t => t.CreatedAt));
         ordered.AddRange(plan.OrderBy(t => t.CreatedAt));
         ordered.AddRange(consult.OrderBy(t => t.CreatedAt));
@@ -1131,7 +1154,13 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
                 t.CreatedAt,
                 t.CompletedAt,
                 HasText(t),
-                pathsByTask[t.Id]))
+                pathsByTask[t.Id],
+                // S-DL: версия и состояние решения — с задачи-артефакта (единственный стор),
+                // не из карточки в чате: страница фичи и карточка не могут разойтись.
+                t.ResultVersion,
+                t.StageDecision?.State,
+                t.StageDecision?.By is { Length: > 0 } by ? by : null,
+                t.StageDecision?.At))
             .ToList();
     }
 
@@ -1146,8 +1175,9 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
     // входят никогда; макеты остаются — их читает «Упомянут в» у карточки макета.
     // distinct регистронезависимо, пустые и пути с «..» (pathtraversal) отброшены.
     // Потолок — общий на фичу в BuildPlans (FeatureMaterials.Cap), не на задачу.
-    // Пустой источник → [].
-    private static List<string> MockupPaths(TaskItem t)
+    // Пустой источник → []. internal — для карточки результата этапа (TaskExecutionService,
+    // Main): те же пути, но без бюджета фичи (у карточки макеты только своей задачи).
+    internal static List<string> MockupPaths(TaskItem t)
     {
         var paths = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1236,6 +1266,7 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         Progress = run.Progress,
         Ready = run.Ready,
         Cut = SlimAll(run.Cut),
+        Interview = SlimAll(run.Interview),
         Design = SlimAll(run.Design),
         Plan = SlimAll(run.Plan),
         ActivePlanIds = run.ActivePlanIds,
@@ -1394,7 +1425,9 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
     //    четырёх (returned/accepted_with_remarks/accepted/withdrawn), иначе null.
     // У стадий без вердиктов (cut/plan/merge/prod) это даёт null, кроме случая, когда у задачи
     // есть Verification.Verdict (тогда он же) — ровно как требует постановка.
-    private static string? StageVerdict(List<TaskItem> tasks)
+    // B1: задачи-поиски (searchIds — структурный признак, не имя) исход стадии не дают: даже
+    // у исторической записи с accepted вердикт поиска — не суждение о коде, стадия его не показывает.
+    private static string? StageVerdict(List<TaskItem> tasks, HashSet<string>? searchIds = null)
     {
         if (tasks.Count == 0)
             return null;
@@ -1402,6 +1435,7 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
             return "running";
 
         var last = tasks
+            .Where(t => searchIds is null || !searchIds.Contains(t.Id))
             .Where(t => t.Status == TaskItemStatus.Done)
             .OrderByDescending(t => t.CompletedAt ?? t.CreatedAt)
             .FirstOrDefault();

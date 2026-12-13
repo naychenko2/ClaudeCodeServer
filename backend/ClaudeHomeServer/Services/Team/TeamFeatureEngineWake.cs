@@ -15,7 +15,6 @@ namespace ClaudeHomeServer.Services.Team;
 public sealed class TeamFeatureEngineWake(
     SessionManager sessions,
     TeamWaveService waves,
-    IConfiguration config,
     ILogger<TeamFeatureEngineWake> log) : IFeatureEngineWake
 {
     public async Task<FeatureWakeVerdict> WakeAsync(string ownerId, string featureId,
@@ -28,7 +27,7 @@ public sealed class TeamFeatureEngineWake(
             var session = sessions.GetTeamImplementSessions()
                 .FirstOrDefault(s => s.TeamImplement?.FeatureId == featureId);
             if (session is null) return FeatureWakeVerdict.NotMine;
-            // Бюджет раздачи, гейты плана и стадию проверяет TeamWaveService.AlarmTickAsync;
+            // Гейты раздачи, план и стадию проверяет TeamWaveService.AlarmTickAsync;
             // его false — движку нечего делать → NotMine → общее напоминание.
             return await waves.AlarmTickAsync(session, nowUtc)
                 ? FeatureWakeVerdict.Mine

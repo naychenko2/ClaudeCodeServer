@@ -15,7 +15,7 @@ import { voicesApi, MAX_VOICE_SAMPLE_MB, MAX_VOICE_SAMPLES, type AudioVoice, typ
 import {
   EMPTY_TEXT, EMPTY_TITLE, MINIMAX_TTL_TEXT,
   canAddSamples, isStale, newVoiceHint, newVoiceProblem, sampleRemoval, samplesProblem,
-  voicesView, voiceSubtitle, whereWorks, type ProviderKeys, type WhereStatus,
+  voicesView, voiceSubtitle, whereWorks, type ProviderCatalog, type WhereStatus,
 } from './model';
 import { RecreateButton } from './RecreateButton';
 import { TRAIN_HINT, TrainVoiceForm } from './TrainVoiceForm';
@@ -38,6 +38,7 @@ const STATUS: Record<WhereStatus, { label: string; tone: 'success' | 'warning' |
   stale: { label: 'клон удалён', tone: 'warning' },
   none: { label: 'не создан', tone: 'neutral' },
   no: { label: 'не умеет', tone: 'neutral' },
+  unavailable: { label: 'недоступен', tone: 'warning' },
 };
 
 export function VoicesTab({ scope, sessionId, contextSessionId = null }: VoicesTabProps) {
@@ -48,8 +49,9 @@ export function VoicesTab({ scope, sessionId, contextSessionId = null }: VoicesT
   const [creating, setCreating] = useState(false);
   const [training, setTraining] = useState(false);
   // Поставщики «Где работает» и подсказки формы — только из каталога сервера: без ключа
-  // системы в интерфейсе нет (решение Андрея 11.12.2026). null — каталог не загружен
-  const [providerKeys, setProviderKeys] = useState<ProviderKeys>(null);
+  // системы в интерфейсе нет (решение Андрея 11.12.2026); настроенный, но недоступный —
+  // строка с причиной. null — каталог не загружен
+  const [catalog, setCatalog] = useState<ProviderCatalog>(null);
   const chat = useChatContext(contextSessionId);
   const candidate = (slug: string) => ({ kind: 'audio-voice', ref: { slug } });
   const isPicked = (slug: string) => (contextSessionId ? !!refOf(chat, candidate(slug)) : false);
@@ -68,10 +70,10 @@ export function VoicesTab({ scope, sessionId, contextSessionId = null }: VoicesT
   // «Где работает» лучше, чем обещание поставщика, который может не работать
   useEffect(() => {
     let alive = true;
-    setProviderKeys(null);
+    setCatalog(null);
     try {
       audioApi.catalog(scope, sessionId)
-        .then(c => { if (alive) setProviderKeys(new Set(c.providers.map(p => p.key))); })
+        .then(c => { if (alive) setCatalog(new Map(c.providers.map(p => [p.key, { available: p.available, reason: p.reason }]))); })
         .catch(() => {});
     } catch { /* личная область без чата — каталога нет */ }
     return () => { alive = false; };
@@ -103,7 +105,7 @@ export function VoicesTab({ scope, sessionId, contextSessionId = null }: VoicesT
     ));
 
   const form = creating && (
-    <NewVoiceForm scope={scope} keys={providerKeys}
+    <NewVoiceForm scope={scope} catalog={catalog}
       onSaved={v => { put(v); setCreating(false); setOpen(v.slug); showToast(`Голос «${v.name}» добавлен в voices/`, '', 'info'); }}
       onClose={() => setCreating(false)} />
   );
@@ -125,7 +127,7 @@ export function VoicesTab({ scope, sessionId, contextSessionId = null }: VoicesT
     <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
       {view.voices.map(v => (
         <VoiceCard key={v.slug} scope={scope} voice={v} expanded={open === v.slug} picked={isPicked(v.slug)}
-          contextSessionId={contextSessionId} keys={providerKeys}
+          contextSessionId={contextSessionId} catalog={catalog}
           onToggle={() => setOpen(o => (o === v.slug ? null : v.slug))}
           onChanged={put}
           onDeleted={() => { drop(v.slug); if (open === v.slug) setOpen(null); }} />
@@ -138,14 +140,14 @@ export function VoicesTab({ scope, sessionId, contextSessionId = null }: VoicesT
   );
 }
 
-function VoiceCard({ scope, voice: v, expanded, picked, contextSessionId, keys, onToggle, onChanged, onDeleted }: {
+function VoiceCard({ scope, voice: v, expanded, picked, contextSessionId, catalog, onToggle, onChanged, onDeleted }: {
   scope: string;
   contextSessionId: string | null;
   voice: AudioVoice;
   expanded: boolean;
   picked: boolean;
-  // Ключи поставщиков из каталога сервера: «Где работает» строится только по ним
-  keys: ProviderKeys;
+  // Поставщики из каталога сервера: «Где работает» строится только по ним
+  catalog: ProviderCatalog;
   onToggle: () => void;
   onChanged: (v: AudioVoice) => void;
   onDeleted: () => void;
@@ -183,16 +185,16 @@ function VoiceCard({ scope, voice: v, expanded, picked, contextSessionId, keys, 
       )}
       </div>
       {expanded && (
-        <VoiceDetails scope={scope} voice={v} keys={keys} onChanged={onChanged} onDeleted={onDeleted} />
+        <VoiceDetails scope={scope} voice={v} catalog={catalog} onChanged={onChanged} onDeleted={onDeleted} />
       )}
     </div>
   );
 }
 
-function VoiceDetails({ scope, voice: v, keys, onChanged, onDeleted }: {
+function VoiceDetails({ scope, voice: v, catalog, onChanged, onDeleted }: {
   scope: string;
   voice: AudioVoice;
-  keys: ProviderKeys;
+  catalog: ProviderCatalog;
   onChanged: (v: AudioVoice) => void;
   onDeleted: () => void;
 }) {
@@ -207,7 +209,7 @@ function VoiceDetails({ scope, voice: v, keys, onChanged, onDeleted }: {
 
   const current = v.samples.some(s => s.file === sample) ? sample : v.samples[0]?.file ?? null;
   const removal = sampleRemoval(v);
-  const rows = whereWorks(v, keys);
+  const rows = whereWorks(v, catalog);
   const stale = rows.find(r => r.status === 'stale');
 
   const run = async (fn: () => Promise<void>) => {
@@ -375,8 +377,8 @@ function VoiceDetails({ scope, voice: v, keys, onChanged, onDeleted }: {
 
 const draftHasAny = (v: SamplesValue) => v.files.length + v.projectFiles.length > 0;
 
-function NewVoiceForm({ scope, keys, onSaved, onClose }: { scope: string; keys: ProviderKeys; onSaved: (v: AudioVoice) => void; onClose: () => void }) {
-  const hint = newVoiceHint(keys);
+function NewVoiceForm({ scope, catalog, onSaved, onClose }: { scope: string; catalog: ProviderCatalog; onSaved: (v: AudioVoice) => void; onClose: () => void }) {
+  const hint = newVoiceHint(catalog);
   const [name, setName] = useState('');
   const [transcript, setTranscript] = useState('');
   const [samples, setSamples] = useState<SamplesValue>(EMPTY_SAMPLES);

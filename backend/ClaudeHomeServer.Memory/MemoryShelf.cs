@@ -213,9 +213,10 @@ internal sealed class MemoryShelf : Knowledge.IKnowledgeSyncParticipant, IDispos
     public async Task<TeamMemoryEntry> AddAsync(string ownerId, string scopeId, string text,
         TeamMemoryType type = TeamMemoryType.Fact,
         TeamMemorySource source = TeamMemorySource.Manual,
-        string? sourceSessionId = null, double? salience = null, MemoryPromotion? promotedFrom = null)
+        string? sourceSessionId = null, double? salience = null, MemoryPromotion? promotedFrom = null,
+        bool localProject = false)
     {
-        var trimmed = await CompressIfLongAsync(source, text.Trim());
+        var trimmed = await CompressIfLongAsync(source, text.Trim(), localProject);
         var state = GetKnowledgeState(ownerId, scopeId);
         if (Available && !string.IsNullOrEmpty(state.DatasetId))
         {
@@ -270,18 +271,22 @@ internal sealed class MemoryShelf : Knowledge.IKnowledgeSyncParticipant, IDispos
     // [ConflictThreshold, DedupThreshold) отдаются LLM-резолверу: UPDATE дополняет существующий,
     // DELETE вытесняет устаревший + добавляет новый, ADD кладёт рядом, NOOP отбрасывает (→ null).
     // Гейтится Enabled+Available; без резолвера/датасета/кандидатов — обычный AddAsync. Ошибки → ADD.
+    // localProject (B5) — признак локального проекта скоупа (полка обслуживает и проектные,
+    // и сферные скоупы; флаг имеет смысл только для первых), доезжает до сжатия и резолвера.
     public async Task<TeamMemoryEntry?> AddWithResolutionAsync(string ownerId, string scopeId, string text,
         TeamMemoryType type = TeamMemoryType.Fact, TeamMemorySource source = TeamMemorySource.AutoTurn,
-        string? sourceSessionId = null, double? salience = null)
+        string? sourceSessionId = null, double? salience = null, bool localProject = false)
     {
         // Резолвер выключен / Dify недоступен → обычный семантический write-path (простой дедуп)
         if (_resolver is not { Enabled: true } || !Available)
-            return await AddAsync(ownerId, scopeId, text, type, source, sourceSessionId, salience);
+            return await AddAsync(ownerId, scopeId, text, type, source, sourceSessionId, salience,
+                localProject: localProject);
 
-        var trimmed = await CompressIfLongAsync(source, text.Trim());
+        var trimmed = await CompressIfLongAsync(source, text.Trim(), localProject);
         var state = GetKnowledgeState(ownerId, scopeId);
         if (string.IsNullOrEmpty(state.DatasetId))   // датасета ещё нет — сопоставлять не с чем
-            return await AddAsync(ownerId, scopeId, trimmed, type, source, sourceSessionId, salience);
+            return await AddAsync(ownerId, scopeId, trimmed, type, source, sourceSessionId, salience,
+                localProject: localProject);
 
         try
         {
@@ -295,7 +300,10 @@ internal sealed class MemoryShelf : Knowledge.IKnowledgeSyncParticipant, IDispos
             if (candidates.Count == 0)   // нет соседей в зоне конфликта — обычное добавление
                 return Add(ownerId, scopeId, trimmed, type, source, sourceSessionId, salience);
 
-            var decision = await _resolver.ResolveAsync(ownerId, trimmed, TypeLabel(type), candidates);
+            // B5: признак локального проекта скоупа доезжает до резолвера (шаг запрещённого
+            // провайдера в цепочке раннера пропускается)
+            var decision = await _resolver.ResolveAsync(ownerId, trimmed, TypeLabel(type), candidates,
+                localProject: localProject);
             switch (decision.Op)
             {
                 case Memory.MemoryWriteOp.Noop:
@@ -303,7 +311,7 @@ internal sealed class MemoryShelf : Knowledge.IKnowledgeSyncParticipant, IDispos
                 case Memory.MemoryWriteOp.Update when !string.IsNullOrEmpty(decision.TargetId):
                     // Новый уточняет существующий → заменяем текст target на объединённую формулировку
                     // (тоже LLM-текст резолвера — тот же гейт длины, что и у обычной авто-записи)
-                    var merged = await CompressIfLongAsync(source, decision.MergedText!.Trim());
+                    var merged = await CompressIfLongAsync(source, decision.MergedText!.Trim(), localProject);
                     return Update(ownerId, scopeId, decision.TargetId, merged)
                         ?? Add(ownerId, scopeId, trimmed, type, source, sourceSessionId, salience);
                 case Memory.MemoryWriteOp.Delete when !string.IsNullOrEmpty(decision.TargetId):
@@ -493,7 +501,10 @@ internal sealed class MemoryShelf : Knowledge.IKnowledgeSyncParticipant, IDispos
     // трогаем — она уже ограничена MaxTextLength на контроллере. LLM недоступна, ошиблась или
     // не сократила (пустой/длиннее исходного ответ) — жёсткая обрезка по границе слова (Shorten),
     // потеря хвоста лучше простыни на 2-3 КБ в сторе и Dify.
-    private async Task<string> CompressIfLongAsync(TeamMemorySource source, string text)
+    // localProject (B5) — признак локального проекта скоупа: уходит в раннер (шаг запрещённого
+    // провайдера в цепочке пропускается; тексты локального проекта не идут к запрещённому).
+    private async Task<string> CompressIfLongAsync(TeamMemorySource source, string text,
+        bool localProject = false)
     {
         if (source == TeamMemorySource.Manual || text.Length <= AutoCompressThreshold) return text;
         if (_cheap is not null)
@@ -503,7 +514,11 @@ internal sealed class MemoryShelf : Knowledge.IKnowledgeSyncParticipant, IDispos
                 var prompt = "Сократи текст ниже до сути, не длиннее " + AutoCompressTarget +
                     " символов, сохрани ключевой факт. Ответь ТОЛЬКО сокращённым текстом на русском, " +
                     "без кавычек, пояснений и вступлений.\n\nТекст:\n" + text;
-                var compressed = (await _cheap.RunLocalOrChosenAsync(Llm.LocalActionCatalog.TeamMemoryCompress, prompt))
+                // ownerId не передаётся: место сжатия — маршрут места, не чат (см. RunLocalOrChosenAsync);
+                // признак локального проекта — на вызов (B5)
+                var compressed = (await _cheap.RunLocalOrChosenAsync(
+                        Llm.LocalActionCatalog.TeamMemoryCompress, prompt,
+                        null, null, localProject, default))
                     ?.Trim().Trim('"', '«', '»');
                 if (!string.IsNullOrWhiteSpace(compressed) && compressed.Length < text.Length)
                 {

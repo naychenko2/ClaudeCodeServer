@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CATALOG, PREFS, QUOTE, scene, version } from '../mocks';
 import {
-  executorRows, priceLines, resolveScene, runReason, settingsOf, snapTo, staleNotes,
+  executorRows, priceLines, resolveScene, runReason, settingsOf, snapTo, staleNotes, textOnlyRejection,
 } from './model';
 
 describe('модель сцены: цепочка настроек', () => {
@@ -70,6 +70,57 @@ describe('Kandinsky: экспериментальная модель без ка
     expect(row.disabled).toBeUndefined();
     expect(row.badges?.[0].label).toBe('экспериментальная');
     expect(row.sub).toMatch(/вдвое медленнее/i);
+  });
+});
+
+describe('модель только по тексту (SANA-Video 2.5): текст сам по себе, кадры не принимаются', () => {
+  const base = { sessionId: 's1', providerOk: true, running: false };
+  const s = { provider: 'local', model: 'sana-video-2.5' };
+  const refuse = 'SANA-Video 2.5 снимает только по тексту: уберите кадры A и B или выберите другую модель';
+  const frameA = { kind: 'file' as const, path: 'a.png' };
+  const frameB = { kind: 'file' as const, path: 'b.png' };
+
+  it('без кадров хватает текста: снять можно', () => {
+    const r = resolveScene(null, s, PREFS, CATALOG);
+    expect(r.model?.textOnly).toBe(true);
+    expect(runReason({ ...base, r })).toBe('Напишите текст сцены — что происходит от кадра A к кадру B');
+    expect(runReason({ ...base, r: { ...r, text: 'Лиса идёт по снегу' } })).toBeNull();
+  });
+
+  it('кадр A, кадр B и A+B — отказ с моделью и способом исправить', () => {
+    const r = resolveScene(null, s, PREFS, CATALOG);
+    expect(runReason({ ...base, r: { ...r, text: 'x', frameA } })).toBe(refuse);
+    expect(runReason({ ...base, r: { ...r, text: 'x', frameB } })).toBe(refuse);
+    expect(runReason({ ...base, r: { ...r, text: 'x', frameA, frameB } })).toBe(refuse);
+  });
+
+  it('отказ один на всех: textOnlyRejection — общий источник runReason и чипов «Снять»', () => {
+    expect(textOnlyRejection(null, true, true)).toBeNull();
+    expect(textOnlyRejection({ label: 'MiniMax H3' }, true, true)).toBeNull();
+    expect(textOnlyRejection({ label: 'SANA-Video 2.5', textOnly: true }, false, false)).toBeNull();
+    expect(textOnlyRejection({ label: 'SANA-Video 2.5', textOnly: true }, true, false)).toBe(refuse);
+  });
+
+  it('кадры не удаляются: отказ — подсказка, сцена с кадрами остаётся нетронутой', () => {
+    const r = resolveScene(scene('s1'), { provider: 'local', model: 'sana-video-2.5' }, PREFS, CATALOG);
+    expect(r.frameA).not.toBeNull();
+    expect(r.frameB).not.toBeNull();
+    expect(runReason({ ...base, r })).toBe(refuse);
+    expect(r.frameA).not.toBeNull();
+    expect(r.frameB).not.toBeNull();
+  });
+
+  it('пустой текст не разрешён даже без кадров', () => {
+    const r = resolveScene(null, s, PREFS, CATALOG);
+    expect(runReason({ ...base, r: { ...r, text: '  ' } })).toBe('Напишите текст сцены — что происходит от кадра A к кадру B');
+  });
+
+  it('после смены на H3 или Kandinsky прежние правила восстановлены, старой причины нет', () => {
+    const h3 = resolveScene(null, { provider: 'local', model: 'minimax-h3' }, PREFS, CATALOG);
+    expect(runReason({ ...base, r: h3 })).toBe('Нужны оба кадра: выберите кадр A и кадр B выше');
+    const k = resolveScene(null, { provider: 'local', model: 'kandinsky-6-lite' }, PREFS, CATALOG);
+    expect(runReason({ ...base, r: k })).toBe('Напишите текст сцены — что происходит от кадра A к кадру B');
+    expect(runReason({ ...base, r: { ...k, text: 'x' } })).toBeNull();
   });
 });
 

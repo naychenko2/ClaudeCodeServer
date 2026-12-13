@@ -39,6 +39,11 @@ internal sealed class FakeLlmSessionAdapter : ILlmSessionAdapter
     public TaskCompletionSource<string>? FirstMessageTcs;
     public bool FailOnSend;
 
+    // R-SA2 (StageDecisionRestDoorTests): «отправка идёт» — доставка доходит до адаптера
+    // (будит FirstMessageTcs) и ждёт release до записи хода. Ход в SentMessages попадает
+    // только после release — до него отправка считается НЕЗАВЕРШЁННОЙ.
+    public TaskCompletionSource? SendGate;
+
     public FakeLlmSessionAdapter(Session info) => Info = info;
 
     public LlmCapabilities Capabilities => LlmCapabilitiesCatalog.Claude;
@@ -54,13 +59,18 @@ internal sealed class FakeLlmSessionAdapter : ILlmSessionAdapter
 
     public Task StartAsync() => Task.CompletedTask;
 
-    public Task SendMessageAsync(string text, IReadOnlyList<string>? attachedPaths = null,
+    public async Task SendMessageAsync(string text, IReadOnlyList<string>? attachedPaths = null,
         int agentDepth = 0, bool suppressTasksExecute = false, string? turnModelOverride = null)
     {
         if (FailOnSend) throw new InvalidOperationException("Доставка хода оборвана (тестовый стаб)");
+        if (SendGate is { } gate)
+        {
+            // Сигнал «доставка дошла» — до ожидания: тесту важно, что отправка НАЧАЛАСЬ.
+            FirstMessageTcs?.TrySetResult(text);
+            await gate.Task;
+        }
         lock (SentMessages) SentMessages.Add(text);
         FirstMessageTcs?.TrySetResult(text);
-        return Task.CompletedTask;
     }
 
     public Task CompactAsync() => Task.CompletedTask;

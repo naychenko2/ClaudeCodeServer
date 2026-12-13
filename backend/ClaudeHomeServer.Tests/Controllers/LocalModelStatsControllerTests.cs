@@ -1502,6 +1502,8 @@ public class LocalModelStatsControllerTests : IClassFixture<LocalModelStatsContr
         var list = body.EnumerateArray().ToList();
         list[0].GetProperty("title").GetString().Should().Be("Flash-Next", "Stats:Title провайдера со Stats, а не первого IsLocal");
         list[1].GetProperty("title").GetString().Should().Be("Gemma 4", "LocalEngines:gemma:Title");
+        var main = await admin.GetFromJsonAsync<JsonElement>("/api/local-model/stats");
+        main.GetProperty("model").GetString().Should().Be("Flash-Next", "без Stats:Model берём Stats:Title");
     }
 
     // Условие ревью 1 (R-F1, «Хвосты»): известный, но не настроенный движок — запись с
@@ -1817,7 +1819,11 @@ public class LocalModelStatsControllerTests : IClassFixture<LocalModelStatsContr
         using var admin2 = plain.CreateAuthenticatedClient();
         var body2 = await (await admin2.GetAsync("/api/local-model/stats?engine=gemma")).Content.ReadFromJsonAsync<JsonElement>();
         body2.TryGetProperty("engineLabel", out _).Should().BeFalse("подпись не задана — поля нет в ответе");
-        body2.GetProperty("model").GetString().Should().Be("из-снимка", "без ModelLabel — модель из снимка");
+        body2.GetProperty("model").GetString().Should().Be("из-снимка", "без подписей — модель из снимка");
+
+        using var titled = _hosts.TitlesSet.UseEngine(dir).CreateAuthenticatedClient();
+        var body3 = await titled.GetFromJsonAsync<JsonElement>("/api/local-model/stats?engine=gemma");
+        body3.GetProperty("model").GetString().Should().Be("Gemma 4", "Title важнее технического алиаса");
     }
 
     // Пустая строка подписи — null в DTO (общий Label()).

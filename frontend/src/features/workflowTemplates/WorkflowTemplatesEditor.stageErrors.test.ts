@@ -120,6 +120,51 @@ describe('Хвост Р-Ф-2.39: подсказка об ошибке — у с�
     expect(rowText(m.container, 1)).not.toContain('неизвестное Presence');
   });
 
+  // Ф-А (разрез d605d245 §2.1): секция «Результат этапа» живёт только у интерактивных
+  // ролей (interview|plan|design). Мутация «рендерить переключатели всегда» краснит
+  // первый тест: у обычного этапа (step) тумблеры появились бы.
+  it('старый шаблон без интерактивных ролей: у настройки этапа нет тумблеров «Показать»/«Требовать согласования»', async () => {
+    const m = await openTemplate([
+      { id: 'cut', role: 'cut', presence: 'on' },
+      { id: 'step', role: 'step', presence: 'on', after: ['cut'] },
+      { id: 'merge', role: 'merge', presence: 'on', after: ['step'] },
+    ]);
+    const row = findNodeByAttr(m.container, 'aria-label', 'Этап «Шаг»');
+    expect(row).not.toBeNull();
+    await click(row!);
+    await flush();
+    const t = textNodes(m.container).join(' ');
+    expect(t).not.toContain('Показать в чате');
+    expect(t).not.toContain('Требовать согласования');
+    expect(t).not.toContain('План ведёт');
+  });
+
+  it('этап plan: «Результат этапа» с тумблерами и «План ведёт»; включение согласования запирает «Показать»', async () => {
+    const m = await openTemplate([
+      { id: 'cut', role: 'cut', presence: 'on' },
+      { id: 'plan', role: 'plan', presence: 'on', after: ['cut'] },
+      { id: 'merge', role: 'merge', presence: 'on', after: ['plan'] },
+    ]);
+    const row = findNodeByAttr(m.container, 'aria-label', 'Этап «План»');
+    expect(row).not.toBeNull();
+    await click(row!);
+    await flush();
+    let t = textNodes(m.container).join(' ');
+    expect(t).toContain('Результат этапа');
+    expect(t).toContain('Показать в чате');
+    expect(t).toContain('Требовать согласования');
+    expect(t).toContain('План ведёт');
+    // Включение «Требовать согласования» включает «Показать» и запирает его (макет syncLocks).
+    const approve = findNodeByAttr(m.container, 'aria-label', 'Требовать согласования');
+    expect(approve).not.toBeNull();
+    await click(approve!);
+    const show = findNodeByAttr(m.container, 'aria-label', 'Показать результат в чате');
+    expect(show).not.toBeNull();
+    expect(reactProps(show!)!['aria-checked']).toBe(true);
+    t = textNodes(m.container).join(' ');
+    expect(t).toContain('Согласование требует показа');
+  });
+
   it('отказ сервера 400 по повторяющейся роли: его ошибка — у своей строки', async () => {
     // Фронтовый валидатор здесь чист (повтор «qa» леголен), отказ говорит только сервер.
     const m = await openTemplate([

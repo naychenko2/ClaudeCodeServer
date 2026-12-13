@@ -141,6 +141,10 @@ public static class PersonaSpecialtyMigration
         // Порядок отчёта детерминирован (имя, затем id): один и тот же стор даёт тот же отчёт
         foreach (var p in personas.OrderBy(p => p.Name, StringComparer.Ordinal).ThenBy(p => p.Id, StringComparer.Ordinal))
         {
+            // B1b: персона с ключом специальности-данных миграцией не пересматривается —
+            // её поведение и права задаёт запись реестра (Base + слой настроек ключа), а не
+            // enum; пересчёт по Specialty=None дал бы ложное решение «как у None».
+            if (!string.IsNullOrWhiteSpace(p.SpecialtyKey)) continue;
             var (group, inherits) = Decide(p, TemplateOf(p.OwnerId, p.Specialty));
             var already = p.InheritsAccessMigratedAt is not null;
             decisions.Add(new Decision(p.Id, p.Name, p.OwnerId, p.Specialty, group,

@@ -272,4 +272,431 @@ public class AcceptanceTests : IDisposable
         AcceptanceRules.SameCriteria(a, [new("c1", "x"), new("c3", "y")]).Should().BeFalse();
         AcceptanceRules.SameCriteria(a, [new("c1", "x")]).Should().BeFalse();
     }
+
+    // ─── Требования фичи (R1…Rn) и Covers: разрез «требования фичи и сходимость» §1–§2 ───
+
+    private TaskItem EpicWithRequirements(params (string Id, string Text)[] requirements) =>
+        _sut.Create(null, "u", new CreateTaskRequest("эпик", Role: "feature",
+            Acceptance: requirements.Select(r => new AcceptanceCriterion(r.Id, r.Text)).ToList()));
+
+    private TaskItem FinalOf(TaskItem epic, TaskItemStatus? status = null,
+        params AcceptanceCriterion[] manual) =>
+        _sut.Create(null, "u", new CreateTaskRequest("Финальная проверка", FeatureId: epic.Id,
+            Role: "final", Status: status,
+            Acceptance: manual.Length == 0 ? null : manual.ToList()));
+
+    private TaskItem StepOf(TaskItem epic, params AcceptanceCriterion[] criteria) =>
+        _sut.Create(null, "u", new CreateTaskRequest("шаг", FeatureId: epic.Id,
+            Role: "step", Acceptance: criteria.Length == 0 ? null : criteria.ToList()));
+
+    private static string[]? Covers(AcceptanceCriterion c) => c.Covers?.ToArray();
+
+    [Fact]
+    public void Covers_НормализуетсяИСохраняетсяВСторе()
+    {
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var step = StepOf(epic, new AcceptanceCriterion("c1", "критерий", [" R1 ", "R1", "R2"]));
+
+        step.Acceptance.Single().Covers.Should().Equal("R1", "R2");
+        // Критерий без ссылок: Covers = null (поле не появится и в JSON стора)
+        StepOf(epic, new AcceptanceCriterion("c2", "без ссылок")).Acceptance.Single().Covers.Should().BeNull();
+    }
+
+    [Fact]
+    public void SameCriteria_CoversСравниваютсяПоСодержимому()
+    {
+        AcceptanceCriterion[] a = [new("c1", "x", ["R1", "R2"])];
+        // Порядок и дубли ссылок не важны — список в сторе нормализован, но пересылаемый
+        // клиентом список — другой экземпляр и другой порядок.
+        AcceptanceRules.SameCriteria(a, [new("c1", "x", ["R2", "R1", "R2"])]).Should().BeTrue();
+        // Подмена ссылок исполнителем видна (И1: исполнитель не меняет требования, включая Covers).
+        AcceptanceRules.SameCriteria(a, [new("c1", "x", ["R1"])]).Should().BeFalse();
+        AcceptanceRules.SameCriteria(a, [new("c1", "x")]).Should().BeFalse();
+        AcceptanceRules.SameCriteria(a, [new("c1", "x", ["R1", "R2"])]).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Covers_НеизвестныйR_ОтказБезЗаписи()
+    {
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+
+        var act = () => StepOf(epic, new AcceptanceCriterion("c1", "критерий", ["R9"]));
+
+        act.Should().Throw<InvalidOperationException>().Which.Message.Should().Contain("R9");
+        _sut.GetAll().Should().OnlyContain(t => t.FeatureId != epic.Id || t.Role != "step",
+            "при отказе задача не записана");
+    }
+
+    [Fact]
+    public void Covers_RЧужогоЭпика_Отказ()
+    {
+        var epicA = EpicWithRequirements(("R1", "первое"));
+        var epicB = EpicWithRequirements(("R2", "второе"));
+
+        // R2 существует, но принадлежит ДРУГОЙ фиче: сходимость по чужому требованию — ложная.
+        var act = () => StepOf(epicA, new AcceptanceCriterion("c1", "критерий", ["R2"]));
+
+        act.Should().Throw<InvalidOperationException>().Which.Message.Should().Contain("R2");
+    }
+
+    [Fact]
+    public void Covers_БезFeatureId_Отказ()
+    {
+        var act = () => _sut.Create(null, "u", new CreateTaskRequest("вне фичи",
+            Acceptance: [new AcceptanceCriterion("c1", "критерий", ["R1"])]));
+
+        act.Should().Throw<InvalidOperationException>().Which.Message.Should().Contain("featureId");
+    }
+
+    [Fact]
+    public void Covers_ЭпикЧужогоВладельца_ОтказБезЗаписи()
+    {
+        var foreignEpic = _sut.Create(null, "v", new CreateTaskRequest("чужой эпик", Role: "feature",
+            Acceptance: [new("R1", "первое")]));
+
+        var act = () => _sut.Create(null, "u", new CreateTaskRequest("шаг", FeatureId: foreignEpic.Id,
+            Role: "step", Acceptance: [new AcceptanceCriterion("c1", "критерий", ["R1"])]));
+
+        act.Should().Throw<InvalidOperationException>();
+        // При отказе задача под владельцем «u» не записана (состав стора не изменился).
+        _sut.GetAll().Should().OnlyContain(t => t.OwnerId != "u" || t.Role != "step");
+    }
+
+    [Fact]
+    public void Covers_ВUpdate_НеизвестныйR_ОтказБезИзменения()
+    {
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var step = StepOf(epic, new AcceptanceCriterion("c1", "критерий", ["R1"]));
+
+        var act = () => _sut.Update(step.Id, new UpdateTaskRequest(Acceptance:
+            [new AcceptanceCriterion("c1", "критерий", ["R9"])]));
+
+        act.Should().Throw<InvalidOperationException>().Which.Message.Should().Contain("R9");
+        var unchanged = _sut.GetById(step.Id)!;
+        unchanged.Acceptance.Single().Covers.Should().Equal("R1");
+    }
+
+    [Fact]
+    public void Исполнитель_НеМеняетCovers_ПостановщикМеняет()
+    {
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var step = StepOf(epic, new AcceptanceCriterion("c1", "критерий", ["R1"]));
+
+        // Исполнитель: id и текст те же, но ссылки подменены (обе — существующие R) — отказ.
+        var swap = () => _sut.Update(step.Id, new UpdateTaskRequest(
+            Acceptance: [new AcceptanceCriterion("c1", "критерий", ["R1", "R2"])]),
+            isAgentCall: true, callerIsExecutor: true);
+        swap.Should().Throw<InvalidOperationException>().Which.Message.Should().Contain("acceptance");
+
+        // Постановщик и человек — свободно, включая подмену ссылок.
+        var byPoster = _sut.Update(step.Id, new UpdateTaskRequest(
+            Acceptance: [new AcceptanceCriterion("c1", "критерий", ["R1", "R2"])]),
+            isAgentCall: true, callerIsExecutor: false)!;
+        byPoster.Acceptance.Single().Covers.Should().Equal("R1", "R2");
+    }
+
+    [Fact]
+    public void АвтокритерииФинала_КопияRЭпикаИРучнойСписок()
+    {
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+
+        var final = FinalOf(epic, manual: [new("c9", "ручной критерий")]);
+
+        // На каждый R — один критерий: тот же id, тот же текст, Covers=[свой id];
+        // ручной список ДОПОЛНЯЕТ (id не конфликтуют, порядок: R первыми).
+        final.Acceptance.Select(c => c.Id).Should().Equal("R1", "R2", "c9");
+        final.Acceptance[0].Text.Should().Be("первое");
+        Covers(final.Acceptance[0]).Should().Equal("R1");
+        Covers(final.Acceptance[1]).Should().Equal("R2");
+        final.Acceptance[2].Covers.Should().BeNull("ручной критерий трассировку не несёт");
+    }
+
+    [Fact]
+    public void АвтокритерииФинала_СозданиеЗакрытым_ГейтВидитR()
+    {
+        var epic = EpicWithRequirements(("R1", "первое"));
+
+        // Финал, рождённый закрытым, обязан нести свидетельство по каждому R:
+        // гейт до сборки автокритериев «не видит» их — сборка стоит ДО EnsureClosable.
+        var act = () => FinalOf(epic, status: TaskItemStatus.Done);
+
+        act.Should().Throw<InvalidOperationException>().Which.Message.Should().Contain("R1");
+    }
+
+    [Fact]
+    public void ЭпикБезAcceptance_ФиналКакРаньше()
+    {
+        var epic = EpicWithRequirements(); // требований нет
+        var final = FinalOf(epic, manual: [new("c1", "единственный")]);
+
+        // Совместимость (§2.4): автокритериев нет, ручной список — как был.
+        final.Acceptance.Select(c => c.Id).Should().Equal("c1");
+
+        var closed = _sut.Update(final.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Evidence: [Ev("c1")]))!;
+        closed.Status.Should().Be(TaskItemStatus.Done);
+    }
+
+    [Fact]
+    public void ПодменаСпискаФинала_НеУбираетRИСинхронизируетРучнуюЧасть()
+    {
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var final = FinalOf(epic, manual: [new("c9", "ручной")]);
+        _sut.Update(final.Id, new UpdateTaskRequest(Evidence: [Ev("R1"), Ev("c9")]));
+
+        // Постановщик присылает список без R-копий (клиенты шлют поле целиком):
+        // R-набор защищён — он всегда свежекопия эпика, меняется только ручная часть.
+        var updated = _sut.Update(final.Id, new UpdateTaskRequest(
+            Acceptance: [new("c9", "ручной, другой смысл")]),
+            isAgentCall: true, callerIsExecutor: false)!;
+
+        updated.Acceptance.Select(c => c.Id).Should().Equal("R1", "R2", "c9");
+        updated.Acceptance.Single(c => c.Id == "c9").Text.Should().Be("ручной, другой смысл");
+        // Свидетельство по изменённому ручному критерию сброшено, по R1 (текст не менялся) — нет.
+        updated.Evidence.Select(e => e.CriterionId).Should().Equal("R1");
+    }
+
+    [Fact]
+    public void ИзменениеR_СинхронизируетОткрытыйФинал()
+    {
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var final = FinalOf(epic, manual: [new("c9", "ручной")]);
+        _sut.Update(final.Id, new UpdateTaskRequest(Evidence: [Ev("R1"), Ev("R2"), Ev("c9")]));
+
+        // Правка R: текст R1 изменён, добавлен R3 (postановщик, не исполнитель).
+        _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+            [new("R1", "первое, но другой смысл"), new("R2", "второе"), new("R3", "третье")]));
+
+        var after = _sut.GetById(final.Id)!;
+        // R1-копия следует за эпиком (новый текст, Covers=[R1]), R2 — без изменений,
+        // R3 добавлен, ручной c9 сохранён.
+        after.Acceptance.Select(c => c.Id).Should().Equal("R1", "R2", "R3", "c9");
+        after.Acceptance[0].Text.Should().Be("первое, но другой смысл");
+        Covers(after.Acceptance[0]).Should().Equal("R1");
+        Covers(after.Acceptance[2]).Should().Equal("R3");
+        // Свидетельство по R1 сброшено (смена текста), R2 и c9 — сохранены.
+        after.Evidence.Select(e => e.CriterionId).Should().Equal("R2", "c9");
+
+        // Сходимость: без свидетельств по R1/R3 финал не закрывается.
+        var act = () => _sut.Update(final.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done,
+            Evidence: [new("R2", "h", "r")]));
+        act.Should().Throw<InvalidOperationException>().Which.Message
+            .Should().Contain("R1").And.Contain("R3");
+
+        var done = _sut.Update(final.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done,
+            Evidence: [new("R1", "h", "r"), new("R3", "h", "r")]))!;
+        done.Status.Should().Be(TaskItemStatus.Done);
+    }
+
+    [Fact]
+    public void УдалениеR_УбираетКопиюИсвидетельствоИзФинала()
+    {
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var final = FinalOf(epic);
+        _sut.Update(final.Id, new UpdateTaskRequest(Evidence: [Ev("R1"), Ev("R2")]));
+
+        // R1 удалён из эпика: копия исчезает из финала, её свидетельство осиротевает.
+        _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance: [new("R2", "второе")]));
+
+        var after = _sut.GetById(final.Id)!;
+        after.Acceptance.Select(c => c.Id).Should().Equal("R2");
+        after.Evidence.Select(e => e.CriterionId).Should().Equal("R2");
+    }
+
+    [Fact]
+    public void ЗакрытыйФиналНеМеняетсяСинхронизацией()
+    {
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var final = FinalOf(epic);
+        _sut.Update(final.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Evidence: [Ev("R1"), Ev("R2")]));
+        var closedAcceptance = final.Acceptance.Select(c => (c.Id, c.Text)).ToList();
+
+        _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+            [new("R1", "первое, но другой смысл"), new("R2", "второе"), new("R3", "третье")]));
+
+        // Новая итерация — новый финал: закрытый не трогается ни списком, ни свидетелями.
+        var after = _sut.GetById(final.Id)!;
+        after.Status.Should().Be(TaskItemStatus.Done);
+        after.Acceptance.Select(c => (c.Id, c.Text)).Should().Equal(closedAcceptance);
+        after.Evidence.Select(e => e.CriterionId).Should().Equal("R1", "R2");
+    }
+
+    [Fact]
+    public void EpicEditVsFinalClose_ОбаПорядкаНеДаютЗакрытьПоСтаромуR()
+    {
+        // Порядок A: сначала правка R, потом закрытие — свидетельство по изменённому R сброшено,
+        // новый R без свидетельства: закрыть по старому R нельзя.
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var final = FinalOf(epic);
+        _sut.Update(final.Id, new UpdateTaskRequest(Evidence: [Ev("R1"), Ev("R2")]));
+        _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+            [new("R1", "первое, но другой смысл"), new("R2", "второе"), new("R3", "третье")]));
+
+        var act = () => _sut.Update(final.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        act.Should().Throw<InvalidOperationException>();
+        _sut.GetById(final.Id)!.Status.Should().NotBe(TaskItemStatus.Done);
+
+        // Порядок B: сначала закрытие (по прежнему R — легитимно), потом правка эпика:
+        // закрытый финал не меняется.
+        var epic2 = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var final2 = FinalOf(epic2);
+        _sut.Update(final2.Id, new UpdateTaskRequest(Evidence: [Ev("R1"), Ev("R2")]));
+        var closed = _sut.Update(final2.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done))!;
+        closed.Status.Should().Be(TaskItemStatus.Done);
+
+        _sut.Update(epic2.Id, new UpdateTaskRequest(Acceptance:
+            [new("R1", "первое, но другой смысл"), new("R2", "второе"), new("R3", "третье")]));
+
+        var after = _sut.GetById(final2.Id)!;
+        after.Status.Should().Be(TaskItemStatus.Done);
+        after.Acceptance.Select(c => c.Id).Should().Equal("R1", "R2");
+        after.Acceptance[0].Text.Should().Be("первое");
+        after.Evidence.Select(e => e.CriterionId).Should().Equal("R1", "R2");
+    }
+
+    [Fact]
+    public void ОтказПравкиRЭпика_НеПубликуетЧастичнуюСинхронизацию()
+    {
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var final = FinalOf(epic);
+
+        // Правка эпика с невалидным критерием (пустой текст) отклоняется — финал не тронут.
+        var act = () => _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+            [new("R1", "первое"), new("R3", "  ")]));
+
+        act.Should().Throw<InvalidOperationException>();
+        var unchanged = _sut.GetById(final.Id)!;
+        unchanged.Acceptance.Select(c => c.Id).Should().Equal("R1", "R2");
+        _sut.GetById(epic.Id)!.Acceptance.Select(c => c.Id).Should().Equal("R1", "R2");
+    }
+
+    [Fact]
+    public void СозданиеФиналаПослеПравкиR_БерётСвежиеR()
+    {
+        var epic = EpicWithRequirements(("R1", "первое"));
+        _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+            [new("R1", "первое"), new("R2", "второе")]));
+
+        var final = FinalOf(epic);
+
+        final.Acceptance.Select(c => c.Id).Should().Equal("R1", "R2");
+    }
+
+    [Fact]
+    public void PlannedStep_Acceptance_СохраняетсяПриNormalize()
+    {
+        var epic = EpicWithRequirements(("R1", "первое"));
+        var plan = _sut.Create(null, "u", new CreateTaskRequest("план", Role: "plan",
+            PlanSteps: [new PlannedStep { StepRef = "B1", Title = "шаг", Acceptance = ["R1"] }]));
+
+        // NormalizePlanSteps не теряет трассировку шага (схема и сверка ссылок — шаг 2B).
+        _sut.GetById(plan.Id)!.PlanSteps!.Single().Acceptance.Should().Equal("R1");
+
+        // Перезапись списка через Update — поле сохраняется (копия, не альяс с вызывающим).
+        var incoming = new List<PlannedStep> { new() { StepRef = "B1", Title = "шаг", Acceptance = ["R1"] } };
+        var updated = _sut.Update(plan.Id, new UpdateTaskRequest(PlanSteps: incoming))!;
+        updated.PlanSteps!.Single().Acceptance.Should().Equal("R1");
+        // Мутация входного списка после Update: нормализация сохранила копию — стор не задет.
+        incoming[0].Acceptance = ["R9"];
+        updated.PlanSteps!.Single().Acceptance.Should().Equal("R1");
+
+        // Шаг без трассировки: поле отсутствует (null) — старый формат.
+        var noTrace = _sut.Create(null, "u", new CreateTaskRequest("план2", Role: "plan",
+            PlanSteps: [new PlannedStep { StepRef = "B1", Title = "шаг" }]));
+        noTrace.PlanSteps!.Single().Acceptance.Should().BeNull();
+    }
+
+    [Fact]
+    public void NullableПоля_CoversIOldJson_ФорматСтарыхДанныхНеИзменился()
+    {
+        var opts = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+
+        // Критерий без ссылок сериализуется БЕЗ поля covers — старый формат записей.
+        var plain = System.Text.Json.JsonSerializer.Serialize(new AcceptanceCriterion("c1", "x"), opts);
+        plain.Should().NotContain("covers");
+
+        // Критерий со ссылками — поле присутствует.
+        var traced = System.Text.Json.JsonSerializer.Serialize(
+            new AcceptanceCriterion("c1", "x", ["R1"]), opts);
+        traced.Should().Contain("\"covers\":[\"R1\"]");
+
+        // Старый JSON (поля нет) читается: Covers = null; новый — round-trip.
+        var old = System.Text.Json.JsonSerializer.Deserialize<AcceptanceCriterion>("""{"id":"R1","text":"т"}""", opts)!;
+        old.Covers.Should().BeNull();
+        var fresh = System.Text.Json.JsonSerializer.Deserialize<AcceptanceCriterion>(traced, opts)!;
+        fresh.Covers.Should().Equal("R1");
+
+        // Старый план (у шага нет acceptance) читается и пишется без поля.
+        var oldPlan = System.Text.Json.JsonSerializer.Deserialize<PlannedStep>("""{"stepRef":"B1","title":"шаг"}""", opts)!;
+        oldPlan.Acceptance.Should().BeNull();
+        System.Text.Json.JsonSerializer.Serialize(oldPlan, opts).Should().NotContain("acceptance");
+    }
+
+    [Fact]
+    public async Task Гонка_ПравкаRЭпикомИЗакрытиеФинала_ЗакрытиеВидитСинхронизацию()
+    {
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var final = FinalOf(epic);
+        _sut.Update(final.Id, new UpdateTaskRequest(Evidence: [Ev("R1"), Ev("R2")]));
+
+        // Детерминированная гонка (образец — RecordStaffPlan_ДвеПараллельных): правка эпика
+        // входит в замок и висит на шве ДО мутации; закрытие финала с замком ждёт ТОГО ЖЕ
+        // замка, а после освобождения перечитывает синхронизированный список — закрыть
+        // по устаревшим R невозможно. Мутация «убрать замок у закрытия» красит тест:
+        // закрытие проходит по старому состоянию, пока правка висит на шве.
+        //
+        // Блокировка швы — на потоке пула (Task.Run), тест ждёт асинхронно (WaitAsync):
+        // xUnit1031 глушится осознанно — блокирующий GetResult внутри швы, не в теле теста.
+#pragma warning disable xUnit1031
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sut.FeatureEditInterleaveHook = () =>
+        {
+            entered.TrySetResult();
+            release.Task.GetAwaiter().GetResult();
+        };
+        try
+        {
+            var edit = Task.Run(() => _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+                [new("R1", "первое, но другой смысл"), new("R2", "второе"), new("R3", "третье")])));
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            var close = Task.Run(() =>
+            {
+                try { _sut.Update(final.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done)); return (Exception?)null; }
+                catch (Exception ex) { return ex; }
+            });
+            release.TrySetResult();
+            await edit;
+            var closeEx = await close;
+
+            closeEx.Should().NotBeNull("закрытие по устаревшим R после изменения R отклоняется");
+            closeEx!.Message.Should().Contain("R1").And.Contain("R3");
+            var after = _sut.GetById(final.Id)!;
+            after.Status.Should().NotBe(TaskItemStatus.Done);
+            after.Acceptance.Select(c => c.Id).Should().Equal("R1", "R2", "R3");
+            after.Evidence.Select(e => e.CriterionId).Should().Equal("R2");
+
+            // Сравнение после повторной загрузки: стор сброшен на диск и прочитан
+            // ВТОРЫМ экземпляром TaskManager — covers и свидетельства доехали без потерь.
+            _sut.Flush();
+            using var reloaded = new TaskManager(new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["DataPath"] = Path.Combine(_dir, "projects.json"),
+                })
+                .Build());
+            var reloadedFinal = reloaded.GetById(final.Id)!;
+            reloadedFinal.Acceptance.Select(c => (c.Id, c.Text, string.Join(",", c.Covers ?? [])))
+                .Should().Equal(after.Acceptance.Select(c => (c.Id, c.Text, string.Join(",", c.Covers ?? []))));
+            reloadedFinal.Evidence.Select(e => e.CriterionId).Should().Equal("R2");
+        }
+        finally
+        {
+            _sut.FeatureEditInterleaveHook = null;
+        }
+#pragma warning restore xUnit1031
+    }
 }

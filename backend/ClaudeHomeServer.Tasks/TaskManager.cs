@@ -26,6 +26,24 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // Пара AwaitingHumanSince/Reason: set и clear пишут её целиком под этим локом
     private readonly Lock _awaitLock = new();
 
+    // ─── Сериализация требований фичи (разрез «требования фичи и сходимость», §Конкурентность) ───
+    // Замок на ЭПИК: изменение R (acceptance эпика), создание финала и закрытие финала
+    // сериализуются по ключу «эпик». Под замком состояние перечитывается (тело Update
+    // перечитывает задачу из стора, Create собирает финал из последнего эпика):
+    // параллельная правка R эпика либо происходит до (финал получает новые R), либо после
+    // (синхронизация настигает уже созданный/открытый финал) — закрыть по устаревшим R
+    // невозможно. Образец — _stageDecisionLocks.
+    private readonly ConcurrentDictionary<string, Lock> _featureRequirementLocks = new(StringComparer.Ordinal);
+
+    private Lock FeatureRequirementLock(string featureId) =>
+        _featureRequirementLocks.GetOrAdd(featureId, _ => new Lock());
+
+    // Тестовый шов атомарности (образец — StaffPlanInterleaveHook): внутри замка эпика,
+    // ДО любой мутации правки R эпика. Другой поток (создание/закрытие финала) не
+    // вторгается между «прочитал состояние» и «применил правку с синхронизацией» —
+    // он ждёт тот же замок.
+    internal Action? FeatureEditInterleaveHook { get; set; }
+
     /// <summary>
     /// Формат записи ТОЛЬКО этого стора. <see cref="JsonFileStore"/> общий для всех сторов,
     /// поэтому опции передаются точечно в <c>JsonFileStore.Save</c> отсюда, а его дефолт
@@ -613,60 +631,93 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 task.FeatureId = owning.Id;
         }
 
-        // Дефект внутри фичи: роль qa (агент, заводящий баг, сам не знает, что он
-        // в фиче — сервер ставит роль, чтобы FeatureProjector не потерял дефект).
-        if (task.Role is null && task.FeatureId is not null && task.Kind == TaskKind.Defect)
-            task.Role = TaskRoles.Qa;
-
-        // Инвариант: исполнитель-персона подразумевает исполнение силами Claude
-        NormalizePersonaAssignee(task);
-        NormalizeWorktree(task);
-        // Дефект: нельзя создать сразу в Done (по статусу или по целевой колонке),
-        // нельзя попасть в review-колонку без шагов воспроизведения (DefectRules; no-op
-        // для обычных задач). Бросает до вставки в словарь — при отказе состояние
-        // менеджера не меняется. Гейт EnsureReproOnReview смотрит на targetColumn.Role,
-        // review-признак резолвится вызывающей стороной (BoardColumnHelper.IsReview).
-        DefectRules.EnsureNotClosedAtCreate(task, targetColumn);
-        DefectRules.EnsureReproOnReview(task, targetColumn);
-        // Критерии приёмки: создать сразу закрытой задачу с критериями нельзя — свидетельств ещё нет
-        if (task.Status == TaskItemStatus.Done || targetColumn is { Category: TaskItemStatus.Done })
-            AcceptanceRules.EnsureClosable(task.Acceptance, task.Evidence);
-        // Фича: fail-closed валидация featureId/role/verdict/reviewOf/planSteps (до вставки в
-        // словарь, чтобы при отказе состояние менеджера не изменилось). При создании связь
-        // доработки с ревью (enforceReworkReviewOf) проверяется всегда.
-        ValidateFeatureFields(task.FeatureId, task.Role, task.Verification?.Verdict,
-            task.ReviewOf, task.PersonaId, ownerId,
-            planSteps: task.PlanSteps, enforceReworkReviewOf: true,
-            allowServerRoles: allowServerRoles,
-            staffPlanWriter: staffPlanWriter, planStepsWritten: task.PlanSteps is not null);
-        // Маршрут эпика: этап, снятый маршрутом, → отказ; слепок этапа и предзаполнение personaId.
-        if (task.PlanSteps is not null) EnsurePlanStepsInRoute(task.FeatureId, task.PlanSteps);
-        ApplyWorkflowStage(task, explicitRole: Trimmed(req.Role), explicitStageId: Trimmed(req.StageId));
-        EnsureReturnReason(task.Verification);
-        // Origin из тела не принимается (§8.4): та же единственная точка нормализации, что у
-        // ReturnReason; дальше по методу идут валидаторы и самоснятие — они видят чистый вердикт.
-        StripOriginFromBody(task.Verification);
-        // Инвариант (шов Александра 63a69b77 п.1, замечание 7): вердикт и исход дефекта — только
-        // у закрытой задачи, по образцу Update (при уходе из Done обнуляются и они, и CompletedAt).
-        // Без этого незакрытая задача получила бы вердикт, и опора «без CompletedAt остаются только
-        // идущие витки» (FeatureStepAccounting, порядок витков) перестала бы быть правдой.
-        if (task.Status != TaskItemStatus.Done)
+        // Тело создания (от роли дефекта до вставки в словарь) — в локальной функции: для
+        // role=final весь отрезок «чтение эпика → вставка» идёт под замком эпика
+        // (разрез «требования фичи и сходимость» §Конкурентность): параллельная правка R
+        // эпика либо случится до (финал получит новые R), либо после (синхронизация
+        // настигает уже созданный финал). Без замка финал мог бы навсегда остаться
+        // со старым R: синхронизация перечислила открытых финалов раньше вставки.
+        // Локальная функция захватывает контекст создания (req/ownerId/колонка/флаги).
+        TaskItem CreateBody()
         {
-            task.Verification = null;
-            task.Outcome = null;
+            // Автокритерии финала (§1): копия требований эпика (id совпадают, Covers=[id])
+            // + ручной список (дополняет, не заменяет). Собираются ДО EnsureClosable —
+            // гейт закрытия видит полный набор: закрыть сразу финал без свидетельств по R
+            // нельзя. Эпик не найден / чужого владельца — сборка пропускается: отказ
+            // выдаст ValidateFeatureFields своим текстом.
+            if (task.Role == TaskRoles.Final && task.FeatureId is { } finalEpicId
+                && GetById(finalEpicId) is { } finalEpic && finalEpic.OwnerId == ownerId)
+                task.Acceptance = AcceptanceRules.AssembleFinal(finalEpic.Acceptance, task.Acceptance);
+            // Covers (трассировка §1): все ссылки сверяются с эпиком задачи — неизвестный
+            // или чужой R отказ (fail-closed), до вставки в словарь.
+            ValidateCovers(task.Acceptance, task.FeatureId, ownerId);
+
+            // Дефект внутри фичи: роль qa (агент, заводящий баг, сам не знает, что он
+            // в фиче — сервер ставит роль, чтобы FeatureProjector не потерял дефект).
+            if (task.Role is null && task.FeatureId is not null && task.Kind == TaskKind.Defect)
+                task.Role = TaskRoles.Qa;
+
+            // Инвариант: исполнитель-персона подразумевает исполнение силами Claude
+            NormalizePersonaAssignee(task);
+            NormalizeWorktree(task);
+            // Дефект: нельзя создать сразу в Done (по статусу или по целевой колонке),
+            // нельзя попасть в review-колонку без шагов воспроизведения (DefectRules; no-op
+            // для обычных задач). Бросает до вставки в словарь — при отказе состояние
+            // менеджера не меняется. Гейт EnsureReproOnReview смотрит на targetColumn.Role,
+            // review-признак резолвится вызывающей стороной (BoardColumnHelper.IsReview).
+            DefectRules.EnsureNotClosedAtCreate(task, targetColumn);
+            DefectRules.EnsureReproOnReview(task, targetColumn);
+            // Критерии приёмки: создать сразу закрытой задачу с критериями нельзя — свидетельств ещё нет
+            if (task.Status == TaskItemStatus.Done || targetColumn is { Category: TaskItemStatus.Done })
+                AcceptanceRules.EnsureClosable(task.Acceptance, task.Evidence);
+            // Фича: fail-closed валидация featureId/role/verdict/reviewOf/planSteps (до вставки в
+            // словарь, чтобы при отказе состояние менеджера не изменилось). При создании связь
+            // доработки с ревью (enforceReworkReviewOf) проверяется всегда.
+            ValidateFeatureFields(task.FeatureId, task.Role, task.Verification?.Verdict,
+                task.ReviewOf, task.PersonaId, ownerId,
+                planSteps: task.PlanSteps, enforceReworkReviewOf: true,
+                allowServerRoles: allowServerRoles,
+                staffPlanWriter: staffPlanWriter, planStepsWritten: task.PlanSteps is not null);
+            // Маршрут эпика: этап, снятый маршрутом, → отказ; слепок этапа и предзаполнение personaId.
+            if (task.PlanSteps is not null) EnsurePlanStepsInRoute(task.FeatureId, task.PlanSteps);
+            ApplyWorkflowStage(task, explicitRole: Trimmed(req.Role), explicitStageId: Trimmed(req.StageId));
+            EnsureReturnReason(task.Verification);
+            // Origin из тела не принимается (§8.4): та же единственная точка нормализации, что у
+            // ReturnReason; дальше по методу идут валидаторы и самоснятие — они видят чистый вердикт.
+            StripOriginFromBody(task.Verification);
+            // Инвариант (шов Александра 63a69b77 п.1, замечание 7): вердикт и исход дефекта — только
+            // у закрытой задачи, по образцу Update (при уходе из Done обнуляются и они, и CompletedAt).
+            // Без этого незакрытая задача получила бы вердикт, и опора «без CompletedAt остаются только
+            // идущие витки» (FeatureStepAccounting, порядок витков) перестала бы быть правдой.
+            if (task.Status != TaskItemStatus.Done)
+            {
+                task.Verification = null;
+                task.Outcome = null;
+            }
+            // Самоснятие при рождении (§8.4 путь 5): тот же гард, что в Update. Вердикт живёт только
+            // у рождённой закрытой задачи (обнулён выше) — гард смотрит на оставленный вердикт.
+            // Исполнитель здесь — создатель, назначивший задачу себе (task.PersonaId == CreatedByPersonaId):
+            // иного признака исполнителя в момент создания нет. Человек (CreatedByHuman) — свободно.
+            EnsureSelfWithdrawalAllowed(task.Role, task.Verification,
+                isAgentCall: !req.CreatedByHuman,
+                callerIsExecutor: task.PersonaId is not null && task.PersonaId == req.CreatedByPersonaId);
+            // Версия результата — до вставки и до ScheduleSave ниже (доработка P2-3, M-1):
+            // первая запись стора уже содержит версию, повтор после рестарта находит
+            // артефакт с версией, а не без неё.
+            if (resultVersion is { } rv) task.ResultVersion = rv;
+            InsertWithPlanReplacement(task, ownerId);
+            return task;
         }
-        // Самоснятие при рождении (§8.4 путь 5): тот же гард, что в Update. Вердикт живёт только
-        // у рождённой закрытой задачи (обнулён выше) — гард смотрит на оставленный вердикт.
-        // Исполнитель здесь — создатель, назначивший задачу себе (task.PersonaId == CreatedByPersonaId):
-        // иного признака исполнителя в момент создания нет. Человек (CreatedByHuman) — свободно.
-        EnsureSelfWithdrawalAllowed(task.Role, task.Verification,
-            isAgentCall: !req.CreatedByHuman,
-            callerIsExecutor: task.PersonaId is not null && task.PersonaId == req.CreatedByPersonaId);
-        // Версия результата — до вставки и до ScheduleSave ниже (доработка P2-3, M-1):
-        // первая запись стора уже содержит версию, повтор после рестарта находит
-        // артефакт с версией, а не без неё.
-        if (resultVersion is { } rv) task.ResultVersion = rv;
-        InsertWithPlanReplacement(task, ownerId);
+
+        if (task.Role == TaskRoles.Final && task.FeatureId is { } finalCreateLockId)
+        {
+            // Создание финала сериализовано с правками R его эпика (см. комментарий выше).
+            lock (FeatureRequirementLock(finalCreateLockId)) CreateBody();
+        }
+        else
+        {
+            CreateBody();
+        }
         // created: эпик фичи — первая запись её журнала (журнал точный, только если
         // начинается с created; дочерние задачи фичи created не пишут).
         if (task.Role == TaskRoles.Feature)
@@ -2266,6 +2317,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 StepRef = s.StepRef?.Trim()!,
                 Title = s.Title?.Trim()!,
                 Lane = s.Lane,
+                // Трассировка (разрез §1, шаг 2B): ссылки на требования эпика (R1…Rn)
+                // сохраняются — план ведёт их в step-задачи при выдаче волны. Копия
+                // списка: нормализация не делит его с вызывающим.
+                Acceptance = s.Acceptance is null ? null : [.. s.Acceptance],
                 Kind = string.IsNullOrWhiteSpace(s.Kind) ? null : s.Kind.Trim(),
             });
         }
@@ -2642,13 +2697,52 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // (WithdrawPreviousStaffPlans из RecordStaffPlan). Публичная дверь Update его не передаёт
     // (fail-closed): гейты withdrawn и planSteps по нему не срабатывают только у внутреннего
     // пути. Метод private — снаружи путь не выставить.
+    //
+    // Сериализация по эпику (разрез «требования фичи и сходимость» §Конкурентность): изменение R
+    // эпика, закрытие финала и смена acceptance финала — под одним замком эпика. Решение о замке
+    // принято по probe-чтению; тело (UpdateCore) ПОД замком перечитывает задачу из стора —
+    // «под защитой заново прочитать состояние»: параллельная синхронизация уже применена,
+    // гейты видят последний список, закрытие по устаревшим R невозможно.
     private TaskItem? UpdateInternal(string id, UpdateTaskRequest req, BoardColumn? effectiveColumn = null,
+        bool isAgentCall = false, bool callerIsExecutor = false, bool denyFeatureClose = false,
+        bool denyFeatureReopen = false, string? tenantOwnerId = null, string? callerSessionId = null,
+        bool staffPlanWriter = false)
+    {
+        var probe = _tasks.GetValueOrDefault(id);
+        if (probe is null) return null;
+        Lock? featureLock = null;
+        // Изменение R эпика: acceptance самого эпика (ключ замка — собственный id эпика).
+        if (probe.Role == TaskRoles.Feature && req.Acceptance is not null)
+            featureLock = FeatureRequirementLock(probe.Id);
+        // Операции финала: закрытие (переход в Done) и смена acceptance — сериализуются
+        // с синхронизацией эпика: закрытие перечитывает финал после синхронизации.
+        else if (probe.Role == TaskRoles.Final && probe.FeatureId is { } finalOpFid
+            && (req.Status == TaskItemStatus.Done || req.Acceptance is not null))
+            featureLock = FeatureRequirementLock(finalOpFid);
+
+        TaskItem? Apply() => UpdateCore(id, req, effectiveColumn, isAgentCall, callerIsExecutor,
+            denyFeatureClose, denyFeatureReopen, tenantOwnerId, callerSessionId, staffPlanWriter);
+        if (featureLock is null) return Apply();
+        lock (featureLock) return Apply();
+    }
+
+    private TaskItem? UpdateCore(string id, UpdateTaskRequest req, BoardColumn? effectiveColumn = null,
         bool isAgentCall = false, bool callerIsExecutor = false, bool denyFeatureClose = false,
         bool denyFeatureReopen = false, string? tenantOwnerId = null, string? callerSessionId = null,
         bool staffPlanWriter = false)
     {
         var task = _tasks.GetValueOrDefault(id);
         if (task is null) return null;
+        // Тестовый шов атомарности (образец — StaffPlanInterleaveHook): внутри замка эпика,
+        // ДО любой мутации правки R эпика. Другой поток (создание/закрытие финала) не
+        // вторгается между «прочитал состояние» и «применил правку с синхронизацией» —
+        // он ждёт тот же замок.
+        if (task.Role == TaskRoles.Feature && req.Acceptance is not null)
+            FeatureEditInterleaveHook?.Invoke();
+        // Снимок R эпика «до» мутации: список заменяется целиком (task.Acceptance = ...),
+        // под мутацию в списки никто не пишет — ссылка надёжный снимок. После применения
+        // сравнение по содержимому решает, нужна ли синхронизация открытых финалов.
+        var acceptanceBefore = task.Acceptance;
         // Эпик фичи закрывает только человек: чат-исполнитель любой задачи и делегированный ход (вызыватель
         // считает denyFeatureClose) переводить role=feature в Done не вправе. Проверка до мутаций.
         if (denyFeatureClose && task.Role == TaskRoles.Feature
@@ -2780,12 +2874,31 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // выше). Чат-исполнитель своей задачи критерии не меняет — иначе гейт обходится удалением
         // критерия; постановщик и человек меняют свободно. Свидетельства добавляют все.
         var newAcceptance = req.Acceptance is null ? null : AcceptanceRules.Normalize(req.Acceptance);
-        if (callerIsExecutor && newAcceptance is not null
-            && !AcceptanceRules.SameCriteria(newAcceptance, task.Acceptance))
-            throw new InvalidOperationException(
-                "Исполнитель не может менять критерии приёмки (acceptance): их задаёт постановщик. " +
-                "Свидетельства по критериям передавайте в evidence.");
-        var effAcceptance = newAcceptance ?? task.Acceptance;
+        // R-набор финала защищён (разрез §1): R-критерии финала всегда следуют за эпиком
+        // (свежие копии, Covers=[id]) — входящий список меняет только РУЧНУЮ часть. Сравнение
+        // исполнителя — тоже по ручной части: клиент без covers (MCP-схема — шаг 2B) пересылает
+        // поле целиком (включая эхо R-копий) и не должен получать ложный отказ; подмена R
+        // отсечена здесь и изменением не считается.
+        var finalEpic = task.Role == TaskRoles.Final && task.FeatureId is { } finalUpFid
+            ? GetById(finalUpFid)
+            : null;
+        if (finalEpic is not null && newAcceptance is not null)
+            newAcceptance = AcceptanceRules.StripEpicCopies(newAcceptance, finalEpic.Acceptance);
+        if (callerIsExecutor && newAcceptance is not null)
+        {
+            var currentManual = finalEpic is null
+                ? task.Acceptance
+                : AcceptanceRules.StripEpicCopies(task.Acceptance, finalEpic.Acceptance);
+            if (!AcceptanceRules.SameCriteria(newAcceptance, currentManual))
+                throw new InvalidOperationException(
+                    "Исполнитель не может менять критерии приёмки (acceptance): их задаёт постановщик. " +
+                    "Свидетельства по критериям передавайте в evidence.");
+        }
+        var effAcceptance = newAcceptance is null
+            ? task.Acceptance
+            : finalEpic is null
+                ? newAcceptance
+                : AcceptanceRules.AssembleFinal(finalEpic.Acceptance, newAcceptance);
         var effEvidence = req.Evidence is null
             ? AcceptanceRules.DropStaleEvidence(task.Evidence, task.Acceptance, effAcceptance)
             : AcceptanceRules.MergeEvidence(
@@ -2811,6 +2924,11 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         var effVerdict = (req.Verification ?? task.Verification)?.Verdict;
         var effReviewOf = req.ReviewOf is null ? task.ReviewOf : req.ReviewOf;
         var effPersonaId = req.PersonaId is null ? task.PersonaId : (req.PersonaId == "" ? null : req.PersonaId);
+        // Covers (трассировка, разрез §1): ПРИСЛАННЫЙ список критериев сверяется с эпиком
+        // эффективной фичи. Хранимый критерии заново не проверяются: после удаления R из
+        // эпика закрытый финал сохраняет старую ссылку, и повторная проверка делала бы
+        // такой финал неизменяемым.
+        ValidateCovers(newAcceptance, effFeatureId, task.OwnerId ?? "");
         var effPlanSteps = req.PlanSteps is null ? task.PlanSteps : NormalizePlanSteps(req.PlanSteps);
         // Тупик роли (major 3): перевод плана на не-план очищает список — эффективный список
         // считаем null, иначе валидатор видел бы «planSteps ≠ null + role ≠ plan» → ложный 400.
@@ -3129,6 +3247,13 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // поэтому helper (MutateKey) развёрнут в его хвосте: тот же своп, что у остальных мутаций.
         SwapKey(task);
         task.UpdatedAt = DateTime.UtcNow;
+        // §2.2: изменение R эпика синхронизируется с открытыми финалами (под замком эпика —
+        // диспетчер UpdateInternal): R-копии следуют за эпиком, свидетельства по изменённым
+        // и удалённым R отбрасываются, ручные критерии и закрытые финалы не трогаются.
+        // Пересылка того же списка (клиенты шлют поля целиком) синхронизацию не запускает.
+        if (task.Role == TaskRoles.Feature && req.Acceptance is not null
+            && !AcceptanceRules.SameCriteria(task.Acceptance, acceptanceBefore))
+            SyncOpenFinalRequirements(task);
         // Журнал фичи: переходы 6 полей (сравниваем ДО/ПОСЛЕ, не на тике SaveNow — см. Б8b).
         WriteJournalTransitions(task, before);
         ScheduleSave();
@@ -3140,6 +3265,70 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             TaskCompleted?.Invoke(task);
         }
         return task;
+    }
+
+    // ─── Требования фичи: covers и синхронизация открытых финалов ───────────────────────────
+    // Разрез «требования фичи и сходимость по ним» §1–§2: требования фичи — Acceptance эпика
+    // (id вида R1…Rn); Covers критерия — id требований, которые он закрывает; финал при
+    // создании получает копию требований (AcceptanceRules.AssembleFinal, вызывается в Create).
+
+    // Covers (трассировка): каждая ссылка — id требования, то есть Acceptance-критерия эпика
+    // задачи. Нет эпика, нет такого критерия, чужой владелец — отказ (fail-closed: ссылки в
+    // никуда не несут смысла, а чужая ссылка показала бы ложную сходимость на карточке).
+    // Валидатор знает эпик сам (через стор), а не через вызывающего — образец —
+    // ValidateFeatureFields. null-список или список без Covers — проверять нечем, no-op.
+    private void ValidateCovers(List<AcceptanceCriterion>? criteria, string? featureId, string ownerId)
+    {
+        if (criteria is null || !criteria.Any(c => c.Covers is { Count: > 0 })) return;
+        if (featureId is null)
+            throw new InvalidOperationException(
+                "covers (покрытие критериев) доступен только задачам внутри фичи: featureId не задан.");
+        var epic = GetById(featureId);
+        if (epic is null)
+            throw new InvalidOperationException($"covers: фича не найдена — задача-эпик «{featureId}» не существует.");
+        if (epic.OwnerId != ownerId)
+            throw new InvalidOperationException("covers: эпик принадлежит другому владельцу.");
+        var known = epic.Acceptance.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var c in criteria)
+            foreach (var r in c.Covers ?? [])
+                if (!known.Contains(r))
+                    throw new InvalidOperationException(
+                        $"covers: неизвестное требование «{r}» (критерий «{c.Id}»): "
+                        + "у эпика нет такого критерия приёмки.");
+    }
+
+    // Синхронизация открытых финалов после изменения R эпика (§2.2; зовётся под замком эпика
+    // из UpdateCore): R-критерии финала — КОПИИ требований эпика (id совпадают, Covers=[id]);
+    // смена текста и удаление R отбрасывают свидетельство по нему (DropStaleEvidence) и
+    // осиротевшие, новый R добавляется без свидетельства — гейт сходимости не даст закрыть
+    // финал без него. Ручные критерии (id не среди R) сохраняются как есть. Закрытые финалы
+    // не трогаются: новая итерация получает новый финал. Пересылка того же списка
+    // синхронизацию не запускает (сравнение по содержимому в вызывающем).
+    private void SyncOpenFinalRequirements(TaskItem epic)
+    {
+        var auto = epic.Acceptance.Select(r => new AcceptanceCriterion(r.Id, r.Text, [r.Id])).ToList();
+        var touched = false;
+        foreach (var final in _tasks.Values
+                     .Where(t => t.FeatureId == epic.Id && t.Role == TaskRoles.Final
+                         && t.Status != TaskItemStatus.Done)
+                     .ToList())
+        {
+            // Ручная часть — без R-копий (текущих и устаревших: маркер IsEpicCopy
+            // переживает удаление R из эпика).
+            var manual = AcceptanceRules.StripEpicCopies(final.Acceptance, epic.Acceptance);
+            var before = final.Acceptance;
+            List<AcceptanceCriterion> next = [.. auto, .. manual];
+            // Список уже актуален (прежняя синхронизация) — UpdatedAt не двигаем
+            if (AcceptanceRules.SameCriteria(next, before)) continue;
+            final.Acceptance = next;
+            // Свидетельство по изменённому/удалённому R осиротело — отбрасывается (fail-closed,
+            // как смена текста критерия в Update); осиротевшие по другим id отсеиваются там же.
+            final.Evidence = AcceptanceRules.DropStaleEvidence(final.Evidence, before, next)
+                .Where(e => next.Any(c => c.Id == e.CriterionId)).ToList();
+            final.UpdatedAt = DateTime.UtcNow;
+            touched = true;
+        }
+        if (touched) ScheduleSave();
     }
 
     // ─── Б1 «Имя ключевого чата = название фичи»: подтверждённое переименование эпика ───────────

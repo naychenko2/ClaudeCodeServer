@@ -1103,6 +1103,132 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
         dropped.ResultMarkdown.Should().Contain("Снято", "человек должен видеть, что задачу сняли, а не забыли");
     }
 
+    // ─── Требования фичи и Acceptance (разрез «требования фичи и сходимость», c3) ───
+    // Три Update-пути TeamWaveService (снятие волной, перевыдача, маркер plan-задачи)
+    // правят статус/описание и НЕ затирают Acceptance — на каждом пути свой сторож.
+
+    [Fact]
+    public async Task ФиналШтабаПолучаетАвтокритерииТребованийЭпика()
+    {
+        var (session, epic, plan, _, _) = await MakeFeatureStabAsync("staff-final-requirements",
+            acceptance: [new("R1", "первое"), new("R2", "второе")]);
+        var first = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+
+        // Волна 2 раздаётся автоматически при закрытии волны 1; закрытие последней
+        // волны заводит final (EnsureFinalTaskAsync → TaskManager.Create).
+        _tasks.Update(first[0].Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(first[0].Id)!);
+        var second = _tasks.GetByProject(session.ProjectId!).First(t => t.Labels.Contains("волна 2"));
+        _tasks.Update(second.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(second.Id)!);
+
+        var final = _tasks.GetByProject(session.ProjectId!).LastOrDefault(t => t.Role == TaskRoles.Final);
+        final.Should().NotBeNull("закрытие последней волны заводит финальную проверку");
+        // Автокритерии финала: на каждый R — один критерий (тот же id/текст, Covers=[id]).
+        final!.Acceptance.Select(c => c.Id).Should().Equal("R1", "R2");
+        final.Acceptance[0].Text.Should().Be("первое");
+        final.Acceptance[0].Covers.Should().Equal("R1");
+        final.Acceptance[1].Covers.Should().Equal("R2");
+    }
+
+    [Fact]
+    public async Task СнятиеПодЗадачиВолной_НеЗатираетAcceptance()
+    {
+        var (session, epic, plan, _, _) = await MakeFeatureStabAsync("staff-drop-acceptance",
+            acceptance: [new("R1", "первое")]);
+        var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        var task = created[0];
+        // Постановщик выдаёт шагу критерий с трассировкой на требование эпика. Свидетельство —
+        // чтобы снятие волной РЕАЛЬНО закрыло задачу (гейт критериев единый: без него
+        // DropSubtaskAsync упрётся в EnsureClosable, и путь не отработает).
+        _tasks.Update(task.Id, new UpdateTaskRequest(
+            Acceptance: [new AcceptanceCriterion("c1", "критерий", ["R1"])]));
+        _tasks.Update(task.Id, new UpdateTaskRequest(
+            Evidence: [new AcceptanceEvidence("c1", "прогон", "ок")]));
+        var before = _tasks.GetById(task.Id)!.Acceptance;
+
+        var escalation = new TeamEscalation
+        {
+            Kind = TeamEscalationKind.Blocker,
+            Title = "Исполнитель застрял",
+            TaskId = task.Id,
+            Wave = 1,
+            Actions = TeamEscalationActions.For(TeamEscalationKind.Blocker),
+        };
+        await ((ITeamHistoryStore)_sessions).PublishTeamEscalationAsync(session.Id, escalation);
+        var ok = await _sessions.RespondTeamEscalationAsync(session.Id, escalation.Id, "drop", userId: UserId);
+
+        ok.Should().BeTrue();
+        var after = _tasks.GetById(task.Id)!;
+        after.Status.Should().Be(TaskItemStatus.Done, "путь отработал по-настоящему: задачу сняли");
+        after.Acceptance.Should().Equal(before, "снятие волной правит статус/итог, Acceptance не трогает");
+    }
+
+    [Fact]
+    public async Task ПеревыдачаПодЗадачи_НеЗатираетAcceptance()
+    {
+        var (session, epic, plan, _, _) = await MakeFeatureStabAsync("staff-retry-acceptance",
+            acceptance: [new("R1", "первое")]);
+        var created = await _sut.StartWaveAsync(session, plan, TeamWaveTrigger.UserCommand);
+        var task = created[0];
+        _tasks.Update(task.Id, new UpdateTaskRequest(
+            Acceptance: [new AcceptanceCriterion("c1", "критерий", ["R1"])]));
+        var before = _tasks.GetById(task.Id)!.Acceptance;
+
+        var failed = _tasks.MarkClaudeResult(task.Id, "error")!;
+        await _sut.OnTaskFailedAsync(failed);
+
+        var after = _tasks.GetById(task.Id)!;
+        after.Description.Should().Contain("Повторная попытка", "путь отработал: перевыдача дописала описание");
+        after.Acceptance.Should().Equal(before, "перевыдача дописывает описание, Acceptance не трогает");
+    }
+
+    [Fact]
+    public async Task МаркерПланЗадачиПриАдаптации_НеЗатираетAcceptance()
+    {
+        // onFeature: false — эпик с требованием R1 и маршрутом Executor=task заводим сами:
+        // MakeStabAsync создал бы эпик без acceptance и без нужного маршрута.
+        var (session, _, _) = await MakeStabAsync("wave-plan-marker", onFeature: false);
+        // Маршрут с Executor=task на этапе plan — план ведёт задача (P2-6):
+        // её закрытие превращает plan-задачу в карточку плана и дописывает маркер.
+        var epic = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "Фича штаба", Role: TaskRoles.Feature, SourceSessionId: session.Id,
+            CreatedByHuman: false, Acceptance: [new("R1", "первое")]));
+        _tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
+        {
+            TemplateId = "test-plan-marker",
+            Scope = "global",
+            Stages =
+            [
+                new RouteStage { Id = "plan", Role = TaskRoles.Plan, Title = "План",
+                    Approval = true, Executor = WorkflowStageExecutors.Task },
+                new RouteStage { Id = "step", Role = TaskRoles.Step, Title = "Шаги", After = ["plan"] },
+                new RouteStage { Id = "final", Role = TaskRoles.Final, Title = "Финал", After = ["step"] },
+            ],
+            ConfirmedVersion = 1,
+            ConfirmedAt = DateTime.UtcNow,
+        }, onlyIfUnconfirmed: false, source: WorkflowConfirmationSources.Human);
+        ((ITeamRunState)_sessions).WithTeamState(session.Id, t => { t.FeatureId = epic.Id; return true; });
+
+        var planTask = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
+            Title: "План фичи", Role: TaskRoles.Plan, FeatureId: epic.Id,
+            SourceSessionId: session.Id, CreatedByHuman: false,
+            Acceptance: [new AcceptanceCriterion("c1", "критерий плана", ["R1"])],
+            PlanSteps: [new PlannedStep { StepRef = "B1", Title = "шаг" }]));
+        // Закрытие plan-задачи с критерием требует свидетельство (гейт единый) — даём его,
+        // чтобы путь дошёл до маркера, а не застрял на закрытии.
+        _tasks.Update(planTask.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Evidence: [new AcceptanceEvidence("c1", "прогон", "ок")]));
+        var before = _tasks.GetById(planTask.Id)!.Acceptance;
+
+        await _sut.OnTeamTaskDoneAsync(_tasks.GetById(planTask.Id)!);
+
+        var after = _tasks.GetById(planTask.Id)!;
+        after.Description.Should().Contain(TaskManager.PlanTaskMarker(planTask.Id),
+            "путь отработал: адаптер опубликовал карточку и дописал маркер");
+        after.Acceptance.Should().Equal(before, "допись маркера правит описание, Acceptance не трогает");
+    }
+
     [Fact]
     public async Task RespondEscalation_EditRest_ВозвращаетШтабВИнтервьюДляПерепланирования()
     {
@@ -1667,12 +1793,14 @@ public class TeamWaveServiceTests : IClassFixture<TeamWaveServiceTests.Fixture>
     // «занятой» штаб: при Working сводка закрытия волны уходит в очередь, а не запускает
     // РЕАЛЬНЫЙ ход CLI (тот же приём, что у MakeRunningStabAsync).
     private async Task<(Session Session, TaskItem Epic, TeamImplementPlan Plan, Persona Backend, Persona Frontend)>
-        MakeFeatureStabAsync(string name, bool legacyRoute = false)
+        MakeFeatureStabAsync(string name, bool legacyRoute = false, List<AcceptanceCriterion>? acceptance = null)
     {
         var (session, backend, frontend) = await MakeStabAsync(name);
+        // acceptance — требования фичи эпика (R1…Rn, разрез «требования фичи и сходимость»):
+        // штабной финал при закрытии последней волны получает их копиями (TaskManager.Create).
         var epic = _tasks.Create(session.ProjectId!, UserId, new CreateTaskRequest(
             Title: "Фича штаба", Role: TaskRoles.Feature, SourceSessionId: session.Id,
-            CreatedByHuman: false));
+            CreatedByHuman: false, Acceptance: acceptance));
         // legacyRoute: старый маршрут (нет поля Approval) — добавочный план авто-утверждается
         // (прежнее поведение). Маршрут подтверждён ДО первой раздачи — волна не перетирает.
         if (legacyRoute) ConfirmLegacyTeamRoute(epic.Id);

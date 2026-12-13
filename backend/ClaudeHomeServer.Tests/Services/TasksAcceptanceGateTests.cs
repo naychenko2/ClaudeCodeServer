@@ -297,4 +297,178 @@ public class TasksAcceptanceGateTests : IClassFixture<TestWebApplicationFactory>
         JsonSerializer.Deserialize<JsonElement>(await ok.Content.ReadAsStringAsync())
             .GetProperty("verification").GetProperty("returnReason").GetString().Should().Be("quality");
     }
+
+    // ─── Требования фичи (R1…Rn) и Covers: разрез «требования фичи и сходимость» §1–§2 ───
+
+    // Полная карточка задачи (REST, владелец) — acceptance в JSON с covers.
+    private async Task<JsonElement> GetTaskAsync(string taskId)
+    {
+        var resp = await _client.GetAsync($"/api/tasks/{taskId}");
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        return JsonSerializer.Deserialize<JsonElement>(await resp.Content.ReadAsStringAsync());
+    }
+
+    // Эпик с требованиями R1, R2 (id явные — формат требований фичи).
+    private async Task<string> CreateEpicWithRequirementsAsync(string sessionId)
+    {
+        var (text, isError) = await CallToolAsync(sessionId, "tasks_create", new
+        {
+            title = "Эпик с требованиями",
+            role = "feature",
+            acceptance = new[]
+            {
+                new { id = "R1", text = "первое требование" },
+                new { id = "R2", text = "второе требование" },
+            },
+        });
+        isError.Should().BeFalse(text);
+        return JsonSerializer.Deserialize<JsonElement>(text).GetProperty("id").GetString()!;
+    }
+
+    // Финал фичи с ручным критерием c9: автокритерии (R1, R2) ставит TaskManager.Create.
+    private async Task<string> CreateFinalAsync(string sessionId, string epicId)
+    {
+        var (text, isError) = await CallToolAsync(sessionId, "tasks_create", new
+        {
+            title = "Финальная проверка",
+            featureId = epicId,
+            role = "final",
+            acceptance = new[] { new { id = "c9", text = "ручной критерий" } },
+        });
+        isError.Should().BeFalse(text);
+        return JsonSerializer.Deserialize<JsonElement>(text).GetProperty("id").GetString()!;
+    }
+
+    [Fact]
+    public async Task Mcp_СозданиеФинала_АвтокритерииRПиРучной_ИCходимостьПриЗакрытии()
+    {
+        var sessionId = await CreateSessionAsync();
+        var epicId = await CreateEpicWithRequirementsAsync(sessionId);
+        var finalId = await CreateFinalAsync(sessionId, epicId);
+
+        // На каждый R — один критерий: тот же id/текст, Covers=[id]; ручной c9 дополняет.
+        var acceptance = (await GetTaskAsync(finalId)).GetProperty("acceptance").EnumerateArray().ToList();
+        acceptance.Should().HaveCount(3);
+        acceptance[0].GetProperty("id").GetString().Should().Be("R1");
+        acceptance[0].GetProperty("text").GetString().Should().Be("первое требование");
+        acceptance[0].GetProperty("covers").EnumerateArray().Single().GetString().Should().Be("R1");
+        acceptance[1].GetProperty("id").GetString().Should().Be("R2");
+        acceptance[1].GetProperty("covers").EnumerateArray().Single().GetString().Should().Be("R2");
+        acceptance[2].GetProperty("id").GetString().Should().Be("c9");
+        acceptance[2].TryGetProperty("covers", out _).Should().BeFalse("ручной критерий трассировку не несёт");
+
+        // Сходимость: нет ни одного свидетельства — закрытие отклонено с перечнем R.
+        var (denyText, denied) = await CallToolAsync(sessionId, "tasks_complete", new { id = finalId });
+        denied.Should().BeTrue(denyText);
+        denyText.Should().Contain("R1").And.Contain("R2").And.Contain("c9");
+
+        // Полный комплект свидетельств — закрывается.
+        var (okText, okErr) = await CallToolAsync(sessionId, "tasks_complete", new
+        {
+            id = finalId,
+            evidence = new[]
+            {
+                new { criterionId = "R1", how = "тест", result = "зелёный" },
+                new { criterionId = "R2", how = "тест", result = "зелёный" },
+                new { criterionId = "c9", how = "тест", result = "зелёный" },
+            },
+        });
+        okErr.Should().BeFalse(okText);
+        JsonSerializer.Deserialize<JsonElement>(okText).GetProperty("status").GetString().Should().Be("done");
+    }
+
+    [Fact]
+    public async Task Rest_ПодменаСпискаФинала_НеУбираетR()
+    {
+        var sessionId = await CreateSessionAsync();
+        var epicId = await CreateEpicWithRequirementsAsync(sessionId);
+        var finalId = await CreateFinalAsync(sessionId, epicId);
+
+        // Человек присылает список без R-копий: R-набор защищён (TaskManager.Update),
+        // меняется только ручная часть.
+        var put = await _client.PutAsJsonAsync($"/api/tasks/{finalId}", new
+        {
+            acceptance = new[] { new { id = "c9", text = "ручной, другой смысл" } },
+        });
+        put.StatusCode.Should().Be(HttpStatusCode.OK, await put.Content.ReadAsStringAsync());
+
+        var acceptance = (await GetTaskAsync(finalId)).GetProperty("acceptance").EnumerateArray().ToList();
+        acceptance.Select(c => c.GetProperty("id").GetString()).Should().Equal("R1", "R2", "c9");
+        acceptance[2].GetProperty("text").GetString().Should().Be("ручной, другой смысл");
+    }
+
+    [Fact]
+    public async Task Rest_ЧеловекМеняетREpic_ОткрытыйФиналСинхронизируется()
+    {
+        var sessionId = await CreateSessionAsync();
+        var epicId = await CreateEpicWithRequirementsAsync(sessionId);
+        var finalId = await CreateFinalAsync(sessionId, epicId);
+
+        // Человек меняет текст требования R1 и добавляет R3 — PUT эпика.
+        var put = await _client.PutAsJsonAsync($"/api/tasks/{epicId}", new
+        {
+            acceptance = new[]
+            {
+                new { id = "R1", text = "первое требование, другой смысл" },
+                new { id = "R2", text = "второе требование" },
+                new { id = "R3", text = "третье требование" },
+            },
+        });
+        put.StatusCode.Should().Be(HttpStatusCode.OK, await put.Content.ReadAsStringAsync());
+
+        // Открытый финал синхронизирован: R1 — новый текст, R3 добавлен, ручной c9 на месте.
+        var acceptance = (await GetTaskAsync(finalId)).GetProperty("acceptance").EnumerateArray().ToList();
+        acceptance.Select(c => c.GetProperty("id").GetString()).Should().Equal("R1", "R2", "R3", "c9");
+        acceptance[0].GetProperty("text").GetString().Should().Be("первое требование, другой смысл");
+        acceptance[0].GetProperty("covers").EnumerateArray().Single().GetString().Should().Be("R1");
+    }
+
+    [Fact]
+    public async Task Covers_ИсполнительНеМеняет_ПостановщикИЧеловекМеняют()
+    {
+        var setter = await CreateSessionAsync();
+        var executor = await CreateSessionAsync();
+        var epicId = await CreateEpicWithRequirementsAsync(setter);
+
+        // Шаг с критерием и трассировкой на R1 (REST: covers есть в модели, MCP-схема — 2B).
+        var post = await _client.PostAsJsonAsync("/api/tasks", new
+        {
+            title = "Шаг с covers-критерием",
+            featureId = epicId,
+            role = "step",
+            acceptance = new[] { new { id = "c1", text = "критерий", covers = new[] { "R1" } } },
+        });
+        post.StatusCode.Should().Be(HttpStatusCode.OK, await post.Content.ReadAsStringAsync());
+        var stepId = JsonSerializer.Deserialize<JsonElement>(await post.Content.ReadAsStringAsync())
+            .GetProperty("id").GetString()!;
+        BindToTask(executor, stepId);
+
+        // Исполнитель (сервисный токен + сессия, привязанная к задаче): подмена Covers — 400.
+        var swap = new { acceptance = new[] { new { id = "c1", text = "критерий", covers = new[] { "R1", "R2" } } } };
+        (await ServiceClient(executor).PutAsJsonAsync($"/api/tasks/{stepId}", swap))
+            .StatusCode.Should().Be(HttpStatusCode.BadRequest, "исполнитель не меняет требования, включая Covers");
+
+        // Постановщик (сервисный токен, сессия без привязки) — та же подмена проходит.
+        var byPoster = await ServiceClient(setter).PutAsJsonAsync($"/api/tasks/{stepId}", swap);
+        byPoster.StatusCode.Should().Be(HttpStatusCode.OK, await byPoster.Content.ReadAsStringAsync());
+
+        // Человек — тоже.
+        var byHuman = await _client.PutAsJsonAsync($"/api/tasks/{stepId}", new
+        {
+            acceptance = new[] { new { id = "c1", text = "критерий, другой смысл", covers = new[] { "R1", "R2" } } },
+        });
+        byHuman.StatusCode.Should().Be(HttpStatusCode.OK, await byHuman.Content.ReadAsStringAsync());
+        var acceptance = (await GetTaskAsync(stepId)).GetProperty("acceptance").EnumerateArray().Single();
+        acceptance.GetProperty("covers").EnumerateArray().Select(c => c.GetString()).Should().Equal("R1", "R2");
+
+        // Исполнитель не меняет и acceptance ЭПИКА (MCP, сессия привязана к эпику).
+        BindToTask(executor, epicId);
+        var (denyText, denied) = await CallToolAsync(executor, "tasks_update", new
+        {
+            id = epicId,
+            acceptance = new[] { new { id = "R1", text = "подмена требования" }, new { id = "R2", text = "второе требование" } },
+        });
+        denied.Should().BeTrue(denyText);
+        denyText.Should().Contain("acceptance");
+    }
 }

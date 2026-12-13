@@ -441,7 +441,13 @@ public class StageDecision
 }
 
 // Критерий приёмки задачи: Id стабилен (на него ссылается свидетельство), Text — измеримая формулировка.
-public record AcceptanceCriterion(string Id, string Text);
+// Covers — id требований фичи (Acceptance-критерии эпика, R1…Rn), которые критерий закрывает
+// (трассировка «требование → критерий», разрез «требования фичи и сходимость» §1). Nullable,
+// WhenWritingNull: старые записи и старый JSON читаются как раньше, критерий без ссылок
+// сериализуется без этого поля. Ссылки сверяются с эпиком в TaskManager (неизвестный/чужой R —
+// отказ); у автокритериев финала Covers=[свой id] — копия требования эпика.
+public record AcceptanceCriterion(string Id, string Text,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? Covers = null);
 
 // Свидетельство по критерию: How — чем проверено, Result — что получилось (вывод, цифры).
 public record AcceptanceEvidence(string CriterionId, string How, string Result);
@@ -487,6 +493,13 @@ public class PlannedStep
     public string StepRef { get; set; } = "";
     public string Title { get; set; } = "";
     public string? Lane { get; set; }
+
+    // Трассировка шага плана (разрез «требования фичи и сходимость» §1): id требований фичи
+    // (Acceptance-критерии эпика, R1…Rn), которые step закрывает. Nullable: нет связей — null;
+    // WhenWritingNull — старый план сериализуется без поля. Сверка ссылок с эпиком и разбор
+    // plan-задач штаба — шаг 2B; здесь поле сохраняется при NormalizePlanSteps.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Acceptance { get; set; }
 
     // Вид шага: строка, а не enum — откат кода с новым значением enum уносит стор в .corrupt
     // (урок McpCatalogRef). null = step; в знаменатель прогресса идут только шаги (null/step).

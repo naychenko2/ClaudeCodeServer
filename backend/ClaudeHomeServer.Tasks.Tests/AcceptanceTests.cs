@@ -506,6 +506,73 @@ public class AcceptanceTests : IDisposable
     }
 
     [Fact]
+    public void УдалениеR_ЧищаетВисящиеCoversУШагаИОткрытогоФинала()
+    {
+        // Доработка 87442d59 (вердикт R-1): удаление R из эпика снимало только R-копии
+        // финала, а ручные критерии шага и финала оставались с висящими Covers — следующий
+        // Update acceptance такой задачи получал 400 «covers: неизвестное требование».
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var step = StepOf(epic, new AcceptanceCriterion("c1", "ручной критерий шага", ["R1"]));
+        var final = FinalOf(epic, manual: [new("c2", "ручной критерий финала", ["R1", "R2"])]);
+        _sut.Update(final.Id, new UpdateTaskRequest(Evidence: [Ev("c2")]));
+        var closed = FinalOf(epic, manual: [new("c3", "ручной закрытого", ["R1"])]);
+        _sut.Update(closed.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
+            Evidence: [Ev("R1"), Ev("R2"), Ev("c3")]));
+        var closedBefore = closed.Acceptance
+            .Select(c => (c.Id, c.Text, string.Join(",", c.Covers ?? []))).ToList();
+
+        _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance: [new("R2", "второе")]));
+
+        // Шаг: критерий на месте, единственная ссылка вела на удалённый R1 — снята.
+        var afterStep = _sut.GetById(step.Id)!;
+        afterStep.Acceptance.Single().Id.Should().Be("c1");
+        afterStep.Acceptance.Single().Covers.Should().BeNull(
+            "критерий остаётся, покрытие снято");
+        // Открытый финал: ручная часть сохранена, висячая ссылка снята, живая — на месте;
+        // свидетельство по ручному критерию (текст не менялся) не пострадало.
+        var afterFinal = _sut.GetById(final.Id)!;
+        afterFinal.Acceptance.Single(c => c.Id == "c2").Covers.Should().Equal("R2");
+        afterFinal.Evidence.Select(e => e.CriterionId).Should().Equal("c2");
+        // Закрытый финал не тронут: хранит историческую ссылку на R1 (см. ValidateCovers).
+        var afterClosed = _sut.GetById(closed.Id)!;
+        afterClosed.Acceptance.Select(c => (c.Id, c.Text, string.Join(",", c.Covers ?? [])))
+            .Should().Equal(closedBefore);
+
+        // Дефектный сценарий устранён: пересылка актуального списка (клиент читает из стора
+        // и шлёт заново) шага и финала проходит без 400.
+        static List<AcceptanceCriterion> Resend(TaskItem t) =>
+            t.Acceptance.Select(c => new AcceptanceCriterion(c.Id, c.Text,
+                c.Covers is null ? null : [.. c.Covers])).ToList();
+        var resentStep = _sut.Update(step.Id,
+            new UpdateTaskRequest(Acceptance: Resend(afterStep)))!;
+        resentStep.Acceptance.Single().Covers.Should().BeNull();
+        var resentFinal = _sut.Update(final.Id,
+            new UpdateTaskRequest(Acceptance: Resend(afterFinal)))!;
+        resentFinal.Acceptance.Select(c => c.Id).Should().Equal("R2", "c2");
+    }
+
+    [Fact]
+    public void УдалениеR_ЧисткаНеОслабляетВалидатор_НоваяВисячаяСсылкаОтклоняется()
+    {
+        // Повторная проба ревьюера: чистка Covers при правке эпика — только для ХРАНИМОГО
+        // списка. Новая ссылка на удалённое R во входящем Update по-прежнему отклоняется
+        // (400, без записи), ссылка на существующий R не тронута.
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var step = StepOf(epic, new AcceptanceCriterion("c1", "критерий", ["R1", "R2"]));
+
+        _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance: [new("R2", "второе")]));
+
+        var act = () => _sut.Update(step.Id, new UpdateTaskRequest(
+            Acceptance: [new("c1", "критерий", ["R9"])]));
+        act.Should().Throw<InvalidOperationException>().Which.Message.Should().Contain("R9");
+        _sut.GetById(step.Id)!.Acceptance.Single().Covers.Should().Equal("R2");
+
+        var ok = _sut.Update(step.Id, new UpdateTaskRequest(
+            Acceptance: [new("c1", "критерий", ["R2"])]))!;
+        ok.Acceptance.Single().Covers.Should().Equal("R2");
+    }
+
+    [Fact]
     public void ЗакрытыйФиналНеМеняетсяСинхронизацией()
     {
         var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));

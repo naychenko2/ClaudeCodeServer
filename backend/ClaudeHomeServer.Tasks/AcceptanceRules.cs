@@ -81,6 +81,32 @@ public static class AcceptanceRules
         return incoming.Where(c => !rIds.Contains(c.Id) && !IsEpicCopy(c)).ToList();
     }
 
+    // Чистка висящих Covers при правке требований эпика (доработка 87442d59, вердикт R-1):
+    // ссылка на исчезнувшее требование снимается, критерий остаётся (покрытие просто снято),
+    // ссылки на существующие R не трогаются. Возвращает ТОТ ЖЕ список, если чистить нечего:
+    // вызывающий по ссылочному равенству решает, двигать ли UpdatedAt. Валидатор при этом
+    // не ослабляется: новая висячая ссылка во входящем Update по-прежнему отклоняется
+    // (TaskManager.ValidateCovers) — чистка относится только к ХРАНИМОМУ списку.
+    public static List<AcceptanceCriterion> StripDanglingCovers(
+        List<AcceptanceCriterion> criteria, IReadOnlyList<AcceptanceCriterion> epicCriteria)
+    {
+        var known = epicCriteria.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        var changed = false;
+        var result = new List<AcceptanceCriterion>(criteria.Count);
+        foreach (var c in criteria)
+        {
+            if (c.Covers is null || c.Covers.All(r => known.Contains(r)))
+            {
+                result.Add(c);
+                continue;
+            }
+            changed = true;
+            var cleaned = c.Covers.Where(r => known.Contains(r)).ToList();
+            result.Add(new AcceptanceCriterion(c.Id, c.Text, cleaned.Count == 0 ? null : cleaned));
+        }
+        return changed ? result : criteria;
+    }
+
     // Добавляет свидетельства к существующим: по одному на критерий, повторное свидетельство
     // по тому же критерию заменяет прежнее. Ссылка на неизвестный критерий и пустые how/result — отказ.
     public static List<AcceptanceEvidence> MergeEvidence(

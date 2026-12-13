@@ -2925,9 +2925,11 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         var effReviewOf = req.ReviewOf is null ? task.ReviewOf : req.ReviewOf;
         var effPersonaId = req.PersonaId is null ? task.PersonaId : (req.PersonaId == "" ? null : req.PersonaId);
         // Covers (трассировка, разрез §1): ПРИСЛАННЫЙ список критериев сверяется с эпиком
-        // эффективной фичи. Хранимый критерии заново не проверяются: после удаления R из
-        // эпика закрытый финал сохраняет старую ссылку, и повторная проверка делала бы
-        // такой финал неизменяемым.
+        // эффективной фичи. Хранимый критерии заново не проверяются: закрытый финал после
+        // удаления R из эпика сохраняет старую ссылку, и повторная проверка делала бы
+        // такой финал неизменяемым. Висячие ссылки ХРАНИМОГО списка остальных задач фичи
+        // снимаются при правке эпика (SyncOpenFinalRequirements → StripDanglingCovers),
+        // поэтому валидатор остаётся строгим и к входящим спискам.
         ValidateCovers(newAcceptance, effFeatureId, task.OwnerId ?? "");
         var effPlanSteps = req.PlanSteps is null ? task.PlanSteps : NormalizePlanSteps(req.PlanSteps);
         // Тупик роли (major 3): перевод плана на не-план очищает список — эффективный список
@@ -3249,8 +3251,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         task.UpdatedAt = DateTime.UtcNow;
         // §2.2: изменение R эпика синхронизируется с открытыми финалами (под замком эпика —
         // диспетчер UpdateInternal): R-копии следуют за эпиком, свидетельства по изменённым
-        // и удалённым R отбрасываются, ручные критерии и закрытые финалы не трогаются.
-        // Пересылка того же списка (клиенты шлют поля целиком) синхронизацию не запускает.
+        // и удалённым R отбрасываются; висящие Covers ручных критериев открытых финалов и
+        // остальных задач фичи чистятся (критерий остаётся, ссылка снимается); закрытые
+        // финалы не трогаются. Пересылка того же списка (клиенты шлют поля целиком)
+        // синхронизацию не запускает.
         if (task.Role == TaskRoles.Feature && req.Acceptance is not null
             && !AcceptanceRules.SameCriteria(task.Acceptance, acceptanceBefore))
             SyncOpenFinalRequirements(task);
@@ -3301,8 +3305,9 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // из UpdateCore): R-критерии финала — КОПИИ требований эпика (id совпадают, Covers=[id]);
     // смена текста и удаление R отбрасывают свидетельство по нему (DropStaleEvidence) и
     // осиротевшие, новый R добавляется без свидетельства — гейт сходимости не даст закрыть
-    // финал без него. Ручные критерии (id не среди R) сохраняются как есть. Закрытые финалы
-    // не трогаются: новая итерация получает новый финал. Пересылка того же списка
+    // финал без него. Ручные критерии (id не среди R) сохраняются, но их Covers чистятся
+    // от исчезнувших R (критерий остаётся, ссылка снимается — доработка 87442d59). Закрытые
+    // финалы не трогаются: новая итерация получает новый финал. Пересылка того же списка
     // синхронизацию не запускает (сравнение по содержимому в вызывающем).
     private void SyncOpenFinalRequirements(TaskItem epic)
     {
@@ -3314,8 +3319,9 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                      .ToList())
         {
             // Ручная часть — без R-копий (текущих и устаревших: маркер IsEpicCopy
-            // переживает удаление R из эпика).
-            var manual = AcceptanceRules.StripEpicCopies(final.Acceptance, epic.Acceptance);
+            // переживает удаление R из эпика) и без висящих ссылок на удалённые R.
+            var manual = AcceptanceRules.StripDanglingCovers(
+                AcceptanceRules.StripEpicCopies(final.Acceptance, epic.Acceptance), epic.Acceptance);
             var before = final.Acceptance;
             List<AcceptanceCriterion> next = [.. auto, .. manual];
             // Список уже актуален (прежняя синхронизация) — UpdatedAt не двигаем
@@ -3326,6 +3332,23 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             final.Evidence = AcceptanceRules.DropStaleEvidence(final.Evidence, before, next)
                 .Where(e => next.Any(c => c.Id == e.CriterionId)).ToList();
             final.UpdatedAt = DateTime.UtcNow;
+            touched = true;
+        }
+        // Чистка висящих Covers у ОСТАЛЬНЫХ задач фичи (шаги, ревью и др.; доработка 87442d59,
+        // вердикт R-1): ссылки ручных критериев обязаны указывать на существующие требования —
+        // иначе следующий Update acceptance такой задачи получал бы 400 «covers: неизвестное
+        // требование». Чистятся независимо от статуса (критерий остаётся, ссылка снимается);
+        // закрытые финалы НЕ трогаются — они хранят исторические ссылки (см. ValidateCovers).
+        // Список без висящих ссылок StripDanglingCovers возвращает тем же экземпляром —
+        // UpdatedAt не двигаем без изменения.
+        foreach (var other in _tasks.Values
+                     .Where(t => t.FeatureId == epic.Id && t.Role != TaskRoles.Final)
+                     .ToList())
+        {
+            var cleaned = AcceptanceRules.StripDanglingCovers(other.Acceptance, epic.Acceptance);
+            if (ReferenceEquals(cleaned, other.Acceptance)) continue;
+            other.Acceptance = cleaned;
+            other.UpdatedAt = DateTime.UtcNow;
             touched = true;
         }
         if (touched) ScheduleSave();

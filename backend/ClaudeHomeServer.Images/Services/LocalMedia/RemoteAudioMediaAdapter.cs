@@ -140,7 +140,21 @@ public sealed class RemoteAudioMediaAdapter(
         }
         catch (OperationCanceledException)
         {
-            // Остановили на выключении — живость не меняем
+            // Отмена — выключение или отмена цепочки пробы: живость не меняем, но кеш
+            // пробы освежаем: после пробы вердикт известен, следующий Available не ждёт
+            // новую пробу занов (ревью 2a1178ab: до правки _probedAt оставался
+            // DateTime.MinValue — каждый вызов Available заводил новую пробу и ждал
+            // FirstProbeWait)
+            lock (_probeGate) _probedAt = DateTime.UtcNow;
+        }
+        catch (Exception ex)
+        {
+            // Необработанное исключение пробы: клиент оборачивает в MediaGatewayException
+            // только HttpRequestException и OperationCanceledException вокруг send() —
+            // любой другой тип (например, IOException от шлюза) доходит сюда как есть.
+            // Вердикт — «шлюз лежит»: кеш обновляем на любом исходе (ревью 2a1178ab)
+            log?.LogWarning("Проба живости медиа-шлюза упала необработанным исключением: {Error}", ex.Message);
+            Remember(alive: false);
         }
         finally
         {

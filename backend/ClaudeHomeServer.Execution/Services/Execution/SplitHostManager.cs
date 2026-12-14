@@ -360,8 +360,11 @@ public sealed class SplitHostManager : ISplitHostLauncher, IAsyncDisposable
 
     /// <summary>
     /// Проверка отправителя до разбора кадров (У3): uid контейнера владельца, родитель — главный
-    /// процесс OpenCode, командная строка — заглушка. null — пир допустим; иначе категория отказа
-    /// без адресов и путей (её и пишем в журнал).
+    /// процесс OpenCode, командная строка — заглушка. Маркер командной строки —
+    /// <see cref="SplitHostOptions.StubMarker"/>, контейнерный путь заглушки
+    /// (<see cref="SplitMountPolicy.StubContainerPath"/>, <c>/opt/launch</c>), а не имя файла в
+    /// корне стенда: штатный запуск заглушки в контейнере идёт по закреплённому пути (RP-2A1).
+    /// null — пир допустим; иначе категория отказа без адресов и путей (её и пишем в журнал).
     /// </summary>
     internal string? CheckPeer(SplitPeerIdentity? peer, SplitHostPlan plan)
     {

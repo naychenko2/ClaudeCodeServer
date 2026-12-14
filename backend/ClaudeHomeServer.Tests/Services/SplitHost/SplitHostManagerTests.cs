@@ -64,8 +64,22 @@ public sealed class SplitHostManagerTests
         HandshakeTimeout = TimeSpan.FromSeconds(2),
     };
 
+    // Кадровые тесты проверяют обработку кадров моста, а не дефолт маркера заглушки. Маркер
+    // закреплён явно (контейнерный путь): мутация дефолта StubMarker их не красит — её ловит
+    // ровно фокусный ПроверкаОтправителя_ШтатныйЗапускЗаглушки_Допускается. Иначе смена дефолта
+    // роняла бы кадровые тесты по чужой причине (отказ пиру на входе, до разбора кадров).
+    private static SplitHostOptions FrameOptions(SplitHostTestStand stand) =>
+        Options(stand) with { StubMarker = SplitMountPolicy.StubContainerPath };
+
+    // Штатный запуск заглушки в контейнере (RP-2A1): файл примонтирован к /opt/launch
+    // (SplitMountPolicy.StubContainerPath) и исполняется node — имени split-claude-stub.mjs
+    // в командной строке нет вовсе. Маркер проверки отправителя — контейнерный путь.
     private static SplitPeerIdentity OwnerPeer() =>
-        new(1001, Environment.ProcessId, 1, "opencode", "/usr/bin/node split-claude-stub.mjs");
+        new(1001, Environment.ProcessId, 1, "opencode", "/usr/bin/node /opt/launch");
+
+    // Пир с произвольной командной строкой: тот же uid и родитель, различается только argv.
+    private static SplitPeerIdentity PeerWithCommandLine(string commandLine) =>
+        new(1001, Environment.ProcessId, 1, "opencode", commandLine);
 
     // ------------------------------------------------------------------ кадры моста
 
@@ -76,7 +90,7 @@ public sealed class SplitHostManagerTests
         var docker = new FakeSplitDocker();
         var innerFactory = new FakeSplitInnerFactory();
         var peers = new FakePeerReader(OwnerPeer());
-        var manager = new SplitHostManager(Options(stand), docker, innerFactory, peers);
+        var manager = new SplitHostManager(FrameOptions(stand), docker, innerFactory, peers);
 
         await using var session = await manager.StartAsync(Request());
         var plan = manager.ActivePlan(session.SessionKey)!;
@@ -119,7 +133,7 @@ public sealed class SplitHostManagerTests
         var innerFactory = new FakeSplitInnerFactory();
         var logs = new ConcurrentQueue<string>();
         var manager = new SplitHostManager(
-            Options(stand), docker, innerFactory, new FakePeerReader(OwnerPeer()), logs.Enqueue);
+            FrameOptions(stand), docker, innerFactory, new FakePeerReader(OwnerPeer()), logs.Enqueue);
 
         await using var session = await manager.StartAsync(Request());
         var plan = manager.ActivePlan(session.SessionKey)!;
@@ -204,6 +218,33 @@ public sealed class SplitHostManagerTests
     // ------------------------------------------------------------------ проверка отправителя
 
     [Fact]
+    public void ПроверкаОтправителя_ШтатныйЗапускЗаглушки_Допускается()
+    {
+        // Блокер RP-2A1: в контейнере заглушка живёт только как /opt/launch
+        // (SplitMountPolicy.StubContainerPath), и штатный запуск — «/opt/launch» или
+        // «node /opt/launch» — имени split-claude-stub.mjs не содержит вовсе. Маркер проверки
+        // отправителя обязан совпадать с контейнерным путём; иначе легитимная заглушка
+        // отбивается категорией image, и пара не поднимается (тесты этого не видели, потому что
+        // подавали синтетическую командную строку с именем файла из корня стенда).
+        using var stand = new SplitHostTestStand();
+        var manager = new SplitHostManager(
+            Options(stand), new FakeSplitDocker(), new FakeSplitInnerFactory(), new FakePeerReader(OwnerPeer()));
+        var plan = manager.BuildPlan(Request());
+
+        // Штатный запуск: node исполняет заглушку по закреплённому в контейнере пути.
+        manager.CheckPeer(OwnerPeer(), plan).Should().BeNull(
+            "штатная заглушка по /opt/launch — легитимный пир: маркер совпадает с контейнерным путём");
+        // Прямой запуск: файл исполняется сам, без интерпретатора.
+        manager.CheckPeer(PeerWithCommandLine("/opt/launch"), plan).Should().BeNull(
+            "прямой запуск /opt/launch — тоже штатный образ заглушки");
+
+        // Имя файла из корня стенда в контейнере не встречается: такой пир — не заглушка.
+        // Возврат «image» здесь пинит, что маркер — именно контейнерный путь, а не имя файла.
+        manager.CheckPeer(PeerWithCommandLine("/usr/bin/node split-claude-stub.mjs"), plan)
+            .Should().Be("image", "имя файла в корне стенда не совпадает с контейнерным маркером заглушки");
+    }
+
+    [Fact]
     public async Task ИнструментТогоКонтейнера_Отказ()
     {
         // uid владельца верный, но родитель — не главный процесс OpenCode, а инструмент.
@@ -211,7 +252,7 @@ public sealed class SplitHostManagerTests
         var logs = new ConcurrentQueue<string>();
         var factory = new FakeSplitInnerFactory();
         var peers = new FakePeerReader(new SplitPeerIdentity(
-            1001, Environment.ProcessId, 1, "bash", "/usr/bin/node split-claude-stub.mjs"));
+            1001, Environment.ProcessId, 1, "bash", "/usr/bin/node /opt/launch"));
         var manager = new SplitHostManager(Options(stand), new FakeSplitDocker(), factory, peers, logs.Enqueue);
 
         await using var session = await manager.StartAsync(Request());
@@ -231,7 +272,7 @@ public sealed class SplitHostManagerTests
         var logs = new ConcurrentQueue<string>();
         var factory = new FakeSplitInnerFactory();
         var peers = new FakePeerReader(new SplitPeerIdentity(
-            1002, Environment.ProcessId, 1, "opencode", "/usr/bin/node split-claude-stub.mjs"));
+            1002, Environment.ProcessId, 1, "opencode", "/usr/bin/node /opt/launch"));
         var manager = new SplitHostManager(Options(stand), new FakeSplitDocker(), factory, peers, logs.Enqueue);
 
         await using var session = await manager.StartAsync(Request());
@@ -307,7 +348,7 @@ public sealed class SplitHostManagerTests
         var logsA = new ConcurrentQueue<string>();
         // К сокету А подключается пир с uid владельца Б — тот же сокет, чужой владелец.
         var peersA = new FakePeerReader(new SplitPeerIdentity(
-            1002, Environment.ProcessId, 1, "opencode", "/usr/bin/node split-claude-stub.mjs"));
+            1002, Environment.ProcessId, 1, "opencode", "/usr/bin/node /opt/launch"));
         var managerA = new SplitHostManager(Options(stand), dockerA, factoryA, peersA, logsA.Enqueue);
         var managerB = new SplitHostManager(Options(stand), dockerB, factoryB, new FakePeerReader(OwnerPeerWithUid(1002, "bob")));
 
@@ -490,7 +531,7 @@ public sealed class SplitHostManagerTests
     // ------------------------------------------------------------------ двойники и помощники
 
     private static SplitPeerIdentity OwnerPeerWithUid(int uid, string owner) =>
-        new(uid, Environment.ProcessId, 1, "opencode", $"/usr/bin/node split-claude-stub.mjs {owner}");
+        new(uid, Environment.ProcessId, 1, "opencode", $"/usr/bin/node /opt/launch {owner}");
 
     private static async Task<Socket> ConnectAsync(string socketPath)
     {

@@ -70,8 +70,14 @@ public sealed record SplitHostOptions
     /// <summary>Имя главного процесса наружной стороны: родитель заглушки в проверке отправителя.</summary>
     public string OuterProcessName { get; init; } = "opencode";
 
-    /// <summary>Признак исполняемого файла заглушки в проверке отправителя (её путь содержит это имя).</summary>
-    public string StubMarker { get; init; } = "split-claude-stub.mjs";
+    /// <summary>
+    /// Признак исполняемого файла заглушки в проверке отправителя: командная строка пира обязана
+    /// содержать эту подстроку. Это КОНТЕЙНЕРНЫЙ путь заглушки (<see cref="SplitMountPolicy.StubContainerPath"/>),
+    /// а не имя файла в корне стенда: в контейнере заглушка живёт только как <c>/opt/launch</c>, и
+    /// штатный запуск (<c>/opt/launch</c> или <c>node /opt/launch</c>) имени <c>split-claude-stub.mjs</c>
+    /// не содержит вовсе (RP-2A1, блокер: легитимная заглушка отбивалась категорией image).
+    /// </summary>
+    public string StubMarker { get; init; } = SplitMountPolicy.StubContainerPath;
 
     /// <summary>Потолок подъёма пары: контейнеры и внутренний процесс (дальше — отказ и гашение).</summary>
     public TimeSpan StartTimeout { get; init; } = TimeSpan.FromSeconds(60);

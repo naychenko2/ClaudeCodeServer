@@ -122,6 +122,20 @@ public class WorkflowStage
     // BackupSchema.Version не растёт (образец — Show выше).
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? OnReportPrompt { get; set; }
+    // Варианты текста реакции по исходам доклада (продолжение фичи 446f75cc, контракт v1 §1):
+    // словарь «ключ исхода → текст» для ролей с исходами (step: done/rework_done; review,
+    // qa, final: вердикты; поиск-ревью: search). Таблица ключей — WorkflowRules.ReportOutcomeKeys
+    // (единый источник), проверка — WorkflowRules.Validate до записи; значение — не длиннее
+    // OnReportPromptLimit после trim. Нормализация (trim значений, пустые записи убираются,
+    // пустой объект → null) — WorkflowTemplateStore.Normalize; сохранение старым клиентом
+    // (поле отсутствует — прежние варианты этапа, {} — явная очистка) — WorkflowTemplateStore.Save
+    // (контракт v1 §4). Порядок ключей в JSON не значим: сравнение с пресетом — по отсортированным
+    // ключам (WorkflowTemplateMeta.Canonical). В RouteStage не переносится; поле в StageSnapshot
+    // и глубокая копия при создании задачи — контракт v1 §1, отдельный шаг (снимок и откат
+    // маршрута). Аддитивное nullable-поле: WhenWritingNull — формат старых записей и бэкапа
+    // не меняется, BackupSchema.Version не растёт.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? OnReportPromptsByOutcome { get; set; }
     // Ячейки матрицы моделей в той же лексике ADR-007: id модели | "preset:{id}".
     // "tier:*" в ячейке запрещён (ячейка уже адресована уровнем) — та же проверка,
     // что у ячеек специальности (SpecialtySettingsStore.ValidateModelCell).

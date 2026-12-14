@@ -734,4 +734,110 @@ public class WorkflowRulesTests
 
         ValidateOne(stage).Should().BeEmpty("пусто → null делает Normalize, валидатор не спотыкается");
     }
+
+    // ─── Варианты по исходам доклада (продолжение фичи 446f75cc, контракт v1 §1–2) ───
+
+    // Таблица ключей (контракт v1 §2) — единственный источник, проверенный через Validate:
+    // каждая допустимая тройка роль+режим+ключ проходит; несовместимое сочетание и
+    // неизвестный ключ дают ошибку с меткой этапа и названием варианта; ошибка вердикт-
+    // роли перечисляет полный допустимый список — мутация «переставить accepted и
+    // returned в таблице» красит ровно этот тест.
+    [Theory]
+    // Допустимые тройки (контракт v1 §2): step (все линии — линия на таблицу не влияет)
+    [InlineData(TaskRoles.Step, null, WorkflowRules.OutcomeDone, null, null)]
+    [InlineData(TaskRoles.Step, null, WorkflowRules.OutcomeReworkDone, null, null)]
+    // Поиск-ревью: единственный ключ search
+    [InlineData(TaskRoles.Review, true, WorkflowRules.OutcomeSearch, null, null)]
+    // Review без поиска и qa/final: ключи вердикта (qa-plan — та же роль qa)
+    [InlineData(TaskRoles.Review, null, WorkflowRules.OutcomeAccepted, null, null)]
+    [InlineData(TaskRoles.Review, null, WorkflowRules.OutcomeAcceptedWithRemarks, null, null)]
+    [InlineData(TaskRoles.Review, null, WorkflowRules.OutcomeReturned, null, null)]
+    [InlineData(TaskRoles.Review, null, WorkflowRules.OutcomeNoVerdict, null, null)]
+    [InlineData(TaskRoles.Review, false, WorkflowRules.OutcomeReturned, null, null)]
+    [InlineData(TaskRoles.Qa, null, WorkflowRules.OutcomeAccepted, null, null)]
+    [InlineData(TaskRoles.Qa, null, WorkflowRules.OutcomeAcceptedWithRemarks, null, null)]
+    [InlineData(TaskRoles.Qa, null, WorkflowRules.OutcomeReturned, null, null)]
+    [InlineData(TaskRoles.Qa, null, WorkflowRules.OutcomeNoVerdict, null, null)]
+    [InlineData(TaskRoles.Final, null, WorkflowRules.OutcomeAccepted, null, null)]
+    [InlineData(TaskRoles.Final, null, WorkflowRules.OutcomeAcceptedWithRemarks, null, null)]
+    [InlineData(TaskRoles.Final, null, WorkflowRules.OutcomeReturned, null, null)]
+    [InlineData(TaskRoles.Final, null, WorkflowRules.OutcomeNoVerdict, null, null)]
+    // Несовместимые сочетания: ключ из другой роли или другого режима
+    [InlineData(TaskRoles.Step, null, WorkflowRules.OutcomeAccepted, "допустимы: done, rework_done", null)]
+    [InlineData(TaskRoles.Step, null, WorkflowRules.OutcomeSearch, "допустимы: done, rework_done", null)]
+    [InlineData(TaskRoles.Review, true, WorkflowRules.OutcomeDone, "допустимы: search", null)]
+    [InlineData(TaskRoles.Review, true, WorkflowRules.OutcomeAccepted, "допустимы: search", null)]
+    [InlineData(TaskRoles.Review, null, WorkflowRules.OutcomeSearch, "допустимы: accepted, accepted_with_remarks, returned, no_verdict", null)]
+    [InlineData(TaskRoles.Qa, null, WorkflowRules.OutcomeDone, "допустимы: accepted, accepted_with_remarks, returned, no_verdict", null)]
+    [InlineData(TaskRoles.Final, null, WorkflowRules.OutcomeReworkDone, "допустимы: accepted, accepted_with_remarks, returned, no_verdict", null)]
+    // Роли без исходов (cut, design, plan, interview, merge): любой ключ — ошибка
+    [InlineData(TaskRoles.Cut, null, WorkflowRules.OutcomeDone, "исходов нет", null)]
+    [InlineData(TaskRoles.Design, null, WorkflowRules.OutcomeDone, "исходов нет", null)]
+    [InlineData(TaskRoles.Plan, null, WorkflowRules.OutcomeDone, "исходов нет", null)]
+    [InlineData(TaskRoles.Interview, null, WorkflowRules.OutcomeDone, "исходов нет", null)]
+    [InlineData(TaskRoles.Merge, null, WorkflowRules.OutcomeDone, "исходов нет", null)]
+    // Неизвестный ключ — вне полного словаря
+    [InlineData(TaskRoles.Step, null, "magic", "неизвестный ключ исхода «magic»", null)]
+    // Длина значения (контракт v1 §1): тот же жёсткий лимит, что у общего текста, —
+    // 600 после trim проходит, 601 (краевой мусор маскирует длину в сырой строке) — ошибка
+    [InlineData(TaskRoles.Step, null, WorkflowRules.OutcomeDone, null, "600")]
+    [InlineData(TaskRoles.Step, null, WorkflowRules.OutcomeDone, "длиннее 600", "601")]
+    public void Варианты_ТаблицаКлючей_ОтказыСМеткойЭтапа(
+        string role, bool? noVerdict, string key, string? expectedFragment, string? lengthCase)
+    {
+        // «601» — с краевым мусором: после Trim длина больше лимита, хотя сырая строка
+        // могла бы её маскировать (то же правило, что у общего текста, вердикт Ники 7e46dc67).
+        var value = lengthCase switch
+        {
+            "600" => new string('т', WorkflowRules.OnReportPromptLimit),
+            "601" => " \n " + new string('т', WorkflowRules.OnReportPromptLimit + 1) + " \n ",
+            _ => "текст",
+        };
+        var stage = Stage(role);
+        stage.NoVerdict = noVerdict;
+        stage.OnReportPromptsByOutcome = new() { [key] = value };
+        var errors = ValidateOne(stage);
+
+        if (expectedFragment is null)
+        {
+            errors.Should().BeEmpty($"тройка {role}/{noVerdict}/{key} длина={lengthCase ?? "текст"} — допустима (контракт v1 §2)");
+            return;
+        }
+        errors.Should().ContainSingle();
+        var error = errors[0];
+        error.Should().Contain($"этап «{role}»", "отказ адресован этапу")
+            .And.Contain(key, "отказ называет вариант");
+        error.Should().Contain(expectedFragment);
+    }
+
+    // Пустой объект {} допустим у любой роли: это явная очистка (контракт v1 §4), ключей
+    // в нём нет — проверять нечего.
+    [Fact]
+    public void ВариантыИсходов_ПустойОбъект_НеОшибкаНиУКого()
+    {
+        foreach (var role in WorkflowRules.StageRoles)
+        {
+            var stage = Stage(role);
+            stage.OnReportPromptsByOutcome = new Dictionary<string, string>();
+
+            ValidateOne(stage).Should().BeEmpty($"роль {role}: {{}} — явная очистка, не отказ");
+        }
+    }
+
+    // Текст на ключ — тот же жёсткий лимит, что у общего текста (контракт v1 §1):
+    // 600 после trim проходит, 601 — ошибка; краевой мусор длину не маскирует.
+    [Fact]
+    public void ВариантыИсходов_ЛимитТекста_600Проходит601Ошибка()
+    {
+        var stage = Stage();
+        stage.OnReportPromptsByOutcome = new() { ["done"] = new string('т', WorkflowRules.OnReportPromptLimit) };
+        ValidateOne(stage).Should().BeEmpty("600 — граница допустимого");
+
+        stage.OnReportPromptsByOutcome = new()
+        {
+            ["done"] = " \n " + new string('т', WorkflowRules.OnReportPromptLimit + 1) + " \n ",
+        };
+        ValidateOne(stage).Should().ContainSingle()
+            .Which.Should().Contain("длиннее 600").And.Contain("done");
+    }
 }

@@ -178,4 +178,53 @@ public class WorkflowTemplateMetaTests : IDisposable
 
         WorkflowTemplateMeta.DiffFromPreset(t).Should().Be(1);
     }
+
+    // ─── Варианты по исходам и NoVerdict в сравнении (продолжение фичи 446f75cc, контракт v1 §1) ───
+
+    // Правка только словаря вариантов даёт «отличие от пресета»: словарь вошёл в Canonical.
+    [Fact]
+    public void ПравкаВариантовИсходов_ОтличиеОтПресета()
+    {
+        var t = Builtin();
+        t.Stages.First(s => s.Role == TaskRoles.Step).OnReportPromptsByOutcome =
+            new() { [WorkflowRules.OutcomeDone] = "текст" };
+
+        WorkflowTemplateMeta.DiffFromPreset(t).Should().Be(1);
+    }
+
+    // Порядок ключей в JSON не значим (контракт v1 §1): сравнение — по отсортированным
+    // ключам, тот же контент в разном порядке клиента — не отличие. Мутация «сериализовать
+    // словарь в порядке вставки» красит этот тест.
+    [Fact]
+    public void ВариантыИсходов_ПорядокКлючейВСравненииНеЗначим()
+    {
+        WorkflowStage InOrderOne() => new()
+        {
+            Role = TaskRoles.Review, Id = "rv",
+            OnReportPromptsByOutcome = new()
+                { [WorkflowRules.OutcomeAccepted] = "а", [WorkflowRules.OutcomeReturned] = "б" },
+        };
+        WorkflowStage InOrderOther() => new()
+        {
+            Role = TaskRoles.Review, Id = "rv",
+            OnReportPromptsByOutcome = new()
+                { [WorkflowRules.OutcomeReturned] = "б", [WorkflowRules.OutcomeAccepted] = "а" },
+        };
+
+        WorkflowTemplateMeta.SameStages(
+            new WorkflowTemplate { Name = "т", Stages = [InOrderOne()] },
+            new WorkflowTemplate { Name = "т", Stages = [InOrderOther()] }).Should().BeTrue(
+                "словарь сравнивается по отсортированным ключам — порядок клиента не значим");
+    }
+
+    // NoVerdict вошёл в Canonical (этап поиска, 61b051c8): правка флага у встроенного —
+    // отличие от пресета, а не «как исходный».
+    [Fact]
+    public void ПравкаNoVerdict_ОтличиеОтПресета()
+    {
+        var t = Builtin();
+        t.Stages.First(s => s.Role == TaskRoles.Review).NoVerdict = true;
+
+        WorkflowTemplateMeta.DiffFromPreset(t).Should().Be(1);
+    }
 }

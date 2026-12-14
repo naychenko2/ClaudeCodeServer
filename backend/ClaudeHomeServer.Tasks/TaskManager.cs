@@ -3344,15 +3344,21 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // — его операция, UpdateInternal), параллельную синхронизацию не откатывает.
         // Закрытый финал ДО переоткрытия так не перезаписывается: синхронизация его не
         // трогает — исторический снимок остаётся неизменным.
+        // ПЕРЕОТКРЫТИЕ финала (reopeningFinal; блокер Б-1 финального ревью e6191f98) пишет
+        // проекцию тоже: иначе карточка переоткрытого финала держит СТАРЫЕ R-копии и старые
+        // тексты, а постановка перепринятия называет R из снимка (TaskExecutionService
+        // читает IsEpicCopy-копии Acceptance карточки) — приёмка изменённого текста
+        // проходила бы впустую. Свидетельства при переоткрытии сбрасываются тем же
+        // reopeningFinal (DropStaleEvidence): сброшенные показывают, что именно перепринимать.
         // Шов AcceptanceWriteBackInterleaveHook срабатывает ровно на этом пути (см. свойство).
         // Иммутабельная закрытая карточка (major 1, дельта-ревью b1b03fcd): снимок НЕ
         // перезаписывается даже при incoming acceptance — эхо R-копий клиента не применяет
-        // к закрытой карточке свежую проекцию эпика. Пересборка снимка — только closingFinal
-        // и incoming acceptance открытой/переоткрываемой карточки. Записи у иммутабельной
+        // к закрытой карточке свежую проекцию эпика. Пересборка снимка — только closingFinal,
+        // reopeningFinal и incoming acceptance открытой карточки. Записи у иммутабельной
         // пары нет — окно шва на этом пути не возникает.
         if (!immutableClosedPair)
         {
-            if (newAcceptance is not null || closingFinal) task.Acceptance = effAcceptance;
+            if (newAcceptance is not null || closingFinal || reopeningFinal) task.Acceptance = effAcceptance;
             else AcceptanceWriteBackInterleaveHook?.Invoke();
         }
         // Свидетельства пишутся только когда апдейт их реально меняет (доработка 5,

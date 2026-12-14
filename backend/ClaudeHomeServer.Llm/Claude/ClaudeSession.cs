@@ -7369,6 +7369,34 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         return string.IsNullOrEmpty(parent) || string.IsNullOrEmpty(folder) ? null : SafePath.Join(parent, folder);
     }
 
+    // Ранний вердикт на primary result (инцидент 14.12.2026, чат c5b96e2a): уточнение,
+    // УЖЕ впитавшееся в идущий ход (remove absorbed_mid_turn или user-запись в транскрипте
+    // прогона), хвост-продолжение не получит — доставлять ему нечего. Но вердикт эпизода
+    // выносился только tail'ом, окном ContinuationStartGrace (2 минуты) или финализацией
+    // прогона: result удерживался фолбэком (FallbackLlmSessionAdapter: «Primary задержан под
+    // живым журналом»), stdin держался ниже, а чат до конца окна висел в Working уже после
+    // показанного ответа — композер заблокирован. Поэтому сразу на result пробуем транскрипт
+    // и закрываем эпизод, но ТОЛЬКО когда все id доказаны «потреблёнными» формами
+    // (FindSteerConsumedIds): уточнение, стоящее в очереди CLI (queued_command), ещё ждёт
+    // ход-продолжение — его окно должно дожить. Вердикт внутри
+    // TryCompleteSteerDeliveryAsync атомарен: если эпизод закрыл параллельный tail, no-op.
+    // Вызывается из разбора result ДО решения об удержании stdin.
+    private async Task TryCloseConsumedSteerEpisodeAsync(CliRun run)
+    {
+        string[] ids;
+        lock (_steerEpisodeLock)
+        {
+            if (_acceptedSteers.IsEmpty) return;
+            ids = [.. _acceptedSteers.Keys];
+        }
+        var transcriptPath = TranscriptProbe.FindMainTranscriptExact(
+            HostProfileRootOfRun(), _runCwd ?? _rootPath, Info.ClaudeSessionId ?? "");
+        var consumed = TranscriptProbe.FindSteerConsumedIds(transcriptPath, ids);
+        // Часть id только в очереди (или не доказана вовсе) — эпизод не закрываем: окно живёт.
+        if (consumed.Count < ids.Length) return;
+        await TryCompleteSteerDeliveryAsync(run, tailRoot: null);
+    }
+
     // Ожидание хвоста после первичного result: окно старта продолжения (тот же
     // ContinuationStartGrace, что у ватчдога) — потом оставшиеся id закрываются Unproven ОДИН
     // раз. Ждём БЕЗ лока и БЕЗ права на исход: кто раньше — tail или таймер — решает атомарный
@@ -7870,25 +7898,35 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                             $"[ClaudeSession] Ход завершён, прогон доживает: фоновых задач {pendingCount}"
                             + (doneRun.PendingBgUnknown ? " (+неучтённые)" : ""));
                     }
-                    else if (HasUnprovenSteers())
+                    else
                     {
-                        // Неподтверждённые уточнения этого хода (W2-STDIN): их доставит
-                        // ход-продолжение сразу после этого result — ему нужен живой
-                        // permission-канал. Финализацию ХОДА это не держит: TurnTcs резолвится
-                        // ниже, как обычно (держать финализацию над вердиктом — владение
-                        // W3-JOURNAL); держится только прогон и его окно продолжения.
-                        doneRun.HeldForQueuedDelivery = true;
-                        Console.WriteLine(
-                            "[ClaudeSession] Ход завершён, stdin держим: уточнения хода ещё не доказаны");
+                        // Впитавшееся уточнение хвост-продолжение не получит — вердикт
+                        // выносится сразу на result (инцидент 14.12.2026, чат c5b96e2a), иначе
+                        // окно ContinuationStartGrace держало бы чат в Working после
+                        // показанного ответа. Недоставленные уведомления CLI раннему закрытию
+                        // мешают: их реестр снимает вердикт, а окно продолжения должно дожить.
+                        if (HasUnprovenSteers() && _transcriptTailer?.HasQueuedDeliveries() != true)
+                            await TryCloseConsumedSteerEpisodeAsync(run);
+                        if (HasUnprovenSteers())
+                        {
+                            // Неподтверждённые уточнения этого хода (W2-STDIN): их доставит
+                            // ход-продолжение сразу после этого result — ему нужен живой
+                            // permission-канал. Финализацию ХОДА это не держит: TurnTcs резолвится
+                            // ниже, как обычно (держать финализацию над вердиктом — владение
+                            // W3-JOURNAL); держится только прогон и его окно продолжения.
+                            doneRun.HeldForQueuedDelivery = true;
+                            Console.WriteLine(
+                                "[ClaudeSession] Ход завершён, stdin держим: уточнения хода ещё не доказаны");
+                        }
+                        else if (_transcriptTailer?.HasQueuedDeliveries() == true)
+                        {
+                            // Окно старта продолжения — ContinuationStartGrace (stdin открыт); не
+                            // начнётся — ватчдог погасит процесс молча
+                            doneRun.HeldForQueuedDelivery = true;
+                            Console.WriteLine("[ClaudeSession] Ход завершён, stdin держим: в очереди CLI недоставленное уведомление");
+                        }
+                        else CloseStdin(doneRun);
                     }
-                    else if (_transcriptTailer?.HasQueuedDeliveries() == true)
-                    {
-                        // Окно старта продолжения — ContinuationStartGrace (stdin открыт); не
-                        // начнётся — ватчдог погасит процесс молча
-                        doneRun.HeldForQueuedDelivery = true;
-                        Console.WriteLine("[ClaudeSession] Ход завершён, stdin держим: в очереди CLI недоставленное уведомление");
-                    }
-                    else CloseStdin(doneRun);
                     doneRun.TurnTcs.TrySetResult();
                 }
                 // Окно конца эпизода уточнения — после любой ветви, оставившей непрощённые id

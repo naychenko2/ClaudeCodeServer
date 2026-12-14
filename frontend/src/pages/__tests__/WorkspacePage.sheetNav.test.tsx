@@ -9,9 +9,11 @@
 //    карточки возвращает шторку;
 // 3) terminal.onSelect / preview.onSelect — выбор терминала/сервиса: инструмент
 //    АКТИВИРУЕТСЯ (activeTerminalId/activePreviewId, leftTab 'tools', ToolsPaneView
-//    в центре — П1д2, R-П1д major) и шторка закрыта;
-// 4) minor вердикта: «Обзор» не показывает строки панелей выключенных подсистем
-//    (тот же предикат состава, что у каталога шторки — workspaceKeysFor).
+//    в центре — П1д2, R-П1д major) и шторка закрыта.
+//    Кейс 4 (minor вердикта: «Обзор» скрывает панели выключенных подсистем) удалён
+//    осознанно (E, таблица 7.3 разреза, путь 7): секции «Обзор» больше нет, его
+//    карточка «Панели проекта» удалена вместе с ней; тот же предикат состава
+//    (workspaceKeysFor) охраняет каталог шторки — кейс «путь 4» ниже.
 // П6д (R-П6 major 2): 5) чат из досье, открытого ПОВЕРХ документа, — центр в чате,
 //    doc-оверлей снят (уход из досье чистит и mobileDoc).
 // M2-W2D (хвост 61ccb7fd): 6) задача и коммит из досье ПОВЕРХ документа — те же
@@ -401,7 +403,7 @@ const taskD: Task = {
 const auth = { serverUrl: 'http://x', token: 't', username: 'an', displayName: 'Ан' } as any;
 
 // Полный состав активных подсистем: панели каталога (dossiers, project-services)
-// и строка «Изменения» Обзора (git) показываются
+// и строка «Изменения» (git) показываются
 const SUBSET = [SUBSYSTEMS.tasks, SUBSYSTEMS.git, SUBSYSTEMS.dossiers, SUBSYSTEMS.projectServices, SUBSYSTEMS.knowledge, SUBSYSTEMS.notes];
 
 // Кнопка по подписи: текстовый узел → ближайший предок с onClick (ui/Button, заглушки панелей)
@@ -472,8 +474,10 @@ function openPanelViaCatalog(container: any, panelTitle: string): void {
   const all = findNodeByAttr((globalThis as any).document.body as any, 'aria-label', 'Все панели');
   expect(all, 'кнопки рельсы «Все панели» нет').not.toBeNull();
   act(() => { (reactProps(all!) as { onClick?: () => void }).onClick!(); });
-  // Строку каталога ищем ВНУТРИ шторки: те же названия («Файлы», «История решений»)
-  // есть и в карточке «Панели проекта» позади неё — тап по заднему плану не открывал панель
+  // Строку каталога ищем ВНУТРИ шторки: раньше те же названия («Файлы», «История
+  // решений») были и в карточке «Панели проекта» позади — тап по заднему плану
+  // не открывал панель. С E карточка удалена вместе с секцией «Обзор», но поиск
+  // внутри шторки остаётся точным: за шторкой в DOM чужих строк больше нет
   const row = clickByLabel(sheetInBody(), panelTitle);
   expect(row, `строки каталога «${panelTitle}» нет`).not.toBeNull();
   act(() => { row!(); });
@@ -1094,23 +1098,6 @@ describe('WorkspacePage: шторка панелей закрывается пр
     }
   });
 
-  // Minor вердикта: «Обзор» не показывает панели выключенных подсистем — тот же
-  // предикат состава, что у каталога шторки. Мутация «снять фильтр» красит кейс
-  it('Обзор скрывает строки панелей выключенных подсистем (minor: тот же предикат, что каталог)', async () => {
-    // git и dossiers выключены: строки «Изменения» и «История решений» пропадают,
-    // «Файлы» и «Документы» остаются (без пары в PANEL_SUBSYSTEM — вне гейта)
-    setAllSubsystems([SUBSYSTEMS.tasks, SUBSYSTEMS.projectServices, SUBSYSTEMS.knowledge, SUBSYSTEMS.notes]);
-    const { root, container } = await mountAdult();
-    try {
-      const text = textNodes(container as never).join(' ');
-      expect(text.includes('Панели проекта'), 'карточки «Панели проекта» нет').toBe(true);
-      expect(text.includes('История решений'), '«История решений» показана при выключенной подсистеме').toBe(false);
-      expect(text.includes('Изменения'), '«Изменения» показана при выключенном git').toBe(false);
-      expect(text.includes('Файлы'), '«Файлы» пропали — они вне гейта подсистем').toBe(true);
-      expect(text.includes('Документы'), '«Документы» пропали — они вне гейта подсистем').toBe(true);
-    } finally { root.unmount(); }
-  });
-
   // ═════ M2-S0 · единый допуск, шторка и события (пути 1–5, 9–14, c1/c3) ═════
 
   // Путь 4 + c1: каталог строится резолвером (K1) — строка без тела не
@@ -1212,18 +1199,10 @@ describe('WorkspacePage: шторка панелей закрывается пр
     } finally { root.unmount(); }
   });
 
-  // Путь 3: «Все» в карточке «Панели проекта» обзора открывает каталог
-  it('путь 3: «Все» из обзора открывает каталог «Все панели»', async () => {
-    const { root, container } = await mountAdult();
-    try {
-      const all = clickByLabel(container as any, 'Все');
-      expect(all, 'кнопки «Все» в карточке обзора нет').not.toBeNull();
-      act(() => { all!(); });
-      const sheet = sheetInBody();
-      expect(sheet, 'каталог не открылся').not.toBeNull();
-      expect(textNodes(sheet as never).join(' ').includes('Все панели')).toBe(true);
-    } finally { root.unmount(); }
-  });
+  // Путь 3 («Все» в карточке «Панели проекта» обзора) удалён осознанно (E, таблица
+  // 7.3 разреза, путь 4): карточка ушла вместе с секцией «Обзор». Вход в каталог
+  // остался один — кнопка «Все панели» на рельсе шторки; его открывает и проверяет
+  // кейс «путь 4» выше.
 
   // Путь 11: строка каталога «Гигиена» ведёт В ту же модалку, что и меню
   // «⋯ Ещё» (прежние модалки не меняются; K2 presentation: 'modal').

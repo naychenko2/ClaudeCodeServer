@@ -293,7 +293,8 @@ describe('M2-S0 K3/K4: рельса и актуальность сохранён
     const entries = resolveMobilePanels(projScope(serverProject, chatA, true), depsAll);
     expect(mobileRailKeys(projScope(serverProject, chatA, true), entries)).toEqual(['files', 'tasks', 'changes', 'chatContext']);
     const projEntries = resolveMobilePanels(projScope(serverProject, chatA, false), depsAll);
-    expect(mobileRailKeys(projScope(serverProject, chatA, false), projEntries)).toEqual(['files', 'tasks', 'changes', 'team']);
+    // E (Q3): «Команда» с рельса П-проекта убрана — секция проекта
+    expect(mobileRailKeys(projScope(serverProject, chatA, false), projEntries)).toEqual(['files', 'tasks', 'changes']);
     // Личная рельса: фиксированные места ∩ набор. W1C подключён — plan/agents
     // в наборе и на рельсе в фиксированном порядке K3 (пересечение, не фиксация)
     const personal = resolveMobilePanels({ kind: 'personal', session: chatA, isAdmin: true }, depsAll);
@@ -309,6 +310,11 @@ describe('M2-S0 K3/K4: рельса и актуальность сохранён
     // Сохранённый ключ, которого нет в наборе (старая раскладка с chats —
     // сегмент проекта, в набор панелей не входит) → files
     expect(resolveSheetPanel('chats', null, entries, 'chatA')).toBe('files');
+    // E (И5, таблица 7.4 вход 3): сохранённая панель 'team' — ключа больше нет
+    // (Q3: «Команда» секция, пара ключ-тело удалена) → откат К4 на первый
+    // разрешённый (И5: сохранённая панель не открывает пустой слой)
+    expect(resolveSheetPanel('team', null, entries, 'chatA')).toBe('files');
+    expect(MOBILE_BODIES.team, 'тело team вернулось в реестр').toBeUndefined();
     // Пустой набор — слоя нет ('')
     expect(resolveSheetPanel('files', null, [], 'chatA')).toBe('');
     // Не-сессионная панель живёт в области, не в чате: другой чат её не сбрасывает

@@ -1047,8 +1047,10 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
   });
 
   // Взрослая мобильная поверхность на 360 после П1: прежние пилюли вкладок и шторка
-  // «Ещё» ушли — сегменты «Обзор · Чаты · Фичи · Задачи» и кнопка «Панели»
-  // (screens-project.md «Обзор»). «Плагины» здесь нет: плагинов ни у кого — не предмет кейса.
+  // «Ещё» ушли — сегменты и кнопка «Панели» (screens-project.md). Состав сегментов
+  // осознанно обновлён шагом E (фича b2655510, п.5): «Обзор» удалён, добавлена
+  // «Команда» — «Чаты · Фичи · Задачи · Команда». Детские кейсы файла (И7) не
+  // тронуты. «Плагины» здесь нет: плагинов ни у кого — не предмет кейса.
   it('взрослому на 360 — сегменты П1 и кнопка «Панели», пилюль и «Ещё» нет', async () => {
     const { root, container } = await mountChild({ childSurface: undefined, width: 360 });
     try {
@@ -1056,9 +1058,11 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
       expect(labels.includes('Панели'), 'кнопки «Панели» у взрослого нет').toBe(true);
       // Шапка с сегментами — в container, шторка (портал) — в body
       const text = textNodes(container as never).join(' ') + ' ' + textNodes((globalThis as any).document.body as never).join(' ');
-      for (const label of ['Обзор', 'Чаты', 'Фичи', 'Задачи']) {
+      for (const label of ['Чаты', 'Фичи', 'Задачи', 'Команда']) {
         expect(text.includes(label), `сегмента «${label}» нет у взрослого`).toBe(true);
       }
+      // E (п.5): сегмента «Обзор» больше нет
+      expect(text.includes('Обзор'), 'сегмент «Обзор» вернулся к взрослому').toBe(false);
       expect(findNodeByAttr(container as any, 'aria-label', 'Ещё'),
         'прошлая шторка «Ещё» у взрослого осталась').toBeNull();
     } finally { root.unmount(); }

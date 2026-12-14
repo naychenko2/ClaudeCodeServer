@@ -13,8 +13,12 @@ import { SEG_MUTED_BORDER, type SegmentOptionState } from './Segmented';
 // SegmentedToggle с точно такой же геометрией — единая точка закрывает оба).
 // disabled группы — «занято» (курсор ожидания), disabled/muted/title опции — про
 // отдельный сегмент (см. SegmentOptionState).
-// touchWidth — на телефоне сегмент не уже тач-цели (короткие подписи «1:1», «16:9»)
-export function InlineSegmented<T extends string>({ value, options, onChange, disabled, isMobile, touchWidth, touch, full, size = 'md' }: {
+// touchWidth — на телефоне сегмент не уже тач-цели (короткие подписи «1:1», «16:9»).
+// tabs — ряд вкладок-навигации (мобильная шапка проекта, макет М3): контейнер
+// получает role="tablist" (имя — ariaLabel), каждый сегмент — role="tab" с
+// aria-selected вместо aria-pressed; подпись не переливается за сегмент
+// (nowrap + ellipsis), геометрия по М3: высота 36, подпись FS.md
+export function InlineSegmented<T extends string>({ value, options, onChange, disabled, isMobile, touchWidth, touch, full, size = 'md', tabs, ariaLabel }: {
   value: T | null;
   options: ({ value: T; label: string; tone?: { bg: string; fg: string }; icon?: ReactNode } & SegmentOptionState)[];
   onChange: (v: T) => void;
@@ -32,6 +36,10 @@ export function InlineSegmented<T extends string>({ value, options, onChange, di
   // 'md' (по умолчанию) — плотный сегмент в строках списков (min-height 32/40);
   // 'sm' — для шапки панели: итоговая высота 24, вровень с IconButton xs / IconSegmented sm / Button xs
   size?: 'md' | 'sm';
+  // Режим вкладок-навигации (см. комментарий выше): role=tablist/tab + геометрия М3
+  tabs?: boolean;
+  // Доступное имя tablist (даётся только в режиме tabs)
+  ariaLabel?: string;
 }) {
   // 'sm': кнопка 20 + поля дорожки 2+2 = 24; 'md': 32 на десктопе, 40 на телефоне (тач-цель);
   // touch (любой размер, включая 'sm'): 40 на любой ширине — проп не зависит от size
@@ -40,12 +48,15 @@ export function InlineSegmented<T extends string>({ value, options, onChange, di
     ? (isMobile || touch) ? TB.iconHitMobile : 20
     : (isMobile || touch) ? TB.iconHitMobile : TB.iconHitDesktop;
   return (
-    <div style={{
-      display: 'flex', gap: SP.xxs, background: TB.pillTrack,
-      borderRadius: TB.pillRadius + 1, padding: SP.xxs, flexShrink: 0,
-      opacity: disabled ? 0.55 : 1, cursor: disabled ? 'wait' : undefined,
-      ...(full ? { width: '100%' } : null),
-    }}>
+    <div
+      {...(tabs ? { role: 'tablist', 'aria-label': ariaLabel } : {})}
+      style={{
+        display: 'flex', gap: SP.xxs, background: TB.pillTrack,
+        borderRadius: TB.pillRadius + 1, padding: SP.xxs, flexShrink: 0,
+        opacity: disabled ? 0.55 : 1, cursor: disabled ? 'wait' : undefined,
+        ...(full ? { width: '100%' } : null),
+      }}
+    >
       {options.map(o => {
         const active = o.value === value;
         const tone = active ? (o.tone ?? { bg: C.accentLight, fg: C.accent }) : null;
@@ -53,7 +64,7 @@ export function InlineSegmented<T extends string>({ value, options, onChange, di
           <button
             key={o.value}
             disabled={disabled || o.disabled}
-            aria-pressed={active}
+            {...(tabs ? { role: 'tab', 'aria-selected': active } : { 'aria-pressed': active })}
             title={o.title}
             aria-label={o.title}
             onClick={() => onChange(o.value)}
@@ -61,9 +72,11 @@ export function InlineSegmented<T extends string>({ value, options, onChange, di
               display: 'inline-flex', alignItems: 'center', gap: 4,
               border: 'none', borderRadius: TB.pillRadius - 2,
               cursor: disabled ? 'wait' : 'pointer',
-              fontFamily: 'inherit', fontSize: FS.xs, fontWeight: 600,
+              fontFamily: 'inherit', fontSize: tabs ? FS.md : FS.xs, fontWeight: 600,
               padding: `${padY}px ${SP.sm}px`,
-              minHeight: minH,
+              minHeight: tabs ? 36 : minH,
+              // Вкладки-навигация (М3): подпись не переливается за сегмент
+              ...(tabs ? { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } : {}),
               ...(isMobile && touchWidth ? { minWidth: TB.iconHitMobile, justifyContent: 'center' } : null),
               // full: сегменты делят ширину дорожки поровну (макет §2: «каждый сегмент — flex:1»)
               ...(full ? { flex: 1, minWidth: 0, justifyContent: 'center' } : null),

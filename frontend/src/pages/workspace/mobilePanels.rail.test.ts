@@ -51,14 +51,15 @@ const deviceProject = {
 const offlineProject = { ...deviceProject, device: { name: 'Ноут', online: false, harnessReady: false } } as unknown as Project;
 
 describe('M2-W3 K3: быстрые места — порядок K3, пересечённый с допуском', () => {
+  // E (фича b2655510, Q3): «Команда» с рельса П-проекта убрана — секция проекта
   it('проект без чата (полный допуск): порядок в точности K3', () => {
     const entries = resolveMobilePanels(projScope(serverProject, chatA, false), depsAll);
     const rail = mobileRailKeys(projScope(serverProject, chatA, false), entries);
-    expect(rail).toEqual(['files', 'tasks', 'changes', 'team']);
+    expect(rail).toEqual(['files', 'tasks', 'changes']);
     expect(rail).toEqual(MOBILE_RAIL_KEYS.project.filter(k => keysOf(entries).includes(k)));
   });
 
-  it('проектный чат (полный допуск): Контекст вместо Команды', () => {
+  it('проектный чат (полный допуск): Контекст к трём местам рельса', () => {
     const entries = resolveMobilePanels(projScope(serverProject, chatA, true), depsAll);
     const rail = mobileRailKeys(projScope(serverProject, chatA, true), entries);
     expect(rail).toEqual(['files', 'tasks', 'changes', 'chatContext']);
@@ -71,10 +72,11 @@ describe('M2-W3 K3: быстрые места — порядок K3, перес�
     const fixed = MOBILE_RAIL_KEYS.chat;
     const idx = rail.map(k => fixed.indexOf(k));
     for (let i = 1; i < idx.length; i++) expect(idx[i]).toBeGreaterThan(idx[i - 1]);
-    // Серверное содержимое запрещено — его ключей нет; файловая группа и команда
-    // на устройстве доступны и остаются
+    // Серверное содержимое запрещено — его ключей нет; файловая группа на
+    // устройстве доступна и остаётся. 'team' (E, Q3) — не панель вовсе: секция
+    // проекта, в наборе его нет ни на устройстве, ни на сервере
     expect(keysOf(entries)).not.toContain('dossiers');
-    expect(keysOf(entries)).toContain('team');
+    expect(keysOf(entries)).not.toContain('team');
     expect(keysOf(entries)).toContain('files');
   });
 

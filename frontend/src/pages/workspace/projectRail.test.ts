@@ -2,9 +2,14 @@ import { describe, it, expect } from 'vitest';
 import { PROJECT_RAIL_KEYS, projectPanelCatalogKeys, PANEL_META } from './panelCatalog';
 
 describe('Рельса мобильной шторки проекта (П1)', () => {
-  it('на рельсе ровно 5 кнопок в порядке Файлы, Задачи, Изменения, Команда, «Все панели»', () => {
-    // 4 панели рельсы; пятая «Все панели» — режим шторки, рисуется ею самой
-    expect([ ...PROJECT_RAIL_KEYS, '__all__' ]).toEqual(['files', 'tasks', 'changes', 'team', '__all__']);
+  // E (фича b2655510, Q3): «Команда» с рельса убрана — она секция проекта
+  // («Чаты · Фичи · Задачи · Команда»), вход в неё один. Мутация «вернуть team
+  // в PROJECT_RAIL_KEYS» краснит этот кейс (сторож c2 задачи E)
+  it('на рельсе ровно 3 панели в порядке Файлы, Задачи, Изменения + «Все панели»', () => {
+    // 3 панели рельсы; «Все панели» — режим шторки, рисуется ею самой
+    expect([ ...PROJECT_RAIL_KEYS, '__all__' ]).toEqual(['files', 'tasks', 'changes', '__all__']);
+    // Сторож И4/Q3: ключа team на рельсе нет
+    expect(PROJECT_RAIL_KEYS).not.toContain('team');
   });
 
   it('«Документы» и «История решений» есть в каталоге; выключенная подсистема пропадает', () => {
@@ -33,7 +38,7 @@ describe('Рельса мобильной шторки проекта (П1)', ()
     const catalog = projectPanelCatalogKeys(() => true);
     expect(catalog).toContain('docs');
     expect(catalog).toContain('dossiers');
-    // На рельсе их нет — решение Андрея: Файлы · Задачи · Изменения · Команда + «Все панели»
+    // На рельсе их нет — решение Андрея: Файлы · Задачи · Изменения + «Все панели»
     expect(PROJECT_RAIL_KEYS).not.toContain('docs');
     expect(PROJECT_RAIL_KEYS).not.toContain('dossiers');
   });

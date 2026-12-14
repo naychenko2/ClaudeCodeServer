@@ -21,7 +21,6 @@ import type { TaskListFilters } from '../../features/tasks/TasksListFilter';
 import { FileExplorer } from '../../components/FileExplorer';
 import { TasksPanel } from '../../features/tasks/TasksPanel';
 import { ChangesPanelMobile } from '../../components/GitCommitView';
-import { ProjectTeamMobileList } from '../../features/personas/ProjectPersonasPanel';
 import { SkillsMobileList } from '../../components/SkillsPanel';
 import { CodeGraphMobileList } from '../../features/codegraph/CodeGraphPanel';
 import { ArchitectureMobileTree } from '../../features/architecture/ArchitecturePanel';
@@ -110,8 +109,6 @@ export interface MobileBodyCtx {
   removeFromKnowledge: (path: string) => Promise<void>;
   attachToChat: ((path: string) => void) | undefined;
   selectTask: (task: Task, autoEdit?: boolean) => void;
-  teamOpenChat: (persona: Persona) => Promise<void>;
-  personaNew: () => void;
   openDocScreen: (path: string) => void;
   openDossierScreen: (file: string | null) => void;
   openDiff: (path: string, staged: boolean, statusLabel: string) => void;
@@ -190,12 +187,9 @@ export const MOBILE_BODIES: Record<string, Body> = {
       onOpenCommit={() => { ctx.requestReturn(); ctx.openCommitForm(); }}
     />
   ),
-  // П7: экраны каталога — team, skills, codegraph, arch, tools, services
-  team: (ctx) => (
-    <SheetBody>
-      <ProjectTeamMobileList project={ctx.project} onOpenChat={ctx.teamOpenChat} onNew={ctx.personaNew} />
-    </SheetBody>
-  ),
+  // П7: экраны каталога — skills, codegraph, arch, tools, services.
+  // E (фича b2655510, Q3): тела 'team' больше нет — «Команда» переехала в секцию
+  // проекта (WorkspacePage), пара ключ-тело удалена с обеих сторон (И4).
   skills: (ctx) => (
     <SheetBody>
       <SkillsMobileList projectId={ctx.project.id} project={ctx.project} onChanged={ctx.setSkillsData} />

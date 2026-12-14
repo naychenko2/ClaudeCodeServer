@@ -1,3 +1,9 @@
+// E (фича b2655510, п.5): «Команда» (ключ team) БОЛЬШЕ НЕ панель мобильной шторки —
+// она стала четвёртой секцией проекта («Чаты · Фичи · Задачи · Команда», Q3: вход один).
+// Пара ключ-тело удалена с обеих сторон (MOBILE_BODY_KEYS ниже и реестр
+// mobilePanelBodies.tsx); сохранённый ключ 'team' откатывается resolveSheetPanel (К4),
+// внешний показ по 'team' ведёт в секцию (WorkspacePage.ensureMobilePanel).
+//
 // K1 (M2-S0, разрез 63897123 §2): ЧИСТЫЙ резолвер разрешённых мобильных панелей —
 // один источник правды для кнопки «Панели», рельса шторки, каталога «Все панели» и
 // внешнего события REVEAL. Без React и без сторов: область приходит аргументом,
@@ -71,7 +77,7 @@ export interface MobilePanelDeps {
 // mobileBodies/session — одно тело на обе области: проектную ветку рисует
 // реестр K2, личную — хост ChatsPage).
 export const MOBILE_BODY_KEYS: readonly string[] = [
-  'files', 'tasks', 'changes', 'team', 'skills', 'graph', 'arch', 'knowledge', 'docs',
+  'files', 'tasks', 'changes', 'skills', 'graph', 'arch', 'knowledge', 'docs',
   'dossiers', 'chatContext', 'terminal', 'preview', 'notes', 'video',
   'plan', 'agents', 'context', PROJECT_SHEET_TOOLS,
 ];
@@ -93,7 +99,9 @@ export const SESSION_PANEL_KEYS: readonly string[] = [...SESSION_KEYS, 'chatCont
 // Ключи, исключённые из проектного набора (как у прежнего projectPanelCatalogKeys):
 // «Чаты» — сегмент проекта, chatContext/сессионные — живут в чате (возвращаются
 // при fromChat), «Оглавление» — центральная зона, pluginPanels — маркер семейства.
-const PROJECT_CATALOG_EXCLUDED: readonly string[] = ['chats', 'chatContext', ...SESSION_KEYS, 'toc', 'pluginPanels'];
+// 'team' (E, Q3) — секция проекта, не панель шторки: исключён из набора явно,
+// чтобы возвращение тела в реестр не поднимало ключ в каталог само собой.
+const PROJECT_CATALOG_EXCLUDED: readonly string[] = ['chats', 'team', 'chatContext', ...SESSION_KEYS, 'toc', 'pluginPanels'];
 
 // Панели, чьи запросы идут на файловую группу устройства: при «устройство не в
 // сети» строка остаётся, но с причиной (featureReason/deviceOfflineLabel).
@@ -102,12 +110,14 @@ const FILE_GROUP_KEYS: readonly string[] = ['files', 'changes', 'terminal', 'pre
 // Фиксированные места рельса (развилка Q2 — фиксированные, не персональные):
 // П-проект, П-чат, Л-чат. Порядок — по постановке; на рельсе остаются только
 // разрешённые ключи (пересечение с набором делает mobileRailKeys).
+// E (Q3): «Команда» с рельса убрана — вход в неё один, секцией проекта; рельс
+// П-проекта и П-чата совпадают по трём первым местам.
 export const MOBILE_RAIL_KEYS: {
   project: readonly string[];
   chat: readonly string[];
   personal: readonly string[];
 } = {
-  project: ['files', 'tasks', 'changes', 'team'],
+  project: ['files', 'tasks', 'changes'],
   chat: ['files', 'tasks', 'changes', 'chatContext'],
   personal: ['files', 'chatContext', 'plan', 'agents'],
 };

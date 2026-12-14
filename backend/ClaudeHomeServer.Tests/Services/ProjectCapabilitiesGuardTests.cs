@@ -149,7 +149,11 @@ public class ProjectCapabilitiesGuardTests
         // в локальных проектах» добавил второе: комментарий localProjectCatalogId —
         // «не deviceId и не isLocal движка» (локальность проекта решает матрица
         // capabilities, host='device'), упоминание чужих смыслов, не проверка.
-        ["frontend/src/lib/models.ts"] = (2, "LLM-провайдер"),
+        // cef06c599 (подписи локальных моделей сходятся на Name каталога) добавил
+        // третье и четвёртое: комментарий И2 («isLocal — признак с бэка, по ключу не
+        // угадываем») и чтение провайдера в этой подписи (_providers[...].isLocal) —
+        // тот же класс «LLM-провайдер», что уже разрешён для LlmProviderConfig.cs.
+        ["frontend/src/lib/models.ts"] = (4, "LLM-провайдер"),
         ["frontend/src/lib/spendSources.ts"] = (6, "LLM-провайдер"),
         // Фича «одна карточка провайдера» (spend-provider-card) добавила четыре вхождения:
         // ценовые подписи и карточки строятся по caps.isLocal провайдера, не по проекту.

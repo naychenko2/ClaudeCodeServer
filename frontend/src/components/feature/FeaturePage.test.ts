@@ -28,7 +28,7 @@ import { api } from '../../lib/api';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, textNodes, reactProps } from '../chat/__tests__/fakeDom';
 import type { FeatureIndexFeature, FeaturesIndex } from '../../types/featureIndex';
 import type { FeaturePage as FeaturePageData } from '../../types/featureIndex';
-import type { FeatureMergeRisk, FeatureState } from '../../types/featureRun';
+import type { FeatureMergeRisk, FeatureFinalStaleRequirement, FeatureState } from '../../types/featureRun';
 import type { FeatureStats } from '../../types/featureStats';
 import type { Session, Task } from '../../types';
 
@@ -63,6 +63,9 @@ const mockMergeFeature = vi.hoisted(() => ({
   result: null as Task | null,
   error: null as (Error & { status?: number; body?: unknown }) | null,
   calls: [] as { fid: string; tail?: string }[],
+  // late (b8e4874c, шаг 3): запрос держится до reject тестом (LateFinalStale409 —
+  // поздний ответ после закрытия диалога); reject снимается в executor промиса.
+  late: null as { reject?: ((e: unknown) => void) | null } | null,
 }));
 // Управляемые ответы api.tasks.setFeatureHold/clearFeatureHold (W4-HOLD-F2): calls —
 // журнал (fid + метод + reason), pending (запрос в полёте), error (409/сбой).
@@ -110,6 +113,9 @@ vi.mock('../../lib/api', () => ({
       },
       mergeFeature: (fid: string, tail?: string) => {
         mockMergeFeature.calls.push({ fid, tail });
+        if (mockMergeFeature.late) {
+          return new Promise<Task>((_res, rej) => { mockMergeFeature.late!.reject = rej; });
+        }
         if (mockMergeFeature.pending) return new Promise<Task>(() => {});
         if (mockMergeFeature.error) return Promise.reject(mockMergeFeature.error);
         return Promise.resolve(mockMergeFeature.result!);
@@ -2507,6 +2513,347 @@ describe('FS-XF1: закрытый хвост в диалоге мержа', () 
     // Риски перечитаны: второй GET страницы был.
     expect(mockGetFeature.calls.length, 'перечитывания не было').toBeGreaterThanOrEqual(2);
     await closeMerge();
+  });
+});
+
+// === b8e4874c, шаг 3: «Финал устарел» — плашка, тег страницы, 409 final_stale ===
+// Данные серверные (run.finalStaleRequirements, шаг 1): null/поля нет — плашки нет и
+// тег прежний; непустой список — порядок сервера, фронт не пересчитывает. 409
+// final_stale в confirmMerge: тост + перезапрос страницы + закрытие диалога,
+// mergeError не пишется; 409 без кода — прежняя ветка. Конкурентность: двойной клик
+// — один запрос (mergeInFlight); поздний 409 после закрытия диалога не открывает
+// его заново. Вёрстка (c4): у плашки и строк нет nowrap/фикс-ширин, кнопка md ≥ 40.
+// Мутации (в отчёте): (1) убрать ветку final_stale в confirmMerge → краснеет ровно
+// тест тоста; (2) убрать гард mergeInFlight → краснеет ровно FinalStale409_ДвойнойКлик.
+describe('b8e4874c: «Финал устарел» (плашка, тег, 409 final_stale)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    pageTest.reset();
+    indexTest.reset();
+    backNavTest.reset();
+    personaMap.clear();
+    mockIndex.features = [feat()];
+    mockIndex.chats = {};
+    mockChats.clear();
+    openChatCalls.length = 0;
+    openChatHook.fn = null;
+    recFeatureReturnCalls.length = 0;
+    mockGetFeature.pending = false;
+    mockGetFeature.result = null;
+    mockGetFeature.error = null;
+    mockGetFeature.calls = [];
+    mockGetFeature.perCall = [];
+    mockMergeFeature.pending = false;
+    mockMergeFeature.result = null;
+    mockMergeFeature.error = null;
+    mockMergeFeature.calls = [];
+    mockMergeFeature.late = null;
+    toasts.length = 0;
+    indexTest.setIndex('p1', mockIndex as FeaturesIndex);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    uninstallFakeDom();
+    vi.restoreAllMocks();
+  });
+
+  const bodyNode = () => (globalThis as { document: { body: unknown } }).document.body as unknown as FNodeLike;
+
+  // Требования из c1: порядок сервера (R3 added раньше R1 changed) — фронт не сортирует.
+  const staleReqs = (): FeatureFinalStaleRequirement[] => [
+    { id: 'R3', text: 'Три', change: 'added' },
+    { id: 'R1', text: 'Один новый', change: 'changed' },
+  ];
+
+  // Страница фичи с признаком устаревания: state — параметр (дефолт idle: устаревший
+  // финал в merge_pending не входит — ready = финал принят И снимок актуален).
+  function stalePage(reqs: FeatureFinalStaleRequirement[] | null, state: FeatureState = 'idle'): FeaturePageData {
+    const pd = pageData();
+    pd.run = {
+      ...pd.run,
+      state,
+      finalStaleRequirements: reqs,
+      final: { id: 't-fin', title: 'Финальное ревью', projectId: 'p1' },
+    } as never;
+    return pd;
+  }
+
+  // merge_pending-страница для 409-ветки: диалог открывается только главным
+  // действием «Мерж…» (state merge_pending + attention kind merge).
+  function mergePendingPage(): FeaturePageData {
+    const pd = pageData();
+    pd.run = {
+      ...pd.run,
+      state: 'merge_pending',
+      attention: { kind: 'merge', taskId: 't-fin', since: '2026-10-19T11:00:00Z', reason: 'мерж' },
+      final: { id: 't-fin', title: 'Финальное ревью', projectId: 'p1' },
+    } as never;
+    return pd;
+  }
+
+  const finalStaleError = () => ({ name: 'HttpError', status: 409, body: { error: 'Финал устарел — мерж закрыт', code: 'final_stale' } }) as Error & { status?: number; body?: unknown };
+
+  // Открыть диалог главным действием «Мерж…» (тот же путь, что в FS-XF1).
+  async function openMerge(c: ReturnType<typeof render>) {
+    const main = findNodeByAttr(c, 'data-testid', 'feature-page-main-action');
+    expect(main, 'главное действие «Мерж…»').not.toBeNull();
+    const btn = findButtonWithText(main as unknown as FNodeLike, 'Мерж');
+    expect(btn, 'кнопка внутри главного действия').not.toBeNull();
+    await act(async () => { (reactProps(btn!)!.onClick as () => void)(); });
+  }
+
+  // Кнопка в body по ТОЧНОЙ подписи (как в FS-XF1: «Мерж» не ловит другие подписи).
+  function exactButton(text: string): FNodeLike | null {
+    let hit: FNodeLike | null = null;
+    const walk = (x: FNodeLike) => {
+      if (hit) return;
+      if (x.nodeType === 1 && x.nodeName === 'BUTTON' && textNodes(x as never).join('') === text) { hit = x; return; }
+      for (const c of x.childNodes) walk(c);
+    };
+    walk(bodyNode());
+    return hit;
+  }
+
+  const closeMerge = async () => {
+    const cancel = findButtonWithText(bodyNode(), 'Отмена');
+    expect(cancel, '«Отмена» в модалке').not.toBeNull();
+    await act(async () => { (reactProps(cancel!)!.onClick as () => void)(); });
+  };
+
+  // style узла: fakeDom держит style react-dom как свойство объекта.
+  const styleOf = (n: FNodeLike): Record<string, unknown> =>
+    ((n as unknown as { style?: Record<string, unknown> }).style ?? {});
+
+  // Узлы с data-testid по префиксу (строки плашки; обход — как у countEventRows).
+  function nodesWithPrefix(c: FNodeLike, prefix: string): FNodeLike[] {
+    const out: FNodeLike[] = [];
+    const walk = (x: FNodeLike) => {
+      const id = (x as unknown as { getAttribute?: (a: string) => string | null }).getAttribute?.('data-testid') ?? '';
+      if (id.startsWith(prefix)) { out.push(x); return; }
+      for (const ch of x.childNodes) walk(ch);
+    };
+    walk(c);
+    return out;
+  }
+
+  // matchMedia по ширине: c4 требует DOM при 360 и 1280 (Notice и Button читают
+  // useIsMobile из matchMedia). Подмена живёт до uninstallFakeDom — следующий тест
+  // получает свежую установку с matches:false.
+  function setViewport(width: number) {
+    const win = globalThis as { window: { matchMedia?: (q: string) => unknown } };
+    win.window.matchMedia = (q: string) => {
+      const m = /max-width:\s*(\d+)px/.exec(q);
+      return { matches: m ? width <= Number(m[1]) : false, addEventListener: () => {}, removeEventListener: () => {} };
+    };
+  }
+
+  // ── c1: содержимое плашки и переход к задаче финала ────────────────────────────
+
+  it('c1: плашка — заголовок, текст, строки added/changed в порядке сервера, совет', async () => {
+    mockGetFeature.result = stalePage(staleReqs());
+    const c = render({});
+    await settle();
+    const notice = findNodeByAttr(c, 'data-testid', 'feature-final-stale-notice');
+    expect(notice, 'плашка на месте').not.toBeNull();
+    const all = textNodes(notice!).join(' ');
+    expect(all).toContain('Финал устарел');
+    expect(all).toContain('Финальное ревью принято по другим требованиям: в эпике появились новые или изменился текст существующих. Мерж закрыт, пока финал не примут по текущему списку.');
+    expect(all).toContain('R3 · этого требования не было в приёмке финала — Три');
+    expect(all).toContain('R1 · изменился текст после приёмки финала — Один новый');
+    // Порядок — серверный: R3 раньше R1 (фронт не пересортировывает по id).
+    expect(all.indexOf('R3 ·')).toBeLessThan(all.indexOf('R1 ·'));
+    expect(all).toContain('Переоткройте финальное ревью и примите его заново — или уберите лишнее из эпика. После повторной приёмки мерж откроется сам.');
+  });
+
+  it('c1: клик «Открыть финал» — cc-open-url #/project/p1/task/t-fin и точка возврата к фиче', async () => {
+    mockGetFeature.result = stalePage(staleReqs());
+    const c = render({});
+    await settle();
+    const notice = findNodeByAttr(c, 'data-testid', 'feature-final-stale-notice');
+    expect(notice, 'плашка на месте').not.toBeNull();
+    const btn = findButtonWithText(notice as unknown as FNodeLike, 'Открыть финал');
+    expect(btn, 'кнопка «Открыть финал» в плашке').not.toBeNull();
+    const events: string[] = [];
+    const listener = (e: { detail?: { url?: string } }) => { events.push(e.detail?.url ?? ''); };
+    const win = globalThis as { window: { addEventListener: (t: string, f: (e: unknown) => void) => void; removeEventListener: (t: string, f: (e: unknown) => void) => void } };
+    win.window.addEventListener('cc-open-url', listener);
+    try {
+      await act(async () => { (reactProps(btn!)!.onClick as () => void)(); });
+    } finally {
+      win.window.removeEventListener('cc-open-url', listener);
+    }
+    expect(events, 'переход к задаче финала').toContain('#/project/p1/task/t-fin');
+    expect(recFeatureReturnCalls, 'точка возврата записана ровно один раз').toHaveLength(1);
+    expect(recFeatureReturnCalls[0]).toEqual({ featureId: 'f1', to: { kind: 'task', id: 't-fin' }, title: 'Моя фича' });
+  });
+
+  it('finalStaleRequirements=null — плашки нет', async () => {
+    mockGetFeature.result = stalePage(null);
+    const c = render({});
+    await settle();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-final-stale-notice'), 'null — плашки нет').toBeNull();
+  });
+
+  it('finalStaleRequirements без поля (старый ответ) — плашки нет, страница живёт', async () => {
+    const pd = pageData();
+    pd.run = { ...pd.run, state: 'idle' } as never; // поля просто нет
+    mockGetFeature.result = pd;
+    const c = render({});
+    await settle();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page'), 'страница отрендерилась').not.toBeNull();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-final-stale-notice'), 'поля нет — плашки нет').toBeNull();
+  });
+
+  // ── c2: тег страницы и отсутствие «Мерж…» ─────────────────────────────────────
+
+  it('c2: тег страницы — «финал устарел» вместо «не начата» при непустом списке', async () => {
+    mockGetFeature.result = stalePage(staleReqs());
+    const c = render({});
+    await settle();
+    const tag = findNodeByAttr(c, 'data-testid', 'feature-page-status');
+    expect(tag, 'тег в шапке (герой)').not.toBeNull();
+    const t = textNodes(tag!).join('');
+    expect(t).toContain('финал устарел');
+    expect(t).not.toContain('не начата');
+  });
+
+  it('c2: пустой список — тег прежний («не начата»)', async () => {
+    mockGetFeature.result = stalePage([]);
+    const c = render({});
+    await settle();
+    const tag = findNodeByAttr(c, 'data-testid', 'feature-page-status');
+    expect(tag, 'тег на месте').not.toBeNull();
+    expect(textNodes(tag!).join('')).toContain('не начата');
+  });
+
+  it('c2: state=idle и непустой список — кнопки «Мерж…» нет (мерж закрыт)', async () => {
+    mockGetFeature.result = stalePage(staleReqs());
+    const c = render({});
+    await settle();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-main-action'), 'главного действия нет').toBeNull();
+    expect(textNodes(c).join(' '), '«Мерж…» нет нигде на странице').not.toContain('Мерж…');
+  });
+
+  // ── c3: 409 final_stale в confirmMerge ────────────────────────────────────────
+
+  it('c3: 409 final_stale — тост ровно 1, перезапрос 1, диалог закрыт, mergeError пуст', async () => {
+    mockGetFeature.result = mergePendingPage();
+    mockMergeFeature.error = finalStaleError();
+    const c = render({});
+    await settle();
+    await openMerge(c);
+    const before = mockGetFeature.calls.length;
+    const btn = exactButton('Мерж');
+    expect(btn, 'кнопка «Мерж» на месте').not.toBeNull();
+    await act(async () => { (reactProps(btn!)!.onClick as () => void)(); });
+    await settle();
+    expect(toasts, 'тост ровно один, текст — дословно c3')
+      .toEqual([['Мерж отложен', 'финал устарел — проверьте требования на странице фичи']]);
+    expect(mockGetFeature.calls.length - before, 'перезапрос страницы ровно один').toBe(1);
+    const body = bodyNode();
+    expect(textNodes(body).join(' '), 'диалог закрыт').not.toContain('Смержить «');
+    expect(findNodeByAttr(body as never, 'data-testid', 'feature-merge-error'), 'mergeError пуст (красной ошибки нет)').toBeNull();
+  });
+
+  it('c3: 409 без кода — как раньше: диалог закрыт, без тоста, без красной ошибки', async () => {
+    mockGetFeature.result = mergePendingPage();
+    mockMergeFeature.error = { name: 'HttpError', status: 409, body: { error: 'Мерж уже идёт' } } as Error & { status?: number; body?: unknown };
+    const c = render({});
+    await settle();
+    await openMerge(c);
+    const btn = exactButton('Мерж');
+    expect(btn, 'кнопка «Мерж» на месте').not.toBeNull();
+    await act(async () => { (reactProps(btn!)!.onClick as () => void)(); });
+    await settle();
+    expect(toasts, 'тоста нет (прежняя ветка идемпотентности)').toHaveLength(0);
+    const body = bodyNode();
+    expect(textNodes(body).join(' '), 'диалог закрыт').not.toContain('Смержить «');
+    expect(findNodeByAttr(body as never, 'data-testid', 'feature-merge-error'), 'красной ошибки нет').toBeNull();
+  });
+
+  it('FinalStale409_ДвойнойКлик: два клика «Мерж» в ветке final_stale — один запрос (мутация: убрать mergeInFlight → red)', async () => {
+    mockGetFeature.result = mergePendingPage();
+    mockMergeFeature.error = finalStaleError();
+    const c = render({});
+    await settle();
+    await openMerge(c);
+    const btn = exactButton('Мерж');
+    expect(btn, 'кнопка «Мерж»').not.toBeNull();
+    // Два клика в одном тике: state ещё не обновился, гард — ref (FeaturePage).
+    await act(async () => {
+      (reactProps(btn!)!.onClick as () => void)();
+      (reactProps(btn!)!.onClick as () => void)();
+    });
+    // Предмет теста — ОДИН запрос (гард mergeInFlight); тост ветки проверяет свой
+    // тест выше — здесь он не утверждён, чтобы мутация «убрать ветку final_stale»
+    // краснила ровно тест тоста (c3).
+    expect(mockMergeFeature.calls.length, 'двойной клик дал больше одного запроса').toBe(1);
+  });
+
+  it('LateFinalStale409: ответ пришёл после закрытия диалога — диалог не открыт, mergeError пуст', async () => {
+    mockGetFeature.result = mergePendingPage();
+    mockMergeFeature.late = {}; // запрос держится до reject тестом
+    const c = render({});
+    await settle();
+    await openMerge(c);
+    const btn = exactButton('Мерж');
+    expect(btn, 'кнопка «Мерж»').not.toBeNull();
+    await act(async () => { (reactProps(btn!)!.onClick as () => void)(); });
+    // Запрос в полёте: закрываем диалог до ответа.
+    await closeMerge();
+    expect(textNodes(bodyNode()).join(' '), 'диалог закрыт').not.toContain('Смержить «');
+    // Поздний 409 final_stale — после закрытия диалога.
+    await act(async () => {
+      mockMergeFeature.late!.reject!({ name: 'HttpError', status: 409, body: { error: 'Финал устарел — мерж закрыт', code: 'final_stale' } });
+    });
+    await settle();
+    const body = bodyNode();
+    expect(textNodes(body).join(' '), 'поздний ответ не открыл диалог заново').not.toContain('Смержить «');
+    expect(findNodeByAttr(body as never, 'data-testid', 'feature-merge-error'), 'mergeError пуст').toBeNull();
+  });
+
+  // ── c4: вёрстка 360/1280 и словарь текстов ────────────────────────────────────
+
+  it('c4: 360 и 1280 — у плашки и строк нет nowrap/фикс-ширины; список из 12 переносится; кнопка md ≥ 40', async () => {
+    const reqs: FeatureFinalStaleRequirement[] = Array.from({ length: 12 }, (_, i) => ({
+      id: `R${i + 1}`,
+      text: `Требование номер ${i + 1} с достаточно длинным текстом, который обязан переноситься на узкой ширине без обрезки`,
+      change: i % 2 === 0 ? 'added' : 'changed',
+    }));
+    for (const [width, mobile] of [[360, true], [1280, false]] as const) {
+      installFakeDom();
+      setViewport(width);
+      mockGetFeature.result = stalePage(reqs);
+      const c = render({ isMobile: mobile });
+      await settle();
+      const notice = findNodeByAttr(c, 'data-testid', 'feature-final-stale-notice');
+      expect(notice, `плашка на ${width}`).not.toBeNull();
+      const items = nodesWithPrefix(c, 'feature-final-stale-item-');
+      expect(items, `список из 12 строк на ${width}`).toHaveLength(12);
+      for (const n of [notice!, ...items]) {
+        const st = styleOf(n);
+        expect(st.whiteSpace, `white-space nowrap нет (${width})`).not.toBe('nowrap');
+        expect(st.width, `фиксированной ширины нет (${width})`).toBeUndefined();
+        expect(st.maxWidth, `max-width нет (${width})`).toBeUndefined();
+      }
+      const btn = findButtonWithText(notice as unknown as FNodeLike, 'Открыть финал');
+      expect(btn, `кнопка «Открыть финал» на ${width}`).not.toBeNull();
+      const mh = parseFloat(String(styleOf(btn!).minHeight));
+      expect(mh, `min-height кнопки ≥ 40 на ${width}`).toBeGreaterThanOrEqual(40);
+      uninstallFakeDom();
+    }
+  });
+
+  it('c4: в новых текстах нет «проверено» и «выполнено» (assert)', async () => {
+    mockGetFeature.result = stalePage(staleReqs());
+    const c = render({});
+    await settle();
+    const notice = findNodeByAttr(c, 'data-testid', 'feature-final-stale-notice');
+    expect(notice, 'плашка на месте').not.toBeNull();
+    const all = textNodes(notice!).join(' ');
+    expect(all).not.toContain('проверено');
+    expect(all).not.toContain('выполнено');
   });
 });
 

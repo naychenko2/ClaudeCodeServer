@@ -493,6 +493,20 @@ export interface FeatureRunMeta {
   approx: boolean;
 }
 
+// Требование, из-за которого принятый финал устарел (фича «История решений»
+// b8e4874c, шаг 1; бэк: FeatureRun.FinalStaleRequirements / FeatureStaleRequirement):
+// финал принят по прежнему списку требований, а с тех пор в эпике появилось новое
+// требование (added) или изменился текст существующего (changed). Фронт не
+// пересчитывает — показывает список сервера в серверном порядке (порядок эпика).
+export interface FeatureFinalStaleRequirement {
+  // Id требования (Acceptance эпика, R1…Rn).
+  id: string;
+  // Текущий текст требования (дословно показывается в плашке).
+  text: string;
+  // Как требование изменилось относительно снимка финала.
+  change: 'added' | 'changed';
+}
+
 export interface FeatureRun {
   featureId: string;
   // B02: метастрока шапки. Аддитивное: старые ответы не несут.
@@ -526,7 +540,17 @@ export interface FeatureRun {
   awaitingHumanReason?: string | null;
   verdicts: FeatureVerdicts;
   progress: number;   // доля решённых витков, 0..1
-  ready: boolean;     // финал закрыт с accepted/accepted_with_remarks
+  // Финал принят И его снимок актуален: устаревший принятый финал в ready не входит
+  // (b8e4874c, шаг 1; бэк: FeatureProjector.BuildCore — ready = finalStale is null
+  // && IsFinalAccepted).
+  ready: boolean;
+  // «Финал устарел» (b8e4874c): снимок принятого финала (R-копии final.Acceptance)
+  // отстал от требований эпика. null/поля нет — снимок актуален или финал не принят
+  // (пустого списка бэк не даёт). Непустой — мерж закрыт до повторной приёмки: тег
+  // страницы «финал устарел», плашка FeatureFinalStaleNotice, 409 final_stale на
+  // попытку мержа. Порядок — как вернул сервер (по эпику), фронт не пересортировывает.
+  // Аддитивное: старые ответы поля не несут — UI обязан пережить отсутствие.
+  finalStaleRequirements?: FeatureFinalStaleRequirement[] | null;
   // Конвейер: 8 стадий в порядке жизненного цикла (cut → design → plan → prod → review → qa →
   // final → merge); design необязательна — без задач её сегмент skipped (W4-DES-B).
   stages?: FeatureStage[];

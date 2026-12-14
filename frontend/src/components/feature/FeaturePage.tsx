@@ -9,7 +9,7 @@ import { buildNavMarks } from '../../lib/featureNavMarks';
 import { getBackNav, clearBackNav, registerFeaturePage, recordFeatureReturn } from '../../lib/featureBackNav';
 import { useFeaturesIndex } from '../../lib/featuresIndex';
 import { api } from '../../lib/api';
-import { featureStatusTag, featureDisplayState } from '../../lib/chatGroups';
+import { featureStatusTag, featureDisplayState, FINAL_STALE_STATUS } from '../../lib/chatGroups';
 import { openChatById } from '../../lib/openChat';
 import { openTaskInSection } from '../../lib/tasks';
 import { showToast } from '../../lib/toast';
@@ -36,6 +36,7 @@ import { FeaturePageMobile } from './FeaturePageMobile';
 import { buildFeatureHeaderModel } from './FeaturePageHeroModel';
 import { FeatureFirstScreen } from './FeatureFirstScreen';
 import { FeatureCoverageNotice } from './FeatureCoverageNotice';
+import { FeatureFinalStaleNotice } from './FeatureFinalStaleNotice';
 import { FeatureProcessGraphSection } from './FeatureProcessGraphSection';
 import { FeatureStageArea, resolveSelectedStage, stageTasksOf, type StageSelection } from './FeatureStageArea';
 import { FeatureStageScreen } from './FeatureStageScreen';
@@ -152,9 +153,11 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
   // скажет его один раз (activeStage ниже, тот же источник brief.now.stage).
   let tag: FeatureRunTag | null = null;
   if (page.status === 'ok' && page.page.run.state) {
+    // b8e4874c, шаг 3: непустой finalStaleRequirements — тег страницы говорит
+    // «финал устарел» вместо «не начата» (мерж закрыт до повторной приёмки).
     tag = featurePageStatusTag(page.page.run.state, {
       holdReason: page.page.run.hold?.reason, queue: page.page.run.queue,
-    });
+    }, (page.page.run.finalStaleRequirements?.length ?? 0) > 0);
   } else if (feature) {
     tag = toRunTag(featureStatusTag(feature));
   }
@@ -235,6 +238,8 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
   // его только показывает; без решения при хвосте «Мерж» неактивен (и гард ниже).
   // 409 с машинным кодом tail_* — не закрытие и не красная ошибка: диалог ждёт
   // новый выбор по перечитанным рискам (FS-XT1, TasksController.cs:1645,1670).
+  // 409 final_stale (b8e4874c, шаг 3) — мерж отложен: тост + перезапрос страницы
+  // (плашка и тег говорят о причинах), диалог закрыт, mergeError не пишется.
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergePending, setMergePending] = useState(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
@@ -281,7 +286,14 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
     } catch (e) {
       const err = e as Error & { status?: number; body?: { code?: string } };
       const code = err.status === 409 ? err.body?.code : undefined;
-      if (code === 'tail_decision_required' || code === 'tail_withdraw_not_applied') {
+      if (code === 'final_stale') {
+        // Финал устарел (b8e4874c, шаг 3): мерж закрыт до повторной приёмки финала.
+        // Это не сбой: диалог закрывается, страница перезапрашивается (появятся
+        // плашка «финал устарел» и тег), mergeError не пишется.
+        showToast('Мерж отложен', `${FINAL_STALE_STATUS} — проверьте требования на странице фичи`);
+        refetchFeaturePage(featureId);
+        closeMergeDialog();
+      } else if (code === 'tail_decision_required' || code === 'tail_withdraw_not_applied') {
         // Хвост требует решения (или изменился, пока шёл запрос): диалог остаётся
         // открытым, это не сбой сети и не красная ошибка. Выбор сбрасывается,
         // риски перечитываются перезапросом страницы; при «изменился» — предупреждение.
@@ -647,6 +659,18 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
                 из run (серверный счёт 3A, тот же, что у карточки плана): без
                 пересчёта и без гейта запуска */}
             <FeatureCoverageNotice ids={run?.uncoveredRequirementIds} style={{ marginTop: SP.sm, marginBottom: SP.md }} />
+            {/* b8e4874c, шаг 3: «финал устарел» — мерж закрыт до повторной приёмки
+                финала по текущему списку требований. Список — серверный (run, шаг 1
+                бэка), без пересчёта; порядок — как вернул сервер. Вставка — там же,
+                где плашка непокрытых требований (один приём на обе раскладки). */}
+            <FeatureFinalStaleNotice
+              requirements={run?.finalStaleRequirements}
+              finalTask={run?.final}
+              featureId={featureId}
+              featureTitle={title}
+              projectId={projectId}
+              style={{ marginTop: SP.sm, marginBottom: SP.md }}
+            />
             {body}
           </>)}
         </div>

@@ -150,9 +150,10 @@ async function errorCount(page: Page): Promise<number> {
 // Строки каталога персон. Шаг H (М2): на мобиле список — выдвижной ящик, строки
 // видны только в открытом ящике (открывается карманом «Открыть каталог персон»).
 // Спек гоняется по обоим бандлам (прод :80 — рельс в aside, дев — ящик), поэтому
-// область выбирается по видимости, а не по ширине.
+// область выбирается по видимости, а не по ширине. Обёртка строки — div с
+// [data-persona-id] (шаг F), не button: селектор тег-независим (доработка H, К1).
 async function personaCatalogRows(page: Page) {
-  const aside = page.locator('aside[aria-label="Каталог персон"] button[data-persona-id]');
+  const aside = page.locator('aside[aria-label="Каталог персон"] [data-persona-id]');
   if (await aside.first().isVisible().catch(() => false)) return aside;
   const drawer = page.locator('[role="dialog"][aria-label="Каталог персон"]');
   if (!(await drawer.isVisible().catch(() => false))) {
@@ -162,7 +163,7 @@ async function personaCatalogRows(page: Page) {
       await expect(drawer).toBeVisible({ timeout: 10_000 });
     }
   }
-  return drawer.locator('button[data-persona-id]');
+  return drawer.locator('[data-persona-id]');
 }
 
 // Строки каталога специальностей — та же двойственность: aside (старый бандл)
@@ -170,7 +171,7 @@ async function personaCatalogRows(page: Page) {
 async function specialtyCatalogRows(page: Page) {
   const rows = page.locator('[data-testid="specialty-row"]');
   if (await rows.first().isVisible().catch(() => false)) return rows;
-  const pocket = page.getByRole('button', { name: /Открыть каталог/ });
+  const pocket = page.getByRole('button', { name: 'Открыть каталог специальностей', exact: true });
   if (await pocket.isVisible().catch(() => false)) {
     await pocket.click();
     await expect(page.locator('[role="dialog"]')).toBeVisible({ timeout: 10_000 });

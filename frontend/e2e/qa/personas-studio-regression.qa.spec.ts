@@ -195,11 +195,11 @@ async function openScreen(page: Page, key: string) {
       await openApp(page, '#/specialties');
       if (!isWide(page)) {
         // Мобильная ветка (шаг H, М2): список — ящик-каталог из кармана.
-        await page.getByRole('button', { name: /Открыть каталог/ }).click();
+        await page.getByRole('button', { name: 'Открыть каталог специальностей', exact: true }).click();
         await expect(page.getByRole('dialog', { name: /Каталог/ })).toBeVisible();
         break;
       }
-      await expect(page.locator('aside[aria-label="Каталог специальностей"]')).toBeVisible();
+      await expect(page.locator('[aria-label="Каталог специальностей"]')).toBeVisible();
       break;
     case 'specialty-profile':
       await openApp(page, '#/specialties/designer');
@@ -271,7 +271,7 @@ test('п.1: «Специальности» из студии переключа�
 
   // Чип области студии «Специальности» (шаг F) — реальный переключатель раздела хаба.
   await openSpecialtiesFromStudio(page);
-  await expect(page.locator('aside[aria-label="Каталог специальностей"]')).toBeVisible();
+  await expect(page.locator('[aria-label="Каталог специальностей"]')).toBeVisible();
   await expect(page).toHaveURL(/#\/specialties$/);
   await expect(page.locator('aside[aria-label="Каталог персон"]')).toHaveCount(0);
 
@@ -290,7 +290,7 @@ test('п.1б: мостик «Специальность» визитки вед�
   watchErrors(page, 'п.1б');
   await openPersonaCard(page, globalPersonaId);
   await page.getByTestId('profile-specialty').click();
-  await expect(page.locator('aside[aria-label="Каталог специальностей"]')).toBeVisible();
+  await expect(page.locator('[aria-label="Каталог специальностей"]')).toBeVisible();
   await expect(page).toHaveURL(/#\/specialties\/designer$/);
   await expect(page.getByRole('heading', { name: 'Дизайнер', exact: true })).toBeVisible();
 });
@@ -392,7 +392,7 @@ test('мобила 390: вход в персону через ящик-ката�
   await openApp(page, '#/specialties/designer');
   await expect(page.getByRole('heading', { name: 'Дизайнер', exact: true })).toBeVisible();
   // Возврат к каталогу специальностей — через карман-ящик.
-  await page.getByRole('button', { name: /Открыть каталог/ }).click();
+  await page.getByRole('button', { name: 'Открыть каталог специальностей', exact: true }).click();
   await page.getByRole('button', { name: /^Обзор/ }).first().click();
   await expect(page.getByRole('heading', { name: /Ваши специальности/ })).toBeVisible();
 });

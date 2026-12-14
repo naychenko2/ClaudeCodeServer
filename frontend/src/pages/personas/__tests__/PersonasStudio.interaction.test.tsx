@@ -5,8 +5,11 @@
 // Мутации, на которых кейсы краснеют:
 // — PersonaRow перестаёт звать onOpen (клик не открывает профиль);
 // — строка «Специальность» теряет переход к разделу специальностей;
-// — «Поговорить» перестаёт создавать чат персоны.
-import { act } from 'react';
+// — «Поговорить» перестаёт создавать чат персоны;
+// — у мобильного старта centerBody снят гейт activeTab === 'overview'
+//   («Активность»/«Память» ящика не открывают ленту и память);
+// — у centerBody снята ветка team без проекта (вместо EmptyState — обзор).
+import { act, createElement } from 'react';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Persona, Project } from '../../../types';
 
@@ -36,7 +39,14 @@ vi.mock('../../../lib/breakpoints', async (importOriginal) => {
 vi.mock('../../../features/personas/personasActivity', () => ({
   usePersonasActivity: () => ({ items: m.activity, loading: false }),
 }));
-vi.mock('../../../features/personas/PersonaActivityFeed', () => ({ PersonaActivityFeed: () => null }));
+// Маркеры веток-представлений (доработка H, К3): кейсы ящика проверяют, что
+// строка «Активность» ведёт в ленту, а «Память» — в TeamMemoryView
+vi.mock('../../../features/personas/PersonaActivityFeed', () => ({
+  PersonaActivityFeed: () => createElement('div', { 'data-testid': 'activity-feed' }),
+}));
+vi.mock('../team/TeamMemoryView', () => ({
+  TeamMemoryView: () => createElement('div', { 'data-testid': 'team-memory' }),
+}));
 vi.mock('../wizard', () => ({ PersonaWizard: () => null }));
 vi.mock('../../../features/personas/TeamCommandCenter', () => ({ makeLead: () => Promise.resolve() }));
 vi.mock('../../../features/workflowTemplates/WorkflowTemplatesEditor', () => ({ WorkflowTemplatesEditor: () => null }));
@@ -178,6 +188,84 @@ describe('клики студии', () => {
     expect(textOf(container)).toContain('Разделы персоны');
     expect(findNodeByAttr(body as never, 'aria-label', 'Каталог персон')).toBeNull();
     expect(textOf(pocket!)).toContain('Светлана');
+    act(() => root.unmount());
+  });
+
+  // Доработка H, К3: вкладки-представления на мобиле живут строками ящика —
+  // «Активность» открывает ленту, «Память» (team при проекте) — память команды,
+  // «Обзор» возвращает в обзор раздела
+  it('ящик ведёт в представления: «Активность» — лента, «Память» — память, «Обзор» возвращает', () => {
+    m.mobile = true;
+    m.width = 360;
+    const { root, container } = mount(<PersonasStudio project={PROJECT} initialArea="team" />);
+    const body = (globalThis as unknown as { document: { body: unknown } }).document.body;
+    const pocket = findNodeByAttr(container, 'aria-label', 'Открыть каталог персон');
+    expect(pocket).not.toBeNull();
+    // Старт — обзор команды
+    expect(textOf(container)).toContain('Команда «Мастерская»');
+
+    // «Активность» — лента, ящик закрыт
+    click(pocket!);
+    const actRow = findNodeByAttr(
+      findNodeByAttr(body as never, 'aria-label', 'Каталог персон') as never,
+      'aria-label', 'Активность');
+    expect(actRow, 'строка «Активность» не нарисована в ящике').not.toBeNull();
+    click(actRow!);
+    expect(findNodeByAttr(body as never, 'aria-label', 'Каталог персон')).toBeNull();
+    expect(findNodeByAttr(container, 'data-testid', 'activity-feed'), 'лента не открылась').not.toBeNull();
+
+    // «Память» — TeamMemoryView
+    click(pocket!);
+    const memRow = findNodeByAttr(
+      findNodeByAttr(body as never, 'aria-label', 'Каталог персон') as never,
+      'aria-label', 'Память');
+    expect(memRow, 'строка «Память» не нарисована в ящике').not.toBeNull();
+    click(memRow!);
+    expect(findNodeByAttr(container, 'data-testid', 'team-memory'), 'память не открылась').not.toBeNull();
+    expect(findNodeByAttr(container, 'data-testid', 'activity-feed')).toBeNull();
+
+    // «Обзор» возвращает в обзор раздела
+    click(pocket!);
+    const homeRow = findNodeByAttr(
+      findNodeByAttr(body as never, 'aria-label', 'Каталог персон') as never,
+      'aria-label', 'Обзор');
+    expect(homeRow, 'строка «Обзор» не нарисована в ящике').not.toBeNull();
+    click(homeRow!);
+    expect(textOf(container)).toContain('Команда «Мастерская»');
+    expect(findNodeByAttr(container, 'data-testid', 'team-memory')).toBeNull();
+    act(() => root.unmount());
+  });
+
+  // Доработка H, К3: та же строка в глобальной области ведёт в глобальную
+  // ленту; «Память» у global нет — вкладка не существует
+  it('ящик глобальной области: «Активность» открывает ленту, «Память» нет', () => {
+    m.mobile = true;
+    m.width = 360;
+    const { root, container } = mount(<PersonasStudio initialArea="global" />);
+    const body = (globalThis as unknown as { document: { body: unknown } }).document.body;
+    const pocket = findNodeByAttr(container, 'aria-label', 'Открыть каталог персон');
+    click(pocket!);
+    const actRow = findNodeByAttr(
+      findNodeByAttr(body as never, 'aria-label', 'Каталог персон') as never,
+      'aria-label', 'Активность');
+    expect(actRow).not.toBeNull();
+    click(actRow!);
+    expect(findNodeByAttr(container, 'data-testid', 'activity-feed')).not.toBeNull();
+    // В глобальной области строки «Память» нет
+    click(pocket!);
+    const drawer = findNodeByAttr(body as never, 'aria-label', 'Каталог персон');
+    expect(findNodeByAttr(drawer as never, 'aria-label', 'Память')).toBeNull();
+    act(() => root.unmount());
+  });
+
+  // Доработка H, К4: команда без проекта не открывается и на мобиле — тот же
+  // EmptyState, что на десктопе, а не обзор с глобальными данными
+  it('мобил, team без проекта — «Команда открывается в проекте»', () => {
+    m.mobile = true;
+    m.width = 360;
+    const { root, container } = mount(<PersonasStudio initialArea="team" />);
+    expect(textOf(container)).toContain('Команда открывается в проекте');
+    expect(textOf(container)).not.toContain('Ваши персоны');
     act(() => root.unmount());
   });
 

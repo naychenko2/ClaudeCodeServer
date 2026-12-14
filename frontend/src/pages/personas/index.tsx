@@ -15,7 +15,7 @@
 // • третья область «Специальности» — переход в собственный раздел хаба: реальный
 //   переключает хост-экран (onOpenSpecialties), студия лишь просит об этом.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ChevronDown, Copy, PanelLeft, Pencil, Plus, Trash2, User, Users } from 'lucide-react';
+import { Activity, ArrowLeft, Brain, ChevronDown, Copy, PanelLeft, Pencil, Plus, Trash2, User, Users } from 'lucide-react';
 import type { Persona, Project, Session, SpecialtyCatalogEntry } from '../../types';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { PageCanvas } from '../../components/ui/PageCanvas';
@@ -361,6 +361,21 @@ export function PersonasStudio({
     </div>
   );
 
+  // Область «Команда» без проекта — пустое состояние (доработка H, К4): одно
+  // на десктоп и мобилу. Мобильный центр возвращает его до обзора раздела,
+  // десктопный — на прежнем месте (после ветки global), где проверка ещё и
+  // сужает project для веток команды
+  const teamEmptyState = (
+    <EmptyState
+      icon={<Users size={22} strokeWidth={ICON_STROKE} />}
+      title="Команда открывается в проекте"
+      subtitle="Переключитесь на проект или создайте его в разделе «Проекты» — команда живёт рядом с ним."
+      inline
+      isMobile={isMobile}
+      action={<Button variant="ghost" size="sm" onClick={() => navPush({ screen: 'projects' })}>К проектам</Button>}
+    />
+  );
+
   const centerBody = () => {
     if (!ready && allPersonas.length === 0) {
       return <div style={{ padding: SP.xxl }}><EmptyState icon={<Users size={22} strokeWidth={ICON_STROKE} />}
@@ -423,9 +438,18 @@ export function PersonasStudio({
         />
       );
     }
+    // Команда без проекта не открывается и на мобиле (доработка H, К4): раньше
+    // мобильный обзор перехватывал этот случай и под выбором «Команда»
+    // показывал глобальные данные — до обзора возвращается тот же EmptyState,
+    // что и в десктопной ветке ниже
+    if (isMobile && area === 'team' && !project) {
+      return teamEmptyState;
+    }
     // Мобильный старт без выбранной записи (шаг H, М2) — обзор раздела:
     // сводка, недавние и карточка-подсказка, а не список и не «Выберите…»
-    if (isMobile) {
+    // Гейт по вкладке (доработка H, К3): строки «Активность»/«Память» ящика
+    // уводят в существующие ветки ниже — лента и память команды
+    if (isMobile && activeTab === 'overview') {
       return (
         <PersonasMobileOverview
           allPersonas={allPersonas}
@@ -477,16 +501,7 @@ export function PersonasStudio({
     }
 
     if (!project) {
-      return (
-        <EmptyState
-          icon={<Users size={22} strokeWidth={ICON_STROKE} />}
-          title="Команда открывается в проекте"
-          subtitle="Переключитесь на проект или создайте его в разделе «Проекты» — команда живёт рядом с ним."
-          inline
-          isMobile={isMobile}
-          action={<Button variant="ghost" size="sm" onClick={() => navPush({ screen: 'projects' })}>К проектам</Button>}
-        />
-      );
+      return teamEmptyState;
     }
     if (teamTab === 'memory') {
       return <TeamMemoryView project={project} stripe={C.accent} />;
@@ -685,12 +700,64 @@ export function PersonasStudio({
           }
           name="Обзор"
           subtitle="сводка раздела"
-          selected={!selected}
+          selected={!selected && activeTab === 'overview'}
           ariaLabel="Обзор"
-          onOpen={() => { openHome(); closeCatalog(); }}
+          // Доработка H, К3: вкладка сбрасывается — openHome выбор не возвращает;
+          // без changeTab из ленты на мобиле не было выхода
+          onOpen={() => { openHome(); changeTab('overview'); closeCatalog(); }}
         />
       ),
     },
+    // Входы в представления вкладки (доработка H, К3): на мобиле у студии нет
+    // тулбара с PillSwitch — «Активность» (global и team) и «Память» (team при
+    // проекте) живут строками ящика; механика как у «Обзор»: вкладка, сброс
+    // выбора и закрытие ящика
+    {
+      key: '__activity',
+      name: 'Активность',
+      render: () => (
+        <ListRow
+          isMobile
+          avatar={
+            <span aria-hidden style={{
+              width: 32, height: 32, borderRadius: R.md, flexShrink: 0,
+              background: C.bgSelected, color: C.textSecondary,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+            }}>
+              <Activity size={16} strokeWidth={ICON_STROKE} />
+            </span>
+          }
+          name="Активность"
+          subtitle="лента событий"
+          selected={!selected && activeTab === 'activity'}
+          ariaLabel="Активность"
+          onOpen={() => { openHome(); changeTab('activity'); closeCatalog(); }}
+        />
+      ),
+    },
+    ...(area === 'team' && project ? [{
+      key: '__memory',
+      name: 'Память',
+      render: () => (
+        <ListRow
+          isMobile
+          avatar={
+            <span aria-hidden style={{
+              width: 32, height: 32, borderRadius: R.md, flexShrink: 0,
+              background: C.bgSelected, color: C.textSecondary,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+            }}>
+              <Brain size={16} strokeWidth={ICON_STROKE} />
+            </span>
+          }
+          name="Память"
+          subtitle="общие факты команды"
+          selected={!selected && activeTab === 'memory'}
+          ariaLabel="Память"
+          onOpen={() => { openHome(); changeTab('memory'); closeCatalog(); }}
+        />
+      ),
+    }] : []),
     ...flatPersonas.slice(0, drawerLimit).map(p => ({
       key: p.id,
       name: personaLabel(p, numbers.get(p.id)),

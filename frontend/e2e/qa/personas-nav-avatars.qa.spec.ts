@@ -212,7 +212,7 @@ test('мобильная ширина 360: каталог специальнос
   const errors = await openAs(page, '/#/specialties');
   // Шаг H (М2): список на мобиле — выдвижной ящик из кармана; окно ящика — 8 строк,
   // раскрываем «Показать ещё», чтобы проверить полный каталог
-  const pocket = page.getByRole('button', { name: /Открыть каталог/ });
+  const pocket = page.getByRole('button', { name: 'Открыть каталог специальностей', exact: true });
   if (await pocket.isVisible().catch(() => false)) await pocket.click();
   const more = page.getByRole('button', { name: /Показать ещё/ });
   if (await more.isVisible().catch(() => false)) await more.click();

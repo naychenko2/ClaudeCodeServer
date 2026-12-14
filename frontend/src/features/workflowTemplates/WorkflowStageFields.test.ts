@@ -1,11 +1,17 @@
 // F24: поля настройки этапа — имя со счётчиком, присутствие, промпт со счётчиком и ошибкой,
 // модели «как у специальности»/«своя», радио-карточки молчания, порог с ошибкой, MCP «не выдан персоне».
-// Статический рендер (паттерн WorkflowStageSettings.test).
-import { describe, expect, it, vi } from 'vitest';
+// Шаг 2F: флаг требований фичи (requireRequirements) — «Требования: по ситуации / запросить список»
+// у interview|cut, пустое значение — «по ситуации», у прочих ролей контрола нет.
+// Фича 446f75cc: блок «Тексты этапа» (переименованный промпт + «Оркестратору после доклада»
+// со счётчиком 500/600) и предпросмотр подсказки — макет stage-texts-v1.
+// Статический рендер (паттерн WorkflowStageSettings.test); конкурентность предпросмотра
+// водится раннером reportHintPreview напрямую — он чистый, без DOM.
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { WorkflowStage } from './types';
 import type { Persona } from '../personas/types';
+import type { ReportHintPreviewRequest } from './reportHintPreview';
 
 vi.stubGlobal('window', Object.assign(new EventTarget(), {
   innerWidth: 1280, innerHeight: 900,
@@ -17,9 +23,17 @@ vi.mock('../../lib/presets', async orig => ({ ...(await orig<object>()), usePres
 vi.mock('../../lib/modelTiers', async orig => ({
   ...(await orig<object>()), useTierModels: () => ({ strong: 'Opus 5.5', medium: 'Sonnet 5.5', weak: 'Flash' }),
 }));
+// request() мокаем (та же схема, что в workflowTemplateModel.test.ts): тест задаёт поведение
+// сервера предпросмотра и считает обращения; живых запросов в тесте нет.
+const { request } = vi.hoisted(() => ({ request: vi.fn() }));
+vi.mock('../../lib/offline', async orig => ({ ...(await orig<object>()), request }));
 
-const { StageFields, mcpNotGranted } = await import('./WorkflowStageFields');
+const { StageFields, mcpNotGranted, ReportHintPreviewResult } = await import('./WorkflowStageFields');
 const { templateSnapshot, canSave, normalizeForSave } = await import('./workflowEditorLogic');
+const {
+  PREVIEW_SAMPLES, DEFAULT_PREVIEW_SAMPLE, buildPreviewRequest, createReportHintPreviewRunner,
+} = await import('./reportHintPreview');
+const { workflowTemplatesApi } = await import('./api');
 
 const noop = () => {};
 const base: WorkflowStage = { role: 'review', presence: 'on', after: ['cut'] };
@@ -59,6 +73,16 @@ describe('поля этапа', () => {
     expect(h).toContain('как у специальности · Opus 5.5');
     expect(h).toContain('Medium · своя');
     expect(h).not.toContain('Strong · своя');
+  });
+
+  it('усилие: под каждой из трёх моделей EffortPicker; пустое — «не задано», выбранное — подпись уровня', () => {
+    const h = html(base);
+    // Считаем именно контролы EffortPicker: слово «Усилие» встречается и в aria-label,
+    // поэтому считаем по aria-label триггеров, а не по всему тексту.
+    expect((h.match(/aria-label="Усилие этапа/g) ?? []).length).toBe(3);
+    expect(h).toContain('не задано');
+    const h2 = html({ ...base, effortStrong: 'xhigh' });
+    expect(h2).toContain('Очень высокий');
   });
 
   it('уровень по умолчанию: Strong/Medium/Weak/как у спец.', () => {
@@ -106,10 +130,294 @@ describe('поля этапа', () => {
     expect(t('strong')).not.toBe(t(null));
   });
 
+  it('снимок dirty учитывает ячейки усилия этапа', () => {
+    const t = (effort: string | null) => templateSnapshot({
+      id: 'g', name: 'n', version: 1, stages: [{ ...cut, effortStrong: effort }],
+    });
+    expect(t('xhigh')).not.toBe(t(null));
+    expect(t(null)).toBe(t(null));
+  });
+
   it('порог 300 блокирует «Сохранить», 30 — нет; defaultTier уходит в тело сохранения', () => {
     const tpl = (n: number) => ({ id: 'g', name: 'n', version: 1, stages: [{ ...cut, stallMinutes: n, defaultTier: 'weak' as const }] });
     expect(canSave(tpl(300))).toBe(false);
     expect(canSave(tpl(30))).toBe(true);
     expect(normalizeForSave(tpl(30)).stages[0].defaultTier).toBe('weak');
+  });
+
+  // ─── Шаг 2F: флаг требований фичи (requireRequirements) ───
+
+  // Сегмент InlineSegmented: нажатие видно по aria-pressed на самой кнопке;
+  // стили кнопки (min-height и пр.) — в её открывающем теге.
+  const buttonTag = (h: string, label: string): string => {
+    const i = h.indexOf(`>${label}</button>`);
+    return i < 0 ? '' : h.slice(h.lastIndexOf('<button', i), i);
+  };
+  const pressedOf = (h: string, label: string): string | null =>
+    /aria-pressed="(true|false)"/.exec(buttonTag(h, label))?.[1] ?? null;
+
+  it('требования: у interview и cut выбор есть; пустое значение и false — «по ситуации», true — «запросить список»', () => {
+    const iv: WorkflowStage = { role: 'interview', presence: 'on' };
+    const h = html(iv);
+    expect(h).toContain('Требования');
+    expect(pressedOf(h, 'По ситуации')).toBe('true');
+    expect(pressedOf(h, 'Запросить список')).toBe('false');
+    const hTrue = html({ ...iv, requireRequirements: true });
+    expect(pressedOf(hTrue, 'Запросить список')).toBe('true');
+    expect(pressedOf(hTrue, 'По ситуации')).toBe('false');
+    expect(pressedOf(html({ ...iv, requireRequirements: false }), 'По ситуации')).toBe('true');
+    // cut — тот же контрол: нарезка уточняет список на своём результате
+    const hc = html({ role: 'cut', presence: 'on', requireRequirements: true });
+    expect(hc).toContain('Требования');
+    expect(pressedOf(hc, 'Запросить список')).toBe('true');
+  });
+
+  it('требования: тач-цель — высота сегментов ≥40 и на десктопе (отклонение c3: было 32)', () => {
+    const h = html({ role: 'interview', presence: 'on' });
+    // Сегменты поля «Требования» с пропом touch: min-height 40 даже на десктопе
+    // (замер Веры, c3-requirements.qa.spec.ts: boundingBox ≥40×40 при вьюпорте 1280).
+    expect(buttonTag(h, 'По ситуации')).toContain('min-height:40px');
+    expect(buttonTag(h, 'Запросить список')).toContain('min-height:40px');
+    // Прочие компактные InlineSegmented формы (исполнитель, уровень) остаются
+    // на дефолте кита 32 — touch это проп конкретного поля, не сдвиг кита.
+    expect(buttonTag(h, 'Специальность')).toContain('min-height:32px');
+    expect(buttonTag(h, 'Strong')).toContain('min-height:32px');
+  });
+
+  it('требования: не привязаны к включению этапа — контрол есть и у выключенного (presence=off)', () => {
+    const h = html({ role: 'interview', presence: 'off', requireRequirements: true });
+    expect(pressedOf(h, 'Запросить список')).toBe('true');
+  });
+
+  it('требования: у прочих ролей контрола нет — флаг не отправляется; чужой флаг из записи canSave ловит', () => {
+    for (const role of ['plan', 'review', 'step']) {
+      const h = html({ role, presence: 'on' });
+      expect(h).not.toContain('Требования');
+      expect(h).not.toContain('Запросить список');
+    }
+    // Чужой флаг (битая/старая запись) не доходит до сервера: stageErrors блокирует «Сохранить»
+    const tpl = { id: 'g', name: 'n', version: 1, stages: [{ role: 'plan', presence: 'on', requireRequirements: true }] };
+    expect(canSave(tpl)).toBe(false);
+    // interview/cut с флагом (true и false) — легальны
+    expect(canSave({ ...tpl, stages: [{ role: 'interview', presence: 'on', requireRequirements: true }] })).toBe(true);
+    expect(canSave({ ...tpl, stages: [{ role: 'cut', presence: 'on', requireRequirements: false }] })).toBe(true);
+  });
+
+  it('снимок dirty знает флаг требований; normalizeForSave проносит его в тело сохранения', () => {
+    const snap = (v: boolean | null) => templateSnapshot({
+      id: 'g', name: 'n', version: 1, stages: [{ role: 'interview', presence: 'on', requireRequirements: v }],
+    });
+    expect(snap(true)).not.toBe(snap(null));
+    expect(snap(false)).not.toBe(snap(null));
+    expect(snap(null)).toBe(snap(null));
+    const tpl = { id: 'g', name: 'n', version: 1, stages: [{ role: 'cut', presence: 'on', requireRequirements: true }] };
+    expect(normalizeForSave(tpl).stages[0].requireRequirements).toBe(true);
+  });
+});
+
+// ── Фича 446f75cc: блок «Тексты этапа» и предпросмотр подсказки оркестратору ──
+
+describe('тексты этапа: переименование и второе поле', () => {
+  it('блок собран: заголовок «Тексты этапа», два поля со счётчиками 4000 и 600', () => {
+    const h = html(base);
+    expect(h).toContain('Тексты этапа');
+    expect(h).toContain('Исполнителю при постановке');
+    expect(h).toContain('Оркестратору после доклада');
+    expect(h).not.toContain('Промпт этапа');
+    expect(h).toContain('0 / 4000');
+    expect(h).toContain('0 / 600');
+  });
+
+  it('первое поле: новая подпись и пояснение, счётчик 4000 и placeholder сохранены', () => {
+    const h = html({ ...base, prompt: 'x'.repeat(63) });
+    expect(h).toContain('63 / 4000');
+    expect(h).toContain('Текст появится после правил в разделе «Этап». Правила останутся в силе');
+    expect(h).toContain('Что добавить к правилам этого этапа');
+  });
+
+  it('второе поле: рекомендация 300–500 и placeholder пустого поля', () => {
+    const h = html(base);
+    expect(h).toContain('Что сверить перед следующим действием? Рекомендуем 300–500 знаков.');
+    expect(h).toContain('Если оставить поле пустым, останется стандартная подсказка');
+    expect(h).toContain('Например, какие доказательства проверить…');
+  });
+
+  it('merge: без второго поля и предпросмотра — одно прежнее поле', () => {
+    const h = html({ role: 'merge', presence: 'on' });
+    expect(h).toContain('Исполнителю при постановке');
+    expect(h).not.toContain('Оркестратору после доклада');
+    expect(h).not.toContain('Предпросмотр');
+    expect(h).not.toContain('Тексты этапа');
+  });
+
+  it('режим чтения: тексты readonly, но доступных изменений черновика нет; просмотр не запрещён', () => {
+    const h = html({ ...base, onReportPrompt: 'сверь снимки' }, { readOnly: true });
+    // оба TextArea в readonly: текст выделяется, но не правится (React SSR печатает
+    // атрибут как readOnly="")
+    expect((h.match(/readOnly/g) ?? []).length).toBe(2);
+    expect(h).not.toContain('Убрать этап');
+    // предпросмотр только читает: выбор и кнопка остаются живыми
+    expect(h).toContain('Предпросмотр');
+    expect(h).not.toContain('aria-disabled');
+  });
+});
+
+describe('счётчик подсказки: пороги 500 и 600', () => {
+  const hintHtml = (v: string) => html({ ...base, onReportPrompt: v });
+
+  it('одни пробелы — «0 / 600»; длина считается после обрезки краёв', () => {
+    expect(hintHtml('   ')).toContain('0 / 600');
+    expect(hintHtml(`  ${'а'.repeat(10)}  `)).toContain('10 / 600');
+  });
+
+  it('500 — без предупреждений; 501 — предупреждение в тоне warningText у строки и счётчика', () => {
+    const ok = hintHtml('а'.repeat(500));
+    expect(ok).toContain('500 / 600');
+    expect(ok).not.toContain('Лучше уложиться');
+    expect(ok).not.toContain('Достигнут лимит');
+    const w = hintHtml('а'.repeat(501));
+    expect(w).toContain('501 / 600');
+    expect(w).toContain('Лучше уложиться в 500 знаков. Сохранить можно.');
+    expect(w).toContain('color:var(--c-warning-text)');
+  });
+
+  it('600 — «Достигнут лимит. Сохранить можно.»; ошибки нет', () => {
+    const h = hintHtml('а'.repeat(600));
+    expect(h).toContain('600 / 600');
+    expect(h).toContain('Достигнут лимит. Сохранить можно.');
+    expect(h).not.toContain('Сократите текст');
+  });
+
+  it('601 — «Лишних знаков: 1» и состояние ошибки; ввод не обрезан', () => {
+    const full = 'а'.repeat(601);
+    const h = hintHtml(full);
+    expect(h).toContain('601 / 600');
+    expect(h).toContain('Сократите текст до 600 знаков. Лишних знаков: 1.');
+    expect(h).toContain(full); // вставку не обрезают
+    expect(h).toContain('aria-invalid="true"');
+    expect(h).toContain('var(--c-danger-border)');
+  });
+});
+
+describe('предпросмотр: примеры, тело запроса и вывод ответа', () => {
+  const req = (over: Partial<ReportHintPreviewRequest> = {}): ReportHintPreviewRequest => ({
+    role: 'review', stageId: 'review', title: null, lane: null, onReportPrompt: 'сверь текст', sample: 'done', ...over,
+  });
+  // Промисы раннера разрешаются в микрозадачах; macrotask-разрядка их гарантированно вылавливает.
+  const flush = () => new Promise<void>(r => setTimeout(r, 0));
+
+  beforeEach(() => { request.mockReset(); });
+
+  it('четыре исхода, пример по умолчанию — «Шаг сдан»; блок подписан', () => {
+    expect(DEFAULT_PREVIEW_SAMPLE).toBe('done');
+    expect(PREVIEW_SAMPLES.map(s => s.value)).toEqual(['done', 'returned', 'accepted', 'search']);
+    const h = html(base);
+    for (const label of ['Шаг сдан', 'Возврат на доработку', 'Проверка пройдена', 'Поиск завершён']) {
+      expect(h).toContain(label);
+    }
+    expect(h).toContain('Пример исхода');
+    expect(h).toContain('Предпросмотр');
+  });
+
+  it('до запроса — подсказка, что задача не создастся', () => {
+    expect(html(base)).toContain('Выберите исход и нажмите «Предпросмотр». Задача не создастся.');
+  });
+
+  it('один POST на нажатие: тело из черновика, Prompt не передаётся, шаблон не сохраняется', async () => {
+    request.mockResolvedValue({ text: 'текст подсказки' });
+    const saveSpy = vi.spyOn(workflowTemplatesApi, 'saveTemplate');
+    const runner = createReportHintPreviewRunner(r => workflowTemplatesApi.reportHintPreview(r), () => {});
+    runner.note('k1');
+    const stage: WorkflowStage = { ...base, prompt: 'секретный текст исполнителю', onReportPrompt: 'сверь текст' };
+    expect(runner.run(buildPreviewRequest(stage, 'done'))).toBe(true);
+    // повторный клик при загрузке не шлёт второй запрос
+    expect(runner.run(buildPreviewRequest(stage, 'done'))).toBe(false);
+    await flush();
+    expect(request).toHaveBeenCalledTimes(1);
+    const [url, opts] = request.mock.calls[0] as [string, { method?: string; body?: string }];
+    expect(url).toBe('/workflow-templates/report-hint-preview');
+    expect(opts.method).toBe('POST');
+    expect(JSON.parse(opts.body!)).toEqual({
+      role: 'review', stageId: 'review', title: null, lane: null, onReportPrompt: 'сверь текст', sample: 'done',
+    });
+    expect(JSON.stringify(opts.body)).not.toContain('секретный текст исполнителю');
+    expect(saveSpy).not.toHaveBeenCalled();
+    saveSpy.mockRestore();
+  });
+
+  it('пустое поле допускает стандартный пример: тело уходит с пустым onReportPrompt', async () => {
+    request.mockResolvedValue({ text: 'стандартная подсказка' });
+    const runner = createReportHintPreviewRunner(r => workflowTemplatesApi.reportHintPreview(r), () => {});
+    runner.note('k1');
+    expect(runner.run(buildPreviewRequest({ ...base, onReportPrompt: null }, 'done'))).toBe(true);
+    await flush();
+    const body = JSON.parse(((request.mock.calls[0] as [string, { body?: string }])[1].body!));
+    expect(body.onReportPrompt).toBe('');
+    // кнопка при пустом поле не отключена: в образце — пометка о стандартной подсказке
+    expect(html(base)).not.toContain('aria-disabled');
+    const h = renderToStaticMarkup(createElement(ReportHintPreviewResult, { text: 'стандартная подсказка', fieldEmpty: true }));
+    expect(h).toContain('Поле пустое. Ниже — стандартная подсказка');
+    expect(h).toContain('стандартная подсказка');
+  });
+
+  it('смена примера не шлёт запрос; ответ только у последней версии, запоздалые игнорируются', async () => {
+    const resolvers: Array<(v: { text: string }) => void> = [];
+    const rejecters: Array<(e: Error) => void> = [];
+    const fetchText = vi.fn(() => new Promise<{ text: string }>((res, rej) => {
+      resolvers.push(res); rejecters.push(rej);
+    }));
+    const runner = createReportHintPreviewRunner(fetchText, () => {});
+    runner.note('k1');
+    runner.run(req({ onReportPrompt: 'старый текст' })); // запрос 1
+    runner.note('k2'); // смена текста сбросила ответ и аннулировала запрос 1; запроса нет
+    expect(fetchText).toHaveBeenCalledTimes(1);
+    expect(runner.view()).toEqual({ status: 'idle' });
+    runner.run(req({ onReportPrompt: 'новый текст', sample: 'returned' })); // запрос 2
+    expect(fetchText).toHaveBeenCalledTimes(2);
+    // ответы приходят в обратном порядке: сначала свежий, потом старый
+    resolvers[1]({ text: 'свежий результат' });
+    await flush();
+    expect(runner.view()).toEqual({ status: 'ready', text: 'свежий результат' });
+    resolvers[0]({ text: 'устаревший результат' });
+    await flush();
+    expect(runner.view()).toEqual({ status: 'ready', text: 'свежий результат' });
+    // запоздалая ошибка старого запроса тоже игнорируется
+    rejecters[0](new Error('сеть'));
+    await flush();
+    expect(runner.view()).toEqual({ status: 'ready', text: 'свежий результат' });
+  });
+
+  it('пустой ответ и отказ — повтор той же кнопкой; допустимый черновик можно сохранить', async () => {
+    let calls = 0;
+    const fetchText = vi.fn(async () => {
+      calls++;
+      if (calls === 1) return { text: '   ' }; // пустой ответ
+      if (calls === 2) throw new Error('сеть'); // отказ
+      return { text: 'третья попытка' };
+    });
+    const runner = createReportHintPreviewRunner(fetchText, () => {});
+    runner.note('k1');
+    runner.run(req());
+    await flush();
+    expect(runner.view()).toEqual({ status: 'failed' });
+    runner.run(req({ onReportPrompt: 'ввод не потерян' })); // повтор
+    await flush();
+    expect(runner.view()).toEqual({ status: 'failed' });
+    runner.run(req({ onReportPrompt: 'ввод не потерян' }));
+    await flush();
+    expect(runner.view()).toEqual({ status: 'ready', text: 'третья попытка' });
+    expect(fetchText).toHaveBeenCalledTimes(3);
+    // сбой предпросмотра не блокирует сохранение допустимого черновика
+    const draft = { id: 'g', name: 'n', version: 1, stages: [{ ...cut, onReportPrompt: 'ввод не потерян' }] };
+    expect(canSave(draft)).toBe(true);
+  });
+
+  it('ответ выводится целиком простым текстом, без разбора', () => {
+    const text = '### Подсказка по докладу\nФича 12 «Мобильное меню». Задача 18, шаг сдан.\n<b>не разметка</b> — длинный идентификатор: 446f75cc349646ad9b6dc40e2659b2cf';
+    const h = renderToStaticMarkup(createElement(ReportHintPreviewResult, { text, fieldEmpty: false }));
+    expect(h).toContain('Пример для оркестратора · Только чтение');
+    expect(h).not.toContain('<b>');
+    const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    expect(h).toContain(escaped);
   });
 });

@@ -9,6 +9,9 @@ import { markGenPanelDismissed } from '../../lib/genPanelDismissed';
 import { REVEAL_PANEL_EVENT, useSlotItem, type RevealPanelDetail, type WorkspacePanelDefCtx } from '../../lib/subsystems/registryCore';
 import { useGenerationSheet } from '../generation/GenerationPanel';
 import { ContextPanelHost } from '../generation/ContextPanelHost';
+// K6 (M2-S0): пока мобильную шторку держит страница воркспейса, этот слушатель
+// уступает — иначе два слушателя REVEAL_PANEL_EVENT дают двойное открытие
+import { mobileSheetHostActive } from '../../pages/workspace/mobilePanels';
 
 // Запрос ловим на уровне модуля: хост мог смонтироваться уже после события
 // Запрос несёт чат: просьба другого чата шторку этого не поднимает. Без sessionId — любому
@@ -26,6 +29,8 @@ export const takeSheetRequest = (sessionId: string): boolean => {
 export const __resetSheetRequest = () => { wanted = null; };
 if (typeof window !== 'undefined') {
   window.addEventListener(REVEAL_PANEL_EVENT, e => {
+    // K6: показ ведёт мобильная шторка воркспейса — свой слой здесь не поднимаем
+    if (mobileSheetHostActive()) return;
     const d = (e as CustomEvent<Partial<RevealPanelDetail>>).detail;
     if (LIBRARY_KEYS.includes(d?.key as LibraryKey)) {
       wantedLibrary = { key: d!.key as LibraryKey, sessionId: d?.sessionId ?? null };

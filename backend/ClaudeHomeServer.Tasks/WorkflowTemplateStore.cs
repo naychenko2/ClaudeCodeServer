@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Llm; // ModelCellRules — нормализация ячеек усилия этапа
 
 namespace ClaudeHomeServer.Services.Tasks;
 
@@ -99,41 +100,48 @@ public sealed class WorkflowTemplateStore
         return Path.Combine(Path.GetDirectoryName(dataPath)!, "workflow-templates.json");
     }
 
-    // Встроенные пресеты в коде. Id стабильный и производный от ключа: BasedOn проектных
-    // шаблонов ссылается на него, он не должен меняться между перезапусками.
+    // Встроенные пресеты в коде, версия v2 (разрез d605d245 §1.6): этап «Интервью» у всех
+    // пресетов и атрибуты Show/Approval/Executor у интерактивных ролей. Id стабильный и
+    // производный от ключа: BasedOn проектных шаблонов ссылается на него, он не должен
+    // меняться между перезапусками.
     public static WorkflowTemplate BuiltInPreset(string key) => key switch
     {
         FullCycleKey => Preset(key, "Полный цикл",
             "Все этапы конвейера: нарезка, дизайн и QA — по необходимости.",
-            (TaskRoles.Cut, WorkflowStagePresence.On),
-            (TaskRoles.Design, WorkflowStagePresence.Optional),
-            (TaskRoles.Plan, WorkflowStagePresence.On),
-            (TaskRoles.Step, WorkflowStagePresence.On),
-            (TaskRoles.Review, WorkflowStagePresence.On),
-            (TaskRoles.Qa, WorkflowStagePresence.Optional),
-            (TaskRoles.Final, WorkflowStagePresence.On),
-            (TaskRoles.Merge, WorkflowStagePresence.On)),
+            InterviewOptional(),
+            new() { Role = TaskRoles.Cut, Presence = WorkflowStagePresence.On },
+            new() { Role = TaskRoles.Design, Presence = WorkflowStagePresence.Optional, Show = true, Approval = false },
+            new() { Role = TaskRoles.Plan, Presence = WorkflowStagePresence.On, Show = true, Approval = false },
+            new() { Role = TaskRoles.Step, Presence = WorkflowStagePresence.On },
+            new() { Role = TaskRoles.Review, Presence = WorkflowStagePresence.On },
+            new() { Role = TaskRoles.Qa, Presence = WorkflowStagePresence.Optional },
+            new() { Role = TaskRoles.Final, Presence = WorkflowStagePresence.On },
+            new() { Role = TaskRoles.Merge, Presence = WorkflowStagePresence.On }),
         FastTrackKey => Preset(key, "Быстрый трек",
             "Малая фича: без нарезки, дизайна и QA; план — по необходимости.",
-            (TaskRoles.Cut, WorkflowStagePresence.Off),
-            (TaskRoles.Design, WorkflowStagePresence.Off),
-            (TaskRoles.Plan, WorkflowStagePresence.Optional),
-            (TaskRoles.Step, WorkflowStagePresence.On),
-            (TaskRoles.Review, WorkflowStagePresence.On),
-            (TaskRoles.Qa, WorkflowStagePresence.Off),
-            (TaskRoles.Final, WorkflowStagePresence.On),
-            (TaskRoles.Merge, WorkflowStagePresence.On)),
+            new() { Role = TaskRoles.Interview, Presence = WorkflowStagePresence.Off },
+            new() { Role = TaskRoles.Cut, Presence = WorkflowStagePresence.Off },
+            new() { Role = TaskRoles.Design, Presence = WorkflowStagePresence.Off },
+            // План без показа (разрез §1.6): результат plan-задачи не выводится карточкой.
+            new() { Role = TaskRoles.Plan, Presence = WorkflowStagePresence.Optional, Show = false },
+            new() { Role = TaskRoles.Step, Presence = WorkflowStagePresence.On },
+            new() { Role = TaskRoles.Review, Presence = WorkflowStagePresence.On },
+            new() { Role = TaskRoles.Qa, Presence = WorkflowStagePresence.Off },
+            new() { Role = TaskRoles.Final, Presence = WorkflowStagePresence.On },
+            new() { Role = TaskRoles.Merge, Presence = WorkflowStagePresence.On }),
         // Третий пресет — графовой формы (разрез 2 §1.10): две линии шага параллельно и
         // отдельная ветка QA плана. Presence — по образцу full-cycle (съёмные там же, где у
         // него); несъёмные (step/final/merge) — всегда «on», их требует WorkflowRules.
         // Имена qa-этапов (G7, a5d0c76e): qa-plan и qa делят роль (линии у qa нет) — по правилу
         // WorkflowRules у каждого обязателен Title, различный в группе; без них граф показал бы
         // две неотличимые «Проверки». Остальным этапам имени не нужно: их роли в шаблоне уникальны.
-        ParallelCycleKey => GraphPreset(key, "Параллельный цикл",
+        // Атрибуты интерактивных этапов — как у full-cycle (разрез d605d245 §1.6).
+        ParallelCycleKey => Preset(key, "Параллельный цикл",
             "Две линии работы: шаг по бэку и фронту параллельно, проверка плана — отдельной веткой.",
+            InterviewOptional(),
             new() { Role = TaskRoles.Cut, Presence = WorkflowStagePresence.On },
-            new() { Role = TaskRoles.Design, Presence = WorkflowStagePresence.Optional },
-            new() { Role = TaskRoles.Plan, Presence = WorkflowStagePresence.On },
+            new() { Role = TaskRoles.Design, Presence = WorkflowStagePresence.Optional, Show = true, Approval = false },
+            new() { Role = TaskRoles.Plan, Presence = WorkflowStagePresence.On, Show = true, Approval = false },
             new()
             {
                 Id = "qa-plan", Role = TaskRoles.Qa, Presence = WorkflowStagePresence.Optional,
@@ -145,45 +153,73 @@ public sealed class WorkflowTemplateStore
             new() { Id = "qa", Role = TaskRoles.Qa, Presence = WorkflowStagePresence.Optional, After = ["review", "qa-plan"], Title = "Проверка" },
             new() { Role = TaskRoles.Final },
             new() { Role = TaskRoles.Merge }),
-        // Контур штаба (B1, ADR-043 §3): фича чата-штаба идёт планом, затем шагами,
-        // финальной проверкой и мержем. Все этапы «on»: штабная фича не бывает без шагов
-        // и финала — «Запустить» заводит step-задачи, а финал закрывает контур.
+        // Контур штаба (B1, ADR-043 §3): фича чата-штаба идёт интервью (по ситуации), планом,
+        // затем шагами, финальной проверкой и мержем. Все этапы, кроме интервью, «on»: штабная
+        // фича не бывает без шагов и финала — «Запустить» заводит step-задачи, а финал
+        // закрывает контур. План штаба — единственный пресет с согласованием по умолчанию
+        // (разрез d605d245 §1.6: «Согласование по умолчанию включено только там, где оно уже
+        // было») и Executor=staff.
         TeamKey => Preset(key, "Контур штаба",
             "Фича чата-штаба: план, шаги, финальная проверка и мерж.",
-            (TaskRoles.Plan, WorkflowStagePresence.On),
-            (TaskRoles.Step, WorkflowStagePresence.On),
-            (TaskRoles.Final, WorkflowStagePresence.On),
-            (TaskRoles.Merge, WorkflowStagePresence.On)),
+            InterviewOptional(),
+            new() { Role = TaskRoles.Plan, Presence = WorkflowStagePresence.On, Show = true, Approval = true, Executor = WorkflowStageExecutors.Staff },
+            new() { Role = TaskRoles.Step, Presence = WorkflowStagePresence.On },
+            new() { Role = TaskRoles.Final, Presence = WorkflowStagePresence.On },
+            new() { Role = TaskRoles.Merge, Presence = WorkflowStagePresence.On }),
         _ => throw new ArgumentException($"неизвестный встроенный пресет «{key}»", nameof(key)),
+    };
+
+    // Интервью «по ситуации» с показом брифа и без согласования (разрез d605d245 §1.6):
+    // общий этап трёх пресетов; у fast-track интервью выключено (off).
+    private static WorkflowStage InterviewOptional() => new()
+    {
+        Role = TaskRoles.Interview, Presence = WorkflowStagePresence.Optional, Show = true, Approval = false,
     };
 
     public static readonly IReadOnlyList<string> BuiltInKeys =
         [FullCycleKey, FastTrackKey, ParallelCycleKey, TeamKey];
 
-    private static WorkflowTemplate Preset(string key, string name, string description,
-        params (string Role, string Presence)[] stages) => new()
-    {
-        Id = $"builtin-{key}",
-        Name = name,
-        Description = description,
-        Version = 1,
-        BuiltInKey = key,
-        Stages = stages.Select(s => new WorkflowStage { Role = s.Role, Presence = s.Presence }).ToList(),
-    };
-
-    // Графовой пресет: в записи этапа — только то, что отличается от значения по умолчанию
+    // Пресет: в записи этапа — только то, что отличается от значения по умолчанию
     // (id = роль — WorkflowGraph.Normalize; «после» = предыдущий в списке там же; Presence =
     // «on» — в самом WorkflowStage). Порядок списка — топологический: After ссылается только
-    // на более ранние.
-    private static WorkflowTemplate GraphPreset(string key, string name, string description,
+    // на более ранние. Version — версия контента пресета (v2 — интерактивные этапы,
+    // разрез d605d245); FormatVersion файла при этом НЕ растёт (поля аддитивные).
+    private static WorkflowTemplate Preset(string key, string name, string description,
         params WorkflowStage[] stages) => new()
     {
         Id = $"builtin-{key}",
         Name = name,
         Description = description,
-        Version = 1,
+        Version = 2,
         BuiltInKey = key,
         Stages = [.. stages],
+    };
+
+    // Кодовая v1 пресета (до интерактивных этапов, разрез d605d245 §1.7): нужна ТОЛЬКО для
+    // сравнения сохранённой копии при обновлении до v2 (EnsureBuiltIns) — «админ не правил».
+    // Производная от v2: v1 = v2 минус interview-этапы и минус поля Show/Approval/Executor
+    // (v2 построена из v1 только их добавлением). Каталог v1 не отдаёт: живой пресет — v2.
+    private static WorkflowTemplate PresetV1Of(WorkflowTemplate v2) => new()
+    {
+        Id = v2.Id,
+        Name = v2.Name,
+        Description = v2.Description,
+        Version = 1,
+        BuiltInKey = v2.BuiltInKey,
+        Stages = v2.Stages
+            .Where(s => s.Role != TaskRoles.Interview)
+            .Select(s => new WorkflowStage
+            {
+                Role = s.Role, Id = s.Id, Title = s.Title, After = s.After, Lane = s.Lane,
+                Presence = s.Presence, Specialty = s.Specialty, PersonaId = s.PersonaId, Prompt = s.Prompt,
+                // фича 446f75cc: поле входит в производную v1 — иначе копия v1 молча теряла бы его
+                // при сравнении содержимого (разрез f7f0b82b §2.1).
+                OnReportPrompt = s.OnReportPrompt,
+                TierStrong = s.TierStrong, TierMedium = s.TierMedium, TierWeak = s.TierWeak,
+                EffortStrong = s.EffortStrong, EffortMedium = s.EffortMedium, EffortWeak = s.EffortWeak,
+                DefaultTier = s.DefaultTier, DisallowedTools = s.DisallowedTools, McpAllow = s.McpAllow,
+                StallMinutes = s.StallMinutes, StallPolicy = s.StallPolicy,
+            }).ToList(),
     };
 
     // Глобальные шаблоны, затем (если задан projectId) проектные. Копии.
@@ -330,13 +366,29 @@ public sealed class WorkflowTemplateStore
     }
 
     // Пресеты кода, которых нет в файле, добавляются в начало (порядок: full-cycle,
-    // fast-track, parallel-cycle, team).
+    // fast-track, parallel-cycle, team). Сохранённая копия v1, совпадающая с кодовой v1 по
+    // СОДЕРЖИМОМУ (этапы + имя + описание; админ не правил), обновляется до v2 на месте
+    // (разрез d605d245 §1.7): содержимое — кодовый v2, Version — прежний + 1 (монотонно; для
+    // нетронутой копии это 1→2). Правленая копия — в том числе с изменённым только именем или
+    // описанием (доработка P2-1, пункт 3) — остаётся как есть: в редакторе у неё «Доступно
+    // обновление» (WorkflowTemplateMeta.DiffFromPreset > 0), сброс — ResetBuiltIn. Повторный
+    // прогон идемпотентен: обновлённая копия уже не совпадает с v1.
     private static void EnsureBuiltIns(WorkflowTemplateFile file)
     {
         var at = 0;
         foreach (var key in BuiltInKeys)
         {
-            if (!file.Global.Any(t => t.BuiltInKey == key)) file.Global.Insert(at, BuiltInPreset(key));
+            var idx = file.Global.FindIndex(t => t.BuiltInKey == key);
+            if (idx < 0)
+            {
+                file.Global.Insert(at, BuiltInPreset(key));
+            }
+            else if (WorkflowTemplateMeta.SameContent(file.Global[idx], PresetV1Of(BuiltInPreset(key))))
+            {
+                var fresh = BuiltInPreset(key);
+                fresh.Version = file.Global[idx].Version + 1;
+                file.Global[idx] = fresh;
+            }
             at++;
         }
     }
@@ -362,8 +414,16 @@ public sealed class WorkflowTemplateStore
             s.Presence = s.Presence.Trim();
             // Имя этапа (G7): та же нормализация, что проверяет Validate, — «пустая → null».
             s.Title = string.IsNullOrWhiteSpace(s.Title) ? null : s.Title.Trim();
+            // «Оркестратору после доклада» (фича 446f75cc): обрезка краёв, пустая строка → null
+            // (null не записывается — WhenWritingNull на поле; формат старых записей не меняется).
+            s.OnReportPrompt = string.IsNullOrWhiteSpace(s.OnReportPrompt) ? null : s.OnReportPrompt.Trim();
             s.StallPolicy = string.IsNullOrWhiteSpace(s.StallPolicy) ? null : s.StallPolicy.Trim();
             s.StallMinutes = WorkflowRules.NormalizeStall(s.StallMinutes);
+            // Ячейки усилия — trim + нижний регистр, пусто → null (та же нормализация,
+            // что у ячеек усилия специальности: SpecialtySettingsStore.NormalizeSettings).
+            s.EffortStrong = ModelCellRules.NormalizeEffortCell(s.EffortStrong);
+            s.EffortMedium = ModelCellRules.NormalizeEffortCell(s.EffortMedium);
+            s.EffortWeak = ModelCellRules.NormalizeEffortCell(s.EffortWeak);
         }
         return t;
     }

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace ClaudeHomeServer.Models;
 
 // Снимок использования окна лимита подписки в момент времени (из rate_limit_event).
@@ -65,7 +67,18 @@ public record UsageResponse(IReadOnlyList<UsageSnapshot> Snapshots, PlanInfo? Pl
     string? RoutingTarget = null,
     // Порог утилизации недельного окна: аккаунт выводится из ротации и по нему тоже,
     // иначе бейдж соврёт («5ч 35% ниже порога 80%», хотя сработало недельное).
-    double? WeeklyThreshold = null);
+    double? WeeklyThreshold = null,
+    // ProviderLimits — «провайдер исчерпан по лимиту» для строк моделей композера. Ключ есть
+    // ТОЛЬКО у исчерпанного провайдера (см. LlmProviderAvailability.ExhaustedProviders):
+    // стороннего — когда на паузе usage_limit КАЖДЫЙ его доступный аккаунт, claude — когда
+    // исчерпаны все включённые подписки пула. null/пусто — исчерпанных нет (близкий лимит,
+    // rate_limit, сеть, auth и неизвестное сюда не попадают).
+    IReadOnlyDictionary<string, ProviderLimitInfo>? ProviderLimits = null);
+
+// Одна строка блока ProviderLimits: ResetsAt — самый ранний срок сброса лимита среди аккаунтов
+// провайдера (ISO 8601, UTC); поле отсутствует, если провайдер отдал исчерпание без времени.
+public sealed record ProviderLimitInfo(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ResetsAt = null);
 
 // Блок «Локальная модель (Ollama)» для экрана использования. У Ollama нет лимитов/баланса
 // (локальная, бесплатная) — показываем только модель и на какие действия она заведена.

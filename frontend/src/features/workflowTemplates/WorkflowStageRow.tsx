@@ -10,10 +10,10 @@ import { presenceEditable } from './workflowEditorLogic';
 import { presenceTag } from './workflowStripModel';
 import type { WorkflowStage } from './types';
 
-// Подписи ролей этапа (ключи — TaskRoles, разрез §0.3).
+// Подписи ролей этапа (ключи — TaskRoles, разрез §0.3; interview — разрез d605d245 §1.1).
 export const STAGE_ROLE_LABEL: Record<string, string> = {
   cut: 'Разрез', design: 'Дизайн', plan: 'План', step: 'Шаг', review: 'Ревью',
-  qa: 'Проверка', final: 'Финал', merge: 'Слияние',
+  qa: 'Проверка', final: 'Финал', merge: 'Слияние', interview: 'Интервью',
 };
 
 const LANE_OPTIONS = [

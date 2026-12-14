@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Tasks.Journal;
 using ClaudeHomeServer.Services.Tasks.Projector;
@@ -54,18 +55,26 @@ public sealed class FeatureWatchService(
     FeatureJournalStore journal,
     IServiceProvider services,
     IConfiguration config,
-    ILogger<FeatureWatchService> log) : BackgroundService, IFeatureStallActionHandler
+    ILogger<FeatureWatchService> log) : BackgroundService, IFeatureStallActionHandler, IFeatureWakeBudget
 {
     // Тестовый шов: подмена источников, которых в тесте нет в DI
     internal IKeyChatCardSender? Sender;
     internal IFeatureEscalationChannel? Channel;
     // C2C3: шов движка штаб-фичи (шаг 2 тика). Подмена в тестах (в DI вертикали нет Main-типов).
     internal IFeatureEngineWake? Wake;
+    // S3: шов «коммиты с трейлером CCS-Task в дереве задачи» — подсказка к находке reported_open.
+    // В DI — GitWorktreeHeadReader (TasksSubsystem.cs:69); подмена в тестах.
+    internal IWorktreeCommitReader? Git;
     internal ISessionDirectory? Sessions { get; set; }
     internal FeatureWatchStateStore? States;
     // Тестовый шов: подмена таймера тика (тест ExecuteAsync — крошечный период; IntervalMinutes
     // из-за Math.Max(1,…) не даёт субминутного).
     internal Func<PeriodicTimer>? TimerFactory;
+
+    // Подсказка оркестратору после доклада (фича 446f75cc, пилот A/B): значение конфига
+    // читается в единственной точке OrchestratorReportHint.IsDeliveryEnabled; дефолт false
+    // до итога пилота. internal set — шов тестов (групповые строки при флаге ON, c4).
+    internal bool ReportHintsEnabled { get; set; } = OrchestratorReportHint.IsDeliveryEnabled(config);
 
     // Замок тика и действий кнопок: тик и «Продолжить» не могут уйти вдвоём (инвариант
     // «после эскалации — ни одного напоминания и ни одной второй эскалации»).
@@ -84,6 +93,9 @@ public sealed class FeatureWatchService(
     // ADR-043 §4 (шаг A3, применён в C2C3): потолок бюджета пробуждений на фичу — общий для
     // напоминаний, реакции на потерянные доклады, движка штаб-фичи и срока <waiting>. Применение
     // — гейт до шагов тика; сброс — только человеком (кнопка «Продолжить», HandleAsync).
+    // Поправка 2026-12-12 (решение 12.12, ADR-043 §4): для штабной фичи потолок — не накопительный,
+    // а ДЛИНА СЕРИИ без продвижения (WakesSinceProgress): серия сбрасывается продвижением задач
+    // до проверки порога. У фич без штаба потолок остаётся накопительным.
     internal int MaxWakesPerIteration =>
         Math.Max(1, config.GetValue("Orchestration:FeatureWatch:MaxWakesPerIteration", 10));
     // ADR-043 §4 (шаг C2C3): срок ожидания по маркеру <waiting> — тот же интервал, что у тика
@@ -91,6 +103,112 @@ public sealed class FeatureWatchService(
     // Будильник будит ключевой чат по этому сроку, потому WorkLoop-тик его больше не будит (I2).
     internal TimeSpan WaitingTickInterval => TimeSpan.FromSeconds(
         Math.Max(1, config.GetValue("Loop:WaitingTickSeconds", 300)));
+
+    // S-DL (пункт 4): стартовая сверка карточек результата этапа — падение между Done и
+    // публикацией ловится сразу, не дожидаясь первого тика (тик раз в IntervalMinutes).
+    // Фоновая и exception-safe: сбой сверки не роняет хост, попытка повторится на тике.
+    public override Task StartAsync(CancellationToken cancellationToken)
+    {
+        base.StartAsync(cancellationToken);
+        _ = ReconcileAllAsync();
+        return Task.CompletedTask;
+    }
+
+    private async Task ReconcileAllAsync()
+    {
+        try
+        {
+            var sender = Sender ?? services.GetService(typeof(IKeyChatCardSender)) as IKeyChatCardSender;
+            var sessions = Sessions ?? services.GetService(typeof(ISessionDirectory)) as ISessionDirectory;
+            if (sender is null || sessions is null) return;
+            var all = tasks.GetAll();
+            foreach (var epic in all.Where(t => t.OwnerId is not null
+                    && t.Role == TaskRoles.Feature && t.Status != TaskItemStatus.Done))
+            {
+                var featureTasks = all.Where(t => t.FeatureId == epic.Id).ToList();
+                await ReconcileStageResultsAsync(epic, featureTasks, sessions, sender);
+                await ReconcileCompletionReportsAsync(epic, featureTasks, sessions, sender);
+            }
+        }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "Сверка карточек на старте не удалась");
+        }
+    }
+
+    // S-DL (пункт 4): сверка карточек результата этапа. Условие: Done-артефакт с Show=on,
+    // карточки (taskId, vN) в ключевом чате нет → публикация. Идемпотентность — по Id
+    // карточки (AppendStoredOnceAsync): две доставки одного Done (событие + тик) дают одну
+    // карточку. Решение, принятое до рестарта, не теряется: карточка — снимок, а решение
+    // живёт в TaskItem.StageDecision (стор задач) и читается обратно как есть.
+    // Show=off — карточки нет (страница фичи результат показывает: BuildPlans от Show не
+    // зависит). Устаревшая версия не воскрешает снятую карточку: рассматривается только
+    // текущая версия задачи (task.ResultVersion).
+    private async Task ReconcileStageResultsAsync(TaskItem epic, List<TaskItem> featureTasks,
+        ISessionDirectory sessions, IKeyChatCardSender sender)
+    {
+        if (epic.OwnerId is not { } ownerId) return;
+        var keyId = FeatureKeyChain.FirstLive(
+            FeatureKeyChain.Of(epic, featureTasks.Append(epic).ToList()), sessions, ownerId);
+        if (keyId is null) return;
+        var history = await sessions.GetHistoryAsync(keyId);
+        var published = history.OfType<StoredStageResultMessage>()
+            .Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var task in featureTasks)
+        {
+            if (task.Status != TaskItemStatus.Done || task.ResultVersion is not int version) continue;
+            if (!TaskManager.IsStageArtifact(task)) continue;
+            // Show=off — карточки нет; правило — TaskManager.IsStageResultShown (иначе
+            // потерянная карточка Done в старой фиче не восстанавливается ни рестартом,
+            // ни тиком).
+            if (!TaskManager.IsStageResultShown(epic, task)) continue;
+            var id = $"stage-result:{task.Id}:v{version}";
+            if (published.Contains(id)) continue;
+            try
+            {
+                await sender.TryPublishStageResultAsync(keyId, task);
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "Публикация карточки результата этапа {Id} на тике не удалась", id);
+            }
+        }
+    }
+
+    // S2: сверка карточек сдачи step/rework. Потерянная карточка (падение между Done и
+    // записью карточки — окна W1/W2 разреза ccd87797) восстанавливается на старте и на тике —
+    // рядом со сверкой S-DL, по тому же образцу. Вызывается ДО гардов Hold/AwaitingHuman
+    // (в TickEpicAsync): потерянная карточка восстанавливается на любом тике.
+    // Префильтр по УЖЕ загруженной истории ключевого чата: шов зовётся только для кандидатов
+    // без карточки — новых чтений history.json на каждом тике нет (урок 2026-11-05: лавина
+    // загрузок ради одной задачи). Сам шов идемпотентен (предикат цикла сдачи + CAS
+    // TryMarkCompletionDelivered), поэтому рыхлый префильтр безопасен: лишний вызов даёт
+    // Duplicate. Исключение шва тик не валит и из BackgroundService не выходит: лог,
+    // следующий тик повторит.
+    private async Task ReconcileCompletionReportsAsync(TaskItem epic, List<TaskItem> featureTasks,
+        ISessionDirectory sessions, IKeyChatCardSender sender)
+    {
+        if (epic.OwnerId is not { } ownerId) return;
+        var keyId = FeatureKeyChain.FirstLive(
+            FeatureKeyChain.Of(epic, featureTasks.Append(epic).ToList()), sessions, ownerId);
+        if (keyId is null) return;
+        var history = await sessions.GetHistoryAsync(keyId);
+        var now = DateTime.UtcNow;
+        foreach (var task in featureTasks)
+        {
+            if (!CompletionCardCycle.IsRecoveryCandidate(task, now)) continue;
+            // Карточка этого цикла сдачи уже в истории — восстанавливать нечего.
+            if (history.Any(m => CompletionCardCycle.IsCardOfCycle(m, task))) continue;
+            try
+            {
+                await sender.TryRecoverCompletionReportAsync(task);
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning(ex, "Сверка карточки сдачи {Id} на тике не удалась", task.Id);
+            }
+        }
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -159,8 +277,18 @@ public sealed class FeatureWatchService(
             var snapshot = Snapshot(sessions, ownerId);
             var changed = false;
             foreach (var epic in epics)
+            {
+                var featureTasks = ownerTasks.Where(t => t.FeatureId == epic.Id).ToList();
+                // S-DL (пункт 4): сверка карточек результата этапа — НЕ зависит от гардов
+                // сторожа (простой, AwaitingHuman, пауза): потерянная карточка публикуется
+                // на любом тике, включая тик после рестарта.
+                await ReconcileStageResultsAsync(epic, featureTasks, sessions, sender);
+                // S2: сверка карточек сдачи step/rework — те же гарды не действуют:
+                // потерянная карточка восстанавливается на любом тике.
+                await ReconcileCompletionReportsAsync(epic, featureTasks, sessions, sender);
                 changed |= await TickEpicAsync(now, ownerId, epic, ownerTasks, state, snapshot,
                     sender, sessions, channel);
+            }
             // Сохраняем только если состояние изменилось (была отправка): файл не перетирается
             // на каждом тике, чтение-запись под тем же per-owner замке, что и тик.
             if (changed) states.Save(ownerId, state);
@@ -244,18 +372,41 @@ public sealed class FeatureWatchService(
 
         // === C2C3: единый будильник — реакция → движок → напоминание, строго ===
 
-        // --- Бюджет пробуждений (C2C3): потолок на фичу на итерацию, сброс только человеком ---
+        // --- Бюджет пробуждений (C2C3; поправка 2026-12-12, ADR-043 §4) ---
         // Доставленная карточка будильника (реакция/движок/напоминание) — пробуждение фичи:
-        // WakesUsed++. Потолок стоит до шагов: исчерпан — пробуждений нет (WakesUsed не растёт),
-        // карточка FeatureStalled человеку — одна, пока не сбросит кнопкой «Продолжить»
-        // (HandleAsync) или фича не сдвинулась (гашение по факту). Автосброса нет: счётчик стоит
-        // и при движении фичи, поэтому исчерпание повторяется — так задумано (ADR-043 §4).
-        if (state.WakesUsed.GetValueOrDefault(epic.Id) >= MaxWakesPerIteration)
+        // WakesUsed++ и, у штабной фичи, серия без продвижения++. Потолок стоит до шагов:
+        // исчерпан — пробуждений нет, карточка FeatureStalled человеку — одна, пока не сбросит
+        // кнопкой «Продолжить» (HandleAsync) или фича не сдвинулась (гашение по факту).
+        // Штабная фича (есть чат с TeamImplement.FeatureId == epic.Id) — накопительный предел
+        // заменён СЕРИЕЙ БЕЗ ПРОДВИЖЕНИЯ: MaxWakesPerIteration — длина серии; серия сбрасывается
+        // ПЕРЕД проверкой порога — продвижением задач с момента последнего пробуждения
+        // (записи журнала created/status/waiting/verdict, правило Ф1; смена заметки эпика
+        // серию не сбрасывает — в списке видов активности её нет). Фичи без штаба — прежний
+        // накопительный потолок. Второй таймер не добавляется: серия считается тем же тиком.
+        var headquarters = sessions.GetAll().Any(s => s.TeamImplement?.FeatureId == epic.Id);
+        if (headquarters && state.WakesSinceProgress.GetValueOrDefault(epic.Id) > 0)
+        {
+            var lastWake = state.LastNudged.GetValueOrDefault(epic.Id);
+            var progressed = journal.Read(ownerId, epic.Id).Entries.Any(x =>
+                DelegatorReactionSubscriber.ActivityKinds.Contains(x.Kind)
+                && (lastWake == default || x.At > lastWake) && x.At <= now);
+            if (progressed)
+                state.WakesSinceProgress[epic.Id] = 0;
+        }
+        var budgetExhausted = headquarters
+            ? state.WakesSinceProgress.GetValueOrDefault(epic.Id) >= MaxWakesPerIteration
+            : state.WakesUsed.GetValueOrDefault(epic.Id) >= MaxWakesPerIteration;
+        if (budgetExhausted)
             return await EscalateEpicAsync(now, epic, featureTasks, key, lastActivity,
                 snapshot, state, channel,
-                "\nБюджет пробуждений исчерпан: " + state.WakesUsed.GetValueOrDefault(epic.Id) +
-                " из " + MaxWakesPerIteration +
-                ". Пробуждений не будет, пока человек не сбросит счётчик кнопкой «Продолжить».",
+                headquarters
+                    ? "\nКоординатор крутится без прогресса: " +
+                      state.WakesSinceProgress.GetValueOrDefault(epic.Id) +
+                      " пробуждений подряд — задачи фичи не двигались. Пробуждений не будет, " +
+                      "пока человек не нажмёт «Продолжить»."
+                    : "\nБюджет пробуждений исчерпан: " + state.WakesUsed.GetValueOrDefault(epic.Id) +
+                      " из " + MaxWakesPerIteration +
+                      ". Пробуждений не будет, пока человек не сбросит счётчик кнопкой «Продолжить».",
                 consumesBudget: false);
 
         // --- Шаг 0. Отложенная реакция (CAS, I1) ---
@@ -263,31 +414,38 @@ public sealed class FeatureWatchService(
         // потерялась (RestoreReportReactionPending вернул пометки). Будильник забирает их тем же
         // CAS TakeReportReactionsPending и называет доклады той же формулировкой, что карточка
         // снятия паузы (TaskExecutionService.cs:1712-1719) — свой текст про доклады не пишем
-        // (дублей нет по построению). Пауза отсечена гардом Hold выше; причина пометки одна —
-        // feature_paused (ставится только для неё), берём её из задач, литерал не заводим.
+        // (дублей нет по построению). Пауза отсечена гардом Hold выше. S2: причина пометки может
+        // быть две — feature_paused (пауза) и awaiting_human (эпик ждал решения человека;
+        // пометку поставила сверка карточек сдачи). Шаг 0 берёт ВСЕ причины (гард AwaitingHuman
+        // выше значит, что человек ожидание уже снял) и называет их в карточке отдельными
+        // строками; при сбое доставки пометки возвращаются ПО ГРУППАМ причин.
         var pending = featureTasks.Where(t => t.ReportReactionPendingAt is not null).ToList();
         if (pending.Count > 0)
         {
             var taken = await tasks.TakeReportReactionsPending(epic.Id, ownerId);
             if (taken.Count > 0)
             {
-                var restoreReason = taken.Select(t => t.ReportReactionPendingReason)
-                    .FirstOrDefault(r => !string.IsNullOrEmpty(r)) ?? "feature_paused";
-                var text0 = BuildCardText(now, epic, featureTasks, lastActivity, snapshot) +
-                    "\n\nДоклады за паузу без реакции: " +
-                    string.Join(", ", taken.Select(t => $"«{t.Title}» (id: {t.Id})")) + ". " +
-                    "По каждому прими решение по правилам доклада шага фичи: следующий шаг фичи " +
-                    "действием трекера или решение за человеком — awaitingHuman на эпике.";
+                var text0 = BuildCardText(now, epic, featureTasks, lastActivity, snapshot);
+                // Фича 446f75cc: при флаге ON — тот же единственный сборщик, что и у карточки
+                // снятия паузы (OrchestratorReportHint.BuildGroupLines, TaskExecutionService);
+                // при OFF — прежний ReportLines. Совпадение формулировок двух путей даёт одна
+                // функция (комментарий выше: «свой текст про доклады не пишем»).
+                foreach (var line in ReportHintsEnabled
+                             ? (IEnumerable<string>)OrchestratorReportHint.BuildGroupLines(taken)
+                             : ReportLines(taken))
+                    text0 += line;
                 if (!await SendAlarmCardAsync(sender, key, text0))
                 {
                     // Карточка не ушла — пометки возвращаются (та же семантика отката, что у
                     // карточки снятия: TaskExecutionService.SendCardAsync); следующий тик или
-                    // повторное снятие паузы назовут доклады снова.
-                    tasks.RestoreReportReactionPending(
-                        taken.Select(t => t.Id).ToList(), restoreReason);
+                    // повторное снятие паузы назовут доклады снова. Возврат — по группам
+                    // исходной причины: иначе awaiting_human превратится в feature_paused (S2).
+                    foreach (var group in taken.GroupBy(t => t.Reason))
+                        tasks.RestoreReportReactionPending(
+                            group.Select(t => t.Task.Id).ToList(), group.Key);
                     return false;
                 }
-                MarkWoken(state, epic.Id, now);
+                MarkWoken(state, epic.Id, now, headquarters);
                 return true;
             }
         }
@@ -313,7 +471,7 @@ public sealed class FeatureWatchService(
             {
                 // Движок взял пробуждение: книжка та же, что у напоминания, кроме счётчика
                 // безрезультатных (Unproductive растёт только на напоминаниях).
-                MarkWoken(state, epic.Id, now);
+                MarkWoken(state, epic.Id, now, headquarters);
                 return true;
             }
         }
@@ -360,7 +518,7 @@ public sealed class FeatureWatchService(
         // Состояние: последнее напоминание, окно потолка и бюджет пробуждений (ADR-043 §4:
         // доставленное напоминание — пробуждение фичи) — одна точка учёта MarkWoken; счётчик
         // безрезультатных (правило Ф1) ведётся только на напоминаниях.
-        MarkWoken(state, epic.Id, now);
+        MarkWoken(state, epic.Id, now, headquarters);
         if (prevNudge != default)
         {
             // Между двумя напоминаниями не было изменения задач фичи по правилу Ф1
@@ -424,14 +582,48 @@ public sealed class FeatureWatchService(
     }
 
 
+    // Доработка B2 (ревью 0c86cb0d, пункт 1): шов IFeatureWakeBudget — TeamEnableService
+    // зовёт при ПЕРЕКЛЮЧЕНИИ режима штаба (true→false и false→true; повторное включение
+    // поверх активного режима — M4, не переключение, — не зовёт). Смысл: накопительный
+    // счётчик всю штабную жизнь копился скрыто (продвижением не сбрасывался), и выключение
+    // режима возвращало гейт к нему — у бывшей штабной фичи немедленная карточка «исчерпано»
+    // и остановка пробуждений до «Продолжить». Сброс под тем же замком, что у тика и
+    // кнопок: переключение режима и тик не могут уйти вдвоём. Серию без продвижения
+    // сбрасываем той же семантикой, что у кнопки «Продолжить» (HandleAsync): переключение
+    // режима — явное действие человека, автосбросов у бюджета нет.
+    public async Task ResetAsync(string ownerId, string featureId)
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            var states = States ??= new FeatureWatchStateStore(config, log);
+            var state = states.Load(ownerId);
+            state.WakesUsed[featureId] = 0;
+            state.WakesSinceProgress[featureId] = 0;
+            states.Save(ownerId, state);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     // Одна точка учёта пробуждения фичи (C2C3): кулдаун, окно потолка владельца и бюджет.
     // Счётчик безрезультатных (Unproductive) сюда не входит: он растёт только на напоминаниях
     // (правило Ф1 считает окна между напоминаниями).
-    private static void MarkWoken(FeatureWatchOwnerState state, string featureId, DateTime now)
+    // headquarters (поправка 2026-12-12, ADR-043 §4): у штабной фичи растёт ещё и серия без
+    // продвижения (WakesSinceProgress) — сброс её ПЕРЕД проверкой порога в TickEpicAsync
+    // и по кнопке «Продолжить». Вызывается только на доставленных пробуждениях: отказ
+    // доставки серию не расходует.
+    private static void MarkWoken(FeatureWatchOwnerState state, string featureId, DateTime now,
+        bool headquarters)
     {
         state.LastNudged[featureId] = now;
         state.SentAt.Add(now);
         state.WakesUsed[featureId] = state.WakesUsed.GetValueOrDefault(featureId) + 1;
+        if (headquarters)
+            state.WakesSinceProgress[featureId] =
+                state.WakesSinceProgress.GetValueOrDefault(featureId) + 1;
     }
 
     // Доставка карточки будильника с ловлей исключений доставки: false — не доставлено
@@ -474,7 +666,10 @@ public sealed class FeatureWatchService(
                 case "continue":
                     // C2C3: кнопка «Продолжить» — сброс бюджета пробуждений (ADR-043 §4:
                     // сброс только человеком; автоматических сбросов у счётчика нет).
+                    // Поправка 12.12: сбрасывается и серия без продвижения штабной фичи —
+                    // кнопка разрешает следующую доставку.
                     state.WakesUsed[featureId] = 0;
+                    state.WakesSinceProgress[featureId] = 0;
                     changed = true;
                     changed |= await PingOrchestratorAsync(ownerId, featureId, states, state);
                     break;
@@ -582,6 +777,27 @@ public sealed class FeatureWatchService(
                 s.WorkLoop?.WaitingSince, s.WorkLoop?.WaitingReason))
             .ToList();
 
+    // S2: правило решения отложенных докладов — общий хвост всех групп причин (та же
+    // формулировка, что у карточки снятия паузы: TaskExecutionService.ReportsPart).
+    private const string ReportsRuleTail =
+        ". По каждому прими решение по правилам доклада шага фичи: следующий шаг фичи " +
+        "действием трекера или решение за человеком — awaitingHuman на эпике.";
+
+    // S2: строки названных отложенных докладов — по одной на группу причин. Текст про паузу
+    // («Доклады за паузу без реакции») остаётся только для feature_paused; сдачи, ждавшие
+    // решения человека (awaiting_human — пометку поставила сверка карточек сдачи, S2),
+    // получают свою строку.
+    private static IEnumerable<string> ReportLines(IReadOnlyList<ReportReactionTake> taken)
+    {
+        foreach (var group in taken.GroupBy(t => t.Reason))
+        {
+            var named = string.Join(", ", group.Select(t => $"«{t.Task.Title}» (id: {t.Task.Id})"));
+            yield return group.Key == DelegatorReportReasonCodes.AwaitingHuman
+                ? "\n\nСдачи, ждавшие решения человека: " + named + ReportsRuleTail
+                : "\n\nДоклады за паузу без реакции: " + named + ReportsRuleTail;
+        }
+    }
+
     private string BuildCardText(DateTime now, TaskItem epic, List<TaskItem> featureTasks,
         DateTime lastActivity, List<FeatureIndexSession> snapshot)
     {
@@ -615,8 +831,14 @@ public sealed class FeatureWatchService(
             .Where(i => i.Kind is FeatureTracker.ReportedOpen or FeatureTracker.DeadVerdict)
             .ToList();
         if (findings.Count > 0)
+        {
+            // S3: git зовётся ТОЛЬКО при находке reported_open (не на каждую задачу тика).
+            var git = findings.Any(i => i.Kind == FeatureTracker.ReportedOpen)
+                ? Git ?? services.GetService(typeof(IWorktreeCommitReader)) as IWorktreeCommitReader
+                : null;
             sb.Append("\nНаходки: ").Append(string.Join("; ",
-                findings.Select(i => DescribeFinding(i, featureTasks))));
+                findings.Select(i => DescribeFinding(i, featureTasks, CommitHint(i, featureTasks, git)))));
+        }
 
         sb.Append("\nСледующий: ").Append(NextStepText(todoSteps, accounting));
         sb.Append("\nПоставь следующий шаг (tasks_create / tasks_run_executor) или переведи фичу в ").
@@ -624,15 +846,42 @@ public sealed class FeatureWatchService(
         return sb.ToString();
     }
 
-    private static string DescribeFinding(FeatureTrackerIssue issue, List<TaskItem> featureTasks)
+    private static string DescribeFinding(FeatureTrackerIssue issue, List<TaskItem> featureTasks,
+        string? commitHint)
     {
         var task = issue.TaskId is not null
             ? featureTasks.FirstOrDefault(t => t.Id == issue.TaskId)
             : null;
         var title = task?.Title ?? issue.TaskId ?? issue.StepRef ?? "?";
-        return issue.StepRef is not null
+        var text = issue.StepRef is not null
             ? $"{issue.Kind}: «{title}» ({issue.StepRef})"
             : $"{issue.Kind}: «{title}»";
+        return commitHint is null ? text : $"{text} — {commitHint}";
+    }
+
+    // S3: подсказка «коммит есть, сдачи нет» (разрез ccd87797 §4): у находки reported_open в
+    // дереве задачи есть коммит с трейлером CCS-Task — работа закоммичена, но не сдана. Только
+    // диагностика: Done по git не ставим, досье сдачей не считаем, исполнителя не перезапускаем.
+    // Шов вернул null/пусто, дерева нет или шов бросил — подсказки нет, тик не падает.
+    private static string? CommitHint(FeatureTrackerIssue issue, List<TaskItem> featureTasks,
+        IWorktreeCommitReader? git)
+    {
+        if (git is null || issue.Kind != FeatureTracker.ReportedOpen || issue.TaskId is not { } taskId)
+            return null;
+        var task = featureTasks.FirstOrDefault(t => t.Id == taskId);
+        if (task?.WorktreePath is not { Length: > 0 } path) return null;
+        try
+        {
+            var commits = git.CommitsWithTaskTrailer(path, taskId, 1);
+            if (commits is null || commits.Count == 0) return null;
+            var sha = commits[^1].Sha; // порядок от старого к новому — берём самый свежий
+            if (sha.Length < 7) return null;
+            return $"есть коммит {sha[..7]} с CCS-Task этой задачи — проверь работу и закрой задачу вручную (tasks_complete) или перезапусти исполнителя";
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     // Что предлагается следующим: первый todo-шаг по порядку, у которого все шаги из строки
@@ -696,6 +945,13 @@ internal sealed class FeatureWatchOwnerState
     // Потолок — MaxWakesPerIteration (гейт до шагов тика); сброс — только человеком («Продолжить»,
     // HandleAsync); автосброса нет — при движении фичи счётчик стоит (ADR-043 §4).
     public Dictionary<string, int> WakesUsed { get; set; } = new(StringComparer.Ordinal);
+    // ADR-043 §4 (поправка 2026-12-12, решение 12.12): серия пробуждений штабной фичи БЕЗ
+    // продвижения задач. У штабной фичи (чат с TeamImplement.FeatureId == epic.Id) накопительный
+    // потолок WakesUsed заменён этой серией: MaxWakesPerIteration — её длина; сброс — продвижением
+    // задач (журнал created/status/waiting/verdict с момента последнего пробуждения, ПЕРЕД проверкой
+    // порога) и кнопкой «Продолжить». Старые файлы состояния без поля десериализуются
+    // инициализатором: серия стартует с нуля, накопительный счётчик старт новой серии не блокирует.
+    public Dictionary<string, int> WakesSinceProgress { get; set; } = new(StringComparer.Ordinal);
 }
 
 // Признак «эскалировано, ждём человека» по фиче (В2-W2): id карточки FeatureStalled и момент

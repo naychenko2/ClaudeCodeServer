@@ -315,6 +315,42 @@ public class FallbackLlmSessionAdapterTests
         plain!.RecallMemoryMs.Should().BeNull("замеров нет — null, не 0");
     }
 
+    // B2 (карточка 348c6d65): пара «что запросили × что ушло в --effort» едет в паспорт тем же
+    // швом startTimings. Убрать присвоение EffortRequested/EffortApplied в finally — краснеет он;
+    // без фабрики замеров оба поля null (не пустая строка), то есть «не замерено».
+    [Fact]
+    public async Task ПаспортНесётПаруУсилияИзТайминговСтарта()
+    {
+        var pool = BuildPool("acc-a");
+        var bus = new TurnEventBus();
+        TurnRunPassport? captured = null;
+        bus.OnNotification<TurnCompleted>(e => { captured = e.Passport; return Task.CompletedTask; });
+        var (sut, inner) = BuildSut(pool, events: bus, startTimings: () =>
+            new TurnStartTimings(null, null, null, null, null)
+            { EffortRequested = "xhigh", EffortApplied = "medium" });
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("сделай что-нибудь");
+        await WaitForAsync(() => captured is not null, "turn/completed с паспортом");
+
+        captured!.EffortRequested.Should().Be("xhigh", "сырое Session.Effort доезжает до паспорта");
+        captured.EffortApplied.Should().Be("medium", "подменённое EffortFor значение доезжает до паспорта");
+        captured.Attempts.Should().Be(1, "ход прошёл с первого раза — пара не подменяет счётчик попыток");
+
+        // Вторая половина: без фабрики замеров — null, а не пустая строка.
+        var bus2 = new TurnEventBus();
+        TurnRunPassport? plain = null;
+        bus2.OnNotification<TurnCompleted>(e => { plain = e.Passport; return Task.CompletedTask; });
+        var (sut2, inner2) = BuildSut(pool, events: bus2);
+        inner2.Scripts.Enqueue(() => inner2.Emit(Success()));
+
+        await sut2.SendMessageAsync("сделай что-нибудь");
+        await WaitForAsync(() => plain is not null, "turn/completed без замеров");
+
+        plain!.EffortRequested.Should().BeNull("замеров нет — null");
+        plain.EffortApplied.Should().BeNull("замеров нет — null");
+    }
+
     // Дельта drain в паспорте (CP2-00, вердикт a2026082/M4): замыкание вызывается ОДИН раз на
     // паспорт (оно обнуляет счётчики — второй вызов вернул бы нули), null («ватчера не было»)
     // до паспорта НЕ подменяется нулём, а настоящий (0, 0) доезжает. Убрать присвоение
@@ -3467,7 +3503,7 @@ public class FallbackLlmSessionAdapterTests
         // «Стоп» обрыву не нужен: Emit(Exited) по Interrupt завершает уборку мгновенно
         inner.OnInterrupt = () => inner.Emit(new ExitedMessage());
 
-        // 429 с Retry-After 20 с (> дефолтного порога обрыва 5 с): оба аккаунта ушли на паузу,
+        // 429 с Retry-After 20 с (> дефолтного порога обрыва 12 с): оба аккаунта ушли на паузу,
         // ход продолжился на DeepSeek
         inner.Scripts.Enqueue(() => inner.Emit(new ApiRetryMessage(1, 20_000, "429", "rate limited")));
         inner.Scripts.Enqueue(() => inner.Emit(new ApiRetryMessage(1, 20_000, "429", "rate limited")));
@@ -4671,7 +4707,7 @@ public class FallbackLlmSessionAdapterTests
     // ===== Обрыв долгого ожидания повтора CLI (ApiRetryMessage, разбор 2026-12-03) =====
     // Kimi на исчерпанной квоте отвечает 429 с Retry-After: 30, и CLI честно ждёт его перед каждым
     // повтором: даже при CLAUDE_CODE_MAX_RETRIES=2 подмена приходила через минуту. Ожидание длиннее
-    // порога (LlmProviders:Retry:AbortRetryDelayMs, 5 с) обрывает попытку сервером.
+    // порога (LlmProviders:Retry:AbortRetryDelayMs, 12 с) обрывает попытку сервером.
 
     // Процесс, убитый обрывом, досылает exited — в ленту он не уходит (уборка)
     private static void ExitOnInterrupt(FakeInnerAdapter inner) =>
@@ -4707,6 +4743,8 @@ public class FallbackLlmSessionAdapterTests
     [Theory]
     [InlineData(1_500L, "429")]
     [InlineData(4_999L, "529")]
+    [InlineData(5_153L, "503")] // инцидент 2026-12-12: Retry-After 5 с + джиттер CLI — под порогом
+    [InlineData(11_900L, "503")] // просили 10–12 с — всё ещё переживёт CLI сам
     [InlineData(60_000L, null)]
     [InlineData(60_000L, "400")]
     public async Task КороткаяПаузаИлиБезСтатуса_ПопыткаНеОбрывается(long delayMs, string? status)
@@ -4744,6 +4782,80 @@ public class FallbackLlmSessionAdapterTests
 
         Downstream().OfType<ProviderSwitchedMessage>().Single().Reason.Should().Be("provider_error");
         health.IsUnavailable("deepseek").Should().BeTrue("5xx стороннего провайдера — кулдаун, как и без обрыва");
+        // Кулдаун — по сроку провайдера (Retry-After 20 с из обрывка), а не фиксированные
+        // 5 минут: 503, просивший 20 с, больше не глушит модель на всё окно запросов (инцидент
+        // 2026-12-12). Мутация «вернуть фиксированный кулдаун» краснит эту строку.
+        var now = DateTimeOffset.UtcNow;
+        var until = health.UnavailableUntil("deepseek");
+        (until!.Value - now).Should().BeCloseTo(TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(5),
+            "кулдаун = срок провайдера, не CooldownMinutes");
+        (until.Value - now).Should().BeLessThan(TimeSpan.FromMinutes(1),
+            "пауза по сроку заметно короче прежних 5 минут");
+    }
+
+    // Сам инцидент (диагностика 5a31eb6e, разбор 12.12.2026): провайдер отвечает 503 с
+    // Retry-After: 5, CLI планирует паузу 5153 мс (джиттер +3 %). Пауза короче порога — не
+    // обрываем, CLI повторяет сам, модель не выключается. До правки: 5153 ≥ 5000 — обрыв,
+    // ProviderError, фиксированный кулдаун 5 минут, за окно которого 43 % ходов стартовали
+    // на другой модели, хотя движок был занят секунды.
+    [Fact]
+    public async Task ПятисекундныйRetryAfter503_CLIПереживаетСам_БезКулдауна()
+    {
+        var pool = BuildPool("acc-a");
+        var health = new ProviderHealthRegistry();
+        var (sut, inner) = BuildSut(pool, BuildProviders(), model: "deepseek-chat", provider: "deepseek",
+            chain: ["deepseek-chat", "sonnet"], health: health);
+        inner.Scripts.Enqueue(() =>
+        {
+            inner.Emit(new ApiRetryMessage(1, 5_153, "503", "service unavailable"));
+            inner.Emit(Success());
+        });
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал хода");
+
+        inner.Interrupts.Should().Be(0, "пятисекундная просьба короче порога — CLI отсидит её сам");
+        inner.Attempts.Should().ContainSingle("ход не ушёл с выбранной человеком модели");
+        Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty("подмены нет");
+        Downstream().OfType<ResultMessage>().Should().ContainSingle().Which.Subtype.Should().Be("success");
+        health.IsUnavailable("deepseek").Should().BeFalse("503 не смертен — кулдауна нет вовсе");
+    }
+
+    // Фолбэки-д2 (major ревью R-ПП, 2b5eea28): срок провайдера записывался только на ветке
+    // обрыва, и при «повторился и снова 503» кулдаун снова становился 5 минут. CLI пережил
+    // паузу 5153 мс (под порогом 12 с), повтор вернул финальный 503: до правки срок
+    // пережившего api_retry отбрасывался, health-блок не получал срока и глушил модель на
+    // фиксированные 5 минут, хотя движок был занят секунды. Мутация «не писать срок без
+    // обрыва» краснит строку про кламп.
+    [Fact]
+    public async Task КороткийRetryAfter503_CLIПережилСам_Финальный503_КулдаунПоСрокуПровайдера()
+    {
+        var pool = BuildPool("acc-a");
+        var health = new ProviderHealthRegistry();
+        var (sut, inner) = BuildSut(pool, BuildProviders(), model: "deepseek-chat", provider: "deepseek",
+            chain: ["deepseek-chat", "sonnet"], health: health);
+        // Инцидент 2026-12-12: CLI запланировал паузу 5153 мс (Retry-After 5 с + джиттер) —
+        // под порогом, не обрываем. Затем провайдер на повторе вернул финальный 503
+        // (ErrorMessage, не api_retry) — провайдер должен получить кулдаун по его сроку
+        // (5153 мс, кламп 15 с), а не фиксированные 5 минут. Оба события — одна попытка,
+        // поэтому один скрипт; второй скрипт — успешный ответ шага цепочки-замены.
+        inner.Scripts.Enqueue(() =>
+        {
+            inner.Emit(new ApiRetryMessage(1, 5_153, "503", "service unavailable"));
+            inner.Emit(new ErrorMessage("API Error: 503"));
+        });
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал хода");
+
+        health.IsUnavailable("deepseek").Should().BeTrue("финальный 5xx стороннего провайдера — кулдаун");
+        var now = DateTimeOffset.UtcNow;
+        var until = health.UnavailableUntil("deepseek");
+        (until!.Value - now).Should().BeCloseTo(TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(5),
+            "кулдаун = срок провайдера (5153 мс с клампом до 15 с), не CooldownMinutes");
+        (until.Value - now).Should().BeLessThan(TimeSpan.FromMinutes(1),
+            "пауза по сроку заметно короче прежних 5 минут");
     }
 
     // Цепочка исчерпана: ход завершается честной ошибкой с текстом «просит подождать», а
@@ -4775,7 +4887,9 @@ public class FallbackLlmSessionAdapterTests
         var pool = BuildPool("acc-a", "acc-b");
         var (sut, inner) = BuildSut(pool, BuildProviders(), provider: "acc-a");
         ExitOnInterrupt(inner);
-        inner.Scripts.Enqueue(() => inner.Emit(new ApiRetryMessage(1, 6_000, "429", "rate_limit")));
+        // 13 с — чуть выше порога обрыва (12 с): обрыв был бы и при старом пороге 5 с,
+        // но 6 с уже не «долго» после подъёма порога
+        inner.Scripts.Enqueue(() => inner.Emit(new ApiRetryMessage(1, 13_000, "429", "rate_limit")));
         inner.Scripts.Enqueue(() => inner.Emit(Success()));
 
         await sut.SendMessageAsync("сделай");
@@ -4784,6 +4898,6 @@ public class FallbackLlmSessionAdapterTests
         inner.Attempts.Should().HaveCount(2);
         inner.Attempts[1].Provider.Should().Be("acc-b", "ротация пула, как на rejected-окне");
         pool.IsExhausted("acc-a").Should().BeTrue();
-        await WaitForAsync(() => !pool.IsExhausted("acc-a"), "пометка снимается по обещанной паузе", timeoutMs: 15_000);
+        await WaitForAsync(() => !pool.IsExhausted("acc-a"), "пометка снимается по обещанной паузе", timeoutMs: 25_000);
     }
 }

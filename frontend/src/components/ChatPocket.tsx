@@ -102,13 +102,23 @@ export function ChatPocket({
 
   const needle = q.trim().toLowerCase();
 
+  // Ключевые чаты индекса (feature.keySessionId) — исключение из свёртки
+  // родительской ветки: ключевой чат виден и при свёрнутой ветке (решение
+  // владельца 12.12; подача раньше keyChatIds не передавала — 8283d92f)
+  const keyChatIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const f of features) if (f.keySessionId) ids.add(f.keySessionId);
+    return ids;
+  }, [features]);
+
   // Дерево из готового списка: фильтр синхронный, по названию чата
   const { rows } = useMemo(() => buildChatTreeRows(sessions, {
     isVisible: c => !needle || (c.name ?? '').toLowerCase().includes(needle),
     collapsedIds,
     expandedIds,
     activeId: currentSessionId,
-  }), [sessions, needle, collapsedIds, expandedIds, currentSessionId]);
+    keyChatIds,
+  }), [sessions, needle, collapsedIds, expandedIds, currentSessionId, keyChatIds]);
   const tree = useMemo(() => nestTreeRows(rows), [rows]);
   // Строка по id чата: глубина и наличие детей нужны строке-переходу
   const rowById = useMemo(() => new Map(rows.map(r => [r.chat.id, r])), [rows]);

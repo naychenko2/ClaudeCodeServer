@@ -54,6 +54,10 @@ public interface ILocalImageMedia
     // — «не поддерживается»: подсистема images ещё не подключена
     Task<LocalFaceDetectResult> DetectFacesAsync(byte[] image, CancellationToken ct) =>
         Task.FromResult(new LocalFaceDetectResult(0, 0, [], "Детекция лиц здесь не поддерживается."));
+
+    // Необязательная модель (LocalImageModels.NeedsInstall) поставлена на стенд: её воркер и веса ставятся отдельно
+    // от ComfyUI, поэтому без машинного тумблера модель в каталог не попадает. По умолчанию — нет (шлюз площадки их не знает)
+    bool Installed(string model) => false;
 }
 
 public enum LocalImageOp { Generate, Edit, FaceDetail }
@@ -74,6 +78,20 @@ public static class LocalImageModels
     // Только генерация по тексту: Krea 2 Turbo (8 шагов) и MOSS-Image SFT (25 шагов)
     public const string Krea2Turbo = "krea2-turbo";
     public const string Moss = "moss-image";
+
+    // Только ручной выбор, вне «Авто» и вне шлюза площадки (IsKnown их не знает): модели идут не графом ComfyUI, а
+    // воркером в своём venv через узел CcsAudioWorker в той же очереди GPU (deploy/comfyui/audio/workers).
+    // Ideogram 4.6 Dev NF4 — официальный рантайм с загрузкой NF4 на meta (A/B 10.12: 178 слоёв NF4 в CUDA), генерация
+    // по тексту и правка одной картинки по словам, без Magic Prompt; лицензия некоммерческая.
+    // BEN3 — удаление фона ONNX на CPU, результат — PNG с альфой
+    public const string IdeogramNf4 = "ideogram-4.6-dev-nf4";
+    public const string Ben3 = "ben3";
+
+    public static bool IsIdeogram(string? model) => model == IdeogramNf4;
+    public static bool IsBen3(string? model) => model == Ben3;
+
+    // Модели воркера: их нет в базовой установке стенда, в каталоге — только при ILocalImageMedia.Installed
+    public static bool NeedsInstall(string? model) => model is IdeogramNf4 or Ben3;
 
     // Больше картинок на входе Klein не проверяли (A/B и граф BFL — до четырёх)
     public const int KleinMaxImages = 10;

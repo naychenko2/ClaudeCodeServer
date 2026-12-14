@@ -11,6 +11,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ExternalLink, Type } from 'lucide-react';
 import { C, FONT, FS, SP, TB } from '../../../lib/design';
 import { READER_HASH_PREFIX } from '../../../lib/tabStack';
+import { beginSelfNav } from '../../../lib/selfNav';
 import { ICON_SIZE, ICON_STROKE } from '../../../components/ui/icons';
 import { Button, EmptyState, IconButton, PressableArea } from '../../../components/ui';
 import { MobileSheet } from '../../../components/ui/MobileSheet';
@@ -110,6 +111,7 @@ export function ReaderMobileScreen({ state, actions, onClose }: Props) {
       const target = `${READER_HASH_PREFIX}${encodeURIComponent(urlRef.current ?? '')}`;
       if (window.location.hash === target) {
         selfNavRef.current = true;
+        beginSelfNav(window.location.hash); // M2-E2д-5: собственный обход — popstate не отменяет незавершённый вход
         window.history.back();
       }
     };

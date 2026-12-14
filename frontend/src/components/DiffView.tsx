@@ -7,6 +7,7 @@ import { C, FONT, FS, R, SHADOW, SP, Z } from '../lib/design';
 // (страж aihome-notes-store-graph-guard).
 import { api, showToast } from 'aihome_shell/kit';
 import { DIFF_HASH } from '../lib/tabStack';
+import { beginSelfNav } from '../lib/selfNav';
 import { MobileToolbarHeader } from './Toolbar';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { IconButton } from './ui/IconButton';
@@ -241,6 +242,7 @@ export function MobileDiffScreen({ projectId, path, staged, statusLabel, onClose
       window.removeEventListener('hashchange', onHash);
       if (window.location.hash === DIFF_HASH) {
         selfNavRef.current = true;
+        beginSelfNav(window.location.hash); // M2-E2д-5: собственный обход — popstate не отменяет незавершённый вход
         window.history.back();
       }
     };

@@ -59,6 +59,12 @@ function WithGit(props: Props & { project: Project }) {
     onCommitAll: actions?.commitAll ?? noop,
     onPublish: () => setPublish(true),
     onShowChanges: () => {
+      // K6 (M2-S0): на мобиле рельсы-зоны нет — «Изменения» открывает шторку
+      // воркспейса (тот же обработчик, что у строки контекста, путь 14)
+      if (props.isMobile) {
+        window.dispatchEvent(new CustomEvent('cc-open-changes-tab', { detail: { projectId: project.id } }));
+        return;
+      }
       if (reveal('changes')) window.dispatchEvent(new CustomEvent('cc-panel-flash', { detail: { key: 'changes' } }));
       window.dispatchEvent(new CustomEvent('cc-git-open-working'));
     },

@@ -26,6 +26,21 @@ public interface IOneShotRunner
     Task<OneShotResult> RunDetailedAsync(string prompt, string? model = null,
         TimeSpan? timeout = null, CancellationToken ct = default,
         string? ownerId = null, string? effort = null, string? label = null);
+
+    // B5 (фича «Запрещённые провайдеры в локальных проектах»): то же с признаком
+    // ЛОКАЛЬНОГО проекта. В локальном проекте модель провайдера с флагом
+    // LlmProviderConfig.HiddenInLocalProjects деградирует в дефолт CLI (claude) —
+    // так же, как модель выключенного провайдера в NormalizeModel: фоновый вызов
+    // не должен достигать запрещённого провайдера. Признак — НА ВЫЗОВ. Тело по
+    // умолчанию делегирует методу без признака (заглушки не меняются, образец —
+    // ICheapTextRunner). Вызывающие проставляют его через ProjectCapabilities.IsDeviceBound.
+    Task<string> RunAsync(string prompt, string? model, TimeSpan? timeout, CancellationToken ct,
+        string? ownerId, string? effort, string? label, bool localProject)
+        => RunAsync(prompt, model, timeout, ct, ownerId, effort, label);
+
+    Task<OneShotResult> RunDetailedAsync(string prompt, string? model, TimeSpan? timeout,
+        CancellationToken ct, string? ownerId, string? effort, string? label, bool localProject)
+        => RunDetailedAsync(prompt, model, timeout, ct, ownerId, effort, label);
 }
 
 // Общий раннер одноразовых вызовов claude --print (без сессии): промпт через stdin,
@@ -95,6 +110,16 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
                 ? userTiers?.ModelFor(ModelTier.Medium, ownerId) ?? appSettings?.TierModel(ModelTier.Medium)
                 : model,
             ownerId));
+
+    // B5 (фича «Запрещённые провайдеры в локальных проектах»): в локальном проекте модель
+    // провайдера с флагом HiddenInLocalProjects деградирует в дефолт CLI (null) — так же,
+    // как модель выключенного провайдера в NormalizeModel. ProviderKeyOf здесь не нужен:
+    // ResolveByModel отдаёт провайдера реестра, у которого Key уже ключ провайдера
+    // (аккаунтные ключи живут внутри Accounts владельца модели). Без признака — как есть.
+    // internal — точка деградации покрыта тестом без запуска процесса.
+    internal string? DegradeHiddenProviderModel(string? model, bool localProject) =>
+        localProject && llmProviders.ResolveByModel(model) is { HiddenInLocalProjects: true }
+            ? null : model;
 
     // Маркер (preset:{id} / tier:*) — НЕ модель: отданный в CLI как есть, он роняет вызов
     // unrecognized_model (прод 05–06.12: ночь-судья вики легла на preset-маркере из слота
@@ -212,10 +237,19 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
         string? ownerId = null, string? effort = null, string? label = null) =>
         (await RunCliAsync(prompt, model, timeout, ct, ownerId, effort, label)).Text;
 
+    // Перегрузки с признаком локального проекта (B5) — семантика на шве IOneShotRunner.
+    public async Task<string> RunAsync(string prompt, string? model, TimeSpan? timeout,
+        CancellationToken ct, string? ownerId, string? effort, string? label, bool localProject) =>
+        (await RunCliAsync(prompt, model, timeout, ct, ownerId, effort, label, localProject: localProject)).Text;
+
     public Task<OneShotResult> RunDetailedAsync(string prompt, string? model = null,
         TimeSpan? timeout = null, CancellationToken ct = default,
         string? ownerId = null, string? effort = null, string? label = null) =>
         RunCliAsync(prompt, model, timeout, ct, ownerId, effort, label);
+
+    public Task<OneShotResult> RunDetailedAsync(string prompt, string? model, TimeSpan? timeout,
+        CancellationToken ct, string? ownerId, string? effort, string? label, bool localProject) =>
+        RunCliAsync(prompt, model, timeout, ct, ownerId, effort, label, localProject: localProject);
 
     // Вызов с картинками на входе (разметка фото, ADR-027 §4): сообщение уходит в stdin как
     // stream-json с image-блоками. Способность модели видеть картинки проверяет вызывающий
@@ -230,7 +264,7 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
     // получают чистый текст (result из json).
     private async Task<OneShotResult> RunCliAsync(string prompt, string? model,
         TimeSpan? timeout, CancellationToken ct, string? ownerId, string? effort, string? label,
-        IReadOnlyList<ImageLabelInput>? images = null)
+        IReadOnlyList<ImageLabelInput>? images = null, bool localProject = false)
     {
         // И2 + п.18 (ADR-041): фоновый one-shot идёт по подписке пула/основной, а у ребёнка
         // подписки нет никогда. Последний рубеж для ВСЕХ потребителей раннера (CheapTextRunner
@@ -253,6 +287,15 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
         // (Pick) должны сходиться на одной модели (иначе Pick по opus[1m] выбрал бы 1M-аккаунт,
         // а --model ушёл бы срезанным opus, или наоборот).
         model = ResolveWindowAlias(model);
+        // B5 (фича «Запрещённые провайдеры в локальных проектах»): в локальном проекте
+        // модель провайдера с флагом HiddenInLocalProjects деградирует в дефолт CLI —
+        // так же, как модель выключенного провайдера в NormalizeModel.
+        var routed = DegradeHiddenProviderModel(model, localProject);
+        if (routed is null && model is not null)
+            logger?.LogInformation(
+                "one-shot {Label}: модель {Model} — провайдер запрещён в локальном проекте, вызов идёт на дефолт CLI",
+                label, model);
+        model = routed;
         model = RouteModel(model, label);
 
         var withFlag = !_persistSessions && !_flagUnsupported;
@@ -346,7 +389,8 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
                     // Повтор сам берёт слот — свой отпускаем (Dispose идемпотентен), иначе при
                     // потолке 1 повтор отказал бы сам себе.
                     localSlot?.Dispose();
-                    return await RunCliAsync(prompt, model, timeout, ct, ownerId, effort, label, images);
+                    return await RunCliAsync(prompt, model, timeout, ct, ownerId, effort, label, images,
+                        localProject: localProject);
                 }
                 // Гонка заморозки: slice изоляции замёрз между проверками раннера и фактическим
                 // созданием scope — systemd-run умирает не-нулёвым кодом со stderr «Cannot

@@ -26,6 +26,7 @@ import {
   Badge, Button, ConfirmDialog, EmptyState, Field, Island, IslandHeader, Notice, TextArea, TextField,
 } from '../../components/ui';
 import { useIsMobile } from '../../lib/breakpoints';
+import { useNarrowContainer } from '../../hooks/useContainerWidth';
 import { usePersonas } from '../../lib/personas';
 import { useSpecialtyCatalog } from '../../lib/specialties';
 import { showToast } from '../../lib/toast';
@@ -45,6 +46,14 @@ import { WorkflowGraphPreview } from './WorkflowGraphPreview';
 import { normalizeStages, removeStageReconnect, renameStageId } from './workflowGraphModel';
 import { stageKeys } from './workflowStripModel';
 import type { WorkflowEntryMeta, WorkflowStage, WorkflowTemplate } from './types';
+
+// Двухколоночная раскладка (список 260 + зазор 24 + редактор) годна, только если колонка
+// редактора вмещает строку этапа: ручка, номер колонки, замок и бейджи ≈ 220px плюс кнопка
+// имени ≥40 (D2). Уже — колонки складываются в стопку: список и редактор по одному, как
+// на мобиле. Модалка настроек проекта (ширина 500, контент ~418px) всегда попадает в
+// стопку (дефект 3c6e9ac6: в две колонки кнопка этапа схлопывалась в 0); глобальный
+// редактор (CONTENT_MAX_W) остаётся двухколоночным.
+const STACKED_BELOW_W = 640;
 
 export interface WorkflowTemplatesEditorProps {
   // Нет — глобальная область, есть — проектная.
@@ -66,6 +75,12 @@ export function WorkflowTemplatesEditor({
   projectId, projectName, canWrite, isAdmin, mcpChoices,
 }: WorkflowTemplatesEditorProps): React.ReactElement {
   const isMobile = useIsMobile();
+  // Ширина КОНТЕЙНЕРА, не окна: один и тот же редактор живёт и в широкой админ-панели, и в
+  // узкой модалке настроек проекта — useNarrowContainer меряет корень редактора (тот же
+  // приём, что у useWikiNarrow). До первого замера — широкая раскладка.
+  const [rootRef, isNarrow] = useNarrowContainer<HTMLDivElement>(STACKED_BELOW_W);
+  // Стопочная раскладка: список и редактор по одному (мобильная ветка и узкий контейнер).
+  const stacked = isMobile || isNarrow;
   const catalog = useSpecialtyCatalog();
   const personas = usePersonas();
   const projectMode = !!projectId;
@@ -421,9 +436,10 @@ export function WorkflowTemplatesEditor({
   const editor = draft && sel && (
     <div style={{ display: 'flex', flexDirection: 'column', gap: SP.lg, minWidth: 0 }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs, minWidth: 0 }}>
-        {isMobile && (
+        {stacked && (
           <div>
-            {/* «Назад» существует только на мобиле — сразу md (≥40 px), как тач-цель (D2). */}
+            {/* «Назад» существует в стопочной раскладке (мобильная ветка и узкий контейнер) —
+                сразу md (≥40 px), как тач-цель (D2). */}
             <Button variant="ghost" size="md" onClick={close}>‹ Процессы</Button>
           </div>
         )}
@@ -544,8 +560,8 @@ export function WorkflowTemplatesEditor({
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: SP.lg, minWidth: 0 }}>
-      {isMobile ? (editor || listBlock) : (
+    <div ref={rootRef} style={{ display: 'flex', flexDirection: 'column', gap: SP.lg, minWidth: 0 }}>
+      {stacked ? (editor || listBlock) : (
         <div style={{ display: 'flex', gap: SP.xl, alignItems: 'flex-start' }}>
           <div style={{ width: 260, flexShrink: 0 }}>{listBlock}</div>
           <div style={{ flex: 1, minWidth: 0 }}>

@@ -21,9 +21,9 @@ namespace ClaudeHomeServer.Services.Team;
 internal interface ITeamNotifier
 {
     /// <summary>
-    /// §5(3) №12. Синхронный крючок «человек написал в чат» — сброс бюджета итерации и
+    /// §5(3) №12. Синхронный крючок «человек написал в чат» — сброс серии пробуждений итерации и
     /// вход в план-режим (Э5). Делается на приёме сообщения, ДО очереди: иначе вводная,
-    /// постоявшая в очереди, доехала бы до координатора уже с исчерпанным потолком.
+    /// постоявшая в очереди, доехала бы до координатора уже с выбранной серией.
     ///
     /// Параметров классификации инициатора тут нет: из авто-ходов и system-directive
     /// ветка не вызывается (см. `if (!auto && !systemDirective)` в `SendMessageAsync`),
@@ -125,4 +125,13 @@ internal interface ITeamNotifier
     /// существующего шва (метод, не новый интерфейс) — общее число швов Team остаётся прежним.
     /// </summary>
     (TeamImplementStage Stage, int Wave, int PlannedWaves) ReadTeamPromptState(string sessionId);
+
+    /// <summary>
+    /// 2A (шаг фичи «требования фичи и сходимость»): у открытого интервью-этапа фичи чата
+    /// стоит флаг RequireRequirements=true (заморожен в подтверждённом маршруте и слепке
+    /// задачи) — протокол интервью (TeamImplementPrompts.InterviewProtocol) дополнительно
+    /// просит список R1…Rn в маркере работы. Читает тот же реестр задач, что и
+    /// ReadTeamPromptState (TeamStageReader); тот же шов, метод — не новый интерфейс.
+    /// </summary>
+    bool InterviewRequiresRequirements(string sessionId);
 }

@@ -14,6 +14,10 @@ import { RATE_COLORS } from '../../lib/rateLimit';
 import { modelLabel } from '../../lib/models';
 import { prunedSummaryText } from '../../lib/contextPruned';
 import type { ContextEstimate } from '../../lib/context';
+// Очередь локальной модели (M2-B3): те же живые данные и тот же текст ожидания,
+// что в поповере кольцевой пилюли — шторка открывает их на мобиле, где поповера нет
+import { useLocalModelLive } from '../../features/localModel/useLocalModelLive';
+import { localModelQueueText } from '../../features/localModel/localModelTail';
 
 // Накопительная статистика чата — тот же контракт, что CostStats в ChatHeaderBar
 // (структурно совместим; отдельный тип нужен, чтобы не замкнуть импорт шапки и шторки)
@@ -47,6 +51,9 @@ interface ChatUsageSheetProps {
   tokens?: number;
   // Переход в «Аналитику токенов» с фильтром по этому чату; нет — строки-ссылки нет
   onOpenSpend?: () => void;
+  // id чата — живая очередь локальной модели (строка «Ожидание» появляется только
+  // у чатов на локальной модели: у остальных хук не видит событий и молчит)
+  sessionId?: string | null;
 }
 
 const fmtUsd = (c: number) => '$' + (c < 0.01 ? c.toFixed(4) : c < 1 ? c.toFixed(3) : c.toFixed(2));
@@ -112,9 +119,12 @@ function UsageRow({ label, value }: { label: string; value: string }) {
 
 export function ChatUsageSheet({
   onClose, estimate, cost, model, isWaiting, isCompacting, canCompact, compactNote, onCompact, online, assistantName = 'Ассистент',
-  expiryText, tokens = 0, onOpenSpend,
+  expiryText, tokens = 0, onOpenSpend, sessionId = null,
 }: ChatUsageSheetProps) {
   const [busy, setBusy] = useState(false);
+  // Живое состояние локальной модели: шторка монтируется на открытии — подписка и
+  // REST-восстановление живут ровно время шторки (тот же хук, что у пилюли Ctx)
+  const live = useLocalModelLive(sessionId);
   // Переход isCompacting true→false — сжатие закончилось, замок снимается.
   // Первый запуск (false→true) замок НЕ снимает: он и был поставлен тапом.
   const wasCompacting = useRef(isCompacting);
@@ -182,6 +192,17 @@ export function ChatUsageSheet({
           {tokens > 0 && <UsageRow label="Токены чата" value={fmtTokens(tokens)} />}
           <UsageRow label="Стоимость чата" value={cost.cost > 0 ? fmtUsd(cost.cost) : '—'} />
           <UsageRow label="Ходов" value={String(cost.turns || cost.results)} />
+          {/* Очередь (M2-B3): только у чатов на локальной модели (live.seen). Та же
+              формула, что в поповере пилюли: живая очередь — «ждёт», иначе время
+              ожидания последнего хода */}
+          {live?.seen && (
+            <UsageRow
+              label={live.phase === 'queued' ? 'Ожидание' : 'Ждал в очереди'}
+              value={live.phase === 'queued'
+                ? (live.waitingTotal != null ? `ждёт · ${live.waitingTotal}-я в очереди` : 'ждёт')
+                : localModelQueueText(live.lastTurn?.queueMsApprox ?? null)}
+            />
+          )}
         </div>
         {tokens > 0 && onOpenSpend && (
           <div style={{ padding: `${SP.xxs}px ${SP.lg}px 0` }}>

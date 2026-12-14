@@ -522,7 +522,7 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
 
     // Эффективный родительский чат сессии (SessionTaskLinks): ручная группировка, иначе чат,
     // в котором была создана её задача. Единственный вход для вертикалей, у которых нет
-    // собственного TaskManager (TeamTurnCompletionService/TeamBudgetService), а есть SessionManager.
+    // собственного TaskManager (TeamTurnCompletionService/TeamWakeupService), а есть SessionManager.
     internal string? EffectiveParentSessionId(Session s) => SessionTaskLinks.ParentSessionId(s, TaskLookup);
 
     // --- Выборки ---
@@ -836,10 +836,18 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
     string? Access.ITurnActorRegistry.Actor(string sessionId, string ownerId) => GetTurnActor(sessionId, ownerId);
 
     // Актор хода чата: владение — через GetOwned (как у GetActiveTurnDelegation). null — неизвестен.
-    public string? GetTurnActor(string sessionId, string ownerId)
+    public string? GetTurnActor(string sessionId, string ownerId) => GetTurnActorState(sessionId, ownerId).Actor;
+
+    // Актор хода вместе с признаком записи (Р3 сверки швов): GetTurnActor схлопывает сентинел
+    // UnknownActor ("") в null, и гейт уточнения читал «актор неизвестен» как «человека нет»,
+    // пуская в ход любого участника. Запись (!= null) отличима от её отсутствия: Recorded == false —
+    // актора не записывали вовсе (auto/drained-ход), Recorded == true при Actor == null — сработал
+    // UnknownActor (самый узкий актор, fail-closed). У чужого или несуществующего чата —
+    // (null, false): GetOwned сессию не нашёл.
+    internal (string? Actor, bool Recorded) GetTurnActorState(string sessionId, string ownerId)
     {
         if (GetOwned(sessionId, ownerId) is null || !Sessions.TryGetValue(sessionId, out var entry))
-            return null;
+            return (null, false);
         var inFlight = entry.Info.Status is SessionStatus.Working or SessionStatus.Waiting;
         var tenant = ResolveOwnerId(entry.Info);
         string? merged;
@@ -849,7 +857,7 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
                 entry.RunActor = entry.SubmitActor = null;
             merged = NarrowerActor(inFlight ? entry.SubmitActor : null, entry.RunActor, tenant);
         }
-        return string.IsNullOrEmpty(merged) ? null : merged;
+        return (string.IsNullOrEmpty(merged) ? null : merged, merged is not null);
     }
 
     // Принадлежит ли живой ход чата человеку — тот же признак, по которому ядро метит учёт
@@ -1212,6 +1220,86 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
         {
             if (!entry.SilentStallClaimed) return false;
             entry.SilentStallClaimed = false;
+            return true;
+        });
+    }
+
+    // Атомарный захват входа в планирование штаба (P1-1, дефект 5b72a084: дубль
+    // планирования — окно между чтением стадии и SetPlanningInFlight). Под WithTeamState
+    // (тот же лок, что у TryClaimSilentStall): метки нет — ставим и возвращаем true
+    // (вход этот вызов); метка есть — false (параллельный вход уже зарезервировал).
+    // Ключ — чат: два входа одного чата сериализуются. Случай «чат удалён» — ранний
+    // return БЕЗ исключения (метка живёт до удаления записи чата — как у клейма тишины).
+    bool ITeamRunState.TryClaimTeamPlanning(string sessionId)
+    {
+        if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+        return WithTeamState(sessionId, _ =>
+        {
+            if (entry.TeamPlanningClaimed) return false;
+            entry.TeamPlanningClaimed = true;
+            return true;
+        });
+    }
+
+    // Снятие резерва входа в планирование в finally при ЛЮБОМ исходе входа: упал — вход
+    // снова открыт (retryPlan и следующий маркер планируют как обычно); прошёл — вход
+    // закрыт фактом планирования, метка не нужна. Под тем же локом WithTeamState, что и
+    // сам claim: между снятием и параллельным новым claim гонки нет — оба сериализуются.
+    bool ITeamRunState.RollbackTeamPlanningClaim(string sessionId)
+    {
+        if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+        return WithTeamState(sessionId, _ =>
+        {
+            if (!entry.TeamPlanningClaimed) return false;
+            entry.TeamPlanningClaimed = false;
+            return true;
+        });
+    }
+
+    // Атомарный захват «раздача волны карточки {planId} версии N начата» (SA1, I1 — волна
+    // версии N не более одного раза; две двери — хаб «Запустить» и REST «Согласовать»;
+    // доработка R-SA1 B1 — ключ карточка+версия, не чат+версия). Под WithTeamState
+    // (тот же лок, что у TryClaimTeamPlanning): метки нет — ставим и возвращаем true;
+    // метка есть — false (параллельная дверь уже зарезервировала). Заодно снимаются
+    // резервы ЧУЖИХ карточек (очистка при смене карточки/итерации): новая карточка
+    // публикуется с новым plan.Id, её резервы прежним картам не мешают, а метки — мёртвый
+    // груз. Защита ТЕКУЩЕЙ раздачи не снимается: её ключ (planId, версия) в очистку не
+    // попадает — claim и очистка под одним локом, гонки между ними нет.
+    // Случай «чат удалён» — ранний return БЕЗ исключения (метка живёт до удаления записи —
+    // как у клейма тишины и входа в планирование).
+    bool ITeamRunState.TryClaimTeamWave(string sessionId, string planId, int version)
+    {
+        if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+        return WithTeamState(sessionId, _ =>
+        {
+            entry.TeamWaveDispatchClaimed.RemoveWhere(c => c.PlanId != planId);
+            return entry.TeamWaveDispatchClaimed.Add((planId, version));
+        });
+    }
+
+    // Снятие резерва раздачи при ЛЮБОМ исходе продолжения КРОМЕ успешной раздачи: сбой
+    // WaveStarter/пауза/бюджет — решение человека сохранено, следующий клик раздачу
+    // дожимает. Успешная раздача метку держит: повтор той же версии вторую волну не поднимет.
+    // Под тем же локом WithTeamState, что и сам claim.
+    bool ITeamRunState.RollbackTeamWaveClaim(string sessionId, string planId, int version)
+    {
+        if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+        return WithTeamState(sessionId, _ => entry.TeamWaveDispatchClaimed.Remove((planId, version)));
+    }
+
+    // Видимый отказ маркера работы (AR1, пункт б): true — в этом чате отказ в ТЕКУЩЕЙ
+    // стадии первый (сторож шлёт ход), false — подряд идущий в той же стадии (ход уже был).
+    // Ключ чат+стадия — в метке хранится стадия последнего уведомления, поэтому смена
+    // стадии сбрасывает право на ход без отдельного сброса. Под тем же локом WithTeamState,
+    // что у клейм выше: два параллельных отказа сериализуются — ход уходит один.
+    bool ITeamRunState.TryNotifyMarkerRejection(string sessionId, TeamImplementStage stage)
+    {
+        if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+        var token = stage.ToString();
+        return WithTeamState(sessionId, _ =>
+        {
+            if (entry.MarkerRejectionNotifiedStage == token) return false;
+            entry.MarkerRejectionNotifiedStage = token;
             return true;
         });
     }

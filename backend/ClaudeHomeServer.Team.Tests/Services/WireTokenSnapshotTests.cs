@@ -41,13 +41,15 @@ public class WireTokenSnapshotTests
     public void ФормаTeamImplementMessageПрежняя()
     {
         // Дискриминатор и состав полей сообщения состояния режима — один в один до C1c.
+        // Бюджет итерации снят (фича «Снять бюджетные лимиты», 12.12.2026): поля Budget
+        // в снимке больше нет — критерий c1 приёмки.
         var msg = new TeamImplementMessage(true, "wave", 2, true, null, null, null,
-            null, null, 3, true, false, false, 4);
+            null, 3, true, false, false, 4);
 
         msg.Type.Should().Be("team_implement");
         PropertyNames(typeof(TeamImplementMessage)).Should().Equal(
             "Active", "Stage", "WaveNumber", "AutoWaves", "CoordinatorPersonaId",
-            "PlannerPersonaId", "ExecutorPersonaIds", "Budget", "PlanCardId",
+            "PlannerPersonaId", "ExecutorPersonaIds", "PlanCardId",
             "PlannedWaves", "CoordinatorNoCode", "Stopped", "ModeLocked", "PlanVersion");
         // Stage — строковый wire-токен (не enum): контракт фронта не зависит от модели.
         typeof(TeamImplementMessage).GetProperty("Stage")!.PropertyType

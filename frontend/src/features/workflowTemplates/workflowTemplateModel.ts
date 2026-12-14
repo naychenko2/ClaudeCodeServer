@@ -9,9 +9,11 @@
 import type { WorkflowStage, WorkflowStagePresence, WorkflowStageRole, WorkflowTemplate } from './types';
 
 // Роли этапов: ключи TaskRoles без feature/rework/consult (разрез §0.3) — шаблон не вводит
-// новых видов работ; rework берёт этап step, эпик и consult вне маршрута.
+// новых видов работ; rework берёт этап step, эпик и consult вне маршрута. interview
+// (разрез d605d245 §1.1) — осознанное расширение §0.3: этап «Бриф интервью», задачу
+// создаёт только сервер; в маршруте не больше одного (SINGLE_ROLES).
 export const STAGE_ROLES: readonly WorkflowStageRole[] =
-  ['cut', 'design', 'plan', 'step', 'review', 'qa', 'final', 'merge'];
+  ['cut', 'design', 'plan', 'step', 'review', 'qa', 'final', 'merge', 'interview'];
 
 // Несъёмные роли (разрез §1): step — сама работа, merge — закрытие фичи, final — единственная
 // проверка решения целиком, а его скрытый пропуск — уже названный риск эпика.
@@ -20,9 +22,25 @@ export const STAGE_ROLES: readonly WorkflowStageRole[] =
 export const NON_SKIPPABLE: readonly WorkflowStageRole[] = ['step', 'merge', 'final'];
 
 // Роли, которых в маршруте не больше одного (разрез 2 §1.6, на бэке — WorkflowRules.SingleRoles):
-// cut, final и merge — по одному на фичу. Повторяться могут design, plan, step, review и qa —
-// у каждого свой id (дублем на бэке считается id, не роль).
-export const SINGLE_ROLES: readonly WorkflowStageRole[] = ['cut', 'final', 'merge'];
+// cut, final и merge — по одному на фичу; interview тоже (разрез d605d245 §1.1: интервью
+// у фичи одно). Повторяться могут design, plan, step, review и qa — у каждого свой id
+// (дублем на бэке считается id, не роль).
+export const SINGLE_ROLES: readonly WorkflowStageRole[] = ['cut', 'final', 'merge', 'interview'];
+
+// Роли, которым допустимы атрибуты интерактивных этапов Show/Approval/Executor
+// (разрез d605d245 §2.1, на бэке — WorkflowRules.GatesRoles): у прочих ролей любое из
+// трёх — ошибка валидации.
+export const GATES_ROLES: readonly string[] = ['interview', 'plan', 'design'];
+
+// Роли, которым допустим флаг требований фичи RequireRequirements (шаг 2A фичи «требования
+// фичи и сходимость», на бэке — WorkflowRules.RequirementsRoles): interview и cut — два этапа,
+// где список R1…Rn рождается (интервью предлагает, нарезка уточняет). Флаг не привязан к
+// включению этапа (Presence) и не подменяет Show/Approval — это отдельный флаг состава
+// результата; у прочих ролей любое значение (и true, и false) — ошибка валидации.
+export const REQUIREMENTS_ROLES: readonly string[] = ['interview', 'cut'];
+
+// Белый список исполнителей плана (на бэке — WorkflowStageExecutors.All).
+export const STAGE_EXECUTORS: readonly string[] = ['staff', 'task'];
 
 // Присутствие этапа (разрез §1 «Пропуск») и политика простоя (серверные WorkflowStagePresence.All /
 // WorkflowStallPolicies.All).
@@ -31,6 +49,15 @@ export const STALL_POLICIES: readonly string[] = ['nudge-alert', 'alert', 'stop-
 
 // Лимит текста промпта этапа (серверный WorkflowRules.PromptLimit).
 export const PROMPT_LIMIT = 4000;
+
+// Лимит текста «Оркестратору после доклада» (серверный WorkflowRules.OnReportPromptLimit,
+// фича 446f75cc): жёсткий, проверяется в stageErrors. Длина считается после обрезки краёв —
+// так же, как при сохранении (WorkflowTemplateStore.Normalize) и в счётчике поля.
+export const ON_REPORT_PROMPT_LIMIT = 600;
+
+// Рекомендуемая длина подсказки (300–500 знаков). Выше 500 — предупреждение, а не ошибка:
+// сохранение и предпросмотр разрешены (ниже 300 — тоже без предупреждений).
+export const ON_REPORT_PROMPT_RECOMMENDED = 500;
 
 // Лимит имени этапа (G7, решение контракта a5d0c76e; серверный WorkflowRules.TitleLimit).
 export const TITLE_LIMIT = 40;
@@ -192,6 +219,32 @@ export function stageErrors(tpl: WorkflowTemplate | null | undefined): string[] 
       errors.push(`${label}: роль несъёмная, Presence «${presence}» запрещён.`);
     }
 
+    // Атрибуты интерактивных этапов (разрез d605d245 §2.1): Show/Approval/Executor
+    // допустимы только у interview|plan|design; Approval=true требует Show=true;
+    // неизвестное значение Executor — ошибка с адресной меткой этапа (те же тексты,
+    // что у серверного WorkflowRules.Validate).
+    if (!GATES_ROLES.includes(role)
+      && (stage.show !== null && stage.show !== undefined
+        || stage.approval !== null && stage.approval !== undefined
+        || stage.executor !== null && stage.executor !== undefined)) {
+      errors.push(`${label}: Show/Approval/Executor задаются только у этапов interview|plan|design.`);
+    }
+    if (stage.approval === true && stage.show === false) {
+      errors.push(`${label}: Approval=true требует Show=true («Показать» включено автоматически).`);
+    }
+    const executor = (stage.executor ?? '').trim();
+    if (executor !== '' && !STAGE_EXECUTORS.includes(executor)) {
+      errors.push(`${label}: неизвестный Executor «${executor}». Допустимы: ${STAGE_EXECUTORS.join(', ')}.`);
+    }
+
+    // Флаг требований фичи (шаг 2A): только interview|cut; у прочих ролей любое значение
+    // (и true, и false) — ошибка. Текст тот же, что у серверного WorkflowRules.Validate
+    // (имя из UI + назначение: «Требования» — запросить список R1…Rn в результате).
+    if (stage.requireRequirements !== null && stage.requireRequirements !== undefined
+      && !REQUIREMENTS_ROLES.includes(role)) {
+      errors.push(`${label}: флаг «Требования» (RequireRequirements — запросить список R1…Rn в результате этапа) задаётся только у этапов interview|cut.`);
+    }
+
     // Кого звать — одно: специальность ИЛИ конкретная персона (разрез §1).
     // specialty='none' — «не задана», не выбор, с personaId не конфликтует.
     if (stage.specialty && stage.specialty !== 'none' && (stage.personaId ?? '').trim() !== '') {
@@ -200,6 +253,13 @@ export function stageErrors(tpl: WorkflowTemplate | null | undefined): string[] 
 
     if ((stage.prompt ?? '').length > PROMPT_LIMIT) {
       errors.push(`${label}: текст промпта этапа длиннее ${PROMPT_LIMIT} символов`);
+    }
+
+    // Подсказка оркестратору после доклада (фича 446f75cc): длина считается после обрезки
+    // краёв — тот же Normalize, что у сервера, и тот же счётчик у поля. Выше 500 (но не выше
+    // 600) — предупреждение UI, сюда не попадает: сохранение при этом разрешено.
+    if ((stage.onReportPrompt ?? '').trim().length > ON_REPORT_PROMPT_LIMIT) {
+      errors.push(`${label}: текст подсказки оркестратору длиннее ${ON_REPORT_PROMPT_LIMIT} символов`);
     }
 
     // Имя этапа (G7): длина — по каждому этапу, как на бэке (WorkflowRules.cs:153, трим перед

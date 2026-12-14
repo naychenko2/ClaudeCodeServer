@@ -92,6 +92,17 @@ public interface ICheapTextRunner
     Task<string> RunAsync(string actionKey, string prompt, string? fallbackModel = null,
         string? ownerId = null, object? jsonFormat = null, CancellationToken ct = default);
 
+    // То же с признаком ЛОКАЛЬНОГО проекта (фича «Запрещённые провайдеры в локальных
+    // проектах», шаг B5): при признаке шаг цепочки, чья модель резолвится в провайдера
+    // с флагом LlmProviderConfig.HiddenInLocalProjects, пропускается так же, как
+    // недоступный — цепочка идёт дальше (локаль → claude). Признак — НА ВЫЗОВ: маршрут
+    // места не мутируется, глобального состояния нет. Тело по умолчанию делегирует методу
+    // без признака: заглушки, которые про локальность не знают, не меняются (образец —
+    // LocalExecutorsFor). Вызывающие проставляют его через ProjectCapabilities.IsDeviceBound.
+    Task<string> RunAsync(string actionKey, string prompt, string? fallbackModel, string? ownerId,
+        object? jsonFormat, bool localProject, CancellationToken ct)
+        => RunAsync(actionKey, prompt, fallbackModel, ownerId, jsonFormat, ct);
+
     // Та же цепочка, что RunAsync (выбранное → локаль → claude), но БЕЗ финального claude-шага,
     // когда маршрут места — локальная модель (дефолт или явный выбор админа): сбой/пустой ответ
     // локали не уводит содержимое в облако молча. Для мест, чьи данные (реплики чатов, память)
@@ -100,6 +111,11 @@ public interface ICheapTextRunner
     // по маршруту нет).
     Task<string?> RunLocalOrChosenAsync(string actionKey, string prompt, string? ownerId = null,
         object? jsonFormat = null, CancellationToken ct = default);
+
+    // То же с признаком локального проекта — семантика localProject см. у RunAsync выше.
+    Task<string?> RunLocalOrChosenAsync(string actionKey, string prompt, string? ownerId,
+        object? jsonFormat, bool localProject, CancellationToken ct)
+        => RunLocalOrChosenAsync(actionKey, prompt, ownerId, jsonFormat, ct);
 
     // Та же цепочка, что RunLocalOrChosenAsync (тот же путь без финального claude-шага на
     // локальном маршруте), но с расходом вызова: для шага локали — токены, которые отдал
@@ -117,6 +133,13 @@ public interface ICheapTextRunner
         return text is null ? null : new OneShotResult(text, null, 0);
     }
 
+    // То же с признаком локального проекта — семантика localProject см. у RunAsync выше.
+    // Дефолт делегирует СТАРОМУ detailed-члену (не строковому): заглушки, переопределившие
+    // detailed (ночная ступень 2 несёт там usage), не должны обходить свою реализацию.
+    public Task<OneShotResult?> RunLocalOrChosenDetailedAsync(string actionKey, string prompt,
+        string? ownerId, object? jsonFormat, bool localProject, CancellationToken ct)
+        => RunLocalOrChosenDetailedAsync(actionKey, prompt, ownerId, jsonFormat, ct);
+
     // То же, что RunAsync, но с расходом вызова (OneShotResult.Usage) — для действий, которым
     // важна стоимость (сводка «Что нового»). На claude-пути usage приходит как раньше; на
     // локали и прямом адаптере usage=null (бесплатно — стоимости нет, что для них корректно).
@@ -127,6 +150,12 @@ public interface ICheapTextRunner
     Task<OneShotResult> RunDetailedAsync(string actionKey, string prompt, string? fallbackModel = null,
         string? ownerId = null, TimeSpan? timeout = null, int? maxTokens = null,
         object? jsonFormat = null, CancellationToken ct = default);
+
+    // То же с признаком локального проекта — семантика localProject см. у RunAsync выше.
+    Task<OneShotResult> RunDetailedAsync(string actionKey, string prompt, string? fallbackModel,
+        string? ownerId, TimeSpan? timeout, int? maxTokens, object? jsonFormat, bool localProject,
+        CancellationToken ct)
+        => RunDetailedAsync(actionKey, prompt, fallbackModel, ownerId, timeout, maxTokens, jsonFormat, ct);
 
     // Исполнители-движки места: какие локальные движки назначены ему по текущему конфигу —
     // основная локаль («local») и именованные движки LocalEngines:*, чей Actions содержит этот

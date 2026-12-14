@@ -34,6 +34,7 @@ public class TaskExecutionServiceStallTests : IDisposable
 
     private readonly string _dir;
     private readonly TaskManager _tasks;
+    private readonly PersonaManager _personas;
     private readonly UserStore _userStore;
     private readonly SessionManager _sessions;
     private readonly NotificationStore _notifStore;
@@ -63,8 +64,8 @@ public class TaskExecutionServiceStallTests : IDisposable
             NullLogger<UserStore>.Instance);
         var appSettings = new AppSettingsService(config);
         var projectManager = new ProjectManager(config, _userStore, appSettings);
-        var personas = new PersonaManager(config);
-        _tasks = new TaskManager(config, personas: personas);
+        _personas = new PersonaManager(config);
+        _tasks = new TaskManager(config, personas: _personas);
 
         var broadcaster = new TestSessionBroadcaster();
 
@@ -72,7 +73,7 @@ public class TaskExecutionServiceStallTests : IDisposable
         var jwt = new JwtService(config, _userStore, NullLogger<JwtService>.Instance);
         var push = new PushService(config, pushStore, jwt, NullLogger<PushService>.Instance);
         _notifStore = new NotificationStore(config, NullLogger<NotificationStore>.Instance);
-        var notif = new NotificationService(_notifStore, broadcaster, push, personas, projectManager,
+        var notif = new NotificationService(_notifStore, broadcaster, push, _personas, projectManager,
             NullLogger<NotificationService>.Instance);
 
         var wkStore = new WorkspaceKnowledgeStore(config);
@@ -90,7 +91,7 @@ public class TaskExecutionServiceStallTests : IDisposable
         var server = new Mock<Microsoft.AspNetCore.Hosting.Server.IServer>();
         server.Setup(s => s.Features).Returns(new Microsoft.AspNetCore.Http.Features.FeatureCollection());
         var flags = new FeatureFlagService(_userStore);
-        var bindings = new PersonaBindingsService(personas, projectManager, wkStore,
+        var bindings = new PersonaBindingsService(_personas, projectManager, wkStore,
             knowledge, new SkillsService(), _userStore, config, NullLogger<PersonaBindingsService>.Instance, notes: notesSvc, notesKb: notesKb);
         var sandbox = new ClaudeHomeServer.Services.Execution.SandboxManager(config,
             NullLogger<ClaudeHomeServer.Services.Execution.SandboxManager>.Instance);
@@ -108,7 +109,7 @@ public class TaskExecutionServiceStallTests : IDisposable
             s.AddSingleton<global::Microsoft.AspNetCore.Hosting.Server.IServer>(server.Object);
             s.AddSingleton<global::ClaudeHomeServer.Services.Llm.LlmProviderRegistry>(llmProviders);
             s.AddSingleton<global::ClaudeHomeServer.Services.FeatureFlagService>(flags);
-            s.AddSingleton<global::ClaudeHomeServer.Services.PersonaManager>(personas);
+            s.AddSingleton<global::ClaudeHomeServer.Services.PersonaManager>(_personas);
             s.AddSingleton<global::ClaudeHomeServer.Services.PersonaBindingsService>(bindings);
             s.AddSingleton<global::ClaudeHomeServer.Services.Llm.ClaudeSubscriptionPool>(subPool);
             s.AddSingleton<global::Microsoft.Extensions.Logging.ILogger<ClaudeHomeServer.Services.SessionManager>>(NullLogger<SessionManager>.Instance);
@@ -117,7 +118,7 @@ public class TaskExecutionServiceStallTests : IDisposable
             s.AddSingleton<global::ClaudeHomeServer.Services.Composition.ISessionBroadcaster>(broadcaster);
         }).Manager;
 
-        _sut = new TaskExecutionService(_tasks, _sessions, personas, broadcaster, push, notif,
+        _sut = new TaskExecutionService(_tasks, _sessions, _personas, broadcaster, push, notif,
             NullLogger<TaskExecutionService>.Instance, config, kb: notesKb);
         _broadcaster = broadcaster;
     }
@@ -326,6 +327,10 @@ public class TaskExecutionServiceStallTests : IDisposable
     {
         var task = StaleTask();
         task.Status = TaskItemStatus.Done;
+        // S1 (окно W2): Done + успешный итог при СВОБОДНОМ замке доставки — это уже не
+        // «ничего не делаем», а случай доставки страховкой (см. ниже). Молчание — только
+        // когда доставка уже случилась.
+        task.CompletionDelivered = true;
 
         TaskExecutionService.ClassifyStall(task, Chat(SessionStatus.Active, Now.AddHours(-2)), Now, Stale)
             .Should().Be(TaskExecutionService.ExecutorStallAction.None);
@@ -555,6 +560,45 @@ public class TaskExecutionServiceStallTests : IDisposable
     private async Task<int> CountNotificationsAsync(string ownerId) =>
         (await _notifStore.GetListAsync(ownerId)).Count;
 
+    // Карточки доклада и реакции постановщика в истории чата — как в
+    // TaskExecutionServiceDelegationReportTests.
+    private async Task<(int Cards, int Reactions)> CountReportAsync(string sessionId)
+    {
+        var history = await _sessions.GetHistoryAsync(sessionId);
+        return (history.OfType<StoredTextMessage>().Count(m => m.DelegationTaskId is not null),
+            history.OfType<StoredUserMessage>().Count(m => m.StaffNote == TaskExecutionService.DelegatorReactionStaffNote));
+    }
+
+    // Делегированная задача в Done с успешным итогом хода, но со СВОБОДНЫМ замком доставки
+    // (W2): карточки и реакции ещё не было. Адресат — чат постановщика-персоны, чат-исполнителя
+    // в менеджере нет (исполнитель закрыл задачу и пропал).
+    private async Task<(TaskItem Task, Session Parent)> ArrangeUndeliveredDoneAsync()
+    {
+        var user = _userStore.Add("stall-deleg", "password123", "user");
+        var delegator = _personas.Create(user.Id, "Постановщик", role: "Координатор", description: null,
+            systemPrompt: null, model: null, effort: null, scope: PersonaScope.Global, projectId: null,
+            color: null, greeting: null, memoryEnabled: false);
+        var executor = _personas.Create(user.Id, "Исполнитель", role: "Разработчик", description: null,
+            systemPrompt: null, model: null, effort: null, scope: PersonaScope.Global, projectId: null,
+            color: null, greeting: null, memoryEnabled: false);
+        var parent = await _sessions.CreatePersonaChatAsync(user.Id, delegator.Id, ClaudeMode.AcceptEdits,
+            name: "Чат постановщика");
+        StubProcess(parent);
+
+        var created = _tasks.Create(null, user.Id, new CreateTaskRequest("Сдать шаг"));
+        _tasks.MarkClaudeStarted(created.Id, "executor-session", Now.AddHours(-2));
+        _tasks.MarkClaudeResult(created.Id, "success");
+        var task = _tasks.GetById(created.Id)!;
+        task.CreatedByPersonaId = delegator.Id;
+        task.PersonaId = executor.Id;
+        task.SourceSessionId = parent.Id;
+        task.ResultMarkdown = "Шаг готов, тесты зелёные.";
+        task.Status = TaskItemStatus.Done;
+        task.CompletedAt = Now.AddMinutes(-30);
+        task.UpdatedAt = Now.AddHours(-1);
+        return (task, parent);
+    }
+
     [Fact]
     public async Task CheckStalledExecutorAsync_МногошаговаяЗадачаМеждуХодами_НиОкликаНиУведомления()
     {
@@ -740,7 +784,23 @@ public class TaskExecutionServiceStallTests : IDisposable
     }
 
     [Fact]
-    public void ClassifyStall_ЗакрытаСИтогомХода_НичегоНеДелаем()
+    public void ClassifyStall_ЗакрытаСИтогомХодаИДоставлено_НичегоНеДелаем()
+    {
+        var task = StaleTask();
+        task.Status = TaskItemStatus.Done;
+        task.CompletionDelivered = true;
+
+        var action = TaskExecutionService.ClassifyStall(task,
+            Chat(SessionStatus.Active, Now.AddHours(-1)), Now, Stale);
+
+        action.Should().Be(TaskExecutionService.ExecutorStallAction.None);
+    }
+
+    // S1, окно W2: Done и R=success сохранены, а замок доставки свободен — доставка не
+    // случилась (старый порядок успевал занять флаг раньше карточки, либо процесс упал между
+    // ними). Раньше такая задача не доставлялась никогда. Теперь — доставка страховкой.
+    [Fact]
+    public void ClassifyStall_ЗакрытаСИтогомХодаБезДоставки_Доставляем()
     {
         var task = StaleTask();
         task.Status = TaskItemStatus.Done;
@@ -748,7 +808,29 @@ public class TaskExecutionServiceStallTests : IDisposable
         var action = TaskExecutionService.ClassifyStall(task,
             Chat(SessionStatus.Active, Now.AddHours(-1)), Now, Stale);
 
-        action.Should().Be(TaskExecutionService.ExecutorStallAction.None);
+        action.Should().Be(TaskExecutionService.ExecutorStallAction.DeliverCompletion);
+    }
+
+    // S1, окно W2 целиком: страховка доставляет ровно одну карточку и одну реакцию, повторный
+    // тик ничего не добавляет (замок доставки занят, ClassifyStall → None).
+    [Fact]
+    public async Task CheckStalledExecutorAsync_ЗакрытаСИтогомХодаБезДоставки_ОднаКарточкаИОднаРеакция()
+    {
+        var (task, parent) = await ArrangeUndeliveredDoneAsync();
+
+        TaskExecutionService.ClassifyStall(task, null, Now, Stale)
+            .Should().Be(TaskExecutionService.ExecutorStallAction.DeliverCompletion);
+
+        await _sut.CheckStalledExecutorAsync(_tasks.GetById(task.Id)!, Now);
+
+        _tasks.GetById(task.Id)!.CompletionDelivered.Should().BeTrue();
+        (await CountReportAsync(parent.Id)).Should().Be((1, 1));
+
+        // Повторный тик: замок занят — ни карточки, ни реакции.
+        TaskExecutionService.ClassifyStall(_tasks.GetById(task.Id)!, null, Now, Stale)
+            .Should().Be(TaskExecutionService.ExecutorStallAction.None);
+        await _sut.CheckStalledExecutorAsync(_tasks.GetById(task.Id)!, Now.AddSeconds(30));
+        (await CountReportAsync(parent.Id)).Should().Be((1, 1));
     }
 
     [Fact]

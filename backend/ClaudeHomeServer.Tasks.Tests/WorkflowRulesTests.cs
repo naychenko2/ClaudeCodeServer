@@ -548,4 +548,190 @@ public class WorkflowRulesTests
         else
             errors.Should().BeEmpty();
     }
+
+    // ─── Интерактивные этапы (разрез d605d245 §1.1, §2.1) ──────────────────────
+
+    // Интервью: не больше одного (SingleRoles) и стоит корнем или после корня, ДО cut/design/plan.
+    [Fact]
+    public void WorkflowRules_Interview_ОдинИДоПлана()
+    {
+        // Корень — проходит.
+        ValidateStages(
+            WithId(TaskRoles.Interview, "interview"),
+            WithId(TaskRoles.Plan, "plan", after: ["interview"]),
+            WithId(TaskRoles.Step, "step", after: ["plan"])).Should().BeEmpty();
+
+        // После корня (предок — корневой этап) — проходит.
+        ValidateStages(
+            WithId(TaskRoles.Step, "step"),
+            WithId(TaskRoles.Interview, "interview", after: ["step"]),
+            WithId(TaskRoles.Plan, "plan", after: ["interview"])).Should().BeEmpty();
+
+        // Два интервью — роль одиночная.
+        ValidateStages(
+            WithId(TaskRoles.Interview, "interview"),
+            WithId(TaskRoles.Interview, "interview-2", after: ["interview"])).Should().ContainSingle()
+            .Which.Should().Contain("одиночная");
+
+        // После plan (до cut/design/plan не стоит) — ошибка позиции.
+        ValidateStages(
+            WithId(TaskRoles.Plan, "plan"),
+            WithId(TaskRoles.Interview, "interview", after: ["plan"]),
+            WithId(TaskRoles.Step, "step", after: ["interview"])).Should().ContainSingle()
+            .Which.Should().Contain("до cut/design/plan");
+
+        // Не корень и не после корня (предок — не корневой этап) — ошибка позиции.
+        ValidateStages(
+            WithId(TaskRoles.Step, "step"),
+            WithId(TaskRoles.Review, "review", after: ["step"]),
+            WithId(TaskRoles.Interview, "interview", after: ["review"]),
+            WithId(TaskRoles.Plan, "plan", after: ["interview"])).Should().ContainSingle()
+            .Which.Should().Contain("не корнем и не после корня");
+    }
+
+    // Show/Approval/Executor допустимы только у interview|plan|design; у прочих — ошибка.
+    [Fact]
+    public void WorkflowRules_ShowApprovalТолькоУРезультатныхРолей()
+    {
+        var stepWithShow = Stage();
+        stepWithShow.Show = true;
+        ValidateOne(stepWithShow).Should().ContainSingle()
+            .Which.Should().Contain("interview|plan|design");
+
+        var reviewWithApproval = Stage(TaskRoles.Review);
+        reviewWithApproval.Approval = true;
+        reviewWithApproval.Show = true;
+        ValidateOne(reviewWithApproval).Should().ContainSingle()
+            .Which.Should().Contain("interview|plan|design");
+
+        var cutWithExecutor = Stage(TaskRoles.Cut);
+        cutWithExecutor.Executor = WorkflowStageExecutors.Staff;
+        ValidateOne(cutWithExecutor).Should().ContainSingle()
+            .Which.Should().Contain("interview|plan|design");
+
+        // У разрешённых ролей — проходит.
+        var plan = Stage(TaskRoles.Plan);
+        plan.Show = true;
+        plan.Approval = true;
+        plan.Executor = WorkflowStageExecutors.Staff;
+        ValidateOne(plan).Should().BeEmpty();
+
+        var design = Stage(TaskRoles.Design, WorkflowStagePresence.Optional);
+        design.Show = true;
+        ValidateOne(design).Should().BeEmpty();
+
+        var interview = Stage(TaskRoles.Interview, WorkflowStagePresence.Optional);
+        interview.Show = true;
+        ValidateOne(interview).Should().BeEmpty();
+    }
+
+    // Approval=true ⇒ Show=true: явный Show=false вместе с Approval — ошибка валидации.
+    [Fact]
+    public void WorkflowRules_ApprovalВключаетShow()
+    {
+        var conflict = Stage(TaskRoles.Plan);
+        conflict.Approval = true;
+        conflict.Show = false;
+        ValidateOne(conflict).Should().ContainSingle()
+            .Which.Should().Contain("Approval=true требует Show=true");
+
+        // Show не задан (null) — дефолт резолвера true, конфликта нет.
+        var approvalOnly = Stage(TaskRoles.Plan);
+        approvalOnly.Approval = true;
+        ValidateOne(approvalOnly).Should().BeEmpty();
+
+        // Явное Show=true — норма.
+        var both = Stage(TaskRoles.Plan);
+        both.Approval = true;
+        both.Show = true;
+        ValidateOne(both).Should().BeEmpty();
+
+        // Оба выключены — конфликта нет.
+        var bothOff = Stage(TaskRoles.Plan);
+        bothOff.Approval = false;
+        bothOff.Show = false;
+        ValidateOne(bothOff).Should().BeEmpty();
+    }
+
+    // Неизвестное значение Executor — ошибка с адресной меткой этапа (400 на REST).
+    [Fact]
+    public void WorkflowRules_НеизвестныйExecutor_ОшибкаСМеткойЭтапа()
+    {
+        var stage = Stage(TaskRoles.Plan);
+        stage.Executor = "boss";
+
+        ValidateOne(stage).Should().ContainSingle()
+            .Which.Should().Contain("неизвестный Executor «boss»").And.Contain("этап «plan»");
+    }
+
+    // ─── «Оркестратору после доклада» (фича 446f75cc, разрез f7f0b82b §1) ───────
+
+    // Лимит жёсткий и проверяется ДО записи: 600 — граница (проходит), 601 — ошибка.
+    // Рекомендованные 300–500 знаков — подсказка фронта, не отказ.
+    [Fact]
+    public void OnReportPrompt_ГраницаЛимита_600Проходит601Ошибка()
+    {
+        var stage = Stage();
+        stage.OnReportPrompt = new string('т', WorkflowRules.OnReportPromptLimit);
+        ValidateOne(stage).Should().BeEmpty("600 — граница допустимого");
+
+        stage.OnReportPrompt = new string('т', WorkflowRules.OnReportPromptLimit + 1);
+        ValidateOne(stage).Should().ContainSingle()
+            .Which.Should().Contain("длиннее 600");
+    }
+
+    // Длина меряется после Trim (вердикт Ники 7e46dc67): Normalize обрезает края перед записью,
+    // фронт и превью считают так же. По сырой длине 600 знаков + краевой пробел отклонялись
+    // при сохранении, хотя UI разрешал.
+    [Fact]
+    public void OnReportPrompt_ДлинаПослеТримма_КраевойПробелНеЛомитСохранение()
+    {
+        var stage = Stage();
+        // 600 знаков + краевые пробелы и перенос: после trim — ровно лимит, сохранение разрешено.
+        stage.OnReportPrompt = " \n " + new string('т', WorkflowRules.OnReportPromptLimit) + " \n ";
+        ValidateOne(stage).Should().BeEmpty("длина меряется после Trim, как в Normalize");
+
+        // После trim больше лимита — ошибка, даже если краевой мусор маскирует её в сырой строке.
+        stage.OnReportPrompt = " " + new string('т', WorkflowRules.OnReportPromptLimit + 1);
+        ValidateOne(stage).Should().ContainSingle()
+            .Which.Should().Contain("длиннее 600");
+    }
+
+    // Поле допустимо у всех ролей КРОМЕ merge: мерж закрывает фичу действием человека,
+    // адресата реакции у него нет.
+    [Theory]
+    [InlineData(TaskRoles.Cut)]
+    [InlineData(TaskRoles.Design)]
+    [InlineData(TaskRoles.Plan)]
+    [InlineData(TaskRoles.Step)]
+    [InlineData(TaskRoles.Review)]
+    [InlineData(TaskRoles.Qa)]
+    [InlineData(TaskRoles.Final)]
+    [InlineData(TaskRoles.Interview)]
+    public void OnReportPrompt_ВсеРолиКромеMerge_Допустимы(string role)
+    {
+        var stage = Stage(role);
+        stage.OnReportPrompt = "сверь критерии сдачи";
+
+        ValidateOne(stage).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void OnReportPrompt_РольMerge_ОтклоненаДоЗаписи()
+    {
+        var stage = Stage(TaskRoles.Merge);
+        stage.OnReportPrompt = "текст";
+
+        ValidateOne(stage).Should().ContainSingle()
+            .Which.Should().Contain("merge");
+    }
+
+    [Fact]
+    public void OnReportPrompt_ПробельнаяСтрока_НеОшибка()
+    {
+        var stage = Stage();
+        stage.OnReportPrompt = "   ";
+
+        ValidateOne(stage).Should().BeEmpty("пусто → null делает Normalize, валидатор не спотыкается");
+    }
 }

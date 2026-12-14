@@ -1,3 +1,5 @@
+using ClaudeHomeServer.Services.ImageEditor;
+using ClaudeHomeServer.Services.Media;
 using ClaudeHomeServer.Services.MediaGateway;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -6,7 +8,7 @@ namespace ClaudeHomeServer.Controllers;
 
 /// <summary>
 /// Управление ключами инсталляции медиа-шлюза: список, выпуск (ключ возвращается ОДИН раз —
-/// на диске только SHA-256 хеш), отзыв, правка лимитов.
+/// на диске только SHA-256 хеш), отзыв, удаление отозванных записей, правка лимитов.
 ///
 /// Только JWT + роль admin: схема MediaGatewayKey в политиках этого контроллера отсутствует —
 /// ключ шлюза админ-ручки не открывает (периметр дефолтный, JwtBearer).
@@ -14,7 +16,8 @@ namespace ClaudeHomeServer.Controllers;
 [ApiController]
 [Route("api/admin/media-gateway")]
 [Authorize(Roles = "admin")]
-public class MediaGatewayAdminController(InstallationStore store, MediaGatewayUsageService usage) : ControllerBase
+public class MediaGatewayAdminController(
+    InstallationStore store, MediaGatewayUsageService usage, IServiceProvider services) : ControllerBase
 {
     // Потолки лимитов — одни и на выпуск, и на PUT
     private const int MaxRequestsPerMinuteCeiling = 100_000;
@@ -43,7 +46,26 @@ public class MediaGatewayAdminController(InstallationStore store, MediaGatewayUs
                 .Select(i => Describe(i, usageById.GetValueOrDefault(i.Id) ?? MediaGatewayUsage.Empty))
                 .ToList(),
             stand = usage.DescribeStand(),
+            // Какие виды медиа шлюз РЕАЛЬНО исполняет в этом процессе (v1 — image, v2 — video
+            // и audio): админка показывает их отдельно от разрешённых ключу limits.allowedKinds.
+            // Фактическая доступность, а не «что собрано»: подсистема images отключена или шов
+            // не зарегистрирован — типа в списке нет (замечание ревью М3)
+            servedKinds = ServedKinds(),
         });
+    }
+
+    // Виды медиа, у которых шов зарегистрирован в этом процессе. Порядок фиксирован (image,
+    // video, audio), чтобы ответ админки был стабилен
+    private IReadOnlyList<string> ServedKinds()
+    {
+        var kinds = new List<string>(3);
+        if (services.GetService<ILocalImageMedia>() is not null)
+            kinds.Add(MediaGatewayProtocol.MediaTypeImage);
+        if (services.GetService<ILocalVideoMedia>() is not null)
+            kinds.Add(MediaGatewayProtocol.MediaTypeVideo);
+        if (services.GetService<ILocalAudioMedia>() is not null)
+            kinds.Add(MediaGatewayProtocol.MediaTypeAudio);
+        return kinds;
     }
 
     [HttpPost("installations")]
@@ -72,6 +94,21 @@ public class MediaGatewayAdminController(InstallationStore store, MediaGatewayUs
         if (!store.Revoke(id))
             return NotFound(new { error = $"Инсталляция «{id}» не найдена" });
         return Ok(new { ok = true });
+    }
+
+    // Удаление отозванной записи (чистка временных заглушек без правки файла и рестарта
+    // стора): живую не удаляем — сначала отзыв. Изменение идёт через стор, поэтому запись
+    // исчезает из списка сразу и на диске
+    [HttpDelete("installations/{id}")]
+    public IActionResult Delete(string id)
+    {
+        var result = store.Delete(id);
+        return result switch
+        {
+            InstallationStore.InstallationDeletion.NotFound => NotFound(new { error = $"Инсталляция «{id}» не найдена" }),
+            InstallationStore.InstallationDeletion.NotRevoked => BadRequest(new { error = "Сначала отзовите ключ" }),
+            _ => NoContent(),
+        };
     }
 
     [HttpPut("installations/{id}/limits")]

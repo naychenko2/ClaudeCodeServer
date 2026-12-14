@@ -1,3 +1,4 @@
+using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Turn;
 
 namespace ClaudeHomeServer.Services.Prompts;
@@ -20,6 +21,15 @@ namespace ClaudeHomeServer.Services.Prompts;
 // краснела бы на ссылке на тип ядра сессий.
 public sealed class OrchestratorDirectiveContributor : IPromptSectionContributor
 {
+    // S-IV (доработка после ревью 5a46e812, M1): вместо TaskManager (вертикаль Tasks) —
+    // узкий Core-шов IFeatureInterviewStage: тот же ответ «есть ли у чата незакрытая
+    // interview-задача», граница Prompts→Tasks не нарушается. null — прямая сборка/тесты:
+    // строка не добавляется, секция равна SectionText (паритет OrchestratorDirectiveParityTests
+    // не ломается).
+    private readonly IFeatureInterviewStage? _stage;
+
+    public OrchestratorDirectiveContributor(IFeatureInterviewStage? stage = null) => _stage = stage;
+
     public string Key => "orchestrator-directive";
     public string Title => "Директива оркестратора";
     public int Order => 800;
@@ -32,7 +42,41 @@ public sealed class OrchestratorDirectiveContributor : IPromptSectionContributor
         sessionContext.OrchestratorRole && !sessionContext.IsChild;
 
     public Task<PromptSectionContribution?> BuildAsync(
-        PromptSessionContext sessionContext, string? turnText) =>
-        Task.FromResult<PromptSectionContribution?>(new PromptSectionContribution(
-            [new PromptSection(Key, OrchestratorDirective.SectionText, Title)]));
+        PromptSessionContext sessionContext, string? turnText)
+    {
+        // S-IV (разрез d605d245 §1.5): нештабной фиче строка про этап интервью добавляется,
+        // когда этап действительно текущий. Штаб строку не получает: режим интервью уже в
+        // TeamImplementPrompts (P2-2), дублирования нет. 2A (фича «требования фичи и
+        // сходимость»): поверх строки этапа — строка про список R1…Rn, только когда у
+        // открытого интервью флаг RequireRequirements=true (иначе «по ситуации»).
+        var text = OrchestratorDirective.SectionText;
+        if (IsInterviewStageNow(sessionContext))
+        {
+            text += "\n" + OrchestratorDirective.InterviewStageLine;
+            if (InterviewRequiresRequirementsNow(sessionContext))
+                text += "\n" + OrchestratorDirective.InterviewRequirementsLine;
+        }
+        return Task.FromResult<PromptSectionContribution?>(new PromptSectionContribution(
+            [new PromptSection(Key, text, Title)]));
+    }
+
+    // Тот же гейт, что у IsInterviewStageNow (нештабный чат, владелец известен), плюс флаг
+    // требований из слепка interview-задачи (шов IFeatureInterviewStage, реализация Tasks).
+    private bool InterviewRequiresRequirementsNow(PromptSessionContext sessionContext) =>
+        _stage is not null
+        && sessionContext.Session.TeamImplement is null
+        && sessionContext.OwnerId is { } ownerId
+        && _stage.InterviewRequiresRequirements(ownerId, sessionContext.Session.Id);
+
+    // Текущий этап фичи — интервью: у владельца есть interview-задача, не доведённая до Done,
+    // и привязанная к ЭТОМУ чату (правило — в шве IFeatureInterviewStage, реализация Tasks).
+    // Только нештабный чат: Session.TeamImplement здесь — НЕ пересчёт роли оркестратора
+    // (I4: гейт читает флаг, секция уже отгейчена им), а различие штаб/нештаб для
+    // СОДЕРЖИМОСТИ строки: у штаба интервью ведёт координатор по TeamImplementPrompts,
+    // строка ему не нужна.
+    private bool IsInterviewStageNow(PromptSessionContext sessionContext) =>
+        _stage is not null
+        && sessionContext.Session.TeamImplement is null
+        && sessionContext.OwnerId is { } ownerId
+        && _stage.HasOpenInterview(ownerId, sessionContext.Session.Id);
 }

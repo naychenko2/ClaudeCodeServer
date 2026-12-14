@@ -25,6 +25,9 @@ public sealed class FeatureEscalationChannel : IFeatureEscalationChannel
         _log = log;
         // Прогрев канала вешает хук: TeamDecisionService читает его при ответе человека.
         sessions.TeamHandlers.FeatureStallHandler = _stallHandler;
+        // Доработка B2 (ревью 0c86cb0d, пункт 1): тот же прогрев вешает сброс бюджета
+        // пробуждений при переключении режима штаба — читает TeamEnableService.
+        sessions.TeamHandlers.WakeBudget = services.GetService<IFeatureWakeBudget>();
     }
 
     public async Task<bool> PublishAsync(string sessionId, TeamEscalation card)

@@ -111,9 +111,24 @@ export function templateSnapshot(t: WorkflowTemplate): string {
       // «грязной» и не доходила бы до кнопки «Сохранить».
       title: s.title ?? null,
       role: s.role, presence: s.presence,
+      // Интерактивные этапы (разрез d605d245 §2.1): правка тумблера «Показать»/
+      // «Требовать согласования»/«План ведёт» делает форму «грязной» — без этих
+      // полей снимок не заметил бы переключение и «Сохранить» осталось бы серым.
+      show: s.show ?? null, approval: s.approval ?? null, executor: s.executor ?? null,
+      // Флаг требований фичи (шаг 2A): без него переключение «Запросить список» не
+      // делало бы форму «грязной» и «Сохранить» осталось бы серым.
+      requireRequirements: s.requireRequirements ?? null,
       specialty: s.specialty ?? null, personaId: s.personaId ?? null,
+      // Подсказка оркестратору (фича 446f75cc): правка поля делает форму «грязной» — без
+      // этого ключа «Сохранить» осталось бы серым. Пустое после обрезки приравнено к «не
+      // задано» (null): затирание поля, в котором и так ничего не было, «грязью» не считается.
+      onReportPrompt: (s.onReportPrompt ?? '').trim() === '' ? null : s.onReportPrompt,
       prompt: s.prompt ?? '', tierStrong: s.tierStrong ?? null, tierMedium: s.tierMedium ?? null,
       tierWeak: s.tierWeak ?? null, defaultTier: s.defaultTier ?? null, disallowedTools: s.disallowedTools ?? null,
+      // Ячейки effort этапа (пара «модель + усилие»): без них правка пикера усилия
+      // не делала бы форму «грязной» и «Сохранить» осталось бы серым.
+      effortStrong: s.effortStrong ?? null, effortMedium: s.effortMedium ?? null,
+      effortWeak: s.effortWeak ?? null,
       mcpAllow: s.mcpAllow ?? null, stallMinutes: s.stallMinutes ?? null,
       stallPolicy: s.stallPolicy ?? null,
     })),
@@ -204,6 +219,9 @@ export function normalizeForSave(tpl: WorkflowTemplate): WorkflowTemplate {
       ...s,
       stallMinutes: s.stallMinutes ?? null,
       title: (s.title ?? '').trim() || null,
+      // Та же нормализация подсказки оркестратору, что у стора (WorkflowTemplateStore.Normalize):
+      // края обрезаются, пустая строка или строка из одних пробелов → null (поле не пишется).
+      onReportPrompt: (s.onReportPrompt ?? '').trim() || null,
     })),
   };
 }

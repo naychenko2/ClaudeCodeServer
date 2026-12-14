@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Роль и картинка от специальности — макет</title>
+<style>
+/* Снимок используемых токенов theme.css; палитра paper — только для проб. */
+:root {
+  --c-text-primary:#39332B;
+  --c-bg-main:#F4F0E8;
+  --c-text-heading:#2A251F;
+  --c-text-secondary:#756B5E;
+  --c-bg-card:#FBF8F2;
+  --c-border-light:#E8E1D4;
+  --shadow-island:0 1px 2px rgba(60, 50, 35, 0.06), 0 6px 20px rgba(60, 50, 35, 0.10);
+  --c-border:#E0D7C8;
+  --c-bg-white:#FFFFFF;
+  --c-bg-selected:#E8E1D4;
+  --shadow-press:inset 0 1px 3px rgba(60, 50, 35, 0.12);
+  --c-accent:#D97757;
+  --c-accent-light:#F4ECE1;
+  --c-bg-panel:#EDE7DC;
+  --c-danger-bg:#FBF1EC;
+  --c-danger-text:#B4452F;
+  --c-danger-border:#F5C6BF;
+  --c-bg-inset:#E7E0D2;
+  --shadow-modal:0 24px 60px rgba(23, 19, 15, 0.40);
+  --c-overlay:rgba(23, 19, 15, 0.42);
+}
+:root[data-theme="dark"] {
+  --c-text-primary:#EDE6DB;
+  --c-bg-main:#201C18;
+  --c-text-heading:#F2ECE1;
+  --c-text-secondary:#B3A897;
+  --c-bg-card:#2E2A25;
+  --c-border-light:#34302A;
+  --shadow-island:0 1px 2px rgba(0, 0, 0, 0.30), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --c-border:#3D3830;
+  --c-bg-white:#2E2A25;
+  --c-bg-selected:#38332D;
+  --shadow-press:inset 0 1px 4px rgba(0, 0, 0, 0.38);
+  --c-accent:#E38A6A;
+  --c-accent-light:#3A2E27;
+  --c-bg-panel:#272320;
+  --c-danger-bg:#331F1B;
+  --c-danger-text:#EE8A72;
+  --c-danger-border:#5A302A;
+  --c-bg-inset:#1B1815;
+  --shadow-modal:0 28px 70px rgba(0, 0, 0, 0.65);
+  --c-overlay:rgba(0, 0, 0, 0.62);
+}
+:root { --paper-terracotta:#D97757; --paper-ochre:#C9915B; --paper-sand:#E8D9C2; --paper-brown:#8A5A44; --paper-cream:#F4F0E8; color-scheme:light; }
+:root[data-theme="dark"] { color-scheme:dark; }
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+body { margin:0; padding:24px 16px 40px; color:var(--c-text-primary); background:var(--c-bg-main); font:14px/1.5 "Hanken Grotesk",system-ui,sans-serif; }
+main { max-width:1120px; margin:auto; display:grid; gap:16px; }
+h1,h2,h3,p { margin:0; }
+h1,h2 { font-family:"PT Serif",Georgia,serif; color:var(--c-text-heading); line-height:1.2; }
+h1 { font-size:28px; } h2 { font-size:20px; } h3 { font-size:14px; }
+small,.hint { color:var(--c-text-secondary); font-size:13px; }
+.head,.row,.actions,.avatar-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.head { justify-content:space-between; gap:12px; }
+.surface { background:var(--c-bg-card); border:1px solid var(--c-border-light); border-radius:16px; box-shadow:var(--shadow-island); min-width:0; }
+.context { display:grid; gap:4px; padding:12px 16px; border-bottom:1px solid var(--c-border); }
+.stack { display:grid; gap:12px; align-content:start; }
+.inside { padding:16px; }
+.rule { border-top:1px solid var(--c-border-light); padding-top:12px; }
+.editors { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:start; }
+button,input,select,textarea { font:inherit; color:inherit; min-width:0; }
+button,select,input:not([type="radio"]):not([type="range"]),textarea { min-height:44px; border:1px solid var(--c-border); border-radius:8px; background:var(--c-bg-white); padding:8px 12px; }
+button,summary,select { cursor:pointer; }
+button:hover:not(:disabled),summary:hover { background:var(--c-bg-selected); }
+button:active:not(:disabled) { box-shadow:var(--shadow-press); }
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible { outline:2px solid var(--c-accent); outline-offset:2px; }
+button:disabled { opacity:.58; cursor:default; }
+button.primary { background:var(--c-accent-light); border-color:var(--c-accent); color:var(--c-text-heading); font-weight:700; }
+button[aria-pressed="true"],.choices label:has(:checked) { background:var(--c-bg-selected); font-weight:700; }
+label.field { display:grid; gap:4px; font-weight:600; } .field :is(input,select,textarea) { width:100%; font-weight:400; }
+fieldset { border:0; margin:0; padding:0; min-inline-size:0; }
+legend { padding:0; margin-bottom:4px; font-weight:700; }
+.choices { display:flex; flex-wrap:wrap; gap:8px; }
+.choices label { display:flex; gap:6px; align-items:center; min-height:44px; padding:6px 8px; border-radius:8px; border:1px solid var(--c-border); cursor:pointer; }
+input { accent-color:var(--c-accent); }
+.avatar { display:inline-flex; flex:none; align-items:center; justify-content:center; border-radius:50%; overflow:hidden; width:40px; height:40px; background:var(--c-bg-selected); vertical-align:middle; }
+.avatar img,.avatar svg { display:block; width:100%; height:100%; object-fit:cover; }
+.large { width:80px; height:80px; }
+.avatar-row { flex-wrap:nowrap; gap:12px; }
+.preview,.notice,.mini { background:var(--c-bg-panel); padding:12px; border-radius:12px; }
+.notice { font-size:13px; }
+.error { background:var(--c-danger-bg); color:var(--c-danger-text); border:1px solid var(--c-danger-border); }
+.demo { background:var(--c-bg-inset); }
+.candidates button { display:flex; align-items:center; gap:8px; }
+.refs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.refs h3 { margin-bottom:8px; }
+.person { display:flex; align-items:center; min-height:48px; gap:8px; overflow-wrap:anywhere; }
+.person+.person { border-top:1px solid var(--c-border); }
+.person small { display:block; font-family:"JetBrains Mono",monospace; }
+.strip { display:flex; flex-wrap:wrap; gap:12px; }
+figure { display:grid; justify-items:center; gap:4px; margin:0; min-width:68px; }
+summary { display:list-item; min-height:44px; align-content:center; padding:8px 12px; border-radius:8px; }
+dialog { width:min(440px,calc(100% - 32px)); max-height:calc(100% - 32px); margin:auto; border:1px solid var(--c-border); border-radius:16px; color:inherit; background:var(--c-bg-card); padding:16px; box-shadow:var(--shadow-modal); }
+dialog::backdrop { background:var(--c-overlay); }
+.crop { margin:auto; width:144px; height:144px; }
+@media(max-width:760px) { .editors,.refs { grid-template-columns:minmax(0,1fr); } dialog { width:100%; max-width:none; margin:auto 0 0; border-radius:16px 16px 0 0; padding-bottom:max(16px,env(safe-area-inset-bottom)); } }
+</style>
+<main>
+<header class="head">
+  <div><h1>Роль и картинка от специальности</h1><small>Кликабельный макет · изменения остаются в этой вкладке</small></div>
+  <div class="actions" role="group" aria-label="Тема"><button type="button" data-theme="light" aria-pressed="true">Светлая</button><button type="button" data-theme="dark" aria-pressed="false">Тёмная</button></div>
+</header>
+<div class="editors">
+  <section class="surface" id="persona" aria-labelledby="persona-title">
+    <header class="context"><small>Проект «Маяк» → Команда</small><h2 id="persona-title">Новая персона</h2></header>
+    <div class="inside stack">
+      <div class="row" role="group" aria-label="Сценарий формы"><button type="button" id="create" aria-pressed="true">Создание</button><button type="button" id="edit" aria-pressed="false">Правка</button></div>
+      <label class="field">Специальность<select id="specialty"><option value="designer">Дизайнер</option><option value="planner">Планировщик</option></select></label>
+      <label class="field">Имя (необязательно)<input id="name" placeholder="Например, Майя"></label>
+      <fieldset class="rule"><legend>Название роли</legend>
+        <div class="choices"><label><input type="radio" name="role-source" value="shared" checked>Как у специальности</label><label><input type="radio" name="role-source" value="own">Своё название</label></div>
+        <p class="hint" id="role-hint"></p>
+        <label class="field" id="role-field" hidden>Своё название роли<input id="own-role" placeholder="Например, Дизайнер интерфейсов"></label>
+      </fieldset>
+      <fieldset class="rule"><legend>Картинка</legend>
+        <div class="choices"><label><input type="radio" name="face-source" value="shared" checked>Как у специальности</label><label><input type="radio" name="face-source" value="own">Своя картинка</label></div>
+        <p class="hint" id="face-hint"></p>
+        <div id="persona-upload" hidden>
+          <button type="button" id="load-persona">Загрузить и кадрировать</button>
+          <p class="hint">В правке сохранённой персоны можно также пользоваться прежним редактором аватара. Наследование не запускает генерацию.</p>
+        </div>
+      </fieldset>
+      <div class="preview avatar-row"><span class="avatar"><img id="persona-image" alt=""></span><div><small>Так будет видно в команде</small><br><strong id="persona-label"></strong><br><small id="persona-handle"></small></div></div>
+      <div class="actions"><button type="button" class="primary" id="save-persona">Создать персону</button><button type="button" id="cancel-persona">Отмена</button></div>
+      <p class="hint" id="persona-message" role="status"></p>
+    </div>
+  </section>
+  <section class="surface" id="specialty-card" aria-labelledby="specialty-title">
+    <header class="context"><small>Персоны → Специальности</small><h2 id="specialty-title">Дизайнер</h2></header>
+    <div class="inside stack">
+      <div class="row" role="group" aria-label="Право просмотра макета"><button type="button" id="viewer" aria-pressed="false">Участник</button><button type="button" id="admin" aria-pressed="true">Администратор</button></div>
+      <div class="avatar-row"><span class="avatar large"><img id="current-image" alt=""></span><div><h3>Картинка специальности</h3><p id="image-source">Стандартная картинка</p><small id="member-note" hidden>Картинку меняет администратор.</small></div></div>
+      <div class="stack" id="card-action"><button type="button" id="enter-editor">Редактировать</button></div>
+      <div class="stack rule" id="image-editor" hidden>
+        <p class="hint">Применённая картинка обновится у всех персон, которые её наследуют. Свои картинки не изменятся.</p>
+        <div class="actions">
+          <button type="button" id="load-specialty">Загрузить и кадрировать</button>
+          <button type="button" id="recrop" hidden>Кадрировать заново</button>
+          <button type="button" id="reset" hidden>Вернуть стандартную</button>
+        </div>
+        <div class="stack rule">
+          <label class="field">Описание картинки<textarea id="prompt" rows="2">Бумажная палитра с одной кистью на кремовом фоне</textarea></label>
+          <p class="hint">Запуск — только по кнопке. Текущая картинка не меняется, пока вы не примените вариант.</p>
+          <div class="actions"><button type="button" id="generate">Сгенерировать варианты</button></div>
+          <p id="generation-status" class="notice" role="status" hidden></p>
+          <p id="generation-error" class="notice error" role="alert" hidden>Генератор недоступен. Текущая картинка не изменилась. Повторите попытку или загрузите файл.</p>
+          <div id="simulator" class="mini demo stack" hidden><small>Управление макетом: показать ответ генератора, не отправляя запрос</small><div class="actions"><button type="button" id="finish">Показать варианты</button><button type="button" id="fail">Показать отказ</button></div></div>
+          <div class="stack" id="results" hidden><h3>Выберите вариант</h3><div class="actions candidates" id="variants"></div><div class="actions"><button type="button" class="primary" id="apply-image" disabled>Применить картинку</button></div></div>
+        </div>
+        <div class="actions rule"><button type="button" id="close-editor">Готово</button><small>Картинка сохраняется при применении. Остальные настройки специальности — отдельно.</small></div>
+      </div>
+      <p class="hint" id="image-message" role="status"></p>
+    </div>
+  </section>
+</div>
+<details class="surface" id="examples" open>
+  <summary><strong>Сверка подписей: список команды, выбор исполнителя и чат</strong></summary>
+  <div class="stack inside">
+    <div class="refs" id="team-examples"></div>
+    <div class="actions"><button type="button" id="neighbor" aria-pressed="false">Показать без первой персоны</button></div>
+    <p class="hint">«Дизайнер №2» остаётся «Дизайнером №2», даже если в команде больше нет «Дизайнера» или поменялся порядок выдачи. При заданном имени подпись, например, «Дизайнер (Майя)»; техническое имя и @псевдоним не подменяются подписью.</p>
+  </div>
+</details>
+<details class="surface" id="probes" open>
+  <summary><strong>Пробы предметов в круге 40 пкс</strong></summary>
+  <div class="stack inside">
+    <p class="hint">Ручные эскизы силуэтов и штатные образцы — не результаты генерации. Сравниваем форму пятна, а не мелкие детали.</p>
+    <div class="strip" id="strip"></div>
+    <p class="hint">Печать — диск с двумя лентами, не лист с галочкой; угольник — открытая буква «Г», не рамка; фонарь — корпус с крышей и ручкой, не колба и не лампочка. Описания для будущей пробы — в записке.</p>
+  </div>
+</details>
+</main>
+<input type="file" id="file" accept="image/*" hidden>
+<dialog id="crop-dialog" aria-labelledby="crop-title">
+  <div class="stack"><h2 id="crop-title">Кадрировать картинку</h2><p class="hint">Проверьте, что предмет целиком помещается в круг. В макете доступен масштаб по центру.</p><span class="avatar crop"><img id="crop-image" alt="Предпросмотр кадра"></span><label class="field">Масштаб<input type="range" id="scale" min="1" max="3" step=".05" value="1"></label><div class="actions"><button type="button" class="primary" id="apply-crop">Применить кадр</button><button type="button" id="cancel-crop">Отмена</button></div></div>
+</dialog>
+<dialog id="reset-dialog" aria-labelledby="reset-title">
+  <div class="stack"><h2 id="reset-title">Вернуть стандартную картинку?</h2><p>У персон с общей картинкой она тоже обновится. Свои картинки не изменятся.</p><div class="actions"><button type="button" class="primary" id="confirm-reset">Вернуть стандартную</button><button type="button" id="cancel-reset">Отмена</button></div></div>
+</dialog>
+<script>
+// Закрытая демонстрация: ни запросов генерации, ни записи в продукт.
+const assets = {
+  "designer": "data:image/jpeg;base64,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",
+  "planner": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCABQAFADASIAAhEBAxEB/8QAHAAAAQQDAQAAAAAAAAAAAAAAAAEEBwgCAwYF/8QAPBAAAQIFAgEJAwoHAQAAAAAAAQIDAAQFBhEhMUEHEhMUUWFxgaEisdEWIzJCcnSEk8HSCBU2g5GUwuH/xAAZAQADAQEBAAAAAAAAAAAAAAAABAUCBgP/xAAoEQABAwMDAwMFAAAAAAAAAAAAAQIDBBExEhMUBSFBIlLwU2GhscH/2gAMAwEAAhEDEQA/ALWZOYMmCCFD2NEzPyUqoImp2WYURkB15KDjtwTDc12ig4NZpw/Ft/GIf/iFoNTnrmkJ6TpkzNM9TDSnGmSsBXSKwnTj7URmbZryTg0Cog9hlFfCFXzua5URo9FSRvYiq+xawV2ik4FZpufvbfxjW5cdAaHzldpaPGcb+MVbbtO43B7Fu1E/hVD9Iz+R1zA4+T1QH4cxnkP9p6cOL3lnBdlrlXNFyUjP3xv4w8kKvS6gsokKnJza0jnFLL6VkDtwDtFWRZ10nQW/UD/ZMSDyFW3cFJvFU5UKNNykquTcbLrrfNGcpwPSNRzPc6ytMS0sTGK5H3UnHJhQYQcYBDQgHGFjGFEADSrJUqQWpO7akuY+yoE+gMQhyg0d+i1xaW3HTJzGXJclZIAzqnyPoRE9H0jl7ut5qr0dymrIS4n25R0/VUNgfce7WFauHcZ2yUemVnGmuuFyQV0juMF1wjs5xjHJJOp/zDpyQebdcZdHRutLKHEKGqVDcRom2+rtoJJcccWG220DKlqPAe+IGtL6fJ2W/Ene56tnUZ2u11mSSVpYT85MLSfotg6+Z2Hj3RYOXQG2EIAwAMAdkcrycW1/I6OA+lPXHyHJlXYeCPIeuY66L9JDtM75ON6lV8mZVTCY+fcNswCDhAIaJwcYBBxMLiAAjBxCXElKhofSM4bz82xIyqpiYWUoTgaDKlE7JSOKidAIAI55UqGlK11qWADzJQ3NgDHSIVolfiDoe7wjzOSC3RVqmu6J5OWZdamae2RoMHCnPHO3/kOuUqvONy7tOWAmcnltrfaSrPV2U/QbJ4qO58T3QnIpX0opyaG4Uh5GXJcE4C0nVSfEHWJSNh5d/P8AS3on4Gr5b5+CVkgJTzQMAQvCMGXUuthaDkd+4PYe+NgiqRBIBB2wQAL2wQmN4WAA8wPGOMr9aZlKe7ck0OelOUUxhWmc6BeO1W+eCdOJz0dwlRpDzSSQXyljI3AWoJPoTEKcotwN1itFiWcT1GTy0wAdFHYq9MDuEK1U20ztko9No+TNZcJk8CbmX5yccmphxTr7qytajuSY1091+TcZeYcLb7KgpKk7pUDDiUDKRz1OtFXD2xpGE30By4l9kK4jpAM+u8c7veqx1yzx6tHjBOVmV1mtUtuoN4S7o3NNj6qhx/Ud0dMIr9YFwpolbQ4t0GTmMNvgK0xwV5e7MT7LKCmEKBB00Od46Kkm3Wd8nIdSpONLZMLg2wkLBDRPDthOEGN4IAIb5dbquGiXHJSNLqBl5Vcqh/mhpCvnA4rXJBPAaRHCr2uZRJVPNKJ3Jk2T/wARZauWzQa2627V6TKzrjaeYhbqclKc5xnxjzDydWSTn5NyflzvjCr4HuddHD8VVExiNcy6ldjdtdznp5X/AEGP2Qhu2v8A1Z1tv7Eoyn3IixrfJ/ZaPo21T/NBPvMbDYtnne2qZ+TGeO/3G+bD9P8ARW9N4XOhXOTWZlJ7ko/bEi8h133DV7uXTqrVn5uWMo4tCHAnRQI1GB4xJYsWzwP6apn5MPqXbtCpcz1mm0eSlH+aU9IyyEqwdxmNRwOa66uMS1cT2K1GWPUG0AhBtCjeGhA//9k=",
+  "reviewer": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCABQAFADASIAAhEBAxEB/8QAHAAAAgMBAQEBAAAAAAAAAAAAAAEEBggHBQID/8QAPRAAAQMCAwYCBQgLAQAAAAAAAQACAwQRBQZRBxIxMkFxEyEUYbGz0RciQ1KBkbLhFSUzRHSDhJOhoqPS/8QAGwEAAQUBAQAAAAAAAAAAAAAABAABAgMGBQf/xAAvEQACAgEBAwoGAwAAAAAAAAAAAQIDBBEFEiEVMTIzNFFhcaGxExQiQVKR0eHx/9oADAMBAAIRAxEAPwDVlzqi51STAubBBF4XOqLnVcxzptLgjmjpsr18E08UkjKsSUzjuEGwtvADiDwuq6NpmaQfOejP9KPig7M6quW6zq4+x8i+tWR00ff/AIdwudUXOq4l8p2Z7c1APX6N+a+HbS81HhUUY7UrfiocpU+Jctg5Xh+/6O4XOqLnVc3yHn+orXuhx90Ia5+6ydjNwM8h5OGnr6Lo4IIuDcHqiKMiu9NwfMczJxrMee5MdzqgE6pICvBwTZzt7hJNnO3uEhzJ1IS7HcVJ4+kPv/ccp/VRN3w80Y3H9WqlH/RylhZnI6xnoOz+zxAcLJpBAVIWehhVbTUsT455Cwl1x8wnysNAr7kLPlLSzw4TWTyS08jwyF/huJjcTYDhy3+5VPDcoYrXYK/EomAXAMMLvJ0repGnq1Xj4fvR4nT3Ba5s7LgixBDgp1RnRYrFqtTlX41GUpre109GaY62QE3czu5SC1JhwTZzDukmznb3HtSHMq1NjnLHiOHpk3vXKfh9HVYhWMpKOF0s0h+a0e06D1rzb7+aMbdfjVy+8cr1s2x2hw6qkoq2KOH0lwDKr19GPPRuh146rO2RUr2m9DcU2zpwlOC1aKpPDLTzyQTxujkjcWva4WII6FWbIGWv0rVen1jD6DC6wafpnjp2HX7tVb835ThxuohqYpBT1DXBsr7c8f8A6HRS8YxHD8rYCzdjG6weHTQA2MjrcL/5JU4Y27JuXMgS7arupUKV9cuHkLNmYabAKIEtbLVSC0EF7b1up0aPyC5VFU1FdjsVVVSeJNNUsc91gLkuHQcAvyxGtqcRrpa2skMk0puT0A6NA6AdAvrBhfGKIa1Mf4wqrLviSS+wZh4McWpt8ZNcTS7uZ3cpBN3M7uUgtIYUE4+dvce1JNnO3uPakOZOpjfHsXOtS/3j1PsCDexGhUGEbmZMYYelTJ7xynDhZZnI6xnoOB2eJeMkZyjo6Y4fjUzvCiYTBOQXGwH7M9Sfqn7D0VZzHjFRjeJvrJwWMtuwxXuI2adzxJ17BeaEwoyulKKixVYNNVrtiuL9PINVMwEfrug/iovxhQ1Kwdxbi1E4dKiM/wC4UIdJBFvQfkaXdzO7lIJu5ndykFqzzUE2+TgdChFkhzOuL7M89nHMQq6GhYI56mR7XNqYvnNLyR5HhxUduzzaUPL0D75ofitI29SEK8OqT1aOhDaeRBbsXwM4DZxtKP7mwfz4V9N2Z7ST9DEO9TD8Fo7zRYpvkqe4flXJ/L3/AJM5/JhtItyQ/ZVRfBW/Zls4xGGWqmzhFJ4kckT6Tw6hpHkSXX3Rru8V1y3qQpRxKovXQjPaWTJab3uHEk6oCLJhEgB//9k=",
+  "tester": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCABQAFADASIAAhEBAxEB/8QAHAAAAwEAAwEBAAAAAAAAAAAAAAEGBwIEBQgD/8QANhAAAQMDAgMFBgMJAAAAAAAAAQACAwQFEQYxEiFBBxNRYXEUIjKBkaEIQtEVI1JUg5KisdL/xAAaAQACAwEBAAAAAAAAAAAAAAAAAgEDBQQG/8QAJxEAAgIBAwMCBwAAAAAAAAAAAAECAxEEITESQVGBkRMiMmGx0fH/2gAMAwEAAhEDEQA/APq3JQkOqAuQuGhJMoAMpZK4yF4jcWNDnhp4QTgE9Avwt88k9Mw1LI4aoNHfQskD+7cemQozvgnG2Ts5KaQQpIHkoBS6FCADqUBHVHRADCQ6phcXAOa4HYjBQBF68rKisbSNsOp7dRyQynv2GtZGTtgk55gYPu+a9Cz3HTDLrU1EFwpRW1QaJXmdobIRuWjPLJWT3uy0tFqG5W+J8hipp+7jJIzjGef1Xeg0nS9zp6olnnD7tVPgeARiOMHdvL4j1z5LIhqpTtaUd1/Njfs0lEaoxc37eu/k25MLhDG2KJkbc8LGhoycnAGFzWuYAJBPxQgA6oCOpTCADZL5JlTnaBfjYrC50Dh7dUnuqUdeI7u9Gjn64STmoRcnwiyquVs1CPLM11K9kusb3JG4OYasgOB5EgAH7hUMpaLboWVxwxlc4OcdhzUbTRd1EGZyd3E7k9SrKz1FnuOjH6fulypKKpfMRR99M1jnPJywsyefvEg48V53R29d82u/7N7VJRjHwtvTGMmlhNT2hbxNc7U+nrhwXKhf7PVxnfiHIO+ePqCqEL0cJKUcowLK3XJxfYSAn0QN0wgvFNLqjogBOc1jS57g1oGSScAAdVkdVVu1bq6SvOf2fTfu6cHbgB+L1cft6Kv7WqyopNHyNp3FgqZmQSvH5WHJP1xj5qU09XWigtjIjVMjkdzeC12/yG2Fl66zqmqu3LNbRw+HS7Vy9l9vJ7c1LTTEGWnieRsSwclk/wCIJ8Ta2yQsw2RkMzvd5cLeJmPuCtOF8tP89H/a79FkPaLZtV6k1ZU3Gi03eJ6FrWw0kjKN5a+Nv5xy2cS4+hCSpJyzEhZT+YvNBatNXRUWri7iqIOC33+MbuG0c+PMDn5jzW0RubIxr2ODmOALXA8iDsV8zdk9h1hadWxRVmmroy1V7TS3Dv6dzIxC7d5ceQLSA4HyW2dk9dLVablgdKZ46KpfTwTfxxjm3/f0IXbTJxl0+SnURUodS7benb2/GPBYISQuo4A8UboxzQEAde40NLcaKWirYWzU8reF7Hdf0Pmot/ZVpxz3OFRcWA7NEjeX+KvAmq51Qn9SyXV321LEJNGfO7JdNu+KouJ/qN/5XZZ2Z2hoAbdb0ABgD2nb7K4QlVFa4iO9Xe+ZMhz2aWZwLZLjd5GH4mvqMhw8CMKstFto7TQR0NBCIoI9m5ySTuSepPiu30RzTxrjHhFc7rLFiTyHRCPkgBOVH//Z",
+  "consultant": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCABQAFADASIAAhEBAxEB/8QAHAAAAgIDAQEAAAAAAAAAAAAAAAEECAIDBwUG/8QAMRAAAQMDAwIFAwIHAQAAAAAAAQACAwQFEQYSITFBE1FhcYEHFJEiwRUjJDJCUmOy/8QAGgEAAgMBAQAAAAAAAAAAAAAAAAYBBAUDAv/EACgRAAIBAgUEAAcAAAAAAAAAAAABAgMRBBITITEFBrHwFBUjQVFhcf/aAAwDAQACEQMRAD8AtehJCqHUaWUKFebrQWegfXXKobBA04yeST2AA5J9AobSV2TGLk7JXZNyjK5xcvqza4iW2+2VVUR0dK8RNPxyVjQ/Vq3SODa201UAJ5dFI2QD4OCuHxdG9sxf+VYvLmyeDpOU1Bs90t93ohWW2qjqIScbm9QfIg8g+hU0KwrNXRQlFxdmtxoCSEEAhCEAYTSMiifLK4MjY0uc49AAMk/hV11lqOs1Jd31c8h+3Y4imi6CNmeOPM9yu469ONE3kg4/o38/CrmsvqNR7Q+wy9v0ItSqvngbU1tZTTOHDOckAZAJx1wO6xEcpldF4bw5uMgjHXoPfhZV0MepD8nraQv9Xp68R1sD3eESBURA8Ss7g+vkVYmnljngjnhcHxyND2OHcEZBVXm4IBBznoVYX6cPL9C2hxzxT7efRxH7LV6bUe8Bc7goRSjVXPB9AmEkwtQWhIQhAEe5UcVfb6mhnH8qoidG/wBiCMqtN0oKi2XKot9Wwtnp3mN4PfHf2I5+VZ5c6+tGm4qq1nUFO0NqaUBs/wD0jzgH3aT+D6KjjqOpDMuUbXRcYqNXTlxLycdrnRMb9zIzcHRjcQ3JyOD+x+VGsxaY62uazD3nZESORnDQQfklSLhIxlmmLzgtOG+u4EY/IC02qVj7VBG05cJHF48towP/AFlY6X03/Rgk06un77Yn0FJNWVcNFSML5pntjjaO5PAVk7HQMtdmo7ax25tNC2Pd5kDk/JyVz/6KaciZRu1FUtDpZC6OlB/waOHO9yePYHzXTFsYGjkhmfLF/rWM1qunHiPkEwkmFeMUSEBCABQNQW5t2sdbbHP2CphdGHeRPQ/nCnpHPOMZ7Z6KGrppkxk4tSXKKyXyw3AUE0DW08sniNAEdQw9Cc9+ij2GwXKON7JYoYznP66hgB6eqkaguEVLdqpk5upDpHOaKaUCIjcf7Mc7fLPOF5tNdaZ1SzZbrlMd427qiSQ9f9ehPp3S5Fzaypbe/saHiJamq3uWa0lbf4RpqgtviNlMMI3Pb0c48kj0yV6i1UeftIc7s+G3O5mw9B1b29uy2pjSsrIWJScpOT5YIHVCFJ5DzQjuhAAjCE0AfEa60Gb74U1nujrLUMyHiOIGKUE5yQMHd6rHQOgpbBPNVXe8vvErwGxMfHiOPBzuAOf1cdey+5QvGnG97HTVnly32EPNCEL2cwTCSEAf/9k=",
+  "variant-a": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA5NiA5NiI+PHBhdGggZmlsbD0iI0Y0RjBFOCIgZD0iTTAgMGg5NnY5NkgweiIvPjxnIHRyYW5zZm9ybT0icm90YXRlKC0xMiA0OCA0OCkiPjxwYXRoIGZpbGw9IiM4QTVBNDQiIGQ9Ik02NyA2MSA3OCAyMGw1IDEtOCA0NXoiLz48cGF0aCBmaWxsPSIjOEE1QTQ0IiBkPSJNNTUgNjNxMCA4IDE0IDEzbDYtMTV6Ii8+PHBhdGggZmlsbD0iI0Q5Nzc1NyIgZD0iTTI4IDc0Yy0yMC0xMi0xOS0zNiAyLTQ4czM4IDAgMzcgMTdjLTEgOS0xMSA2LTExIDEzIDAgOCAxMyA3IDkgMTVzLTI1IDEyLTM3IDNaIi8+PGNpcmNsZSBjeD0iMjgiIGN5PSI0NSIgcj0iNSIgZmlsbD0iI0U4RDlDMiIvPjxjaXJjbGUgY3g9IjQwIiBjeT0iMzUiIHI9IjUiIGZpbGw9IiM4QTVBNDQiLz48Y2lyY2xlIGN4PSIyNSIgY3k9IjYwIiByPSI1IiBmaWxsPSIjOEE1QTQ0Ii8+PC9nPjwvc3ZnPg==",
+  "variant-b": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA5NiA5NiI+PHBhdGggZmlsbD0iI0Y0RjBFOCIgZD0iTTAgMGg5NnY5NkgweiIvPjxnIHRyYW5zZm9ybT0icm90YXRlKDEyIDQ4IDQ4KSI+PHBhdGggZmlsbD0iIzhBNUE0NCIgZD0iTTY3IDYxIDc4IDIwbDUgMS04IDQ1eiIvPjxwYXRoIGZpbGw9IiM4QTVBNDQiIGQ9Ik01NSA2M3EwIDggMTQgMTNsNi0xNXoiLz48cGF0aCBmaWxsPSIjQzk5MTVCIiBkPSJNMjggNzRjLTIwLTEyLTE5LTM2IDItNDhzMzggMCAzNyAxN2MtMSA5LTExIDYtMTEgMTMgMCA4IDEzIDcgOSAxNXMtMjUgMTItMzcgM1oiLz48Y2lyY2xlIGN4PSIyOCIgY3k9IjQ1IiByPSI1IiBmaWxsPSIjRThEOUMyIi8+PGNpcmNsZSBjeD0iNDAiIGN5PSIzNSIgcj0iNSIgZmlsbD0iIzhBNUE0NCIvPjxjaXJjbGUgY3g9IjI1IiBjeT0iNjAiIHI9IjUiIGZpbGw9IiM4QTVBNDQiLz48L2c+PC9zdmc+",
+};
+const sketches = {
+  seal: `<path fill="var(--paper-brown)" d="M38 49h20l8 35-13-6-5-9-5 9-13 6z"/><circle cx="48" cy="38" r="25" fill="var(--paper-terracotta)"/><circle cx="48" cy="38" r="17" fill="var(--paper-ochre)"/><circle cx="48" cy="38" r="8" fill="var(--paper-sand)"/>`,
+  square: `<path fill="var(--paper-terracotta)" d="M26 19h23v34h32v23H26z"/><path fill="var(--paper-brown)" d="M26 19h7v50h48v7H26z"/><path fill="var(--paper-sand)" d="M40 28h9v5h-9zm0 12h9v5h-9zm16 13h5v9h-5zm12 0h5v9h-5z"/>`,
+  lantern: `<path d="M33 39v-9a15 15 0 0 1 30 0v9" stroke="var(--paper-brown)" stroke-width="6" fill="none"/><path fill="var(--paper-terracotta)" d="m20 43 28-22 28 22z"/><rect x="28" y="41" width="40" height="34" rx="4" fill="var(--paper-ochre)"/><rect x="37" y="48" width="22" height="18" rx="3" fill="var(--paper-sand)"/><path fill="var(--paper-brown)" d="M29 72h38v8H29z"/>`,
+};
+const $ = id => document.getElementById(id);
+const click = (id, fn) => $(id).addEventListener('click', fn);
+const show = (id, visible) => { $(id).hidden = !visible; };
+const pressed = (id, value) => $(id).setAttribute('aria-pressed', value);
+const source = name => document.querySelector(`input[name="${name}"]:checked`).value;
+const setSource = (name, value) => { document.querySelector(`input[name="${name}"][value="${value}"]`).checked = true; };
+const stock = key => ({src:assets[key], scale:1, origin:'standard'});
+let specialtyImage = stock('designer'), personaImage = null, editingPersona = false;
+let isAdmin = true, editor = false, generation = 'idle', picked = null, cropTarget, cropDraft;
+const candidates = ['variant-a', 'variant-b'];
+const renderImage = (element, picture) => {
+  // Масштаб внутри круга не меняет геометрию строки.
+  element.src = picture.src;
+  element.style.transform = `scale(${picture.scale})`;
+};
+function renderPersona() {
+  const label = $('specialty').selectedOptions[0].textContent;
+  const ownRole = source('role-source') === 'own', ownFace = source('face-source') === 'own';
+  const name = $('name').value.trim(), role = ownRole ? $('own-role').value.trim() : label;
+  const picture = $('specialty').value === 'designer' ? specialtyImage : stock('planner');
+  show('role-field', ownRole); show('persona-upload', ownFace);
+  $('role-hint').textContent = ownRole ? 'Изменения названия специальности не затронут эту роль.' : `${label} · обновится вместе со специальностью.`;
+  $('face-hint').textContent = ownFace ? (personaImage ? 'Своя картинка · смена специальности её не затронет.' : 'Загрузите свою картинку. Пока показана общая.') : `Картинка специальности «${label}» · обновится вместе с ней.`;
+  renderImage($('persona-image'), ownFace && personaImage ? personaImage : picture);
+  $('persona-label').textContent = role ? (name ? `${role} (${name})` : `${role}${editingPersona ? ' №2' : ''}`) : 'Укажите название роли';
+  $('persona-handle').textContent = editingPersona ? '@designer-2 · не изменится' : 'Без имени предложим свободную подпись и @псевдоним';
+  $('save-persona').disabled = !role || (ownFace && !personaImage);
+}
+function resetPersona(edit) {
+  editingPersona = edit;
+  pressed('create', !edit); pressed('edit', edit);
+  $('persona-title').textContent = edit ? 'Редактирование персоны' : 'Новая персона';
+  $('save-persona').textContent = edit ? 'Сохранить' : 'Создать персону';
+  $('specialty').value = 'designer'; $('name').value = ''; $('own-role').value = ''; personaImage = null;
+  setSource('role-source','shared'); setSource('face-source','shared');
+  $('persona-message').textContent = ''; renderPersona();
+}
+$('persona').addEventListener('input', (event) => {
+  if (event.target.name === 'face-source' && event.target.value === 'shared') personaImage = null;
+  if (event.target.name === 'role-source' && event.target.value === 'shared') $('own-role').value = '';
+  $('persona-message').textContent = ''; renderPersona();
+});
+click('create', () => resetPersona(false)); click('edit', () => resetPersona(true));
+click('cancel-persona', () => resetPersona(editingPersona));
+click('save-persona', () => { $('persona-message').textContent = 'В макете показан результат. Данные проекта не менялись.'; });
+function renderSpecialty() {
+  pressed('viewer', !isAdmin); pressed('admin', isAdmin);
+  show('member-note', !isAdmin); show('card-action', isAdmin && !editor); show('image-editor', isAdmin && editor);
+  renderImage($('current-image'), specialtyImage);
+  $('image-source').textContent = specialtyImage.origin === 'standard' ? 'Стандартная картинка' : 'Своя картинка';
+  show('reset', specialtyImage.origin !== 'standard'); show('recrop', specialtyImage.origin === 'upload');
+  show('results', generation === 'results'); show('simulator', generation === 'running');
+  show('generation-error', generation === 'error'); show('generation-status', generation === 'running');
+  $('generation-status').textContent = generation === 'running' ? 'Генерирую варианты… Текущая картинка не меняется.' : '';
+  $('generate').disabled = generation === 'running'; $('generate').textContent = generation === 'error' ? 'Повторить генерацию' : 'Сгенерировать варианты';
+  $('apply-image').disabled = picked === null;
+  document.querySelectorAll('.candidates button').forEach((button, i) => button.setAttribute('aria-pressed', i === picked));
+  renderPersona(); renderExamples();
+}
+function moveGeneration(next) { generation = next; picked = null; renderSpecialty(); }
+function closeEditor() { editor = false; moveGeneration('idle'); }
+click('viewer', () => { isAdmin = false; closeEditor(); });
+click('admin', () => { isAdmin = true; renderSpecialty(); });
+click('enter-editor', () => { if (isAdmin) { editor = true; renderSpecialty(); $('load-specialty').focus(); } });
+click('close-editor', () => { closeEditor(); $('enter-editor').focus(); });
+click('generate', () => { if (isAdmin && editor) { $('image-message').textContent = ''; moveGeneration('running'); $('finish').focus(); } });
+click('finish', () => { if (generation === 'running') { moveGeneration('results'); $('variants').firstElementChild.focus(); } });
+click('fail', () => { if (generation === 'running') { moveGeneration('error'); $('generate').focus(); } });
+candidates.forEach((key, i) => {
+  const button = document.createElement('button'); button.type = 'button';
+  button.innerHTML = `<span class="avatar"><img src="${assets[key]}" alt=""></span>Вариант ${i+1}`;
+  button.onclick = () => { picked = i; renderSpecialty(); }; $('variants').append(button);
+});
+click('apply-image', () => {
+  if (!isAdmin || generation !== 'results' || picked === null) return;
+  specialtyImage = {...stock(candidates[picked]), origin:'generated'};
+  moveGeneration('idle'); $('image-message').textContent = 'Картинка применена. Общий аватар обновился.'; $('generate').focus();
+});
+function pickFile(target) { cropTarget = target; $('file').value = ''; $('file').click(); }
+click('load-persona', () => pickFile('persona'));
+click('load-specialty', () => { if (isAdmin && editor) pickFile('specialty'); });
+click('recrop', () => { if (isAdmin && editor) openCrop('specialty', specialtyImage); });
+$('file').onchange = async () => {
+  const file = $('file').files[0], target = cropTarget;
+  if (!file) return;
+  const path = URL.createObjectURL(file);
+  try { const test = new Image(); test.src = path; await test.decode(); }
+  catch { URL.revokeObjectURL(path); $(target === 'persona' ? 'persona-message' : 'image-message').textContent = 'Не удалось открыть картинку. Выберите другой файл.'; return; }
+  openCrop(target, {src:path, scale:1, origin:'upload'});
+};
+function openCrop(target, draft) {
+  cropTarget = target; cropDraft = draft;
+  $('scale').value = draft.scale; renderImage($('crop-image'), draft); $('crop-dialog').showModal();
+}
+$('scale').oninput = () => renderImage($('crop-image'), {...cropDraft,scale:Number($('scale').value)});
+click('cancel-crop', () => $('crop-dialog').close());
+click('apply-crop', () => {
+  const next = {...cropDraft,scale:Number($('scale').value)};
+  if (cropTarget === 'persona') { personaImage = next; renderPersona(); }
+  else if (isAdmin && editor) { specialtyImage = next; moveGeneration('idle'); $('image-message').textContent = 'Картинка применена. Общий аватар обновился.'; }
+  $('crop-dialog').close();
+});
+click('reset', () => { if (isAdmin && editor) $('reset-dialog').showModal(); });
+click('cancel-reset', () => $('reset-dialog').close());
+click('confirm-reset', () => {
+  if (!isAdmin || !editor) return;
+  specialtyImage = stock('designer'); moveGeneration('idle'); $('reset-dialog').close();
+  $('image-message').textContent = 'Стандартная картинка восстановлена.'; $('load-specialty').focus();
+});
+const samplePeople = [{label:'Дизайнер',handle:'@designer'}, {label:'Дизайнер №2',handle:'@designer-2'}];
+let hideNeighbor = false;
+click('neighbor', () => {
+  hideNeighbor = !hideNeighbor; pressed('neighbor', hideNeighbor); renderExamples();
+});
+function renderExamples() {
+  const people = hideNeighbor ? samplePeople.slice(1) : samplePeople;
+  $('team-examples').innerHTML = ['Список команды','Исполнитель задачи','Подпись в чате'].map(label => `<div class="mini"><h3>${label}</h3>${people.map(person => `<div class="person"><span class="avatar"><img src="${specialtyImage.src}" alt="" style="transform:scale(${specialtyImage.scale})"></span><span><strong>${person.label}</strong><small>${person.handle}</small></span></div>`).join('')}</div>`).join('');
+}
+const refLabel = {seal:'Печать',square:'Угольник',lantern:'Фонарь',designer:'Палитра',planner:'Часы',reviewer:'Лист',tester:'Колба',consultant:'Лампочка'};
+$('strip').innerHTML = Object.entries(refLabel).map(([key,label]) => `<figure><span class="avatar">${sketches[key] ? `<svg viewBox="0 0 96 96" aria-hidden="true"><rect width="96" height="96" fill="var(--paper-cream)"/>${sketches[key]}</svg>` : `<img src="${assets[key]}" alt="">`}</span><figcaption>${label}</figcaption></figure>`).join('');
+document.querySelectorAll('button[data-theme]').forEach(button => button.onclick = () => {
+  document.documentElement.dataset.theme = button.dataset.theme;
+  document.querySelectorAll('button[data-theme]').forEach(b => b.setAttribute('aria-pressed', b === button));
+});
+renderSpecialty();
+</script>
+</html>

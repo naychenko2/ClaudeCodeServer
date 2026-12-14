@@ -9,7 +9,7 @@ import { useAgentsRunning, useBgCommandRunning } from '../lib/agentsPresence';
 import { useChatWatchdogs } from '../lib/watchdogPresence';
 import { useActionVisibility } from '../hooks/useActionVisibility';
 import { useWikiChatAvailable } from '../hooks/useWikiChatAvailable';
-import { CHAT_ACTION_ORDER, CARD_ACTIONS_HIDDEN_BY_DEFAULT, CHAT_ACTION_LABELS, type ChatActionKey } from '../lib/chatActions';
+import { CHAT_ACTION_ORDER, CARD_ACTIONS_HIDDEN_BY_DEFAULT, CHAT_ACTION_LABELS, allowedChatActionKeys, type ChatActionKey } from '../lib/chatActions';
 import { isArchivedChat } from '../lib/chatFilters';
 import { ExpiryBadge } from './ExpiryBadge';
 import { ExpiryPicker } from './chat/ExpiryPicker';
@@ -234,6 +234,11 @@ interface Props {
   onPickSubject?: (anchor: DOMRect) => void;
   subjectHint?: string;
   subjectTitle?: string;
+  // Причина недоступности «Темы» участнику (M2-B3д-2, блокер 1): «Тема» — запись
+  // (PUT реестра и переноса), значение считает единый гейт (chatActionDeniedReason)
+  // у списка — тот же источник, что у шапки и сегмента. Ложится на пункт так же,
+  // как rename/archive: задана причина — пункт выключен с этой подсказкой
+  subjectDeniedReason?: string | null;
   // Переименование чата прямо в карточке (пункт меню «Переименовать»). Не задан —
   // пункта нет. Отклонённый промис оставляет карточку в режиме правки с набранным
   // текстом: имя не сохранилось, и молча выкидывать пользователя из ввода нельзя
@@ -347,7 +352,7 @@ const ChatCardMemo = memo(ChatCardView, sameCardProps);
 function ChatCardView({
   session: s, isActive, isMobile, mobileRow = false, isLastRow = false, showPreview, fallbackName, online, hovered, workflowRunning,
   agentsRunning: agentsRunningProp, bgCommandRunning: bgCommandRunningProp, uncommitted,
-  onSelect, onHover, onDelete, onTogglePin, tags, onAssignTags, onPickSubject, subjectHint, subjectTitle,
+  onSelect, onHover, onDelete, onTogglePin, tags, onAssignTags, onPickSubject, subjectHint, subjectTitle, subjectDeniedReason,
   onRename, onAddToWall, onArchive, renameDeniedReason, archiveDeniedReason, deleteDeniedReason, tagsDeniedReason, notifyDeniedReason, dossierDeniedReason, expiryDeniedReason, onSaveAsNote, onEdited, leadingInset = 0, swipeOpen, onSwipeToggle, featureRole, inFeatureGroup,
 }: Props) {
   // Персоны и механики карточка читает из сторов напрямую — подписка своя, иначе
@@ -539,11 +544,11 @@ function ChatCardView({
   const canRename = !!onRename && !taskChat;
   // Причина недоступности действия в этой карточке (QA-P1, QA-P1F): значения приходят из
   // единого гейта (chatActionDeniedReason у списка), здесь только сопоставление ключа
-  // с его причиной. Ключей без причины (pin/wall/subject) в таблице нет — они null
+  // с его причиной. Ключей без причины (pin/wall) в таблице нет — они null
   const deniedReason = (k: ChatActionKey): string | null =>
     ({ rename: renameDeniedReason, archive: archiveDeniedReason, delete: deleteDeniedReason,
       tags: tagsDeniedReason, notify: notifyDeniedReason, dossier: dossierDeniedReason,
-      expiry: expiryDeniedReason } as Partial<Record<ChatActionKey, string | null>>)[k] ?? null;
+      expiry: expiryDeniedReason, subject: subjectDeniedReason } as Partial<Record<ChatActionKey, string | null>>)[k] ?? null;
 
   // «Вики» (WM-4). Доступность действия считает хук: флаг llm-wiki, чат в проекте, роль не
   // отказана (тот же гейт «только владелец», что у настроек вики — ветка ownerSettingsDeniedReason
@@ -567,8 +572,12 @@ function ChatCardView({
   // Скрыто всё — кластера нет вовсе, но каждое действие доступно из самого меню
   const cardVis = useActionVisibility('chat-card', CARD_ACTIONS_HIDDEN_BY_DEFAULT);
   // Доступность действия в ЭТОМ списке: нет колбэка (или контекста) — действия нет
-  // ни кнопкой, ни строкой меню. Порядок — канонический из каталога
-  const cardActionAvailable: Record<ChatActionKey, boolean> = {
+  // ни кнопкой, ни строкой меню. Порядок — канонический из каталога.
+  // Онлайн-правило и права роли — в ЕДИНОМ гейте (allowedChatActionKeys): те же
+  // правила у шапки и сегмента, расхождение ключей по входам — дефект, не дизайн.
+  // Причины отказов приходят пропami от списка (он знает проект и id человека) и
+  // ложатся на пункты отдельно: гейт здесь их не дублирует
+  const cardChannels: Partial<Record<ChatActionKey, boolean>> = {
     rename: canRename,
     pin: !!onTogglePin,
     tags: !!onAssignTags,
@@ -586,6 +595,10 @@ function ChatCardView({
     archive: !!onArchive,
     delete: true,
   };
+  const cardAllowed = new Set(allowedChatActionKeys({ entry: 'card', online, channels: cardChannels }));
+  const cardActionAvailable = Object.fromEntries(
+    CHAT_ACTION_ORDER.map(k => [k, cardAllowed.has(k)]),
+  ) as Record<ChatActionKey, boolean>;
   const cardActions = CHAT_ACTION_ORDER.filter(k => cardActionAvailable[k]);
   // Вылет свайпа = сколько кнопок реально показано (кнопки по 44px — тач-цель)
   // Потолок — три кнопки, ОБЩИЙ для свайпа и hover-кластера: при восьми зона
@@ -1576,7 +1589,11 @@ function ChatCardView({
             <MenuItem
               icon={<Layers size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
               label="Тема"
-              hint={subjectHint}
+              // Запрещённое действие — подпись причины вместо состояния выбора
+              // (тот же приём, что у rename/archive): иначе читатель видит активный
+              // пункт, а сервер отвечает 403 (PUT реестра и переноса — Right=Write)
+              hint={deniedReason('subject') ?? subjectHint}
+              disabled={!!deniedReason('subject')}
               isMobile={isMobile}
               action={visAction('subject')}
               // Якорь — у закрывающегося меню, как у тегов

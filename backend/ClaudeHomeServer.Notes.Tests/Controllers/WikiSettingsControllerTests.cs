@@ -381,6 +381,123 @@ public class WikiSettingsControllerTests : IDisposable
         empty.LastNight!.JudgeFirstFailure.Should().BeNull();
     }
 
+    // ─── A6-API: связность ночи в lastNight — числа файла как есть, без пересчёта ────
+
+    // Итог с замером связности (ADR-039, решение 13): файл говорит connectivityOk:false,
+    // хотя формула (K1 новых 0,9 ≥ K1 корпуса 0,5 − 0,10) дала бы true — GET не пересчитывает.
+    private const string ConnectivityNightJson =
+        """{"date":"2026-11-02","selected":4,"analyzed":3,"applied":3,"toInbox":1,"estTokens":1200,"outcome":"completed","strippedLinks":0,"newConnectivity":{"pages":25,"k0":0.08,"k1":0.9,"k2":0},"corpusConnectivity":{"pages":879,"k0":0.11,"k1":0.5,"k2":0},"connectivityOk":false}""";
+
+    [Fact]
+    public async Task LastNight_СвязностьКакВФайле_БезПересчёта()
+    {
+        // A6-API: связность в lastNight — числа файла как есть: ноль снятых ссылок и вердикт
+        // false — измеренные, а не «не измерено». Мутация M1 (пересчитать ConnectivityOk
+        // в BuildDto, когда обе связности не null) краснит ровно этот тест.
+        WriteLastNight(ConnectivityNightJson);
+
+        var res = await Controller().Get();
+
+        var dto = (WikiSettingsDto)((OkObjectResult)res.Result!).Value!;
+        dto.LastNight!.StrippedLinks.Should().Be(0, "снятых ссылок ноль — измерено, а не «не измерено»");
+        dto.LastNight!.NewConnectivity!.Pages.Should().Be(25);
+        dto.LastNight!.NewConnectivity!.K0.Should().Be(0.08);
+        dto.LastNight!.NewConnectivity!.K1.Should().Be(0.9);
+        dto.LastNight!.NewConnectivity!.K2.Should().Be(0);
+        dto.LastNight!.CorpusConnectivity!.Pages.Should().Be(879);
+        dto.LastNight!.CorpusConnectivity!.K0.Should().Be(0.11);
+        dto.LastNight!.CorpusConnectivity!.K1.Should().Be(0.5);
+        dto.LastNight!.CorpusConnectivity!.K2.Should().Be(0);
+        dto.LastNight!.ConnectivityOk.Should().BeFalse("вердикт — файл, не пересчёт GET");
+
+        // Сырой JSON (его видит фронт): ключи строки связности ровно k0,k1,k2,pages
+        // (сортировка — Ordinal, как в LastNight_ExecutorsNumbersOnly), а sectionConnectivity
+        // в lastNight нет вовсе — он в контракт не входит.
+        var last = LastNightElement(dto);
+        foreach (var key in new[] { "newConnectivity", "corpusConnectivity" })
+            last.GetProperty(key).EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal)
+                .Should().Equal("k0", "k1", "k2", "pages");
+        last.TryGetProperty("sectionConnectivity", out _).Should().BeFalse("связность разделов не отдают");
+    }
+
+    [Fact]
+    public async Task LastNight_СтарыйФайлБезСвязности_Null()
+    {
+        // Старый файл (полей A6 в нём нет вовсе): все четыре — null, «не измерено»,
+        // а не нули и не false. Мутация M2 (?? 0 и ?? false в BuildDto) краснит этот
+        // тест и следующий.
+        WriteLastNight(LastNightJson);
+
+        var res = await Controller().Get();
+
+        var dto = (WikiSettingsDto)((OkObjectResult)res.Result!).Value!;
+        dto.LastNight!.StrippedLinks.Should().BeNull("старый файл: «не измерено», а не 0");
+        dto.LastNight!.NewConnectivity.Should().BeNull();
+        dto.LastNight!.CorpusConnectivity.Should().BeNull();
+        dto.LastNight!.ConnectivityOk.Should().BeNull("старый файл: «не измерено», а не false");
+    }
+
+    [Fact]
+    public async Task LastNight_НовыхСтраницНет_НольОстаётсяНулём()
+    {
+        // Ночь без новых страниц (и потому без вердикта по живому корпусу): служба пишет
+        // strippedLinks:0, а связности и вердикт — null. Ноль остаётся нулём, null — null;
+        // мутация M2 (?? 0 / ?? false) краснит этот тест.
+        WriteLastNight("""{"date":"2026-11-02","selected":2,"analyzed":2,"applied":1,"toInbox":0,"estTokens":800,"outcome":"completed","strippedLinks":0,"newConnectivity":null,"corpusConnectivity":null,"connectivityOk":null}""");
+
+        var res = await Controller().Get();
+
+        var dto = (WikiSettingsDto)((OkObjectResult)res.Result!).Value!;
+        dto.LastNight!.StrippedLinks.Should().Be(0, "замер состоялся: снятых ссылок ноль — это измерено");
+        dto.LastNight!.NewConnectivity.Should().BeNull("новых страниц не было — «не измерено»");
+        dto.LastNight!.CorpusConnectivity.Should().BeNull("база пуста или вердикта нет — «не измерено»");
+        dto.LastNight!.ConnectivityOk.Should().BeNull("нет новых страниц или база пуста — «не измерено», а не false");
+        var last = LastNightElement(dto);
+        last.GetProperty("strippedLinks").GetInt32().Should().Be(0);
+        last.GetProperty("connectivityOk").ValueKind.Should().Be(JsonValueKind.Null, "null доживает до ответа null-ом");
+    }
+
+    [Fact]
+    public async Task GET_СервисныйТокен_НесётСвязностьНочи()
+    {
+        // Чтение под svc остаётся 200 (B2b): связность ночи тоже в ответе.
+        WriteLastNight(ConnectivityNightJson);
+
+        var res = await Controller(svc: true).Get();
+
+        var dto = (WikiSettingsDto)((OkObjectResult)res.Result!).Value!;
+        dto.LastNight!.NewConnectivity!.K1.Should().Be(0.9);
+        dto.LastNight!.CorpusConnectivity.Should().NotBeNull();
+        dto.LastNight!.StrippedLinks.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task GET_БезТокена_401_БезИтога()
+    {
+        // Анонимный GET итога не несёт вовсе: файл есть, но без токена — 401 и пустое тело,
+        // lastNight в нём по определению нет.
+        WriteLastNight(ConnectivityNightJson);
+
+        var res = await Controller(anon: true).Get();
+
+        ((IStatusCodeActionResult)res.Result!).StatusCode.Should().Be(401);
+        res.Result.Should().BeAssignableTo<UnauthorizedResult>();
+    }
+
+    [Fact]
+    public async Task GET_ПриВыключенномФлаге_409_LlmWikiOff()
+    {
+        // Выключенный флаг — 409 до чтения: итог в тело не входит. Мутация M3 (убрать
+        // проверку флага в Get) краснит этот тест: пришёл бы 200 с настройки и итогом.
+        _flags.Enabled = false;
+        WriteLastNight(ConnectivityNightJson);
+
+        var res = await Controller().Get();
+
+        AssertCode(res.Result!, 409, "wiki_llm_wiki_off");
+        JsonSerializer.Serialize(((ObjectResult)res.Result!).Value).Should().NotContain("lastNight", "отказ итога не несёт");
+    }
+
     [Fact]
     public async Task Put_IgnoresExecutors()
     {
@@ -662,14 +779,28 @@ public class WikiSettingsControllerTests : IDisposable
         JsonDocument.Parse(JsonSerializer.Serialize(dto, WebJson)).RootElement
             .GetProperty("lastNight").GetProperty("executors").EnumerateArray().ToList();
 
-    private WikiSettingsController Controller(WikiNightlyService? nightly = null, string user = User, bool svc = false)
+    // Блок lastNight как сырой JSON (A6-API): проверяются ключи, которые увидит фронт,
+    // а не поля DTO.
+    private static JsonElement LastNightElement(WikiSettingsDto dto) =>
+        JsonDocument.Parse(JsonSerializer.Serialize(dto, WebJson)).RootElement.GetProperty("lastNight");
+
+    private WikiSettingsController Controller(WikiNightlyService? nightly = null, string user = User, bool svc = false, bool anon = false)
     {
         var http = new DefaultHttpContext();
-        var identity = new ClaimsIdentity([new Claim("sub", user)], "test");
-        // Сервисный токен хода (typ=svc) — тот же claim-литерал, что выдаёт JwtService;
-        // MapInboundClaims=false оставляет raw-имена, как в бою.
-        if (svc) identity.AddClaim(new Claim("typ", "svc"));
-        http.User = new ClaimsPrincipal(identity);
+        if (anon)
+        {
+            // Анонимный запрос (токена нет вовсе): неаутентифицированный принципал —
+            // OwnerOrNull вернёт null, действие ответит 401 (контракт), как гейт [Authorize] в бою.
+            http.User = new ClaimsPrincipal();
+        }
+        else
+        {
+            var identity = new ClaimsIdentity([new Claim("sub", user)], "test");
+            // Сервисный токен хода (typ=svc) — тот же claim-литерал, что выдаёт JwtService;
+            // MapInboundClaims=false оставляет raw-имена, как в бою.
+            if (svc) identity.AddClaim(new Claim("typ", "svc"));
+            http.User = new ClaimsPrincipal(identity);
+        }
         // W6b: контроллер получает тот же подменный шов, что и служба, — список исполнителей
         // для блока ночи берётся из него (пустой по умолчанию: прежние тесты его не ждут).
         return new WikiSettingsController(_health, _flags, _keeper, _config, nightly, _llm)

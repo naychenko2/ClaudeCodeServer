@@ -566,6 +566,15 @@ public class ClaudeSubscriptionPool
         return true;
     }
 
+    /// <summary>Срок сброса пометки исчерпания (UTC); null — подписка не на лимите.</summary>
+    /// Только чтение для блока providerLimits в /api/usage?scope=limits: нужен самый ранний срок
+    /// сброса. Истёкшую пометку не удаляет (это делает IsExhausted), но и не считает живой.
+    public DateTime? ExhaustedUntilUtc(string key)
+    {
+        if (!_exhausted.TryGetValue(key, out var until) || until is null) return null;
+        return DateTime.UtcNow >= until.Value ? null : until.Value;
+    }
+
     /// <summary>Сбросить состояние подписки вручную (для тестов / админ-действий).</summary>
     /// Чистит оба маршрута: exhaustion/auth-dead OAuth и пометки API-маршрута (SUB-2KEY).
     public void Reset(string key)

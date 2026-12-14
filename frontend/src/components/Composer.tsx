@@ -16,6 +16,8 @@ import {
 import { useActionVisibility } from '../hooks/useActionVisibility';
 import { ComposerModelPicker } from './ComposerModelPicker';
 import { USAGE } from '../lib/models';
+// Проективный каталог пикера модели (F1) — type-only: рантайм-связь не нужна
+import type { ModelCatalog } from '../lib/modelCatalog';
 import { TeamDrawer, TeamSheetMobile } from '../features/team/TeamDrawer';
 import {
   DEFAULT_TEAM_SETTINGS, buildTeamTurnText, teamMechanic,
@@ -33,6 +35,7 @@ import { Waveform, fmtRecTime, VoiceRecordingRow } from './chat/VoiceRecordingRo
 import { VoiceSheet } from './chat/VoiceSheet';
 import { HandsFreePage } from '../pages/HandsFreePage';
 import { HANDS_FREE_HASH } from '../lib/tabStack';
+import { beginSelfNav } from '../lib/selfNav';
 import { getDraft, setDraft } from '../lib/drafts';
 import { middleEllipsis } from '../lib/paths';
 import { dativeName } from '../lib/russianName';
@@ -45,7 +48,7 @@ import type { ComposerChipCtx } from '../lib/subsystems/registry';
 import { modeDraftText, modeSubmitButton, nextModeDraft, nextPrefill, type ModeDraftState, type PrefillState } from '../lib/composerActionMemory';
 import { getGenDraftText, setGenDraftText } from '../lib/genDrafts';
 import { ComposerActionRow, ComposerBottomRow } from './chat/ComposerActionRow';
-import { ComposerPlusSheet } from './chat/ComposerPlusSheet';
+import { ComposerPlusSheet, MobileButtonsConfigSheet } from './chat/ComposerPlusSheet';
 import { GenerationSheet, type GenKind } from './generation/GenerationSheet';
 import { PermissionModeSheet } from './chat/PermissionModeSheet';
 import { AttachPicker } from './chat/AttachPicker';
@@ -123,6 +126,9 @@ export interface ComposerProps {
   // Выбор модели прямо в полосе контролов (слева от собеседника). Провайдер любой —
   // смену провайдера у начатого чата родитель проводит миграцией, см. chatStarted.
   model?: string | null;
+  // Проекция каталога ЛОКАЛЬНОГО проекта (F1): пикер модели читает строки и подписи
+  // только из неё. Не передаётся — глобальный каталог (личный чат, серверный проект)
+  modelCatalog?: ModelCatalog | null;
   onModelChange?: (model: string) => void;
   chatStarted?: boolean;
   // Усилие рассуждения (--effort). Родитель не передаёт onEffortChange, если провайдер
@@ -705,6 +711,7 @@ function AdultComposer({
   canPickCompanion,
   companionLocked,
   model,
+  modelCatalog = null,
   onModelChange,
   chatStarted,
   effort,
@@ -823,21 +830,34 @@ function AdultComposer({
   // экран её view, источник правды — useHandsFree выше по коду
   const [mobileVoiceSheet, setMobileVoiceSheet] = useState(false);
   const [mobileHandsFree, setMobileHandsFree] = useState(false);
+  // M2-B2: шторка «Настроить кнопки» (пункт «Настроить кнопки» раздела «Действия»
+  // шторки «+»). Подтверждение переключения дерева — НЕ здесь: оно живёт в вызывающем
+  // (ChatPanel.openWorktreeConfirm), иначе мобильный путь открывал бы ВТОРОЕ окно
+  const [mobileButtonsOpen, setMobileButtonsOpen] = useState(false);
   // Ч6: «Сгенерировать» в шторке «Генерация» — заводим черновик выбранного вида тем же
   // create-API, что и ярлыки «Картинка/Звук/Видео» (черновик становится основным объектом);
   // промпт ложится в поле — человек продолжит в панели «Контекст» или отправит репликой.
   // Прямой запуск с промптом (идущая карточка в ленте) — quote→startJob-цепочка
   // контекстного механизма; шторка её не дублирует (см. отчёт Ч6).
-  const handleGenerate = (kind: GenKind, text: string) => {
+  // Результат по факту (дефект 7a0472f9): тост «Черновик создан» — только после того,
+  // как create.run вернул true; при отказе (false) причину человек видит на месте — её
+  // тостует стор мутации вида, а неожиданное отклонение ловится здесь и не уходит
+  // в необработанное
+  const handleGenerate = async (kind: GenKind, text: string): Promise<void> => {
     const api = getKindApi(kind);
     if (!api?.create) {
       const label = kind === 'image' ? 'картинку' : kind === 'audio' ? 'звук' : 'видео';
       showToast('Генерация', `Пока нельзя создать: ${label}`, 'error');
       return;
     }
-    api.create.run({ projectId: project?.id ?? null, sessionId, isMobile: true });
     setText(text);
-    showToast(api.create.title, 'Черновик создан — продолжите в панели «Контекст»');
+    try {
+      const ok = await api.create.run({ projectId: project?.id ?? null, sessionId, isMobile: true });
+      if (!ok) return; // причина отказа — на месте, сторами мутаций вида
+      showToast(api.create.title, 'Черновик создан — продолжите в панели «Контекст»');
+    } catch (e) {
+      showToast('Генерация', (e as Error)?.message || 'Не удалось создать черновик', 'error');
+    }
   };
   // Меню с якорем само Esc не ловит
   useEffect(() => {
@@ -1701,7 +1721,10 @@ function AdultComposer({
   // показывает фазу и зовёт те же start/stop. Маршрут #/hands-free puts hash в историю —
   // таббар гасит shouldHideTabbar (HIDE_TABBAR), App-навигацию hash не трогает.
   const closeHandsFreeHash = () => {
-    if (window.location.hash === HANDS_FREE_HASH) window.history.back();
+    if (window.location.hash === HANDS_FREE_HASH) {
+      beginSelfNav(window.location.hash); // M2-E2д-5: собственный обход — popstate не отменяет незавершённый вход
+      window.history.back();
+    }
   };
   // Вход из шторки «Голос»: если петля выключена — запускаем тем же жестом, что и кнопка
   // режима (прайминг аудио, микрофон, PUT голосового режима), затем открываем экран
@@ -2264,6 +2287,15 @@ function AdultComposer({
       <FolderGit2 size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
     </button>
   ) : null;
+
+  // Строка «Отдельное дерево» мобильного «+»: во время хода — выключена с причиной.
+  // Конкурентность здесь НЕ держим намеренно: onToggleWorktree в бою приходит как
+  // () => void (ChatPanel открывает свою модалку — запрос уходит оттуда), замок по
+  // промису ничего не защищал бы. Риск двойного вызова живёт в модалке ChatPanel —
+  // за шагом S1
+  const worktreeSheetReason = isGenerating
+    ? 'Пока идёт ход, дерево чата переключать нельзя'
+    : null;
 
   // Режим разговора — СВОЯ ветка полосы ввода (ветку ручной записи ниже не трогаем:
   // там красная точка, таймер и подтверждение вставки, здесь — фазы петли)
@@ -3373,6 +3405,8 @@ function AdultComposer({
             <ComposerModelPicker
               value={model}
               onChange={onModelChange}
+              // F1: проекция каталога локального проекта (null — глобальный каталог)
+              catalog={modelCatalog}
               participant={isMember}
               started={chatStarted}
               isMobile={isMobile}
@@ -3433,8 +3467,42 @@ function AdultComposer({
         onOpenGeneration={() => { setMobilePlusOpen(false); setMobileGenOpen(true); }}
         // Ч7: «Голос» — шторка «+» уступает место шторке «Голос»
         onOpenVoice={() => { setMobilePlusOpen(false); setMobileVoiceSheet(true); }}
+        // M2-B2, раздел «Действия»: фразы (попап у позиции «+»), команды (прежний
+        // путь «/»), дерево (проброс onToggleWorktree как есть — подтверждение
+        // в обеих направлениях на стороне ChatPanel), настройка кнопок
+        onOpenPhrases={() => {
+          setMobilePlusOpen(false);
+          // Якорь попапа — позиция кнопки «+»: шторка к этому моменту закрыта,
+          // кнопка в DOM. В тестовом окружении rect может отсутствовать — фолбэк
+          // у нижней кромки экрана (Menu в anchor-режиме развернётся вверх)
+          const el = document.querySelector('[data-composer-row-plus]');
+          const rect = (el as HTMLElement | null)?.getBoundingClientRect?.();
+          const vh = window.innerHeight || 780;
+          setPhrasesAnchor(rect && typeof rect.top === 'number' ? rect : ({
+            top: vh - 96, bottom: vh - 56, left: 8, right: 48, width: 40, height: 40,
+          } as DOMRect));
+        }}
+        // Без скиллов каталог пуст — как у десктопной slashButton, входа нет
+        onOpenCommands={skills.length > 0 ? () => {
+          setMobilePlusOpen(false);
+          // Вставка «/» и каталог скиллов — тот же путь, что у десктопной slashButton;
+          // выбор скилла возвращает фокус и каретку к аргументу (handleSkillSelect)
+          handleSlashButton();
+        } : undefined}
+        worktreeBranch={worktreeBranch ?? null}
+        worktreeBlockedReason={worktreeSheetReason}
+        // Проброс как есть (контракт ChatPanel — () => void): строка закрывает шторку
+        // и зовёт обработчик. Своего ConfirmDialog здесь быть НЕ должно — иначе
+        // получается ВТОРОЕ окно подтверждения поверх модалки ChatPanel
+        onToggleWorktree={onToggleWorktree ? () => { setMobilePlusOpen(false); onToggleWorktree(); } : undefined}
+        onOpenCustomize={() => { setMobilePlusOpen(false); setMobileButtonsOpen(true); }}
         onClose={() => setMobilePlusOpen(false)}
       />
+    )}
+    {/* M2-B2: шторка «Настроить кнопки» — видимость и порядок раздела «Действия»
+        мобильного «+» (стор cc_mobile_composer_actions, десктоп не трогает) */}
+    {mobileButtonsOpen && (
+      <MobileButtonsConfigSheet onClose={() => setMobileButtonsOpen(false)} />
     )}
     {/* Ч6: шторка «Генерация» — вид сегментами, промпт, «Сгенерировать» 48 */}
     {mobileGenOpen && (

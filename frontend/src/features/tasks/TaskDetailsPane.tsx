@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, ChevronRight, Check, MessageCircle, Repeat, SquarePen, SquareStack, Trash2, Unplug, X } from 'lucide-react';
 import type { Project, Session, Task, TaskStatus, TaskPriority, UpdateTaskDto } from '../../types';
 import { C, FONT, FS, R, SHADOW, SP } from '../../lib/design';
-import { Button, ConfirmDialog, IconButton, Modal, Notice } from '../../components/ui';
+import { Badge, Button, ConfirmDialog, IconButton, Modal, Notice } from '../../components/ui';
 import { MobileToolbarHeader } from '../../components/Toolbar';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { useNarrowContainer } from '../../hooks/useContainerWidth';
@@ -20,7 +20,7 @@ import { beginAiBusy, endAiBusy } from '../../lib/ai/busy';
 import {
   NO_PROJECT_COLOR, NO_PROJECT_LABEL, PRIORITY_LABEL, STATUS_DOT, STATUS_LABEL,
   deleteTask, deviceWaitDuration, dueLabel, epicNeedsCloseWithoutCheck, executorStopVisual, isDeviceWaiting, isTerminalStop, projectColor, projectInitial,
-  recurrenceLabel, reminderLabel, resolveColumns, taskColumnKey, updateTask, useEnsureFullTask, useTasks,
+  recurrenceLabel, reloadTasks, reminderLabel, resolveColumns, taskColumnKey, updateTask, useEnsureFullTask, useTasks,
 } from '../../lib/tasks';
 import {
   ClaudeBadge, DueChip, ExtBadge, LabelChip, MeBadge,
@@ -35,7 +35,8 @@ import { MoveToColumnSheet } from './MoveToColumnSheet';
 import { PregateLine } from './PregateLine';
 import { TaskPersonaBadge } from './TaskPersonaBadge';
 import { CreatedByLine, FormerAssigneeLine, TaskUserBadge } from './TaskUserBadge';
-import { ensurePersonasLoaded, getPersonaById, personaLabel } from '../../lib/personas';
+import { ensurePersonasLoaded, getPersonaById } from '../../lib/personas';
+import { personaLabel } from '../../lib/personaDisplay';
 import { canDeleteTask, taskWriteDeniedReason } from '../projects/members/participantGate';
 import { getCachedProject } from '../projects/useAllProjects';
 import { readStoredUserId } from '../../lib/offline';
@@ -69,7 +70,7 @@ const PRIVATE_CHAT_LABEL = 'Приватный чат участника';
 // Сегментированный переключатель статуса: мобила (закреплён снизу) и узкий
 // десктопный контейнер (полоса под шапкой) — одна и та же разметка; у читателя сегменты
 // выключены и не кликаются, с подсказкой, кто меняет задачи (F2-Q3)
-function StatusSegment({ status, onSelect, deniedTitle }: { status: TaskStatus; onSelect: (s: TaskStatus) => void; deniedTitle?: string | null }) {
+function StatusSegment({ status, onSelect, deniedTitle, mobile }: { status: TaskStatus; onSelect: (s: TaskStatus) => void; deniedTitle?: string | null; mobile?: boolean }) {
   const ro = !!deniedTitle;
   return (
     <div style={{ display: 'flex', gap: 3, background: C.bgSelected, borderRadius: R.lg, padding: 3 }}>
@@ -83,7 +84,8 @@ function StatusSegment({ status, onSelect, deniedTitle }: { status: TaskStatus; 
             title={deniedTitle ?? undefined}
             style={{
               flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5,
-              padding: '9px 4px', border: 'none', borderRadius: R.lg - 2, cursor: ro ? 'default' : 'pointer',
+              // M2-W2T: на мобиле сегмент — цель ≥40×40 (9px→12px по вертикали)
+              padding: mobile ? '12px 4px' : '9px 4px', border: 'none', borderRadius: R.lg - 2, cursor: ro ? 'default' : 'pointer',
               background: active ? C.accent : 'transparent',
               color: active ? C.onAccent : C.textSecondary,
               fontFamily: FONT.sans, fontSize: 12.5, fontWeight: 600, whiteSpace: 'nowrap',
@@ -179,11 +181,30 @@ function AcceptanceRows({ task }: { task: Task }) {
             }}
           >
             <SubtaskCheck done={hasEvidence} size={20} />
-            <span style={{
-              flex: 1, minWidth: 0,
-              fontFamily: FONT.sans, fontSize: FS.base, color: C.textPrimary,
-              lineHeight: 1.4, overflowWrap: 'anywhere',
-            }}>{c.text}</span>
+            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{
+                fontFamily: FONT.sans, fontSize: FS.base, color: C.textPrimary,
+                lineHeight: 1.4, overflowWrap: 'anywhere',
+              }}>{c.text}</span>
+              {/* «Покрывает» на узком экране: те же R-бейджи, что в AcceptanceBlock,
+                  неинтерактивны; ряд переносится — горизонтального переполнения нет */}
+              {(c.covers?.length ?? 0) > 0 && (
+                <span
+                  data-testid="acceptance-rows-covers"
+                  style={{
+                    display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5,
+                    minWidth: 0, maxWidth: '100%',
+                  }}
+                >
+                  <span style={{ fontFamily: FONT.sans, fontSize: FS.xs, color: C.textMuted, flexShrink: 0 }}>
+                    Покрывает:
+                  </span>
+                  {c.covers!.map(id => (
+                    <Badge key={id} tone="neutral" size="xs">{id}</Badge>
+                  ))}
+                </span>
+              )}
+            </div>
           </div>
         );
       })}
@@ -306,17 +327,36 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
   // «Закрыть без проверки» (outcome=closedWithoutCheck); автопометки нет
   const [confirmCloseUnchecked, setConfirmCloseUnchecked] = useState(false);
 
+  // Guard фиксации статуса (M2-W2T detailDone/taskRace): одна запись на задачу
+  // и действие. ro — читатель (сегмент у него disabled, но гейт — вторая линия:
+  // синтетический клик в тестах и старых сборках доходит до обработчика);
+  // тот же статус — no-op (повторный тап по «Готово» не шлёт вторую запись);
+  // in-flight — двойной тап до перерендера гасится. Отказ сервера (дефект в Done
+  // без Verification, критерии приёмки без свидетельств) не глотается: тост с
+  // серверным текстом, статус не меняется — задача не остаётся в done.
+  const statusInflightRef = useRef<TaskStatus | null>(null);
   const setStatus = (status: TaskStatus) => {
-    if (status === 'done' && task.status !== 'done' && epicNeedsCloseWithoutCheck(task)) {
+    if (ro) return;
+    if (status === task.status) return;
+    if (statusInflightRef.current === status) return;
+    if (status === 'done' && epicNeedsCloseWithoutCheck(task)) {
       setConfirmCloseUnchecked(true);
       return;
     }
-    // Отказ бэка (дефект в Done без Verification, попадание в review без Repro и т.п.)
-    // теперь не глотается молча — тост с серверным текстом, статус не меняется
-    void updateTask(task.id, { status }).catch(e => {
-      showToast('Не удалось изменить статус',
-        e instanceof Error ? e.message : 'Сервер отклонил изменение', 'error');
-    });
+    statusInflightRef.current = status;
+    void updateTask(task.id, { status })
+      .catch(e => {
+        showToast('Не удалось изменить статус',
+          e instanceof Error ? e.message : 'Сервер отклонил изменение', 'error');
+        // Сверка с источником истины после отказа (как в шторке MoveToColumnSheet,
+        // M2-W2Tд-2, блокер 2): если более новая акция отказала, а запоздавший
+        // успех предыдущей был отбракован гейтом, стор отстаёт от сервера — при
+        // потере WS-рассылки при живом REST исправить это нечем
+        void reloadTasks();
+      })
+      .finally(() => {
+        if (statusInflightRef.current === status) statusInflightRef.current = null;
+      });
   };
 
   const toggleSubtask = (subtaskId: string) => {
@@ -999,6 +1039,13 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
               {chatContextButton}
               {executeButton}
               {editButton}
+              {/* M2-W2T: удаление — тап в шапке (как на десктопе), не за удержанием
+                  и не только через форму правки; гейт тот же canDeleteTask */}
+              {canDelete && (
+                <IconButton size="md" tone="danger" onClick={() => setConfirmDelete(true)} title="Удалить задачу">
+                  <Trash2 size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />
+                </IconButton>
+              )}
             </>
           )}
         />
@@ -1012,7 +1059,7 @@ function TaskDetailsPaneInner({ task, project, isMobile, startInEdit, onBack, on
           borderTop: `1px solid ${C.divider}`, background: C.bgMain,
         }}>
           <SectionLabel style={{ marginBottom: 8 }}>Статус задачи</SectionLabel>
-          <StatusSegment status={task.status} onSelect={setStatus} deniedTitle={deniedTitle} />
+          <StatusSegment status={task.status} onSelect={setStatus} deniedTitle={deniedTitle} mobile />
         </div>
 
         {deleteConfirmModal}{closeUncheckedDialog}

@@ -258,6 +258,27 @@ class PregateAffectedTests(unittest.TestCase):
                          pa.filter_split(split, projects))
         self.assertEqual("", pa.filter_split(split, ["backend/ClaudeHomeServer.Tts/ClaudeHomeServer.Tts.csproj"]))
 
+    def test_fast_без_опций_как_в_предгейте(self):
+        import types
+        pa = self.load_script()
+        pa.subprocess = types.SimpleNamespace(call=lambda argv: argv)
+        with open(os.path.join(os.path.dirname(SCRIPT), '..', 'backend', 'ClaudeHomeServer',
+                               'appsettings.json'), encoding='utf-8') as f:
+            checks = json.load(f)['Pregate']['Checks']
+        args = checks['быстрые тесты']['Args']
+        pa.prepare = lambda s, o: (True, [])
+        cmd = pa.cmd_fast('src', 'out', [])
+        for flag in ('--filter', '--split'):
+            self.assertIn(flag, cmd)
+            self.assertEqual(args[args.index(flag) + 1], cmd[cmd.index(flag) + 1])
+        pa.prepare = lambda s, o: (False, ['backend/ClaudeHomeServer.Tests/A.csproj'])
+        cmd = pa.cmd_fast('src', 'out', ['--filter', 'Category=Custom'])
+        self.assertEqual(1, cmd.count('--filter'))
+        self.assertEqual('Category=Custom', cmd[cmd.index('--filter') + 1])
+        self.assertEqual('backend/ClaudeHomeServer.Tests=3', cmd[cmd.index('--split') + 1])
+        cmd = pa.cmd_fast('src', 'out', ['--split=backend/Other.Tests=2', '--filter=Custom'])
+        self.assertEqual(['--split', '', '--filter=Custom'], cmd[5:])
+
     # --- build: потолок -m:6 и маркер собранного slnx ---
 
     def load_script(self):

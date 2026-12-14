@@ -88,7 +88,7 @@ export function ExpiryButton({ session, project, isMobile, onSessionUpdated }: {
       </button>
       {menu && (
         <Menu onClose={() => setMenu(null)} anchor={menu}
-          minWidth={isMobile ? 260 : 300} maxHeight={190}>
+          minWidth={isMobile ? 260 : 300} maxHeight={190} isMobile={isMobile}>
           <div style={{ padding: '6px 8px 8px' }}>
             <ExpiryPicker value={session.expiresAfterMinutes} onChange={pick} columns={isMobile ? 2 : 3} />
             {at && (

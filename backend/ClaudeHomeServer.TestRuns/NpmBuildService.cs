@@ -137,7 +137,7 @@ public sealed partial class NpmBuildService
         var turnId = ProcessTurnIds.New();
         var spec = BuildSpec(request, prepared.Directory!, turnId);
         var slot = await _pipeline.AcquireAsync(spec,
-            busy => progress?.Invoke(new TestRunProgress("queued", $"ждёт очереди сборок (занято {busy})")), limit.Token);
+            busy => progress?.Invoke(new TestRunProgress("queued", $"ждёт очереди сборок (занято {busy})")), limit.Token, "npm-build", "back");
         if (slot is null)
             return run.Result(null, turnId: null) with
             {

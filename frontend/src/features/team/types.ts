@@ -13,34 +13,13 @@ export type TeamImplementStage =
   | 'checking'          // финальная проверка (сборка/тесты)
   | 'idle';             // итерация закрыта, режим ждёт новой вводной
 
-// Бюджет итерации: счётчики «израсходовано» + потолки (сбрасывается по новой вводной).
-// wakeups — срочные вызовы координатора докладом-блокером снизу (свой потолок).
-// maxWavesAfter / maxTasksAfter (волна 1 team-blocker-honest) — новые потолки после
-// расширения, посчитанные на бэке (Max + max(0, plan - left)). 0 — плана нет, плашка
-// бюджета скрывается. Раньше плашка показывала «потолок поднимется до N», где N был
-// размером плана — это расходилось с реальностью при ненулевом расходе.
-export interface TeamImplementBudget {
-  tasksUsed: number;
-  wavesUsed: number;
-  runsUsed: number;
-  retriesUsed: number;
-  wakeupsUsed: number;
-  maxTasks: number;
-  maxWaves: number;
-  maxRuns: number;
-  maxRetries: number;
-  maxWakeups: number;
-  maxWavesAfter: number;
-  maxTasksAfter: number;
-}
-
 // Состояние режима на сессии (Session.teamImplement); null — режим выключен.
 // Состав исполнителей: пустой список = вся команда проекта.
 export interface SessionTeamImplement {
   stage: TeamImplementStage;
   waveNumber: number;
   // Плановое число волн текущей итерации (из карточки плана); 0 — план ещё не запускался.
-  // Бейдж «волна N из M» берёт M отсюда, а не из потолка бюджета — тот про расход
+  // Бейдж «волна N из M» берёт M отсюда
   plannedWaves: number;
   autoWaves: boolean;
   // Человек нажал «Остановить»: текущие исполнители дорабатывают, новые волны не стартуют.
@@ -49,7 +28,6 @@ export interface SessionTeamImplement {
   coordinatorPersonaId?: string | null;
   plannerPersonaId?: string | null;
   executorPersonaIds: string[];
-  budget: TeamImplementBudget;
   // «Координатор не пишет код сам»: у чата-штаба отключены инструменты правки файлов
   coordinatorNoCode: boolean;
   planCardId?: string | null;
@@ -194,6 +172,14 @@ export interface TeamPlan {
   // Путь к файлу полного плана относительно корня проекта — null у глобального чата
   // без проекта либо когда запись не удалась; undefined у истории до этой доработки
   planFilePath?: string | null;
+  // Покрытие требованиями (разрез «требования фичи и сходимость» §2.3, шаг 3A): id
+  // требований эпика (Acceptance, R1…Rn), которые не закрыта ни одна под-задача ЭТОЙ
+  // опубликованной версии плана. Снимок на версию ставит сервер при публикации
+  // карточки — фронт только печатает (предупреждение, шаг 3F). null/поля нет — у
+  // фичи нет эпика или требований (бэк: WhenWritingNull); [] — полное покрытие.
+  // Только предупреждение: условия Run покрытием не гейтятся. Порядок — как вернул
+  // сервер (по эпику, не по под-задачам).
+  uncoveredRequirementIds?: string[] | null;
 }
 
 // Решение человека по карточке плана (метод хаба RespondTeamPlan). edit — правка плана
@@ -202,14 +188,17 @@ export type TeamPlanDecision = 'run' | 'reassign' | 'cancel' | 'edit';
 
 // Триггер остановки практики — wire-токены TeamEscalationKind с бэка.
 // waveGate — не проблема, а гейт «волна закрыта, запускать следующую?» при снятом авто;
-// stopped — пауза по команде человека; waveAdded — вовсе не остановка (см. ниже)
+// stopped — пауза по команде человека; waveAdded — вовсе не остановка (см. ниже).
+// Снятый вид (фича «Снять бюджетные лимиты», 12.12.2026): budgetExhausted из объединения
+// убран — новых таких карточек бэк не шлёт. Старые записи истории с этим видом (и любой
+// незнакомый wire-токен) команда читает как НЕИЗВЕСТНЫЙ вид: текст карточки виден,
+// действий нет — см. isTeamEscalationKindKnown и TeamEscalationView
 export type TeamEscalationKind =
   | 'blocker'
   | 'taskFailed'
   | 'planDeviation'
   | 'checkFailed'
   | 'productDecision'
-  | 'budgetExhausted'
   | 'waveStalled'
   | 'waveGate'
   | 'stopped'
@@ -219,6 +208,11 @@ export type TeamEscalationKind =
   // Тупик в волне (Э8): координатор не знает, как действовать дальше — требования неясны.
   // Волны на паузе, дальше — интервью (ASK-карточки); без кнопок, тон не тревожный
   | 'needsClarification'
+  // Координатор крутится без прогресса (12.12.2026): серия платных пробуждений штаба
+  // довела до потолка, а step-задачи фичи всё это время не двигались. Карточка
+  // ИНФОРМАЦИОННАЯ (зеркало TeamEscalationKindExtensions.IsInformational на бэке):
+  // практику не останавливает, кнопок нет, полосу «ждёт решения» не поднимает
+  | 'coordinatorSpinning'
   // Сторож фичи (В2-W2): фича стоит и ждёт решения человека. Публикуется в КЛЮЧЕВОМ
   // чате фичи, где режима штаба нет — ответ на кнопки уходит тем же RespondTeamEscalation
   | 'feature_stalled'

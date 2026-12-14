@@ -311,9 +311,10 @@ public sealed class LlmSubsystem : IAppSubsystem
         services.AddSingleton<LocalActionPresetService>();
 
         // Pre-flight проба локального эндпоинта: при остановленном llama.cpp/vLLM ход
-        // завершится сразу понятной ошибкой, без шагов цепочки (см. LocalEndpointProbe,
-        // FallbackLlmSessionAdapter). Используется реестром ниже для подстановки живого
-        // max_model_len в CLAUDE_CODE_MAX_CONTEXT_TOKENS.
+        // стартует на первом живом шаге цепочки, а если живых шагов нет — завершится
+        // сразу понятной ошибкой (см. LocalEndpointProbe, FallbackLlmSessionAdapter).
+        // Используется реестром ниже для подстановки живого max_model_len в
+        // CLAUDE_CODE_MAX_CONTEXT_TOKENS.
         services.AddSingleton<ILocalEndpointProbe>(sp =>
             new LocalEndpointProbe(sp.GetRequiredService<IHttpClientFactory>(),
                 logger: sp.GetService<ILoggerFactory>()?.CreateLogger<LocalEndpointProbe>()));
@@ -385,6 +386,12 @@ public sealed class LlmSubsystem : IAppSubsystem
         // Все три группы ниже уже лежали ВНУТРИ `Services.Llm` по потребителям (см.
         // inventory services-root, вердикт по вопросу 4): новые вертикали только
         // ради них заводить нерационально — это перенесённые папки, не модули.
+
+        // Реестр специальностей-данных (B1a) регистрируется ДО стора настроек: стор
+        // принимает ISpecialtyRegistry в конструкторе и спрашивает его про известность
+        // ключей (И8) и поведение (Base записи). Синглтон один и тот же для шва и адаптера.
+        services.AddSingleton<SpecialtyRegistryStore>();
+        services.AddSingleton<ISpecialtyRegistry>(sp => sp.GetRequiredService<SpecialtyRegistryStore>());
 
         // Стор настроек специальностей и пресетов-цепочек выбора модели (ADR-007 §2).
         // SpecialtySettingsLayer — соседний класс в том же файле, отдельной регистрации

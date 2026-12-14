@@ -27,22 +27,25 @@ import {
 import { useMe } from '../../lib/defaultPersona';
 import { usePersonas } from '../../lib/personas';
 import type { Persona, SpecialtyPromptSectionsCatalog, SpecialtySettingsResponse } from '../../types';
+import { specialtyOf } from '../../lib/specialties';
 import { SpecialtyListView } from './SpecialtyListView';
 import { SpecialtyRoleView } from './SpecialtyRoleView';
 import { SpecialtyEditView } from './SpecialtyEditView';
+import { SpecialtyCustomForm } from './SpecialtyCustomForm';
 import { SpecialtiesMobileList } from './SpecialtiesMobileList';
 import { SPECIALTIES_TITLE, SPECIALTIES_SUBTITLE } from './personaSpecialtyShared';
 import { useSpecialtiesCoverage } from './useSpecialtiesCoverage';
 
 export interface PersonasSpecialtiesProps {
   roleKey?: string | null;
-  viewMode?: 'list' | 'role' | 'edit';
+  viewMode?: 'list' | 'role' | 'edit' | 'create';
   // Мобильная ветка (Х7, screens-hub.md specs): витрина списка — покрытие строкой
   // сверху и специальности строками 48 вместо hero-заголовка и сетки карточек
   isMobile?: boolean;
   onNavigateList?: () => void;
   onNavigateRole?: (key: string) => void;
   onNavigateEdit?: (key: string) => void;
+  onNavigateCreate?: () => void;
 }
 
 export function PersonasSpecialties(props: PersonasSpecialtiesProps): React.ReactElement {
@@ -102,12 +105,21 @@ export function PersonasSpecialties(props: PersonasSpecialtiesProps): React.Reac
   // Прямой хеш .../edit на не-админе режется тут: даунгрейд до визитки. Дополнительно
   // к useEffect в PersonasPage — здесь срабатывает мгновенно при первом рендере,
   // пока me ещё не загрузился (me.role === '' означает «не админ»).
-  const effectiveViewMode: 'list' | 'role' | 'edit' =
-    viewMode === 'edit' && !isAdmin ? 'role' : viewMode;
+  const effectiveViewMode: 'list' | 'role' | 'edit' | 'create' =
+    !isAdmin && (viewMode === 'edit' || viewMode === 'create')
+      ? (roleKey ? 'role' : 'list')
+      : viewMode;
 
   const goList = useCallback(() => props.onNavigateList?.(), [props]);
   const goRole = useCallback((key: string) => props.onNavigateRole?.(key), [props]);
   const goEdit = useCallback((key: string) => props.onNavigateEdit?.(key), [props]);
+
+  // Запись реестра открывается своей админ-формой (F2b); встроенная — прежней
+  // настройкой роли. Ключ, которого нет в каталоге, сюда не попадёт: визитка
+  // покажет «Роль не найдена».
+  const editingEntry = effectiveViewMode === 'edit' && roleKey
+    ? catalog?.find(e => e.key === roleKey) ?? null
+    : null;
 
   // Сброс прокрутки при переходах витрина → визитка → форма. Без сброса визитка
   // открывается с середины длинного списка ролей, и аватар/тулбар оказываются
@@ -188,7 +200,10 @@ export function PersonasSpecialties(props: PersonasSpecialtiesProps): React.Reac
               catalog={catalog}
               layerSettings={layerSettings}
               personas={personas}
+              isAdmin={isAdmin}
               onOpenRole={(k) => goRole(k)}
+              onCreate={() => props.onNavigateCreate?.()}
+              onEditCustom={(k) => goEdit(k)}
             />
           )
         )}
@@ -199,17 +214,56 @@ export function PersonasSpecialties(props: PersonasSpecialtiesProps): React.Reac
             catalog={catalog ?? []}
             layerSettings={layerSettings}
             promptSectionsCatalog={promptSectionsCatalog}
-            personas={personas.filter(p => p.specialty === roleKey)}
+            personas={personas.filter(p => specialtyOf(p) === roleKey)}
             onBack={goList}
             onEdit={isAdmin ? () => goEdit(roleKey) : undefined}
             isAdmin={isAdmin}
           />
         )}
 
-        {effectiveViewMode === 'edit' && roleKey && (
+        {/* Создание записи реестра — своя админ-форма (F2b), не форма слоя.
+            Каталог ждём: без него у формы нет базы поведения, и валидация откажет. */}
+        {effectiveViewMode === 'create' && catalog === null && (
+          <div style={{
+            maxWidth: 680, margin: '0 auto', padding: '22px 32px',
+            color: C.textMuted, fontSize: FS.sm,
+          }}>Загрузка каталога специальностей…</div>
+        )}
+
+        {effectiveViewMode === 'create' && catalog !== null && (
+          <SpecialtyCustomForm
+            mode="create"
+            catalog={catalog}
+            promptSectionsCatalog={promptSectionsCatalog}
+            onBack={goList}
+            onSaved={() => goList()}
+          />
+        )}
+
+        {/* Правка записи реестра — та же админ-форма; каталог ещё грузится — ждём,
+            чтобы не показать форму слоя вместо формы специальности. */}
+        {effectiveViewMode === 'edit' && roleKey && catalog === null && (
+          <div style={{
+            maxWidth: 680, margin: '0 auto', padding: '22px 32px',
+            color: C.textMuted, fontSize: FS.sm,
+          }}>Загрузка специальности…</div>
+        )}
+
+        {effectiveViewMode === 'edit' && roleKey && editingEntry?.custom && (
+          <SpecialtyCustomForm
+            mode="edit"
+            entry={editingEntry}
+            catalog={catalog}
+            promptSectionsCatalog={promptSectionsCatalog}
+            onBack={() => goRole(roleKey)}
+            onSaved={() => goRole(roleKey)}
+          />
+        )}
+
+        {effectiveViewMode === 'edit' && roleKey && catalog !== null && !editingEntry?.custom && (
           <SpecialtyEditView
             roleKey={roleKey}
-            catalog={catalog ?? []}
+            catalog={catalog}
             layerSettings={layerSettings}
             onBack={() => goRole(roleKey)}
             onSave={onSaveLayer}

@@ -1,7 +1,7 @@
 // Темы чатов проекта (docs/features/chat-subjects.md): правила имени
 // на клиенте, сборка правок реестра и общий стор состояния разбора («Разложить»).
 import { useEffect, useSyncExternalStore } from 'react';
-import type { ProjectSubject, ProjectSubjectEdit, Session, SubjectRunState } from '../types';
+import type { Project, ProjectSubject, ProjectSubjectEdit, Session, SubjectRunState } from '../types';
 import { api } from './api';
 import { showToast } from './toast';
 import { chatCountWord } from './chatFilters';
@@ -58,6 +58,135 @@ export function removeEdits(registry: ProjectSubject[], id: string): ProjectSubj
 export function addEdits(registry: ProjectSubject[], name: string): ProjectSubjectEdit[] {
   const next = registry.reduce((m, s) => Math.max(m, s.order), -1) + 1;
   return [...registry.map(toEdit), { name: name.trim(), order: next }];
+}
+
+// Соответствие созданной темы в результате replace (M2-B3д-3, блокер К4; правило
+// выбора — M2-B3д-4, блокер К1). PUT шлёт весь реестр (addEdits добавляет ровно одну
+// запись БЕЗ id в конец), сервер возвращает реестр, собранный из запроса, в порядке
+// Order. Дословное сравнение имён ненадёжно: серверный санитайзер перерисовывает имя
+// («Работа!» → «Работа»), и find по имени даёт undefined — чат не переносится, а
+// промис резолвится, и выбор закрывается «успехом».
+//
+// Unknown-записей (id, которых не было в before) может быть НЕСКОЛЬКО: часть id
+// переданного реестра серверу уже не известна (пустые темы снёс уборка —
+// RemoveEmptyAiSubjects), и такая запись не отбрасывается, а «возраждается» с новым
+// Guid на своём старом месте (её order пришёл из запроса — это старый малый order).
+// Созданная тема получает order = max+1 — она строго последняя в ответе. Значит
+// созданная — ПОСЛЕДНЯЯ unknown-запись, а не первая: выбор первой уводил бы чат в
+// возрождённую старую тему. Нет соответствия — бросаем: выбор не закрывается, ввод
+// не теряется (тело выбора покажет тост и строку под полем)
+export const SUBJECT_UNMATCHED_ERROR = 'Тема создана, но не нашлась в реестре — чат не перенесён';
+
+export function createdSubjectOrThrow(fresh: ProjectSubject[], before: ProjectSubject[]): ProjectSubject {
+  const known = new Set(before.map(s => s.id));
+  for (let i = fresh.length - 1; i >= 0; i--) {
+    if (!known.has(fresh[i].id)) return fresh[i];
+  }
+  throw new Error(SUBJECT_UNMATCHED_ERROR);
+}
+
+// === Последовательная запись реестра и слияние ответа (M2-B3д-5, блокеры 2-3) ===
+// Сервер перестраивает реестр ИЗ ЗАПРОСА (ProjectManager.ReplaceSubjects): PUT,
+// ушедший от устаревшей базы, выбрасывает темы, которых в базе нет. Поэтому запись
+// реестра сериализована по проекту: следующий PUT уходит только после ответа
+// предыдущего, а база правок читается в момент отправки из общего источника —
+// последнего ответа через очередь (а не копии, снятой в момент клика). Последовательное
+// создание из другого входа до прихода медленного ответа не стирает первую тему:
+// её база уже несёт ответ первого PUT
+interface RegistrySlot {
+  // Последний подтверждённый реестр: ответ replace через очередь или перечитывание
+  fresh: ProjectSubject[] | null;
+  // Цепочка записей: следующая операция ждёт ответа предыдущей (успех или отказ)
+  chain: Promise<unknown>;
+  // PUT в полёте: перечитывание, ушедшее в окно полёта, базу не принимает —
+  // её серверный ответ мог сняться до применения записи
+  inflight: number;
+  // Поколение ПРИМЕНЁННЫХ записей (M2-B3д-6, блокер; M2-B3д-7 — фиксируется только
+  // по успеху): растёт при ответе успешного PUT. GET, ушедший до такой записи, по
+  // приходу старее базы: может обновить экран, но не может стать базой следующей
+  // записи. Неудачная запись поколение не двигает — перечитывание, ушедшее до
+  // отказа и несущее чужие изменения, остаётся валидным чтением
+  putGen: number;
+}
+
+const registrySlots = new Map<string, RegistrySlot>();
+
+function slotOf(projectId: string): RegistrySlot {
+  let slot = registrySlots.get(projectId);
+  if (!slot) {
+    slot = { fresh: null, chain: Promise.resolve(), inflight: 0, putGen: 0 };
+    registrySlots.set(projectId, slot);
+  }
+  return slot;
+}
+
+// replace реестра через очередь проекта. buildEdits строит правки в момент отправки
+// по ТЕКУЩЕМУ реестру (общий источник — ответ предыдущей записи через очередь, а
+// если очереди ещё не было — локальная копия входа, как и раньше). localBase —
+// страховка первой операции в сессии: реестр, отрисованный входом из prop проекта
+export function replaceSubjectsSerial(
+  projectId: string,
+  buildEdits: (current: ProjectSubject[]) => ProjectSubjectEdit[],
+  localBase: ProjectSubject[],
+): Promise<ProjectSubject[]> {
+  const slot = slotOf(projectId);
+  const run = slot.chain
+    // отказ предыдущей запись не рвёт: следующий PUT всё равно уходит
+    .catch(() => {})
+    .then(() => {
+      const base = slot.fresh ?? localBase;
+      slot.inflight++;
+      return api.projects.subjects.replace(projectId, buildEdits(base))
+        .then(fresh => {
+          // Поколение фиксируется только РЕАЛЬНО применёнными записями (M2-B3д-7):
+          // неудачная запись (сеть/400) не делает чтение «старым» — перечитывание,
+          // ушедшее до отказа и несущее чужие изменения, остаётся валидным. GET,
+          // ушедший до успешной записи, по приходу отвергается (putGen > sentGen)
+          slot.putGen++;
+          slot.fresh = fresh;
+          return fresh;
+        })
+        .finally(() => { slot.inflight--; });
+    });
+  slot.chain = run;
+  return run;
+}
+
+// Поколение применённых записей реестра проекта: снять при отправке перечитывающего
+// GET — ответ по приходу сверится с ним (rememberSubjectRegistry)
+export function subjectRegistryWriteGen(projectId: string): number {
+  return registrySlots.get(projectId)?.putGen ?? 0;
+}
+
+// Подтверждённый реестр вне очереди (перечитывание входа): общий источник не
+// затирается ответом, ушедшим ДО применённой записи (M2-B3д-6, блокер) — по
+// приходу он старее базы; ни записью в полёте (inflight). Такой ответ экран
+// обновить может, а базой следующей записи — нет. Неудачная записи не считает
+// (M2-B3д-7): перечитывание, ушедшее до отказа, — валидное чтение
+export function rememberSubjectRegistry(projectId: string, fresh: ProjectSubject[], sentGen: number): void {
+  const slot = registrySlots.get(projectId);
+  if (slot && (slot.inflight > 0 || slot.putGen > sentGen)) return;
+  slotOf(projectId).fresh = fresh;
+}
+
+// Запись реестра проекта в полёте (или в очереди): перечитывание входа не спорит с ней
+export function subjectsWriteInFlight(projectId: string): boolean {
+  return (registrySlots.get(projectId)?.inflight ?? 0) > 0;
+}
+
+// Тестовый шов: слоты очереди — модульное состояние по project.id, и между кейсами
+// теста одного проекта ответ предыдущего кейса просачивается в базу следующего
+export const __test = {
+  resetSubjectQueue(): void { registrySlots.clear(); },
+};
+
+// Слияние ответа replace в DTO проекта: только subjectRegistry, и слияние — с ТЕКУЩИМ
+// состоянием владельца. Размазывать копию, снятую в момент клика, нельзя: между
+// кликом и ответом DTO мог быть заменён владельцем (догоняющая иконка, push
+// personas_changed/default), и spread откатил бы имя/иконку/персону в UI и в
+// снапшот localStorage
+export function mergeSubjectRegistry(prev: Project | null, fresh: ProjectSubject[]): Project | null {
+  return prev ? { ...prev, subjectRegistry: fresh } : prev;
 }
 
 // === Свежесть реестра в списке чатов ===

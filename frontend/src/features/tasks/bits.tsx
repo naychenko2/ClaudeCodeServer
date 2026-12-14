@@ -149,9 +149,12 @@ export function PillViewSwitcher<T extends string>({ value, options, onChange, c
               boxShadow: active ? TB.pillThumbShadow : 'none',
               fontFamily: FONT.sans, fontSize: 12.5, fontWeight: 600,
               transition: 'background 0.15s, color 0.15s',
+              // Полноразмерные сегменты — тач-цель 40 (primitives.md:32-33,71:
+              // «дорожка с 2–4 сегментами по 40»); визуальные поля 7 сохраняются,
+              // цель расширяется minHeight. Компакт (28×28) — только для шапки панели
               ...(compact
                 ? { width: 28, height: 28, padding: 0, flexShrink: 0 }
-                : { flex: 1, padding: '7px 0' }),
+                : { flex: 1, padding: '7px 0', minHeight: TB.iconHitMobile }),
             }}
           >
             {opt.icon}

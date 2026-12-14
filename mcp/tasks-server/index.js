@@ -448,7 +448,7 @@ const REPRO_SCHEMA = {
 // сам по сессии вызова; MCP передаёт комментарий проверяющего и вердикт (исход витка).
 const VERIFICATION_SCHEMA = {
   type: 'object',
-  description: 'Вердикт: исполнитель своего step/rework не снимает; withdrawn агента — только с notes; returnReason — при returned (other — с текстом в notes)',
+  description: 'Вердикт: исполнитель своего step/rework не снимает; withdrawn агента — только с notes; returnReason — при returned (other — с текстом в notes); этап поиска (флаг NoVerdict маршрута) закрывается без вердикта-суждения: присланные accepted/accepted_with_remarks/returned отклоняются до записи, withdrawn разрешён',
   properties: {
     notes: { type: 'string' },
     verdict: {
@@ -465,10 +465,19 @@ const VERIFICATION_SCHEMA = {
 // Критерии приёмки и свидетельства. Парные AcceptanceSchema/EvidenceSchema http-ветки TasksToolset.cs.
 const ACCEPTANCE_SCHEMA = {
   type: 'array',
-  description: 'Критерии приёмки {id?, text}: заменяют список целиком; исполнитель их не меняет; пустой id — c1, c2…',
+  description: 'Критерии приёмки {id?, text, covers?}: заменяют список целиком; исполнитель их не меняет; пустой id — c1, c2…',
   items: {
     type: 'object',
     required: ['text'],
+    // Трассировка «требование → критерий» (разрез §1, шаг 2B): только схема — covers едут
+    // прозрачно внутри acceptance-массива; паритет вложенных схем держит TasksToolsetParityTests.
+    properties: {
+      covers: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'id требований фичи (R1…Rn из Acceptance эпика), которые закрывает критерий; только внутри фичи',
+      },
+    },
   },
 };
 
@@ -824,6 +833,25 @@ TOOLS.push({
   },
 });
 
+// tasks_change_route (M4, разрез 6fa30f10 §3): для ПАРНОСТИ состава здесь заглушка-отказ.
+// Живая реализация — только в http-ветке (TasksToolset): агентская смена маршрута меряется
+// живым контекстом хода (сессия-вызыватель, актор, рамка, глубина делегирования), которого
+// у stdio-процесса нет. Схема — зеркало http-схемы; паритет проверяет TasksToolsetParityTests.
+TOOLS.push({
+  name: 'tasks_change_route',
+  description: 'Смена маршрута фичи агентом: по активному мандату человека применяет сразу, без мандата — подаёт заявку владельцу. Доступно только по HTTP-ветке сервера задач.',
+  inputSchema: {
+    type: 'object',
+    required: ['featureId', 'reason'],
+    properties: {
+      featureId: { type: 'string', description: 'Эпик фичи' },
+      templateId: { type: 'string', description: 'Целевой шаблон; не задан — текущий (тогда разрешены только пропуски)' },
+      skipped: { type: 'array', items: { type: 'string' }, description: 'Id снимаемых optional-этапов; не задан — прежние пропуски' },
+      reason: { type: 'string', description: 'Причина смены, 1..500 символов' },
+    },
+  },
+});
+
 // --- Реализация инструментов ---
 
 function json(data) {
@@ -998,6 +1026,12 @@ async function callTool(name, args) {
         method: 'PUT', body: JSON.stringify({ subtasks }),
       }));
     }
+
+    case 'tasks_change_route':
+      // Заглушка-отказ (M4): живой путь — http-ветка бэкенда (TasksToolset tasks_change_route).
+      // Здесь нет живого контекста хода (сессия-вызыватель, актор, рамка, глубина делегирования),
+      // поэтому смена маршрута через stdio невозможна по построению — не «не реализована», а закрыта.
+      throw new Error('tasks_change_route доступен только по HTTP-ветке сервера задач (MCP-конфиг хода); в stdio-процессе смены маршрута нет');
 
     case 'tasks_find_duplicate': {
       const body = { title: String(args.title), description: args.description, projectId: PROJECT_ID || null };

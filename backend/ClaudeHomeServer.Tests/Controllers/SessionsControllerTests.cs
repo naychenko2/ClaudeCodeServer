@@ -1,10 +1,13 @@
 ﻿using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using ClaudeHomeServer.Controllers;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
+using ClaudeHomeServer.Services.Sessions;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace ClaudeHomeServer.Tests.Controllers;
@@ -546,7 +549,7 @@ public class SessionsControllerTests : IClassFixture<SessionsControllerTests.Hos
     }
 
     [Fact]
-    public async Task PreemptForPending_СвободныйЧатБезОчереди_Returns409()
+    public async Task PreemptForPending_СвободныйЧатБезОчереди_Returns409NothingToPreempt()
     {
         // Ход не идёт и доставлять нечего — прерывать нечего. Отказ должен быть явным:
         // молчаливое 204 обмануло бы клиент, и тот нарисовал бы «Прервано» на пустом месте.
@@ -556,6 +559,47 @@ public class SessionsControllerTests : IClassFixture<SessionsControllerTests.Hos
         var response = await _client.PostAsync($"/api/sessions/{sessionId}/pending/preempt", null);
 
         response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement
+            .GetProperty("code").GetString().Should().Be("nothing_to_preempt");
+    }
+
+    [Fact]
+    public async Task PreemptForPending_НеизвестныйMessageId_Returns409AlreadyDelivered()
+    {
+        // messageId из query доезжает до ядра: записи с таким id в очереди нет — она уже
+        // доставлена/отменена (или ждёт устройство), прерывать актуальный ход нельзя.
+        var projectId = await CreateProjectAsync();
+        var sessionId = await SeedHistoryAndCreateSessionAsync(projectId, messageCount: 1);
+
+        var response = await _client.PostAsync(
+            $"/api/sessions/{sessionId}/pending/preempt?messageId=missing", null);
+
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement
+            .GetProperty("code").GetString().Should().Be("already_delivered");
+    }
+
+    [Theory]
+    [InlineData(PendingPreemptOutcome.Preempted, 204, null)]
+    [InlineData(PendingPreemptOutcome.AlreadyArmed, 204, null)]
+    [InlineData(PendingPreemptOutcome.Promoted, 204, null)]
+    [InlineData(PendingPreemptOutcome.AlreadyDelivered, 409, "already_delivered")]
+    [InlineData(PendingPreemptOutcome.LoopActive, 409, "loop_active")]
+    [InlineData(PendingPreemptOutcome.NotPreemptable, 409, "not_preemptable")]
+    [InlineData(PendingPreemptOutcome.NothingToPreempt, 409, "nothing_to_preempt")]
+    public void PreemptResult_МаппитИсходВКод(PendingPreemptOutcome outcome, int status, string? code)
+    {
+        var result = SessionMessagesController.PreemptResult(outcome);
+
+        if (status == 204)
+        {
+            result.Should().BeOfType<NoContentResult>();
+            return;
+        }
+        var conflict = result.Should().BeOfType<ConflictObjectResult>().Subject;
+        conflict.StatusCode.Should().Be(409);
+        JsonDocument.Parse(JsonSerializer.Serialize(conflict.Value)).RootElement
+            .GetProperty("code").GetString().Should().Be(code);
     }
 
     // --- Контекст чата: GET/PUT {sessionId}/context (фича chat-context, A3) ---

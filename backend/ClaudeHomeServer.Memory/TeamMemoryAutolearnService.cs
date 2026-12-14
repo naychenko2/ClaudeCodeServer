@@ -133,9 +133,14 @@ public sealed class TeamMemoryAutolearnService : IHostedService
             if (transcript.Length - prevLen < minGrowth) return;
             _lastLen[sessionId] = transcript.Length;
 
+            // B5 (фича «Запрещённые провайдеры в локальных проектах»): реплики чатов
+            // локального проекта — шаг запрещённого провайдера в цепочке пропускается
+            var localProject = _projects.GetById(projectId) is { } project
+                && ProjectCapabilities.IsDeviceBound(project);
             var raw = await _cheap.RunAsync(Llm.LocalActionCatalog.TeamMemoryAutolearn,
                 BuildTeamPrompt(transcript),
-                _config["Notes:AiModel"] ?? _config["Tasks:AiModel"] ?? "haiku", ownerId);
+                _config["Notes:AiModel"] ?? _config["Tasks:AiModel"] ?? "haiku", ownerId,
+                jsonFormat: null, localProject: localProject, ct: default);
 
             var items = Parse(raw);
             if (items.Count == 0) return;

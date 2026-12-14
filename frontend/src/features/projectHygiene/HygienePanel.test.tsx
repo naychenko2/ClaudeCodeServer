@@ -26,6 +26,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseHTML } from 'linkedom';
 import { HardDrive } from 'lucide-react';
 import { C } from '../../lib/design';
+import { MOBILE_QUERY } from '../../lib/breakpoints';
 import type { WorkspacePanelDefCtx, WorkspacePanelDefApi } from '../../lib/subsystems/registryCore';
 import type { RailItem } from '../../components/ui/PanelRail';
 import type { HygieneSnapshot } from './types';
@@ -69,7 +70,7 @@ const { window: win, document: doc } = parseHTML('<!doctype html><html><body><di
 let mobileMatches = false;
 Object.assign(win, {
   matchMedia: (q: string) => ({
-    matches: mobileMatches && q.includes('600'),
+    matches: mobileMatches && q.includes(MOBILE_QUERY),
     addEventListener: () => {}, removeEventListener: () => {},
   }),
   requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
@@ -98,6 +99,12 @@ const { PanelRail } = await import('../../components/ui/PanelRail');
 const { CountBadge } = await import('../../components/ui/CountBadge');
 
 // ===== Фикстуры снимка =====
+
+// Пауза в сценариях — относительная: абсолютная дата истекает, и statusLine
+// честно перестаёт считать паузу активной, а тесты краснеют без правки кода
+// (дефект 1eb2fc6e: 6 падений после 2026-12-12T00:00:00Z). Date.now берётся
+// в момент сборки снимка — от календарной даты прогона тесты не зависят.
+const pauseUntilIn = (hours = 6) => new Date(Date.now() + hours * 3_600_000).toISOString();
 
 function snap(over: Partial<HygieneSnapshot> = {}): HygieneSnapshot {
   return {
@@ -510,7 +517,7 @@ describe('HygienePanel: состояния', () => {
   });
 
   it('пауза: строка состояния и ссылка «Снять»', async () => {
-    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z' }));
+    m.status.mockResolvedValue(snap({ pauseUntil: pauseUntilIn() }));
     const { root, unmount } = await mountPanel();
     try {
       const status = root.querySelector('[data-testid="hygiene-status"]')!;
@@ -610,6 +617,235 @@ describe('HygienePanel: действия', () => {
       await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
       expect(m.clean).toHaveBeenCalledWith('plan-1');
       expect(doc.body.textContent).toContain('Итог чистки');
+      // Дефект 05541a60, п.4: итог показывает все три числа — удалено,
+      // освобождено, пропущено (фикстура: 1 удалён, 1,2 ГБ, 0 пропущено)
+      expect(doc.body.textContent).toContain('Удалено 1');
+      expect(doc.body.textContent).toContain('освобождено 1,2 ГБ');
+      expect(doc.body.textContent).toContain('пропущено 0');
+    } finally { unmount(); }
+  });
+
+  // Дефект 05541a60 (фронт-часть): долгому /plan нужен отклик — кнопка в
+  // загрузке и подпись, объясняющая ожидание. Мутации, на которые тест
+  // краснеет: «снять loading с кнопки» (aria-busy — DOM-признак загрузки,
+  // ревью 8686bf6c, п.1), «вернуть текст Почистить при busyPlan»,
+  // «убрать подсказку под кнопкой».
+  it('клик «Почистить» во время плана: кнопка в загрузке «Составляю план…», подсказка видна, диалога нет', async () => {
+    let resolvePlan!: (v: unknown) => void;
+    m.plan.mockImplementationOnce(() => new Promise(res => { resolvePlan = res; }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLButtonElement;
+      await act(async () => { btn.click(); });
+      // Кнопка в состоянии загрузки: неактивна, спиннер, текст «Составляю план…»
+      expect(btn.disabled).toBe(true);
+      expect(btn.textContent).toContain('Составляю план…');
+      // Состояние загрузки видно из DOM (ревью 8686bf6c, п.1): disabled и
+      // текст заданы отдельными пропами/children — без aria-busy снятие
+      // loading этот тест не поймал бы
+      expect(btn.getAttribute('aria-busy')).toBe('true');
+      // Подсказка под кнопкой — ожидание объяснено. После сведения план
+      // строится по снимку инвентаря (fix/hygiene-plan-fast): текст про снимок,
+      // не «ищу по парку». Мок плана (plan-1) не несёт scope: охват не
+      // называем (ревью 8686bf6c, п.3)
+      const hint = root.querySelector('[data-testid="hygiene-plan-busy-hint"]')!;
+      expect(hint.textContent).toContain('Готовлю план по снимку инвентаря…');
+      expect(hint.textContent).not.toContain('по всем проектам');
+      // Диалог подтверждения ещё не открыт
+      expect(doc.body.textContent).not.toContain('Почистить хвосты?');
+      // Сервер ответил: диалог открылся, кнопка вернулась к «Почистить»
+      await act(async () => {
+        resolvePlan({
+          planId: 'plan-3', createdAt: '2026-12-07T12:00:00Z',
+          items: [{ projectId: 'p1', ownerId: 'u1', rootPath: '/home/an/Sources/ccs', treePath: '/home/an/Sources/ccs-curator', head: null, action: 'RemoveWorktree', reason: 'ветка влита' }],
+        });
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      });
+      expect(doc.body.textContent).toContain('Почистить хвосты?');
+      expect(btn.textContent).toContain('Почистить');
+      // Загрузка снята: спиннер/признак исчезли вместе с ответом сервера
+      expect(btn.getAttribute('aria-busy')).toBeNull();
+      expect(root.querySelector('[data-testid="hygiene-plan-busy-hint"]')).toBeNull();
+    } finally { unmount(); }
+  });
+
+  // Ревью 8686bf6c, п.3: подсказка ожидания берёт охват из ответа /plan.
+  // До правки текст был захардкожен («по всем проектам») и врал при
+  // OnlyProjects. Мутация: «вернуть хардкод подсказки» → краснеет.
+  it('подсказка ожидания берёт охват из ответа /plan: whitelist, затем all', async () => {
+    let resolveAll!: (v: unknown) => void;
+    m.plan
+      .mockResolvedValueOnce({
+        planId: 'plan-wl', createdAt: '2026-12-07T12:00:00Z',
+        scope: { kind: 'whitelist', projects: 2 },
+        items: [{ projectId: 'p1', ownerId: 'u1', rootPath: '/home/an/Sources/ccs', treePath: '/home/an/Sources/ccs-curator', head: null, action: 'RemoveWorktree', reason: 'ветка влита' }],
+      })
+      .mockImplementationOnce(() => new Promise(res => { resolveAll = res; }))
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const { root, unmount } = await mountPanel();
+    try {
+      // 1-й план: сервер ответил scope=whitelist; диалог закрываем
+      await act(async () => { btnByText(root, 'Показать план уборки').click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(doc.body.textContent).toContain('План уборки');
+      await act(async () => { dialogButton('Закрыть').click(); await Promise.resolve(); });
+      // 2-й план идёт: охват известен из 1-го ответа — белый список, не «все проекты»
+      await act(async () => { btnByText(root, 'Показать план уборки').click(); });
+      const hint = root.querySelector('[data-testid="hygiene-plan-busy-hint"]')!;
+      expect(hint.textContent).toContain('в белом списке проектов');
+      expect(hint.textContent).not.toContain('по всем проектам');
+      // 2-й план отвечает scope=all → следующая подсказка уже про все проекты
+      await act(async () => {
+        resolveAll({
+          planId: 'plan-all', createdAt: '2026-12-07T12:00:00Z',
+          scope: { kind: 'all', projects: 61 },
+          items: [{ projectId: 'p1', ownerId: 'u1', rootPath: '/home/an/Sources/ccs', treePath: '/home/an/Sources/ccs-curator', head: null, action: 'RemoveWorktree', reason: 'ветка влита' }],
+        });
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      });
+      await act(async () => { dialogButton('Закрыть').click(); await Promise.resolve(); });
+      await act(async () => { btnByText(root, 'Показать план уборки').click(); });
+      expect(root.querySelector('[data-testid="hygiene-plan-busy-hint"]')!.textContent)
+        .toContain('по всем проектам');
+    } finally { unmount(); }
+  });
+
+  // Дефект 05541a60, п.3: пустой план — не диалог с пустым списком, а честное
+  // сообщение. Мутация: «открывать диалог и при пустых items» → тест краснеет.
+  it('пустой план (0 объектов): диалог не открывается, видно «Удалять нечего»', async () => {
+    m.plan.mockResolvedValue({ planId: 'plan-empty', createdAt: '2026-12-07T12:00:00Z', items: [] });
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLButtonElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.plan).toHaveBeenCalledTimes(1);
+      expect(m.clean).not.toHaveBeenCalled();
+      // Ни диалога подтверждения, ни диалога плана
+      expect(doc.body.textContent).not.toContain('Почистить хвосты?');
+      expect(doc.body.textContent).not.toContain('Ничего не удалится');
+      // Честная строка под кнопкой: причину пустого плана сервер не сообщает,
+      // текст её не выдумывает (ревью 8686bf6c, п.2)
+      const line = root.querySelector('[data-testid="hygiene-empty-plan"]');
+      expect(line).toBeTruthy();
+      expect(line!.textContent).toContain('Кандидатов нет — удалять нечего');
+      expect(line!.textContent).not.toContain('перепроверк');
+      // Кнопка не залипла в загрузке
+      expect(btn.disabled).toBe(false);
+      expect(btn.textContent).toContain('Почистить');
+    } finally { unmount(); }
+  });
+
+  // Ревью 8686bf6c, п.4: гейт пустого плана — только у чистки. Кнопка
+  // «Показать план уборки» с 0 объектов не должна становиться мёртвой.
+  // Мутация: «гейт пустого плана на оба doPlan» → краснеет.
+  it('«Показать план уборки» при пустом плане: диалог просмотра открывается', async () => {
+    m.plan.mockResolvedValue({ planId: 'plan-empty-2', createdAt: '2026-12-07T12:00:00Z', items: [] });
+    const { root, unmount } = await mountPanel();
+    try {
+      await act(async () => { btnByText(root, 'Показать план уборки').click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(m.plan).toHaveBeenCalledTimes(1);
+      expect(m.clean).not.toHaveBeenCalled();
+      // Диалог плана открыт, пустой список подписан честно
+      expect(doc.body.textContent).toContain('План уборки');
+      expect(doc.body.textContent).toContain('Ничего не удалится');
+      expect(doc.body.textContent).toContain('Кандидатов нет — чистить нечего');
+      // Строка под кнопкой «Почистить» — сигнал чистки, здесь не появляется
+      expect(root.querySelector('[data-testid="hygiene-empty-plan"]')).toBeNull();
+    } finally { unmount(); }
+  });
+
+  // Дефект 05541a60, п.2: во время чистки видно, что диалог подтверждён и
+  // операция идёт — confirm-кнопка в загрузке, диалог не закрывается раньше
+  // времени. Мутация: «снять loading={busyClean} с ModalActions» → краснеет.
+  it('идёт чистка: confirm-кнопка диалога в загрузке, диалог не закрывается', async () => {
+    let resolveClean!: (v: unknown) => void;
+    m.clean.mockImplementationOnce(() => new Promise(res => { resolveClean = res; }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLButtonElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      expect(doc.body.textContent).toContain('Почистить хвосты?');
+      await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); });
+      // Операция идёт: confirm неактивна, диалог ещё открыт
+      const confirm = dialogButton('Почистить') as HTMLButtonElement;
+      expect(confirm.disabled).toBe(true);
+      expect(doc.body.textContent).toContain('Почистить хвосты?');
+      // Ответ пришёл: диалог закрыт, итог на месте
+      await act(async () => {
+        resolveClean({ removed: ['/home/an/Sources/ccs-curator'], skipped: [], aborted: null, freedBytes: Math.round(1.2 * GB), planId: 'plan-1' });
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      });
+      expect(doc.body.textContent).not.toContain('Почистить хвосты?');
+      expect(doc.body.textContent).toContain('Итог чистки');
+    } finally { unmount(); }
+  });
+
+  // Дефект «Почистить не даёт отклика»: нажатие без индикации выглядело провалом.
+  // Мутации, на которые тесты краснеют: «убрать loading/текст ожидания с кнопки»,
+  // «убрать объём из диалога подтверждения», «прятать честную строку «Ничего не удалено»».
+  it('«Почистить» во время POST /plan показывает «Составляю план…», затем диалог с объёмом', async () => {
+    let resolvePlan!: (v: unknown) => void;
+    m.plan.mockImplementationOnce(() => new Promise(res => { resolvePlan = res; }));
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLButtonElement;
+      await act(async () => { btn.click(); await Promise.resolve(); });
+      // Видимый отклик сразу: спиннер + текст ожидания, кнопка заблокирована
+      expect(btn.textContent).toContain('Составляю план…');
+      expect(btn.disabled).toBe(true);
+      // Ответ сервера — диалог подтверждения с числом объектов и объёмом
+      await act(async () => {
+        resolvePlan({
+          planId: 'plan-1', createdAt: '2026-12-07T12:00:00Z',
+          items: [{ projectId: 'p1', ownerId: 'u1', rootPath: '/home/an/Sources/ccs', treePath: '/home/an/Sources/ccs-curator', head: 'feat/curator-console', action: 'RemoveWorktree', reason: 'ветка влита, дерево чистое' }],
+        });
+        await Promise.resolve(); await Promise.resolve();
+      });
+      expect(doc.body.textContent).toContain('Почистить хвосты?');
+      const vol = doc.body.querySelector('[data-testid="hygiene-clean-volume"]');
+      expect(vol).toBeTruthy();
+      // Объём — из снимка (категории 1, 2 фикстуры: 2,3 ГБ); число объектов — из плана
+      expect(vol!.textContent).toContain('1 дерево');
+      expect(vol!.textContent).toContain('≈ 2,3 ГБ');
+      // Кнопка вернулась в исходное состояние
+      expect(btn.textContent).toContain('Почистить');
+      expect(btn.disabled).toBe(false);
+    } finally { unmount(); }
+  });
+
+  // Ревью 05541a60 минор 4: план полным обходом (source='collect') — оценка «≈» из
+  // панельного снимка этому плану не принадлежит и при пустом снимке врала бы «≈ 0 Б».
+  // В диалоге остаётся число объектов из самого плана. Мутация «всегда показывать ≈» →
+  // красный; мутация «убрать число» → красный.
+  it('«Почистить» с планом source=collect: число объектов без оценки «≈»', async () => {
+    m.plan.mockResolvedValueOnce({
+      planId: 'plan-2', createdAt: '2026-12-07T12:00:00Z', source: 'collect',
+      items: [{ projectId: 'p1', ownerId: 'u1', rootPath: '/home/an/Sources/ccs', treePath: '/home/an/Sources/ccs-curator', head: null, action: 'CleanArtifacts', reason: 'простаивает' }],
+    });
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      const vol = doc.body.querySelector('[data-testid="hygiene-clean-volume"]');
+      expect(vol).toBeTruthy();
+      expect(vol!.textContent).toContain('1 дерево');
+      expect(vol!.textContent).not.toContain('≈');
+    } finally { unmount(); }
+  });
+
+  it('итог «ничего не удалено»: честная строка и причины пропусков', async () => {
+    m.clean.mockResolvedValue({
+      removed: [], cleaned: [], skipped: [{ path: '/home/an/Sources/ccs-x', reason: 'занят процессом' }],
+      aborted: null, freedBytes: 0, planId: 'plan-1',
+    });
+    const { root, unmount } = await mountPanel();
+    try {
+      const btn = root.querySelector('[data-testid="hygiene-clean-btn"]') as HTMLElement;
+      await act(async () => { btn.click(); await Promise.resolve(); await Promise.resolve(); });
+      await act(async () => { dialogButton('Почистить').click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      const nothing = doc.body.querySelector('[data-testid="hygiene-clean-nothing"]');
+      expect(nothing).toBeTruthy();
+      expect(nothing!.textContent).toContain('Ничего не удалено');
+      expect(doc.body.textContent).toContain('занят процессом');
     } finally { unmount(); }
   });
 
@@ -714,7 +950,7 @@ describe('HygienePanel: действия', () => {
   });
 
   it('смена режима и снятие паузы идут через PUT settings', async () => {
-    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z' }));
+    m.status.mockResolvedValue(snap({ pauseUntil: pauseUntilIn() }));
     const { root, unmount } = await mountPanel();
     try {
       // Сегмент «Выкл» — в скрытом теле раскрытия, но в DOM и кликабелен
@@ -865,7 +1101,7 @@ describe('HygienePanel: источник режима и сброс к конф�
   });
 
   it('pauseSource=config: пауза без кнопки «Снять», подсказка «снимается правкой конфига»', async () => {
-    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z', pauseSource: 'config' }));
+    m.status.mockResolvedValue(snap({ pauseUntil: pauseUntilIn(), pauseSource: 'config' }));
     const { root, unmount } = await mountPanel();
     try {
       const status = root.querySelector('[data-testid="hygiene-status"]') as HTMLElement;
@@ -877,7 +1113,7 @@ describe('HygienePanel: источник режима и сброс к конф�
   });
 
   it('pauseSource=panel: «Снять» на месте, «Как в конфиге» видна', async () => {
-    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z', pauseSource: 'panel' }));
+    m.status.mockResolvedValue(snap({ pauseUntil: pauseUntilIn(), pauseSource: 'panel' }));
     const { root, unmount } = await mountPanel();
     try {
       const status = root.querySelector('[data-testid="hygiene-status"]') as HTMLElement;
@@ -1035,7 +1271,7 @@ describe('HygienePanel: прогресс скана переживает пер�
   // Хвост R-S16-1: «Скан завершён» стоял выше паузы и порога диска и жил до
   // следующего скана — предупреждения в строке статуса не было видно
   it('завершённый скан не прячет паузу: строка «Пауза до» видна после ответа скана', async () => {
-    m.status.mockResolvedValue(snap({ pauseUntil: '2026-12-12T00:00:00Z' }));
+    m.status.mockResolvedValue(snap({ pauseUntil: pauseUntilIn() }));
     let resolveScan!: (v: unknown) => void;
     m.scan.mockImplementationOnce(() => new Promise(res => { resolveScan = res; }));
     const { root, unmount } = await mountPanel();
@@ -1146,7 +1382,7 @@ describe('format.ts: границы formatElapsed и formatClock', () => {
     // Без предупреждений — строка завершения на месте
     expect(statusLine(snap({ disk: okDisk }), false, done).text).toContain('Скан завершён');
     // Пауза — видна, «Скан завершён» спрятан
-    const paused = statusLine(snap({ pauseUntil: '2026-12-12T00:00:00Z' }), false, done);
+    const paused = statusLine(snap({ pauseUntil: pauseUntilIn() }), false, done);
     expect(paused.text).toContain('Пауза до');
     // Порог диска — виден, «Скан завершён» спрятан
     const below = statusLine(snap(), false, done); // фикстура: belowThreshold

@@ -5,6 +5,7 @@
 // в редакторах «Сцена» и «Монтаж», а не в чипах.
 
 import type { ContextAction, ContextMenuItem } from 'aihome_shell/kit';
+import { textOnlyRejection } from '../scene/model';
 import type { FrameSlot } from '../store/frameRefs';
 
 // Операции действий вида: их принимает `launch` (run.ts)
@@ -18,6 +19,9 @@ export interface SceneActionInput {
   hasFrameB: boolean;
   // Текст сцены пуст: описание съёмки обязано прийти из поля ввода
   sceneTextEmpty: boolean;
+  // Выбранная модель сцены: «только по тексту» (TextOnly) кадры не принимает — «Снять» серая с
+  // причиной про текст; null — обычная модель, нужны оба кадра
+  model?: { label: string; textOnly?: boolean } | null;
   // Пункты меню кадра: функция, потому что хост зовёт их по клику, а не на каждый рендер
   frameMenu: (slot: FrameSlot) => () => readonly ContextMenuItem[];
   // Адрес миниатюры кадра слота; нет кадра — null (пустой квадрат на чипе)
@@ -45,7 +49,11 @@ export function buildSceneActions(i: SceneActionInput): readonly ContextAction[]
     id: slot === 'A' ? 'frameA' : 'frameB', kind: 'menu', label: `Кадр ${slot}`,
     hint: `Кадр ${slot}: откуда взять`, items: i.frameMenu(slot), thumb: i.frameThumb(slot),
   });
-  const reason = frameReason(i.hasFrameA, i.hasFrameB);
+  // Модель «только по тексту» (TextOnly) кадры отвергает, правила «нужны оба кадра» к ней не относятся;
+  // остальные модели требуют оба кадра
+  const reason = i.model?.textOnly
+    ? textOnlyRejection(i.model, i.hasFrameA, i.hasFrameB)
+    : frameReason(i.hasFrameA, i.hasFrameB);
   return [
     {
       id: 'shoot', kind: 'run', op: 'shoot', verb: 'Снимаем', label: i.shot ? 'Переснять' : 'Снять',

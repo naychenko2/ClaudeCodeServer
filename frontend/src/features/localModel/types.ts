@@ -334,6 +334,9 @@ export interface MediaRunning {
   remainingSeconds?: number | null;
   // unix-мс момента начала; null — ещё не стартовал
   startedAt?: number | null;
+  // М7ф: прогон поставлен медиа-шлюзом площадки (ComfyJobRow.Gateway) — бейдж
+  // «Площадка» у строки; только булево, без ключа и имени установки
+  gateway?: boolean;
 }
 
 // Прогон в очереди ComfyUI. Position — 1-based позиция. Анонимизация как в MediaRunning.
@@ -349,6 +352,8 @@ export interface MediaQueue {
   foreign?: string | null;
   etaSeconds?: number | null;
   startInSeconds?: number | null;
+  // М7ф: прогон поставлен медиа-шлюзом площадки — бейдж «Площадка» у строки
+  gateway?: boolean;
 }
 
 // Завершённый за последний час прогон. Outcome — completed|failed|cancelled.

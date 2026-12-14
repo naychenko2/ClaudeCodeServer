@@ -264,6 +264,52 @@ public class TaskExecutionServiceStageTests : IDisposable
         ex.Should().NotBeOfType<FeatureRouteLaunchException>();
     }
 
+    // --- S-AP (A6): гейт согласования с ОДНИМ родителем --------------------------
+    // Артефакт, завершающийся ДО решения (plan-задача режима task): Update Done → pending
+    // (явный Approval маршрута). Запуск step-задачи (единственный родитель — plan, After.Count==1)
+    // блокируется НА ОБЕИХ входах: ExecuteAsync (гейт до claim'а) и ExecuteClaimedAsync
+    // (повторный гейт после claim'а). Мутация «гейт только при ≥2 родителях» красит тест.
+    [Fact]
+    public async Task Execute_РодительЖдётСогласования_ОдинРодитель_ОтказНаОбоихВходах()
+    {
+        var epic = _tasks.Create(null, Owner, new CreateTaskRequest("фича", Role: TaskRoles.Feature));
+        _tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
+        {
+            TemplateId = "tpl-approval", Scope = "global", ConfirmedVersion = 1, ConfirmedAt = DateTime.UtcNow,
+            Stages =
+            [
+                new() { Id = "plan", Role = TaskRoles.Plan, Approval = true },
+                new() { Id = "step", Role = TaskRoles.Step, After = ["plan"] },
+            ],
+        });
+        // Артефакт, завершающийся ДО решения: plan-задача режима task → Done → pending.
+        var artifact = _tasks.Create(null, Owner, new CreateTaskRequest("План фичи",
+            FeatureId: epic.Id, Role: TaskRoles.Plan, StageId: "plan"));
+        Done(artifact);
+        _tasks.GetById(artifact.Id)!.StageDecision!.State.Should().Be(StageDecisionStates.Pending);
+
+        var step = _tasks.Create(null, Owner, new CreateTaskRequest("шаг", FeatureId: epic.Id,
+            Role: TaskRoles.Step, StageId: "step", Assignee: TaskItemAssignee.Claude));
+
+        // Вход 1: ExecuteAsync — отказ ДО claim'а и подъёма процесса.
+        var act = async () => await _sut.ExecuteAsync(step, auto: false);
+        (await act.Should().ThrowAsync<FeatureRouteLaunchException>()).Which.Message
+            .Should().Contain("ждёт согласования").And.Contain("v1");
+        _tasks.GetById(step.Id)!.ClaudeStartedAt.Should().BeNull("отказ — до подъёма процесса");
+
+        // Вход 2: ExecuteClaimedAsync (повторный гейт после claim'а) — тот же отказ.
+        var act2 = async () => await ExecuteClaimed(step);
+        (await act2.Should().ThrowAsync<FeatureRouteLaunchException>()).Which.Message
+            .Should().Contain("ждёт согласования");
+        _tasks.GetById(step.Id)!.ClaudeStartedAt.Should().BeNull("исполнитель не стартовал");
+
+        // После согласования человека гейт открыт: запуск уходит дальше гейта
+        // (дальше — подъём процесса, в тесте его нет; отказ маршрута не приходит).
+        _tasks.DecideStageResult(artifact.Id, 1, StageDecisionStates.Approved, null, Owner);
+        var ex = await Record.ExceptionAsync(async () => await _sut.ExecuteAsync(step, auto: false));
+        ex.Should().NotBeOfType<FeatureRouteLaunchException>();
+    }
+
     // --- Повторный гейт после claim'а (R-B3, major) ----------------------------
     // ExecuteClaimedAsync зовём напрямую, как в Hold_RecheckAfterClaim_RefusesBeforeFirstTurn:
     // claim взят, первый гейт ПРОЙДЕН (утверждаем его явно), состояние меняется между ними.
@@ -407,5 +453,163 @@ public class TaskExecutionServiceStageTests : IDisposable
         var prompt = TaskExecutionService.BuildPrompt(_tasks.GetById(step.Id)!, new Persona { Name = "Тимур" });
 
         prompt.Should().Contain("промпт-v1").And.NotContain("промпт-v2");
+    }
+
+    // ─── 2A: требования фичи в постановке (cut/step/final, шаг «требования фичи и сходимость») ───
+    // Секция «## Требования фичи» только ДОБАВЛЯЕТСЯ к постановке (И6): ПРАВИЛА/ЭТАП не
+    // тронуты ни байтом. Флаг cut и ссылки step/final читаются из слепка и критериев задачи
+    // (И4), шаблон на постановку не влияет. Без R секции нет — новых обязательств нет.
+
+    private static TaskItem ReqTask(string role, bool? require = null, params AcceptanceCriterion[] acceptance) => new()
+    {
+        Title = "задача",
+        Role = role,
+        Stage = new StageSnapshot { Role = role, RequireRequirements = require },
+        Acceptance = [.. acceptance],
+    };
+
+    [Fact]
+    public void Промпт_CutSFlegomTrebovanij_ProSitR1RnINePoruchaetPravkuEpika()
+    {
+        var task = ReqTask(TaskRoles.Cut, require: true);
+
+        var prompt = TaskExecutionService.BuildPrompt(task);
+
+        prompt.Should().Contain("## Требования фичи")
+            .And.Contain("R1…Rn", "при флаге просят список требований в результате этапа");
+        prompt.Should().Contain("человек или постановщик",
+            "требования — предложение: Acceptance эпика пишет человек или постановщик");
+        prompt.Should().Contain("не записывай").And.Contain("не поручай",
+            "исполнителю НЕ поручают правку эпика — это прямо запрещено текстом");
+
+        // Тот же блок едет и в постановке с персоной (второй путь BuildPrompt).
+        TaskExecutionService.BuildPrompt(task, new Persona { Name = "Тимур" })
+            .Should().Contain("R1…Rn");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    public void Промпт_CutBFezFlaga_DopuskaetRezultatBezSpiska(bool? require)
+    {
+        // null (старые записи, флаг не задан) и явный false — «по ситуации»:
+        // секции нет, результат без списка R1…Rn допускается.
+        var prompt = TaskExecutionService.BuildPrompt(ReqTask(TaskRoles.Cut, require: require));
+
+        prompt.Should().NotContain("## Требования фичи");
+    }
+
+    [Fact]
+    public void Промпт_StepNazivaetRIzSobstvennyhCovers()
+    {
+        var prompt = TaskExecutionService.BuildPrompt(ReqTask(TaskRoles.Step, acceptance:
+        [
+            new AcceptanceCriterion("c1", "критерий", ["R1", "R3"]),
+            new AcceptanceCriterion("c2", "критерий", ["R3"]),
+        ]));
+
+        prompt.Should().Contain("## Требования фичи")
+            .And.Contain("R1, R3", "список — из Covers собственных критериев шага, дедуп по порядку");
+    }
+
+    [Fact]
+    public void Промпт_StepBezCovers_BezNovyhObyazatelstv()
+    {
+        var prompt = TaskExecutionService.BuildPrompt(ReqTask(TaskRoles.Step, acceptance:
+        [
+            new AcceptanceCriterion("c1", "критерий"),
+        ]));
+
+        prompt.Should().NotContain("## Требования фичи", "нет R — новых обязательств у задачи нет");
+    }
+
+    [Fact]
+    public void Промпт_FinalProSitSvidetelstvoPoRiReturnedContract()
+    {
+        // R-копии финала: id критерия = id требования эпика, Covers=[свой id] (AssembleFinal).
+        var prompt = TaskExecutionService.BuildPrompt(ReqTask(TaskRoles.Final, acceptance:
+        [
+            new AcceptanceCriterion("R1", "требование одно", ["R1"]),
+            new AcceptanceCriterion("R2", "требование два", ["R2"]),
+            new AcceptanceCriterion("c1", "ручной критерий"),
+        ]));
+
+        prompt.Should().Contain("R1, R2", "свидетельство запрашивается по КАЖДОМУ R из критериев");
+        prompt.Should().Contain("свидетельство").And.Contain("фактический вывод прогона");
+        prompt.Should().Contain("returned").And.Contain("contract",
+            "при расхождении задача не закрывается, а возвращается с причиной contract");
+        prompt.Should().Contain("не доказательство",
+            "наличие свидетельства НЕ выдаётся за истинность требования");
+    }
+
+    [Fact]
+    public void Промпт_FinalBezR_BezNovyhObyazatelstv()
+    {
+        var prompt = TaskExecutionService.BuildPrompt(ReqTask(TaskRoles.Final, acceptance:
+        [
+            new AcceptanceCriterion("c1", "ручной критерий"),
+        ]));
+
+        prompt.Should().NotContain("## Требования фичи", "нет R-копий — новых обязательств нет");
+    }
+
+    // --- И8 (фича 446f75cc): текст «Оркестратору после доклада» исполнителю не идёт ---
+
+    [Fact]
+    public void Промпт_OnReportPromptНеЧитаетсяСекциейЭтап()
+    {
+        // Слепок с ОБОМИМА текстами: BuildPrompt получает только Prompt (секция ЭТАП
+        // не читает OnReportPrompt) — инструкция координатору исполнителю не уходит (c3).
+        var task = new TaskItem
+        {
+            Title = "t",
+            Stage = new StageSnapshot
+            {
+                Role = "step",
+                Prompt = "промпт исполнителю",
+                OnReportPrompt = "текст оркестратору после доклада",
+            },
+        };
+
+        var prompt = TaskExecutionService.BuildPrompt(task, new Persona { Name = "Тимур" });
+
+        prompt.Should().Contain("промпт исполнителю");
+        prompt.Should().NotContain("текст оркестратору",
+            "И8: BuildPrompt не читает OnReportPrompt — текст адресата реакции");
+    }
+
+    // Сквозной вариант: этап шаблона с обоими текстами — слепок задачи копирует оба,
+    // а постановка исполнителя получает только Prompt.
+    [Fact]
+    public void Промпт_СлепокСОбоимиТекстами_ПостановкаТолькоPrompt()
+    {
+        var tpl = _workflows.Save(new WorkflowTemplate
+        {
+            Name = "т",
+            Stages =
+            [
+                new() { Role = TaskRoles.Plan },
+                new()
+                {
+                    Role = TaskRoles.Step, Prompt = "промпт исполнителю",
+                    OnReportPrompt = "текст оркестратору",
+                },
+            ],
+        }, WorkflowTemplateScope.Global);
+        var epic = _tasks.Create(null, Owner, new CreateTaskRequest("фича", Role: TaskRoles.Feature));
+        _tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
+        {
+            TemplateId = tpl.Id, Scope = "global", ConfirmedVersion = tpl.Version, ConfirmedAt = DateTime.UtcNow,
+            Stages = [new() { Id = "plan", Role = TaskRoles.Plan }, new() { Id = "step", Role = TaskRoles.Step, After = ["plan"] }],
+        });
+        var step = _tasks.Create(null, Owner, new CreateTaskRequest("шаг", FeatureId: epic.Id, Role: TaskRoles.Step));
+
+        step.Stage!.Prompt.Should().Be("промпт исполнителю");
+        step.Stage.OnReportPrompt.Should().Be("текст оркестратору", "слепок — копия из шаблона");
+
+        var prompt = TaskExecutionService.BuildPrompt(_tasks.GetById(step.Id)!, new Persona { Name = "Тимур" });
+
+        prompt.Should().Contain("промпт исполнителю");
+        prompt.Should().NotContain("текст оркестратору");
     }
 }

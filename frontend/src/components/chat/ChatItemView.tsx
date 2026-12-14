@@ -1,11 +1,11 @@
-import { memo, useState, useCallback, useContext, useEffect, useRef, type ReactNode } from 'react';
+import { memo, useState, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { TurnStartStatus } from '../ui/TurnStartStatus';
 import { SquareCheck, SquarePen, Check, Copy, AlertCircle, RotateCcw, AlertTriangle, X, Brain, Clock, ScrollText, RefreshCw, ChevronDown, Ban, GitFork, GitBranch, Camera, MonitorSmartphone, Hourglass, MoreHorizontal, Volume2 } from 'lucide-react';
 import type { ChatItem, Persona, ProviderFallbackOption } from '../../types';
 import {
   splitFallbackOptions, formatSubscriptionMeta, providerSwitchReasonLabel, modelSwitchHeadline,
   providerAvailabilityFromBalance, splitByAvailability, nearestReturn,
-  providersPlural, fmtReturnTime, invalidateExhaustedVerdict,
+  providersPlural, fmtReturnTime, invalidateExhaustedVerdict, filterFallbackOptions,
 } from '../../lib/providerLimit';
 import type { ProviderAvailabilityVerdict } from '../../lib/providerLimit';
 import { api } from '../../lib/api';
@@ -42,12 +42,13 @@ import { useSlotItem } from '../../lib/subsystems/registry';
 import type { ChatItemSaveNoteCtx, ChatItemFileChangedApi, ChatItemToolCtx } from '../../lib/subsystems/registryCore';
 import { ChatProjectContext, ChatTreePathContext, ChatSessionContext, PersonaContext, SpeakingItemContext, useAssistantName } from './contexts';
 import { PromptSnapshotDialog } from '../../features/chat/PromptSnapshotDialog';
-import { PersonaAvatar } from '../../features/personas/PersonaAvatar';
+import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
 import { RootsAddHint } from '../../features/desktop/AgentCommands';
 import { isRootNotAllowed } from '../../lib/agentInstall';
 import { AGENT_COLORS } from '../AgentSelector';
 import { MessageOriginChip } from '../MessageOriginChip';
-import { getPersonaById, usePersonasVersion, personaLabel, ensurePersonasLoaded } from '../../lib/personas';
+import { getPersonaById, usePersonasVersion, ensurePersonasLoaded } from '../../lib/personas';
+import { personaLabel } from '../../lib/personaDisplay';
 import { MarkdownContent } from './MarkdownContent';
 import { CollapsibleMarkdownBody } from './AgentContentBlocks';
 import { parseDelegationReport } from '../../lib/delegationReport';
@@ -64,6 +65,7 @@ import type { ActivityEntry } from './timeline';
 import { AskQuestionView } from './AskQuestionView';
 import { PlanReviewView } from './PlanReviewView';
 import { TeamPlanView } from './TeamPlanView';
+import { StageResultCard } from './StageResultCard';
 import { TeamEscalationView } from './TeamEscalationView';
 import { teamPlanningDoneText } from '../../lib/teamImplement';
 import { FLAGS, useFeature } from '../../lib/featureFlags';
@@ -72,6 +74,12 @@ import { missReasonLabel } from '../../lib/promptCache';
 // K-1/n-1 (360): поле справа у строки пилюли — по тач-размеру (TB.iconHitMobile, 40 px),
 // чтобы правый край строки не заходил под плавающий аватар (FAB) на 4 px.
 const PILL_ROW_RIGHT_PAD = TB.iconHitMobile;
+
+// Единая высота строки «Размышления» (дефект «лента дёргается при исчезновении строки
+// статуса хода», 6bf8053c): ряд точек (стриминг, текст ещё не накоплен) и строка-триггер
+// «Размышление» всегда одной высоты — переход «точки → текст» не меняет высоту ленты,
+// и в этот момент лента не теряет пиксели.
+const THINKING_ROW_H = 24;
 
 // Подвал хода: подтверждение в подсказке к строке про промах кэша (шаг F-2, кэш промпта). Формулировка — польза, не техника: человек понимает, что кэш
 // пересобирается сам и следующий ход снова тёплый — промах не поломка. Ключи —
@@ -857,6 +865,10 @@ interface ItemProps {
   onInterrupt: () => void;
   // Миграция чата на другого провайдера (карточка «Продолжить на …» при исчерпании лимита)
   onMigrateProvider?: (model: string, subscriptionKey?: string) => Promise<void>;
+  // Цели «Продолжить на…», разрешённые проекту чата (F1/LimitOptions): ключи провайдеров
+  // проекции локального проекта. null — фильтра нет (глобальный чат). Передаётся
+  // только карточке provider_limit
+  allowedProviders?: readonly string[] | null;
   // «Продолжить в стандартном окне 200K» под карточкой отказа Window1MUnavailable:
   // снимает суффикс [1m] с чата и возвращает обновлённую сессию (по ней перерисовывается
   // выбранная модель). Возвращает ok=false + текст ошибки при 400/404 — карточка показывает
@@ -950,14 +962,26 @@ interface ItemProps {
 // (не warning: нажимать нечего, это не авария). Раскладка — макет
 // docs/mockups/provider-limit-reader-header-v1.html.
 // export — для dev-витрины UiKitPage (демо обеих секций без живого лимита)
-export function ProviderLimitCard({ item, online, onMigrate }: {
+export function ProviderLimitCard({ item, online, onMigrate, allowedProviders }: {
   item: Extract<ChatItem, { kind: 'provider_limit' }>;
   online: boolean;
   onMigrate?: (model: string, subscriptionKey?: string) => Promise<void>;
+  // Цели, разрешённые проекту чата (F1/LimitOptions): ключи провайдеров проекции
+  // ЛОКАЛЬНОГО проекта. Фильтр действует и на СТАРОЕ событие (пришедшее до проекции
+  // или пережившее её): запрещённый провайдер не становится кнопкой. Ключи аккаунтов
+  // пула сверяются по части провайдера («claude#2» → «claude»). null/undefined —
+  // фильтра нет (серверный/личный чат или проекция не загружена; на записи цели
+  // держит серверный guard шага B3)
+  allowedProviders?: readonly string[] | null;
 }) {
   // Busy по ключу опции, не по модели: у аккаунтов пула модель одна и та же
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Список опций ПОСЛЕ фильтра проекта: стабилен по ссылкам (item.providers и
+  // allowedProviders иммутабельны), вердикты и рендер читают только его
+  const options = useMemo(
+    () => filterFallbackOptions(item.providers, allowedProviders),
+    [item.providers, allowedProviders]);
   // Вердикты доступности сторонних провайдеров + ссылка на список опций, для
   // которого они собраны: список сменился — вердикты считаются заново. Нет
   // вердикта — запрос баланса ещё в полёте и кнопки провайдеров не рисуются:
@@ -968,7 +992,7 @@ export function ProviderLimitCard({ item, online, onMigrate }: {
   }>({ source: null, map: {} });
 
   useEffect(() => {
-    const { providers: providerOptions } = splitFallbackOptions(item.providers);
+    const { providers: providerOptions } = splitFallbackOptions(options);
     if (providerOptions.length === 0) return;
     let cancelled = false;
     for (const p of providerOptions) {
@@ -977,8 +1001,8 @@ export function ProviderLimitCard({ item, online, onMigrate }: {
         // Первый ответ для нового списка опций начинает карту заново —
         // устаревшие вердикты от прежней карточки не подмешиваются
         setVerdicts(prev => ({
-          source: item.providers,
-          map: { ...(prev.source === item.providers ? prev.map : {}), [p.key]: v },
+          source: options,
+          map: { ...(prev.source === options ? prev.map : {}), [p.key]: v },
         }));
       };
       // Сбой/404 (баланс не настроен) — не повод прятать провайдера
@@ -987,12 +1011,15 @@ export function ProviderLimitCard({ item, online, onMigrate }: {
         .catch(() => apply({ available: true, resetsAt: null }));
     }
     return () => { cancelled = true; };
-  }, [item.providers]);
+  }, [options]);
 
-  if (item.resolved || item.providers.length === 0) return null;
+  // Карточка гаснет, если событие разрешено или допустимых целей не осталось вовсе
+  // (все запрещены проекцией) — кнопок миграции в этом случае 0, и пустое состояние
+  // «провайдеры на паузе» было бы неправдой: причина не в паузе
+  if (item.resolved || options.length === 0) return null;
 
-  const { subscriptions, providers } = splitFallbackOptions(item.providers);
-  const verdictMap = verdicts.source === item.providers ? verdicts.map : {};
+  const { subscriptions, providers } = splitFallbackOptions(options);
+  const verdictMap = verdicts.source === options ? verdicts.map : {};
   const verdictsReady = providers.every(p => p.key in verdictMap);
   const { available: availableProviders, hidden } = splitByAvailability(providers, verdictMap);
   const nearest = nearestReturn(hidden);
@@ -1276,7 +1303,7 @@ export function shouldHideAbortBanner(item: ChatItem, next: ChatItem | undefined
     && next.reason === 'server_restart';
 }
 
-export const ChatItemView = memo(function ChatItemView({ item, index, online, streaming, isLastResult, canRetryInterrupted, hideAbortBanner, onToggleThinking, onAllowPermission, onDenyPermission, onAllowAlways, onAnswerQuestion, onRespondPlan, planVersion, planShowBadge, planShowSwitch, onSwitchMode, onOpenFile, onRevert, onRetry, onInterrupt, onMigrateProvider, onDropWindow1M, onBranch, availableChatIds, taskPlan, isCurrentPlan, planPill, planSummary, agentActivity, agentRenderChild, turnBoundaryKind, teamMechanicOffer, projectPresetOffer, promptSnapshotId, turnContextTokens, turnCache }: ItemProps) {
+export const ChatItemView = memo(function ChatItemView({ item, index, online, streaming, isLastResult, canRetryInterrupted, hideAbortBanner, onToggleThinking, onAllowPermission, onDenyPermission, onAllowAlways, onAnswerQuestion, onRespondPlan, planVersion, planShowBadge, planShowSwitch, onSwitchMode, onOpenFile, onRevert, onRetry, onInterrupt, onMigrateProvider, allowedProviders, onDropWindow1M, onBranch, availableChatIds, taskPlan, isCurrentPlan, planPill, planSummary, agentActivity, agentRenderChild, turnBoundaryKind, teamMechanicOffer, projectPresetOffer, promptSnapshotId, turnContextTokens, turnCache }: ItemProps) {
   const project = useContext(ChatProjectContext);
   const treePath = useContext(ChatTreePathContext);
   const persona = useContext(PersonaContext);
@@ -1586,10 +1613,12 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
       // Завершён без текста — не рендерить
       if (!streaming && !hasText) return null;
 
-      // Стриминг, текст ещё не накоплен — тихий индикатор «клод думает»
+      // Стриминг, текст ещё не накоплен — тихий индикатор «клод думает».
+      // Высота — THINKING_ROW_H, как у строки-триггера ниже: на переходе «точки → текст»
+      // лента не меняет высоту (6bf8053c). Атрибут — якорь тестов и замера высоты.
       if (streaming && !hasText) {
         return (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 5, height: 24, paddingLeft: 2 }}>
+          <div data-thinking-dots style={{ display: 'flex', alignItems: 'center', gap: 5, height: THINKING_ROW_H, paddingLeft: 2 }}>
             {[0, 1, 2].map(i => (
               <span
                 key={i}
@@ -1607,12 +1636,15 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
       // Есть текст (стриминг или завершён) — компактная collapsible строка
       return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
-          {/* Триггер-строка — одна строчка, без фона/рамки */}
+          {/* Триггер-строка — одна строчка, без фона/рамки. Высота зафиксирована
+              (THINKING_ROW_H): строка точек до накопления текста — той же высоты,
+              переход «точки → текст» не роняет ленту (6bf8053c) */}
           <div
             style={{
               display: 'inline-flex', alignItems: 'center', gap: 5,
               cursor: 'pointer', userSelect: 'none',
               padding: '2px 0',
+              height: THINKING_ROW_H, boxSizing: 'border-box',
               width: 'fit-content',
             }}
             onClick={() => onToggleThinking(index)}
@@ -1696,6 +1728,11 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
     case 'team_plan':
       // Действия и состояние режима карточка берёт из TeamPlanContext (провайдит ChatPanel)
       return <TeamPlanView item={item} online={online} />;
+
+    case 'stage_result':
+      // Карточка результата этапа (S-DL): решение уходит прямым POST (lib/stageDecisionApi),
+      // сверка с задачей — стор задач (task_changed) и GET после 409; контекст чата не нужен
+      return <StageResultCard item={item} online={online} />;
 
     case 'team_escalation':
       // Карточка остановки: решение уходит через TeamEscalationContext (провайдит ChatPanel)
@@ -2170,7 +2207,7 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
       return <ModelSwitchedPill item={item} />;
 
     case 'provider_limit':
-      return <ProviderLimitCard item={item} online={online} onMigrate={onMigrateProvider} />;
+      return <ProviderLimitCard item={item} online={online} onMigrate={onMigrateProvider} allowedProviders={allowedProviders} />;
 
     case 'interrupted':
       // Пилюля прерывания с сырыми числами → Notice (находка 1.6 п.4): вид остаётся
@@ -2286,7 +2323,9 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
     }
 
     case 'turn_start_phase':
-      return <TurnStartStatus phase={item.phase} />;
+      // Заглушка (retired) — та же разметка с visibility:hidden: место в ленте зарезервировано,
+      // подпись невидима (дефект 6bf8053c)
+      return <TurnStartStatus phase={item.phase} retired={item.retired} />;
 
     case 'local_turn_queue': {
       // Ход ждёт свободный слот локальной модели (гейт допуска). Янтарная предупреждающая

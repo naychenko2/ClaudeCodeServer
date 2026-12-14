@@ -740,6 +740,68 @@ describe('ChatItemView: turn_start_phase', () => {
     expect(html).toContain('data-testid="turn-start-status"');
     expect(html, 'таймера с секундами нет').not.toMatch(/\d\s*с\b/);
   });
+
+  // Типографика — по строке «Размышление» (case 'thinking' в ChatItemView): 11 px (FS.xs),
+  // C.textMuted, строка не кликабельна. Мутация задания: «вернуть FS.base» — кейсы краснеют.
+  it.each(['queued', 'context', 'launching', 'waiting'] as const)(
+    'фаза %s → типографика «Размышления» (11px, C.textMuted, не кликабельна)', (phase) => {
+      const html = renderItem({ kind: 'turn_start_phase', phase });
+      const tag = html.match(/<div[^>]*data-testid="turn-start-status"[^>]*>/)?.[0] ?? '';
+      const style = tag.match(/style="([^"]*)"/)?.[1] ?? '';
+      expect(style, 'размер шрифта строки фазы не 11px').toContain('font-size:11px');
+      expect(style, 'цвет строки фазы не C.textMuted').toContain('color:var(--c-text-muted)');
+      expect(html, 'строка фазы стала кликабельной (cursor:pointer)').not.toContain('cursor:pointer');
+      expect(html, 'строка фазы стала кнопкой (role=button)').not.toContain('role="button"');
+    });
+
+  // Заглушка (tombstone, дефект 6bf8053c): после done строка фазы не снимается из ленты,
+  // а прячется visibility:hidden — высота строки в ленте сохраняется, текст фазы для
+  // человека невидим. Мутация задания: убрать visibility у retired-ветки — кейсы краснеют.
+  it('retired-заглушка: та же строка, спрятана visibility:hidden, не для скринридера', () => {
+    const live = renderItem({ kind: 'turn_start_phase', phase: 'waiting' });
+    const retired = renderItem({ kind: 'turn_start_phase', phase: 'waiting', retired: true });
+    const liveTag = live.match(/<div[^>]*data-testid="turn-start-status"[^>]*>/)?.[0] ?? '';
+    const retiredTag = retired.match(/<div[^>]*data-testid="turn-start-status"[^>]*>/)?.[0] ?? '';
+    expect(liveTag, 'живая строка статуса не найдена').toBeTruthy();
+    expect(retiredTag, 'retired-заглушка потерялась из ленты — высота схлопнулась').toBeTruthy();
+    expect(retiredTag, 'заглушка не спрятана — лента дёрнется в момент «статус → текст»')
+      .toContain('visibility:hidden');
+    expect(retiredTag, 'заглушка видна скринридеру').toContain('aria-hidden="true"');
+    expect(retiredTag, 'заглушка не помечена data-retired').toContain('data-retired=""');
+    expect(liveTag, 'живая строка статуса не должна быть спрятана').not.toContain('visibility:hidden');
+    // Типографика и отступы заглушки — те же, что у живой строки: высота блока совпадает
+    const rStyle = retiredTag.match(/style="([^"]*)"/)?.[1] ?? '';
+    expect(rStyle, 'у заглушки иная типографика — высота разъедется с живой строкой').toContain('font-size:11px');
+    expect(rStyle).toContain('padding:2px 0');
+  });
+});
+
+// Стабильная высота строки «Размышления» (дефект «лента дёргается при исчезновении
+// строки статуса хода», 6bf8053c): ряд точек (стриминг без текста) и строка-триггер
+// «Размышление» — одной высоты, на переходе «точки → текст» лента не теряет пиксели.
+// Мутация задания: убрать height у триггера или развести константы — кейсы краснеют.
+describe('ChatItemView: thinking — высота строки не меняется на переходе «точки → текст»', () => {
+  const styleOfTag = (tag: string): string => tag.match(/style="([^"]*)"/)?.[1] ?? '';
+
+  it('ряд точек (стриминг, текст не накоплен) — помечен и высоты 24px', () => {
+    const html = renderFeedItem({ kind: 'thinking', text: '', expanded: false } as ChatItem, { streaming: true });
+    const tag = html.match(/<div[^>]*data-thinking-dots[^>]*>/)?.[0];
+    expect(tag, 'ряд точек потерян из разметки').toBeTruthy();
+    expect(styleOfTag(tag!), 'у ряда точек нет фиксированной высоты').toContain('height:24px');
+  });
+
+  it('строка-триггер «Размышление» — той же высоты, что и ряд точек', () => {
+    const dots = renderFeedItem({ kind: 'thinking', text: '', expanded: false } as ChatItem, { streaming: true });
+    const trigger = renderFeedItem({ kind: 'thinking', text: 'думаю', expanded: false } as ChatItem);
+    const dotsTag = dots.match(/<div[^>]*data-thinking-dots[^>]*>/)?.[0] ?? '';
+    const trigTag = trigger.match(/<div[^>]*cursor:pointer[^>]*>/)?.[0] ?? '';
+    expect(trigTag, 'строка-триггер «Размышление» не найдена').toBeTruthy();
+    const dotsH = styleOfTag(dotsTag).match(/(?:^|;)height:([\d.]+)px/)?.[1];
+    const trigH = styleOfTag(trigTag).match(/(?:^|;)height:([\d.]+)px/)?.[1];
+    expect(dotsH, 'у ряда точек нет фиксированной высоты').toBeTruthy();
+    expect(trigH, 'у строки-триггера нет фиксированной высоты — переход «точки → текст» роняет ленту').toBeTruthy();
+    expect(trigH, 'высота триггера разъехалась с высотой ряда точек').toBe(dotsH);
+  });
 });
 
 // ═══════ Ш2 · лента: примитивы, время, плотность на 360 ═══════

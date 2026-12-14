@@ -89,6 +89,12 @@
 # своим предметом, fail-closed; на TenantOwnerId не переводим по тем же причинам.
 #   • ChildSubjectAccess|1 — IsOwnSubjectProject: единственное оставшееся сравнение предиката;
 #   • KnowledgeController −1 и TasksController 8→7 — сравнения ушли из контроллеров в общую точку.
+# Дельта 3A (хвост шага 2B, коммит 4e1aeeece): +1 совпадение: TasksToolset.cs 9→10 — авторский
+# гейт MCP-двери planSteps.acceptance (PlanStepLinksDenied): «эпик принадлежит другому
+# владельцу» — сверка владельца эпика с арендатором вызова ДО первой записи (разрез «требования
+# фичи и сходимость» §1, шаг 2B). Тот же класс, что у дельты F2-T1: право на запись ссылок, а
+# не ключ хранилищ (эпик берётся по id, стор — под арендатором). 2B сравнение добавил, а
+# счётчик в снимок не внёс — сторож на ветке краснел с него; здесь разница закрыта (шаг 3A).
 
 backend/ClaudeHomeServer.Architecture/Services/Architecture/ArchitectureToolset.cs|1
 backend/ClaudeHomeServer.AudioEditor/Mcp/AudioEditorToolset.cs|1
@@ -114,7 +120,7 @@ backend/ClaudeHomeServer/Services/Mcp/Http/DifyToolset.cs|1
 backend/ClaudeHomeServer/Services/Mcp/Http/LocalMediaToolset.cs|1
 backend/ClaudeHomeServer/Services/Mcp/Http/MemoryToolset.cs|1
 backend/ClaudeHomeServer/Services/Mcp/Http/ProjectRunCaller.cs|1
-backend/ClaudeHomeServer/Services/Mcp/Http/TasksToolset.cs|9
+backend/ClaudeHomeServer/Services/Mcp/Http/TasksToolset.cs|10
 backend/ClaudeHomeServer/Services/Mcp/Http/WorkspaceToolset.cs|2
 backend/ClaudeHomeServer/Services/Mcp/LocalMediaProjectAccess.cs|2
 backend/ClaudeHomeServer.Spend/Controllers/SpendController.cs|1

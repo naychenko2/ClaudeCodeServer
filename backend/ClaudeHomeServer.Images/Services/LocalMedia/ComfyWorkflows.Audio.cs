@@ -244,7 +244,7 @@ public static partial class ComfyWorkflows
     {
         "separate", "tts", "voice_clone", "tts_chatterbox", "tts_moss", "voice_convert", "rvc_convert", "rvc_train",
         "audio_to_midi", "denoise", "upsample", "master", "music_edit", "transcribe", "lora_train", "lora_delete",
-        "sfx_moss",
+        "sfx_moss", WorkerIdeogram, WorkerBen3,
     };
 
     // Эффекты и звук по видео (Ш4). Модели и параметры — по рабочим графам стенда (media-bench, 13.11.2026):

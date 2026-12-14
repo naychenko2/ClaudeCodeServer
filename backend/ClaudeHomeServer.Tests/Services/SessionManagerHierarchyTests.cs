@@ -133,7 +133,7 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
     }
 
     [Fact]
-    public async Task ReportBlocker_КаждоеПробуждениеШтабаРасходуетСвоюКвоту()
+    public async Task ReportBlocker_КаждоеПробуждениеШтабаСчитаетсяПротивСерии()
     {
         var (stab, _, _) = await MakeTeamStabAsync("ti-blocker-quota");
         stab.ClaudeSessionId = "cli-" + Guid.NewGuid().ToString("N");
@@ -143,16 +143,16 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
         await _sut.ReportBlockerAsync(child.Id, "первый блокер", TestUserId);
         await _sut.ReportBlockerAsync(child.Id, "второй блокер", TestUserId);
 
-        _sut.GetById(stab.Id)!.TeamImplement!.Budget.WakeupsUsed.Should().Be(2,
-            "платный ход штаба, поднятый агентом, обязан считаться — иначе лавина идёт мимо бюджета");
+        _sut.GetById(stab.Id)!.TeamImplement!.WakeupsUsed.Should().Be(2,
+            "платный ход штаба, поднятый агентом, обязан считаться — иначе лавина идёт мимо серии");
     }
 
     // m3 (второй проход Глеба): пробуждение штаба списывается ДО того, как доклад реально
     // дойдёт до родителя (TryConsumeTeamWakeup раньше ReportUpAsync). Цепочка автоотчётов
     // уже на потолке (TooDeep) — доклад не доставлен, координатор фактически не разбужен,
-    // платить команде не с чего. Единица обязана вернуться.
+    // платить команде не с чего. Единица обязана вернуться (с поколением серии).
     [Fact]
-    public async Task ReportBlocker_ЦепочкаСлишкомГлубокая_ВозвращаетКвотуПробуждения()
+    public async Task ReportBlocker_ЦепочкаСлишкомГлубокая_ВозвращаетПробуждениеСерии()
     {
         var (stab, _, _) = await MakeTeamStabAsync("ti-blocker-toodeep");
         stab.ClaudeSessionId = "cli-" + Guid.NewGuid().ToString("N");
@@ -164,35 +164,43 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
         var r = await _sut.ReportBlockerAsync(child.Id, "застрял", TestUserId);
 
         r.Should().Be(ReportUpResult.TooDeep);
-        _sut.GetById(stab.Id)!.TeamImplement!.Budget.WakeupsUsed.Should().Be(0,
+        _sut.GetById(stab.Id)!.TeamImplement!.WakeupsUsed.Should().Be(0,
             "доклад не дошёл — координатор фактически не разбужен, платить не с чего");
     }
 
     [Fact]
-    public async Task ReportBlocker_КвотаПробужденийВыбрана_ХодаНет_НоЧеловекВидитКарточку()
+    public async Task ReportBlocker_СерияВыбрана_ХодаНет_НоЧеловекВидитКарточку()
     {
         var (stab, _, _) = await MakeTeamStabAsync("ti-blocker-cap");
         stab.ClaudeSessionId = "cli-" + Guid.NewGuid().ToString("N");
         var child = await _sut.CreateAsync(stab.ProjectId!, ClaudeMode.Auto, name: "Задача: эндпоинт");
         _sut.SetParent(child.Id, stab.Id, TestUserId);
-        var budget = _sut.GetById(stab.Id)!.TeamImplement!.Budget;
-        budget.WakeupsUsed = budget.MaxWakeups;
+        // Серия на исходе: два пробуждения подряд без продвижения (критерий c5)
+        ((ITeamRunState)_sut).WithTeamState(stab.Id, t =>
+        {
+            t.MaxWakeups = 2;
+            t.WakeupsUsed = 2;
+            return true;
+        });
 
         var r = await _sut.ReportBlockerAsync(child.Id, "снова застрял", TestUserId);
 
         r.Should().Be(ReportUpResult.Delivered);
         (await _sut.GetHistoryAsync(stab.Id)).OfType<Protocol.StoredUserMessage>().Should()
             .Contain(m => m.Text.Contains("снова застрял"), "сам доклад терять нельзя");
-        budget.WakeupsUsed.Should().Be(budget.MaxWakeups, "отказ ничего не расходует");
+        _sut.GetById(stab.Id)!.TeamImplement!.WakeupsUsed.Should().Be(2, "отказ ничего не расходует");
+        _sut.GetById(stab.Id)!.TeamImplement!.Stopped.Should().BeFalse(
+            "эскалация «координатор крутится» — информационная, практику не останавливает");
         // Ход координатора не поднимаем, но человек обязан узнать: застрявший исполнитель
-        // без карточки — то самое молчаливое зависание, которого в режиме быть не должно
-        var card = Sent<TeamEscalationMessage>().Single();
-        card.Kind.Should().Be("budgetExhausted");
-        card.Details.Should().Contain("снова застрял");
+        // без карточки — то самое молчаливое зависание, которого в режиме быть не должно.
+        // Карточку поднимает сам TeamWakeupService в точке отказа (единый канал для
+        // chats_send и доклада-блокера), вид — «координатор крутится без прогресса».
+        var cards = await WaitForEscalationCardsAsync(stab.Id, minCount: 1);
+        cards.Single().Kind.Should().Be("coordinatorSpinning");
     }
 
     [Fact]
-    public async Task ReportBlocker_КвотаВыбрана_ВтороеСообщениеКарточкуНеДублирует()
+    public async Task ReportBlocker_СерияВыбрана_ВтороеСообщениеКарточкуНеДублирует()
     {
         // Практика уже ждёт решения по той же причине: вторая карточка и второй push —
         // это спам, а не сигнал. Сам доклад при этом в ленту всё равно ложится.
@@ -200,14 +208,20 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
         stab.ClaudeSessionId = "cli-" + Guid.NewGuid().ToString("N");
         var child = await _sut.CreateAsync(stab.ProjectId!, ClaudeMode.Auto, name: "Задача: эндпоинт");
         _sut.SetParent(child.Id, stab.Id, TestUserId);
-        var budget = _sut.GetById(stab.Id)!.TeamImplement!.Budget;
-        budget.WakeupsUsed = budget.MaxWakeups;
+        ((ITeamRunState)_sut).WithTeamState(stab.Id, t =>
+        {
+            t.MaxWakeups = 2;
+            t.WakeupsUsed = 2;
+            return true;
+        });
 
         await _sut.ReportBlockerAsync(child.Id, "первый застрял", TestUserId);
+        // Карточка первой серии гарантированно поднята (дедуп дальше смотрит на открытые)
+        await WaitForEscalationCardsAsync(stab.Id, minCount: 1);
         await _sut.ReportBlockerAsync(child.Id, "второй застрял", TestUserId);
 
         Sent<TeamEscalationMessage>().Should().ContainSingle(
-            "карточка на остановку одна, сколько бы докладов ни пришло следом");
+            "карточка на вращение одна, сколько бы докладов ни пришло следом");
         (await _sut.GetHistoryAsync(stab.Id)).OfType<Protocol.StoredUserMessage>().Should()
             .Contain(m => m.Text.Contains("второй застрял"), "доклады не теряются");
     }
@@ -226,7 +240,7 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
 
         await _sut.ReportBlockerAsync(child.Id, "застрял", TestUserId);
 
-        _sut.GetById(stab.Id)!.TeamImplement!.Budget.WakeupsUsed.Should().Be(0,
+        _sut.GetById(stab.Id)!.TeamImplement!.WakeupsUsed.Should().Be(0,
             "практика остановлена человеком — агент не поднимает её обратно");
         // Карточка остановки уже висит открытой (стадия «ждёт решения») — доклад-блокер
         // второй не поднимает: сигнал человеку уже дан, дублирование было бы спамом
@@ -234,10 +248,10 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
     }
 
     [Fact]
-    public async Task КвотаПробуждения_ЛюбойАгентскийХодШтаба_РасходуетЕёОдинаково()
+    public async Task СерияПробуждений_ЛюбойАгентскийХодШтаба_РасходуетЕёОдинаково()
     {
-        // chats_send — соседний вход в тот же платный ход штаба: если бы он шёл мимо квоты,
-        // бюджет обходился бы сменой инструмента
+        // chats_send — соседний вход в тот же платный ход штаба: если бы он шёл мимо
+        // серии, ограничение обходилось бы сменой инструмента
         var (stab, _, _) = await MakeTeamStabAsync("ti-wakeup-shared");
 
         var first = _sut.TryConsumeTeamWakeup(stab.Id);
@@ -246,11 +260,11 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
         first.TeamMode.Should().BeTrue();
         first.Allowed.Should().BeTrue();
         second.Allowed.Should().BeTrue();
-        _sut.GetById(stab.Id)!.TeamImplement!.Budget.WakeupsUsed.Should().Be(2);
+        _sut.GetById(stab.Id)!.TeamImplement!.WakeupsUsed.Should().Be(2);
     }
 
     [Fact]
-    public async Task КвотаПробуждения_ОбычныйЧат_НеОграничивается()
+    public async Task СерияПробуждений_ОбычныйЧат_НеОграничивается()
     {
         var dir = MkProjectDir("ti-wakeup-plain");
         var project = _projectManager.Create("TI-WP", dir, TestUserId, TestUsername);
@@ -263,17 +277,16 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
     }
 
     [Fact]
-    public async Task КвотаПробуждения_ИсчерпанныйБюджет_Отказ()
+    public async Task СерияПробуждений_Выбрана_ОтказПроПрогресс()
     {
         var (stab, _, _) = await MakeTeamStabAsync("ti-wakeup-cap");
-        var budget = _sut.GetById(stab.Id)!.TeamImplement!.Budget;
-        budget.WakeupsUsed = budget.MaxWakeups;
+        ((ITeamRunState)_sut).WithTeamState(stab.Id, t => { t.WakeupsUsed = t.MaxWakeups; return true; });
 
         var wake = _sut.TryConsumeTeamWakeup(stab.Id);
 
         wake.TeamMode.Should().BeTrue();
         wake.Allowed.Should().BeFalse();
-        wake.Reason.Should().Contain("срочных вызовов");
+        wake.Reason.Should().Contain("без прогресса");
     }
 
     [Fact]
@@ -665,6 +678,48 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
         (await _sut.AttachWorktreeAsync(session.Id, worktree)).Should().BeTrue();
 
         _graphInspector.Warmed.Should().Equal(Path.GetFullPath(worktree));
+    }
+
+    // Дерево шага (привязка чата) получает frontend/node_modules ссылкой на основное дерево:
+    // без него Node-экстрактор графа не грузит typescript, и TS-граф по дереву пуст
+    // (pilot-graph, 11.12.2026: 5 из 10 шагов граф не мог помочь вовсе).
+    [Fact]
+    [Trait("Category", "Slow")]
+    public async Task AttachWorktree_Дерево_СвязываетFrontendNodeModules()
+    {
+        var (project, worktree) = await MkRepoWithWorktreeAsync("attach-nm");
+        Directory.CreateDirectory(Path.Combine(project.RootPath, "frontend", "node_modules"));
+        Directory.CreateDirectory(Path.Combine(worktree, "frontend"));
+        var session = await _sut.CreateAsync(project.Id, ClaudeMode.AcceptEdits);
+
+        (await _sut.AttachWorktreeAsync(session.Id, worktree)).Should().BeTrue();
+
+        new DirectoryInfo(Path.Combine(worktree, "frontend", "node_modules")).LinkTarget
+            .Should().Be(Path.Combine(project.RootPath, "frontend", "node_modules"));
+    }
+
+    // Тумблер «своё дерево» — тот же дефект: дерево чата оставалось без frontend/node_modules,
+    // и граф по нему строился пустым.
+    [Fact]
+    [Trait("Category", "Slow")]
+    public async Task SetWorktree_СвоёДерево_СвязываетFrontendNodeModules()
+    {
+        var owner = _userStore.Add("wt-nm-owner", "pw-123456", "user");
+        var project = await MkGitProjectAsync("wt-nm", owner.Id, owner.Username);
+        // frontend/ должен быть в коммите: в свежем дереве иначе некуда ставить ссылку
+        Directory.CreateDirectory(Path.Combine(project.RootPath, "frontend"));
+        await File.WriteAllTextAsync(Path.Combine(project.RootPath, "frontend", ".keep"), "");
+        await RawGitAsync(project.RootPath, "add", "frontend/.keep");
+        await RawGitAsync(project.RootPath, "commit", "-m", "frontend");
+        // Зависимости основного дерева: в git их нет, в worktree они не попадут
+        Directory.CreateDirectory(Path.Combine(project.RootPath, "frontend", "node_modules"));
+        var session = await _sut.CreateAsync(project.Id, ClaudeMode.AcceptEdits);
+
+        var updated = await _sut.SetWorktreeAsync(session.Id, enabled: true);
+
+        var wt = updated!.WorktreePath!;
+        new DirectoryInfo(Path.Combine(wt, "frontend", "node_modules")).LinkTarget
+            .Should().Be(Path.Combine(project.RootPath, "frontend", "node_modules"));
     }
 
     [Fact]
@@ -1409,7 +1464,9 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
 
         var summarize = typeof(PersonaAutomationService).GetMethod("TrySummarizeLastReplyAsync",
             BindingFlags.NonPublic | BindingFlags.Instance)!;
-        var result = await (Task<string?>)summarize.Invoke(automation, [session.Id, TestUserId])!;
+        // Третий аргумент — признак локального проекта (B5): здесь маршрут не локальный,
+        // признак false — поведение как до фичи
+        var result = await (Task<string?>)summarize.Invoke(automation, [session.Id, TestUserId, false])!;
 
         result.Should().Be("Обновил конфиг и перезапустил сервис.",
             "суть уведомления обязана строиться по маршруту места notification-summary, не только на локали");
@@ -1787,7 +1844,6 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
         ReadStage(session.Id).Should().Be(TeamImplementStage.Wave, "стадия пережила перезапуск");
         ReadWaveSnapshot(session.Id).WaveNumber.Should().Be(1);
         team.PlanVersion.Should().Be(2, "версия плана не сброшена");
-        team.Budget.RunsUsed.Should().Be(2, "расход бюджета не изменился");
         _sut.GetById(session.Id)!.ClaudeSessionId.Should().Be(csid,
             "resume-якорь цел — следующий ход продолжит разговор");
         Sent<WorkLoopStoppedMessage>().Should().ContainSingle()

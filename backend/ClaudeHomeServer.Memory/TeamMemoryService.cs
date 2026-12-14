@@ -12,11 +12,13 @@ namespace ClaudeHomeServer.Services.Memory;
 public class TeamMemoryService : Knowledge.IKnowledgeSyncParticipant, IDisposable
 {
     private readonly MemoryShelf _shelf;
+    private readonly IProjectManager? _projects;
 
     public TeamMemoryService(IConfiguration config, ILogger<TeamMemoryService>? log = null,
         IKnowledgeIndex? knowledge = null, IDifyMetrics? metrics = null, IUserStore? users = null, IProjectManager? projects = null,
         Memory.MemoryWriteResolver? resolver = null, Llm.ICheapTextRunner? cheap = null)
     {
+        _projects = projects;
         _shelf = new MemoryShelf(new MemoryShelfOptions(
             StoreFileName: "team-memory.json",
             KnowledgeFileName: "team-memory-knowledge.json",
@@ -53,13 +55,23 @@ public class TeamMemoryService : Knowledge.IKnowledgeSyncParticipant, IDisposabl
         TeamMemoryType type = TeamMemoryType.Fact,
         TeamMemorySource source = TeamMemorySource.Manual,
         string? sourceSessionId = null, double? salience = null) =>
-        _shelf.AddAsync(ownerId, projectId, text, type, source, sourceSessionId, salience);
+        _shelf.AddAsync(ownerId, projectId, text, type, source, sourceSessionId, salience,
+            localProject: IsLocalProject(projectId));
 
     // Авто-путь с разрешением ПРОТИВОРЕЧИЙ (Memory #2, Mem0 ADD/UPDATE/DELETE/NOOP).
     public Task<TeamMemoryEntry?> AddWithResolutionAsync(string ownerId, string projectId, string text,
         TeamMemoryType type = TeamMemoryType.Fact, TeamMemorySource source = TeamMemorySource.AutoTurn,
         string? sourceSessionId = null, double? salience = null) =>
-        _shelf.AddWithResolutionAsync(ownerId, projectId, text, type, source, sourceSessionId, salience);
+        _shelf.AddWithResolutionAsync(ownerId, projectId, text, type, source, sourceSessionId, salience,
+            localProject: IsLocalProject(projectId));
+
+    // B5 (фича «Запрещённые провайдеры в локальных проектах»): локальный ли проект скоупа —
+    // признак уходит в полку и дальше в раннер (шаг запрещённого провайдера пропускается).
+    // Локальность — только через ProjectCapabilities (сторож G10); серверный проект или
+    // неизвестный id → false, поведение как до фичи.
+    private bool IsLocalProject(string? projectId) =>
+        projectId is { } pid && _projects?.GetById(pid) is { } project
+        && ProjectCapabilities.IsDeviceBound(project);
 
     // Отредактировать текст записи вручную (UI-редактирование)
     public TeamMemoryEntry? Update(string ownerId, string projectId, string entryId, string text) =>

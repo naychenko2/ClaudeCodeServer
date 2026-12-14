@@ -39,6 +39,10 @@ const groupHeaderStyle: React.CSSProperties = {
 // Компактная подпись окна контекста: 1_000_000 → «1M», 200_000 → «200K»
 function formatWindow(tokens?: number): string | null {
   if (!tokens || tokens <= 0) return null;
+  // Двоичные окна из каталога: 262144 → 256K, 524288 → 512K, а не 262K и 524K.
+  if (tokens >= 1024 && tokens < 1_000_000 && Number.isInteger(Math.log2(tokens))) {
+    return `${tokens / 1024}K`;
+  }
   if (tokens >= 1_000_000) {
     const m = tokens / 1_000_000;
     return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;

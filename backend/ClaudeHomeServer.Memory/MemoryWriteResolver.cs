@@ -47,8 +47,13 @@ public sealed class MemoryWriteResolver(
 
     // Резолвит операцию записи нового факта относительно близких кандидатов того же скоупа.
     // Пустой список кандидатов → ADD без вызова LLM. Ошибка/таймаут/мусор → ADD (фолбэк).
+    // localProject (B5, фича «Запрещённые провайдеры в локальных проектах») — скоуп записи:
+    // true — признак уходит в раннер (шаг запрещённого провайдера в цепочке пропускается).
+    // Вычисляет вызывающий по скоупу: проектная полка — по проекту (ProjectCapabilities.IsDeviceBound),
+    // персональная/сферная память — не передают (проектного контекста нет, поведение прежнее).
     public async Task<MemoryWriteDecision> ResolveAsync(string? ownerId, string newText, string typeLabel,
-        IReadOnlyList<MemoryWriteCandidate> candidates, TimeSpan? timeout = null, CancellationToken ct = default)
+        IReadOnlyList<MemoryWriteCandidate> candidates, TimeSpan? timeout = null,
+        bool localProject = false, CancellationToken ct = default)
     {
         if (candidates.Count == 0 || string.IsNullOrWhiteSpace(newText)) return MemoryWriteDecision.Add;
 
@@ -67,7 +72,8 @@ public sealed class MemoryWriteResolver(
             var raw = await cheap.RunAsync(
                 LocalActionCatalog.MemoryWriteResolve,
                 BuildPrompt(newText, typeLabel, candidates),
-                config["Notes:AiModel"] ?? config["Tasks:AiModel"] ?? "haiku", ownerId, ct: ct);
+                config["Notes:AiModel"] ?? config["Tasks:AiModel"] ?? "haiku",
+                ownerId, jsonFormat: null, localProject: localProject, ct: ct);
             return ParseDecision(raw);
         }
         catch (Exception ex)

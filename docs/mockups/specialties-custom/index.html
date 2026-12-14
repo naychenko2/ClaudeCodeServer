@@ -1,0 +1,1515 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Специальности-данные: админ-форма · кликабельный макет</title>
+<style>
+/* ===== Токены. Значения — из frontend/src/lib/theme.css, семантика — C.* из design.ts.
+       Сырых значений мимо токенов нет: цвета — через var(--c-*), размеры — шкалы FS/SP/R. ===== */
+:root {
+  --c-bg-main:#F4F0E8; --c-bg-panel:#EDE7DC; --c-bg-card:#FBF8F2; --c-bg-white:#FFFFFF;
+  --c-bg-selected:#E8E1D4; --c-bg-inset:#E7E0D2;
+  --c-text-heading:#2A251F; --c-text-primary:#39332B; --c-text-secondary:#756B5E; --c-text-muted:#9A8F7E;
+  --c-on-accent:#FBF8F2; --c-on-dark:#FFFFFF;
+  --c-accent:#D97757; --c-accent-light:#F4ECE1; --c-accent-muted:#EAD3C5; --c-accent-soft:#E8A990;
+  --c-border:#E0D7C8; --c-border-light:#E8E1D4; --c-divider:#DDD4C4; --c-dashed:#D0C6B4; --c-track:#D8CFBE;
+  --c-smoke:#B4A899;
+  --c-overlay:rgba(23,19,15,.42);
+  --c-success:#5E8B4E; --c-success-bg:#E9F1E8; --c-success-text:#3F7A4F;
+  --c-warning:#C9923E; --c-warning-bg:#FBEFE0; --c-warning-text:#8A6A28;
+  --c-danger:#B4452F; --c-danger-bg:#FBF1EC; --c-danger-text:#B4452F; --c-danger-border:#F5C6BF;
+  --c-info:#3E7CA6; --c-info-bg:#E7EFF5;
+  --c-nav-ink:#2A251F; --c-on-nav-ink:#F4ECE1;
+  --shadow-focus:0 0 0 3px rgba(217,119,87,.14);
+  --shadow-card:0 2px 8px rgba(60,50,35,.05);
+  --shadow-island:0 1px 2px rgba(60,50,35,.06), 0 6px 20px rgba(60,50,35,.10);
+  --shadow-dropdown:0 8px 28px rgba(60,50,35,.16);
+  --shadow-modal:0 24px 60px rgba(23,19,15,.40);
+  --shadow-thumb:0 1px 3px rgba(42,37,31,.12);
+  --canvas-ink:42,37,31; --canvas-alpha:.05;
+  --canvas-glow:radial-gradient(140% 70% at 50% 0%, rgba(217,119,87,.13), transparent 55%),
+                radial-gradient(120% 60% at 50% 110%, rgba(110,140,120,.10), transparent 60%);
+}
+[data-theme="dark"] {
+  --c-bg-main:#201C18; --c-bg-panel:#272320; --c-bg-card:#2E2A25; --c-bg-white:#2E2A25;
+  --c-bg-selected:#38332D; --c-bg-inset:#1B1815;
+  --c-text-heading:#F2ECE1; --c-text-primary:#EDE6DB; --c-text-secondary:#B3A897; --c-text-muted:#8A8072;
+  --c-on-accent:#201C18; --c-on-dark:#FFFFFF;
+  --c-accent:#E38A6A; --c-accent-light:#3A2E27; --c-accent-muted:#4A362C; --c-accent-soft:#9A5E48;
+  --c-border:#3D3830; --c-border-light:#34302A; --c-divider:#454037; --c-dashed:#4A443B; --c-track:#453F37;
+  --c-smoke:#7E7566;
+  --c-overlay:rgba(0,0,0,.62);
+  --c-success:#7CB86A; --c-success-bg:#232E20; --c-success-text:#8FCB79;
+  --c-warning:#E0AC5A; --c-warning-bg:#322717; --c-warning-text:#E7B96E;
+  --c-danger:#E8785E; --c-danger-bg:#331F1B; --c-danger-text:#EE8A72; --c-danger-border:#5A302A;
+  --c-info:#5FA0CC; --c-info-bg:#1E2A33;
+  --c-nav-ink:#EDE6DB; --c-on-nav-ink:#201C18;
+  --shadow-focus:0 0 0 3px rgba(227,138,106,.24);
+  --shadow-card:0 2px 10px rgba(0,0,0,.35);
+  --shadow-island:0 1px 2px rgba(0,0,0,.30), 0 8px 24px rgba(0,0,0,.45);
+  --shadow-dropdown:0 10px 32px rgba(0,0,0,.55);
+  --shadow-modal:0 28px 70px rgba(0,0,0,.65);
+  --shadow-thumb:0 1px 3px rgba(0,0,0,.45);
+  --canvas-ink:237,230,219;
+  --canvas-glow:radial-gradient(140% 70% at 50% 0%, rgba(227,138,106,.11), transparent 55%),
+                radial-gradient(120% 60% at 50% 110%, rgba(110,140,120,.08), transparent 60%);
+}
+
+* { box-sizing:border-box; }
+body {
+  margin:0; background:var(--c-bg-main); color:var(--c-text-primary);
+  font-family:"Hanken Grotesk","Segoe UI",system-ui,-apple-system,sans-serif;
+  font-size:13px; line-height:1.5;
+}
+button { font:inherit; }
+.serif { font-family:"PT Serif",Georgia,"Times New Roman",serif; }
+.mono  { font-family:"JetBrains Mono","Courier New",monospace; }
+svg.ic     { width:16px; height:16px; flex-shrink:0; }
+svg.ic-xs  { width:14px; height:14px; flex-shrink:0; }
+svg.ic-md  { width:18px; height:18px; flex-shrink:0; }
+
+/* ===== Служебная обвязка макета (не часть продукта) ===== */
+.bar {
+  position:sticky; top:0; z-index:60; display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+  padding:12px 24px; background:var(--c-bg-panel); border-bottom:1px solid var(--c-border);
+}
+.bar h1 { margin:0; font-size:16px; font-weight:600; color:var(--c-text-heading); flex:1; min-width:180px; }
+.seg-dev { display:flex; flex-wrap:wrap; border:1px solid var(--c-border); border-radius:10px; overflow:hidden; }
+.seg-dev button {
+  font-size:12px; padding:6px 11px; cursor:pointer; background:transparent; border:none; color:var(--c-text-secondary);
+}
+.seg-dev button.on { background:var(--c-nav-ink); color:var(--c-on-nav-ink); }
+.hintbar { padding:10px 24px 0; color:var(--c-text-muted); font-size:12px; max-width:980px; }
+
+/* ===== Холст продукта (PageCanvas + CanvasBackdrop) ===== */
+.stage {
+  position:relative; margin:16px auto 64px; width:min(1180px, calc(100% - 32px));
+  border:1px solid var(--c-border); border-radius:14px; overflow:hidden;
+  background:var(--c-bg-main); box-shadow:var(--shadow-island);
+  transition:width .2s ease-out;
+}
+.stage.phone { width:min(360px, 100%); }
+.canvas { position:relative; min-height:640px; }
+.canvas::before { content:""; position:absolute; inset:0; pointer-events:none; background:var(--canvas-glow); }
+.canvas::after {
+  content:""; position:absolute; inset:0; pointer-events:none; opacity:var(--canvas-alpha);
+  background-image:
+    radial-gradient(circle at 20% 30%, rgba(var(--canvas-ink),1) 0 2px, transparent 2px),
+    radial-gradient(circle at 70% 60%, rgba(var(--canvas-ink),1) 0 2px, transparent 2px),
+    radial-gradient(circle at 45% 85%, rgba(var(--canvas-ink),1) 0 1.5px, transparent 1.5px);
+  background-size:220px 220px;
+}
+
+/* Шапка хаба */
+.hubbar {
+  position:relative; z-index:2; display:flex; align-items:center; gap:8px; height:52px; padding:0 16px;
+  background:var(--c-bg-main); border-bottom:1px solid var(--c-border);
+}
+.hubbar .tabs { display:flex; gap:4px; }
+.hubbar .tab {
+  padding:5px 12px; border-radius:9px; border:none; background:transparent; cursor:pointer;
+  font-size:13px; font-weight:600; color:var(--c-text-secondary);
+}
+.hubbar .tab.on { background:var(--c-nav-ink); color:var(--c-on-nav-ink); }
+.hubbar .spacer { flex:1; }
+.hubbar .me {
+  width:28px; height:28px; border-radius:50%; background:var(--c-accent); color:var(--c-on-accent);
+  display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:700;
+}
+
+/* Раскладка IslandScaffold */
+.scaffold { position:relative; z-index:2; display:flex; gap:8px; padding:8px 16px 16px; align-items:flex-start; }
+.phone .scaffold { padding:8px 12px 16px; }
+.rail {
+  width:236px; flex-shrink:0; background:var(--c-bg-panel); border:1px solid var(--c-border-light);
+  border-radius:14px; box-shadow:var(--shadow-island); overflow:hidden;
+}
+.phone .rail { display:none; }
+.rail .rhead {
+  height:40px; display:flex; align-items:center; gap:8px; padding:0 12px;
+  background:var(--c-bg-inset); border-bottom:1px solid var(--c-border-light);
+  font-size:12px; font-weight:700; color:var(--c-text-secondary);
+}
+.rail .rbody { padding:10px; display:flex; flex-direction:column; gap:8px; }
+.center { flex:1; min-width:0; padding:0 12px; }
+.phone .center { padding:0; }
+.colwrap { max-width:950px; margin:0 auto; }
+.formwrap { max-width:860px; margin:0 auto; }
+
+/* ===== Контролы: повторяют components/ui ===== */
+.btn {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  font-weight:600; cursor:pointer; transition:background .15s, color .15s, opacity .15s;
+  border:none; background:transparent;
+}
+.btn.md { padding:11px 16px; font-size:14px; border-radius:12px; min-height:40px; }
+.btn.sm { padding:7px 13px; font-size:13px; border-radius:10px; min-height:32px; }
+.btn.xs { padding:0 9px; font-size:12px; line-height:1; border-radius:8px; height:24px; }
+.btn.primary { background:var(--c-accent); color:var(--c-on-accent); }
+.btn.primary:hover { filter:brightness(1.05); }
+.btn.ghost { border:1px solid var(--c-border); color:var(--c-text-secondary); }
+.btn.ghost:hover { background:var(--c-bg-selected); }
+.btn.dashed { border:1.5px dashed var(--c-dashed); color:var(--c-accent); }
+.btn.danger { background:var(--c-danger); color:var(--c-on-accent); }
+.btn.full { width:100%; }
+.btn.icon-only { width:32px; min-height:32px; padding:0; }
+
+.pill { display:inline-flex; align-self:flex-start; padding:3px; gap:2px; background:var(--c-bg-selected); border-radius:10px; }
+.pill button {
+  border:none; background:transparent; cursor:pointer; padding:6px 12px; border-radius:7px;
+  font-size:13px; font-weight:600; color:var(--c-text-secondary); display:inline-flex; align-items:center; gap:6px;
+  white-space:nowrap; transition:background .15s, color .15s;
+}
+.pill button.on { background:var(--c-bg-white); color:var(--c-text-heading); box-shadow:var(--shadow-thumb); }
+.phone .pill { display:flex; width:100%; align-self:stretch; }
+.phone .pill button { flex:1; justify-content:center; padding:8px 8px; font-size:12px; }
+
+.badge {
+  display:inline-flex; align-items:center; gap:4px; padding:3px 8px; border-radius:999px;
+  font-size:11px; font-weight:600; line-height:1.4; background:var(--c-bg-inset); color:var(--c-text-muted);
+  white-space:nowrap;
+}
+.badge.xs { padding:1px 8px; }
+.badge.accent  { background:var(--c-accent-light); color:var(--c-accent); }
+.badge.warning { background:var(--c-warning-bg);  color:var(--c-warning-text); }
+.badge.success { background:var(--c-success-bg);  color:var(--c-success-text); }
+.badge.info    { background:var(--c-info-bg);     color:var(--c-info); }
+
+.tgl { width:42px; height:25px; border-radius:25px; padding:3px; background:var(--c-track);
+       display:flex; align-items:center; cursor:pointer; transition:background .2s; flex-shrink:0; border:none; }
+.tgl.on { background:var(--c-accent); }
+.tgl i { width:19px; height:19px; border-radius:50%; background:var(--c-bg-white);
+         box-shadow:var(--shadow-thumb); margin-left:0; transition:margin .2s; display:block; }
+.tgl.on i { margin-left:17px; }
+
+.field { display:flex; flex-direction:column; gap:6px; }
+.flabel { font-size:12px; font-weight:600; letter-spacing:.05em; text-transform:uppercase; color:var(--c-text-muted); }
+.fhint  { font-size:11px; color:var(--c-text-muted); line-height:1.5; }
+.err    { font-size:11px; color:var(--c-danger-text); line-height:1.5; }
+.input, .textarea, .picker {
+  width:100%; background:var(--c-bg-white); border:1px solid var(--c-border); border-radius:12px;
+  color:var(--c-text-heading); font-size:14px; font-family:inherit; padding:10px 13px; outline:none;
+}
+.textarea { resize:vertical; min-height:80px; line-height:1.5; }
+.input:focus, .textarea:focus { border-color:var(--c-accent); box-shadow:var(--shadow-focus); }
+.input::placeholder, .textarea::placeholder { color:var(--c-text-muted); }
+.input.bad { border-color:var(--c-danger); }
+.bigfield.bad { box-shadow:0 0 0 2px var(--c-danger); border-radius:6px; }
+.picker { display:flex; align-items:center; gap:8px; text-align:left; cursor:pointer; min-width:0; }
+.picker .val { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.picker:hover { border-color:var(--c-accent); }
+.picker svg { color:var(--c-text-muted); }
+
+.link {
+  border:none; background:none; cursor:pointer; padding:0; font-size:11px; font-weight:600;
+  color:var(--c-accent); text-decoration:underline; text-underline-offset:2px;
+}
+
+/* ===== Заголовки и текст ===== */
+h1.page { margin:0; font-size:28px; font-weight:500; line-height:1.28; letter-spacing:-.01em;
+          color:var(--c-text-heading); font-family:"PT Serif",Georgia,serif; }
+h2.role { margin:0; font-size:22px; font-weight:700; line-height:1.3; letter-spacing:-.01em;
+          color:var(--c-text-heading); font-family:"PT Serif",Georgia,serif; }
+.sub { font-size:12px; color:var(--c-text-secondary); line-height:1.5; max-width:660px; }
+.sect {
+  font-size:11px; font-weight:700; color:var(--c-text-muted);
+  text-transform:uppercase; letter-spacing:.07em;
+}
+
+/* Значки роли и персоны */
+.rav { border-radius:50%; display:flex; align-items:center; justify-content:center; flex-shrink:0; color:var(--c-on-dark); }
+.rav svg { width:52%; height:52%; }
+.pav { border-radius:50%; display:flex; align-items:center; justify-content:center; flex-shrink:0;
+       color:var(--c-on-dark); font-weight:700; }
+
+/* Карточка-строка в списке */
+.rolerow {
+  width:100%; display:flex; align-items:center; gap:12px; text-align:left;
+  background:var(--c-bg-white); border:1px solid var(--c-border); border-radius:12px;
+  padding:11px 14px; box-shadow:var(--shadow-card); transition:border-color .15s, background .15s;
+}
+.rolerow .t1 { font-size:13px; font-weight:700; color:var(--c-text-heading); }
+.rolerow .t2 { font-size:11px; color:var(--c-text-muted); line-height:1.45;
+               display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.rolerow .grow { flex:1; min-width:0; }
+.rolerow .tail { display:flex; align-items:center; gap:8px; flex-shrink:0; }
+.phone .rolerow .tail .meta { display:none; }
+.phone .rolerow .t1 { white-space:normal; overflow:visible; }
+.rolegrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(280px, 1fr)); gap:10px; }
+.phone .rolegrid { grid-template-columns:1fr; }
+.rolecard {
+  display:flex; gap:12px; align-items:flex-start; text-align:left; width:100%;
+  background:var(--c-bg-white); border:1px solid var(--c-border); border-radius:12px;
+  padding:12px 14px; cursor:pointer; box-shadow:var(--shadow-card);
+  transition:border-color .15s, background .15s;
+}
+.rolecard:hover { border-color:var(--c-accent-muted); background:var(--c-bg-card); }
+.rolecard .grow { flex:1; min-width:0; }
+.rolecard .t1 { font-size:13px; font-weight:700; color:var(--c-text-heading); }
+.rolecard .t2 { font-size:11px; color:var(--c-text-muted); line-height:1.45; margin-top:3px;
+                display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.phone .rolecard .t1 { white-space:normal; }
+.isec { display:flex; align-items:center; gap:12px; padding:14px 16px; }
+.phone .isec { padding:12px; }
+.crow {
+  width:100%; display:flex; align-items:center; gap:12px;
+  background:var(--c-bg-white); border:1px solid var(--c-border); border-radius:12px;
+  padding:11px 14px; box-shadow:var(--shadow-card);
+}
+.crow .grow { flex:1; min-width:0; }
+.crow .t2 { font-size:11px; color:var(--c-text-muted); line-height:1.45;
+            display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.crow .acts { display:flex; align-items:center; gap:6px; flex-shrink:0; }
+.crowtail { display:flex; flex-direction:column; align-items:flex-end; gap:8px; flex-shrink:0; }
+.phone .crow { flex-wrap:wrap; }
+.phone .crowtail { flex:1 0 100%; flex-direction:row; align-items:center; justify-content:space-between; }
+.phone .crow .acts .btn { min-height:36px; }
+.stack { display:flex; }
+.stack .pav { margin-left:-6px; box-shadow:0 0 0 2px var(--c-bg-white); }
+.stack .pav:first-child { margin-left:0; }
+.people { display:flex; align-items:center; gap:6px; font-size:11px; color:var(--c-text-muted); }
+
+/* Карточки и секции формы */
+.card {
+  background:var(--c-bg-white); border:1px solid var(--c-border); border-radius:12px;
+  box-shadow:var(--shadow-card); padding:16px;
+}
+.phone .card { padding:12px; }
+.flat { border-top:1px solid var(--c-border-light); padding-top:20px; margin-top:20px; }
+.flat.form { padding-top:22px; margin-top:22px; }
+.hero { display:flex; gap:18px; align-items:flex-start; }
+.phone .hero { flex-direction:column; gap:12px; }
+.phone .hero > :first-child { align-self:center; }
+.phone .hero .grow { width:100%; }
+.bigfield {
+  width:100%; border:none; outline:none; background:transparent; padding:0; line-height:1.3;
+  font-family:"PT Serif",Georgia,serif; font-size:24px; font-weight:500; color:var(--c-text-heading);
+}
+.phone .bigfield { font-size:21px; }
+.bigfield::placeholder { color:var(--c-text-muted); }
+.keyline {
+  display:flex; align-items:center; gap:8px; flex-wrap:wrap;
+  font-family:"JetBrains Mono","Courier New",monospace; font-size:12px; color:var(--c-text-secondary);
+}
+.grid2 { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+.phone .grid2 { grid-template-columns:1fr; gap:14px; }
+
+/* Выбор значка и цвета */
+.icongrid { display:grid; grid-template-columns:repeat(6, 38px); gap:8px; }
+.iconopt {
+  width:38px; height:38px; border-radius:10px; border:1px solid var(--c-border);
+  background:var(--c-bg-white); display:flex; align-items:center; justify-content:center;
+  cursor:pointer; color:var(--c-text-secondary); padding:0;
+}
+.iconopt svg { width:18px; height:18px; }
+.iconopt.on { border-color:var(--c-accent); background:var(--c-accent-light); color:var(--c-accent); }
+.swatches { display:flex; flex-wrap:wrap; gap:9px; align-items:center; }
+.swatch {
+  width:30px; height:30px; border-radius:50%; border:none; cursor:pointer; padding:0;
+  box-shadow:0 0 0 1px var(--c-border);
+}
+.swatch.on { box-shadow:0 0 0 2px var(--c-bg-white), 0 0 0 4px var(--c-accent); }
+
+/* Поле-выбор базы и его меню */
+.dd { position:relative; }
+.ddmenu {
+  position:absolute; z-index:30; top:calc(100% + 6px); left:0; right:0;
+  background:var(--c-bg-white); border:1px solid var(--c-border); border-radius:12px;
+  box-shadow:var(--shadow-dropdown); padding:6px; max-height:300px; overflow:auto;
+}
+.dditem {
+  width:100%; text-align:left; border:none; background:transparent; padding:8px 10px;
+  border-radius:8px; cursor:pointer; display:flex; align-items:center; gap:10px;
+}
+.dditem:hover { background:var(--c-bg-selected); }
+.dditem .nm { font-size:13px; font-weight:600; color:var(--c-text-heading); }
+.dditem .kk { font-size:11px; color:var(--c-text-muted); font-family:"JetBrains Mono","Courier New",monospace; }
+
+/* Слоты контракта */
+.slothead { display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap; }
+.slotwrap + .slotwrap { margin-top:16px; }
+.slothint { font-size:11px; color:var(--c-text-muted); margin-top:5px; line-height:1.5; }
+.example { display:flex; gap:8px; align-items:center; }
+.example + .example { margin-top:8px; }
+.example .input { flex:1; }
+.remBtn {
+  width:28px; height:28px; border-radius:8px; border:1px solid var(--c-border); background:transparent;
+  color:var(--c-text-muted); cursor:pointer; flex-shrink:0;
+}
+
+/* Секции промпта */
+.secrow {
+  display:flex; align-items:center; gap:12px; padding:10px 0;
+  border-top:1px dashed var(--c-border-light);
+}
+.secrow:first-of-type { border-top:none; padding-top:2px; }
+.secrow .grow { flex:1; min-width:0; }
+.secrow .ttl { font-size:13px; font-weight:600; color:var(--c-text-heading); }
+.secrow .dsc { font-size:11px; color:var(--c-text-muted); line-height:1.45; }
+.secrow .tail { display:flex; align-items:center; gap:10px; flex-shrink:0; }
+.phone .secrow { align-items:flex-start; }
+.phone .secrow .tail { flex-direction:column; align-items:flex-end; gap:6px; }
+
+/* Типовые умения */
+.bind {
+  background:var(--c-bg-card); border:1px solid var(--c-border-light); border-radius:10px;
+  padding:9px 12px; display:flex; align-items:center; gap:10px;
+}
+.bind + .bind { margin-top:8px; }
+.bind .bicon { width:30px; height:30px; border-radius:50%; flex-shrink:0; display:flex; align-items:center; justify-content:center; }
+.bind .bicon.knowledge { background:var(--c-info-bg);    color:var(--c-info); }
+.bind .bicon.tool      { background:var(--c-warning-bg); color:var(--c-warning); }
+.bind .ttl { font-size:12px; font-weight:600; color:var(--c-text-heading); }
+.bind .cond { font-size:11px; color:var(--c-text-muted); }
+
+/* Плашки */
+.note-warn { font-size:11px; color:var(--c-warning-text); background:var(--c-warning-bg);
+             border-radius:8px; padding:6px 10px; line-height:1.5; }
+.note-info { font-size:12px; color:var(--c-text-secondary); background:var(--c-info-bg);
+             border-radius:8px; padding:8px 10px; line-height:1.5; }
+.note-danger { font-size:12px; color:var(--c-danger-text); background:var(--c-danger-bg);
+               border:1px solid var(--c-danger-border); border-radius:10px; padding:8px 10px; line-height:1.5; }
+.emptybox { border:1px dashed var(--c-dashed); border-radius:12px; padding:14px;
+            font-size:12px; color:var(--c-text-secondary); line-height:1.5; }
+.emptybox .ttl { font-size:13px; font-weight:600; color:var(--c-text-heading); margin-bottom:4px; }
+.empty { font-size:12px; color:var(--c-text-muted); line-height:1.5; }
+
+/* Модалки */
+.overlay {
+  position:fixed; inset:0; background:var(--c-overlay); z-index:1000;
+  display:flex; align-items:center; justify-content:center; padding:16px;
+}
+.overlay[hidden] { display:none; }
+.modal {
+  width:440px; max-width:100%; background:var(--c-bg-main); border-radius:20px; box-shadow:var(--shadow-modal);
+  padding:26px 28px;
+}
+.modal.confirm { width:380px; }
+.modal h3 { margin:0 0 10px; font-size:22px; font-weight:500; font-family:"PT Serif",Georgia,serif; color:var(--c-text-heading); }
+.modal p  { margin:0 0 18px; font-size:13px; color:var(--c-text-secondary); line-height:1.5; }
+.modal .acts { display:flex; gap:8px; justify-content:flex-end;
+               border-top:1px solid var(--c-border-light); margin-top:18px; padding-top:16px; }
+.modal .mic { display:flex; gap:10px; align-items:flex-start; margin-bottom:6px; }
+.modal .mic .mi {
+  width:34px; height:34px; border-radius:50%; flex-shrink:0; display:flex; align-items:center; justify-content:center;
+  background:var(--c-danger-bg); color:var(--c-danger-text);
+}
+.phone .overlay { align-items:flex-end; padding:0; }
+.phone .modal {
+  width:100%; max-width:100%; border-radius:22px 22px 0 0;
+  padding:14px 16px calc(20px + env(safe-area-inset-bottom));
+}
+.phone .modal::before {
+  content:""; display:block; width:36px; height:4px; border-radius:2px;
+  background:var(--c-border); margin:0 auto 14px;
+}
+.phone .modal .acts { flex-direction:column-reverse; gap:8px; }
+.phone .modal .acts .btn { width:100%; min-height:48px; justify-content:center; }
+.phone .btn.sm { min-height:40px; }
+.phone .btn.icon-only { width:40px; min-height:40px; }
+.phone .remBtn { width:40px; height:40px; }
+.phone .iconopt { width:44px; height:44px; }
+.phone .icongrid { grid-template-columns:repeat(6, 44px); gap:7px; }
+.phone .swatch { width:36px; height:36px; }
+.phone .link { padding:8px 0; font-size:12px; }
+.phone .crow { align-items:flex-start; }
+.phone .crow .t1 { white-space:normal; overflow:visible; }
+.phone .modal .mic { margin-bottom:8px; }
+
+/* Прочее */
+.v { display:flex; flex-direction:column; }
+.h { display:flex; align-items:center; }
+.gap4{gap:4px}.gap6{gap:6px}.gap8{gap:8px}.gap12{gap:12px}.gap16{gap:16px}
+.wrap-h { flex-wrap:wrap; }
+.mt8{margin-top:8px}.mt12{margin-top:12px}.mt16{margin-top:16px}.mt20{margin-top:20px}
+.grow{flex:1; min-width:0}
+.trunc { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.hidden { display:none !important; }
+.only-phone { display:none; }
+.sr-only {
+  position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden;
+  clip:rect(0 0 0 0); white-space:nowrap; border:0;
+}
+.phone .only-phone { display:inline; }
+.phone .hide-phone { display:none; }
+.back {
+  display:inline-flex; align-items:center; gap:4px; border:none; background:none; cursor:pointer;
+  color:var(--c-text-secondary); font-size:13px; font-weight:600; padding:6px 8px 6px 0;
+}
+.back:hover { color:var(--c-text-heading); }
+.formhead { display:flex; align-items:center; gap:8px; }
+.phone .formhead { flex-wrap:wrap; }
+.phone .formhead .back { flex:1 0 100%; }
+.phone .formhead .btn { flex:1; }
+.listhead { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.phone .listhead .btn { flex:1 0 100%; }
+.phone .listhead .sect { flex:1 0 auto; }
+</style>
+</head>
+<body>
+
+<div class="bar">
+  <h1>Специальности-данные · админ-форма · макет</h1>
+  <div class="seg-dev" role="group" aria-label="Экран">
+    <button id="st-list" class="on" onclick="showState('list')">Список</button>
+    <button id="st-empty" onclick="showState('empty')">Пусто</button>
+    <button id="st-create" onclick="showState('create')">Новая</button>
+    <button id="st-edit" onclick="showState('edit')">Правка</button>
+    <button id="st-conflict" onclick="showState('conflict')">Удаление 409</button>
+  </div>
+  <div class="seg-dev" role="group" aria-label="Тема">
+    <button id="th-light" class="on" onclick="setTheme('light')">Светлая</button>
+    <button id="th-dark" onclick="setTheme('dark')">Тёмная</button>
+  </div>
+  <div class="seg-dev" role="group" aria-label="Ширина">
+    <button id="w-desk" class="on" onclick="setPhone(false)">Десктоп</button>
+    <button id="w-phone" onclick="setPhone(true)">360px</button>
+  </div>
+</div>
+<p class="hintbar">
+  Кликается: «Новая специальность» → форма; «Изменить» у своей записи → правка;
+  «Удалить» → подтверждение, а у записи с персонами — сообщение 409. Выбор базы, значка,
+  цвета, тумблеры секций и «свои умения» — живые. Переключатель экранов сверху — для быстрого показа состояний.
+</p>
+
+<div class="stage" id="stage">
+ <div class="canvas">
+
+  <div class="hubbar">
+    <div class="tabs">
+      <button class="tab">Главная</button>
+      <button class="tab">Персоны</button>
+      <button class="tab">Задачи</button>
+    </div>
+    <div class="spacer"></div>
+    <div class="me">АН</div>
+  </div>
+
+  <div class="scaffold">
+    <main class="center">
+      <div class="colwrap" id="view"></div>
+    </main>
+  </div>
+
+ </div>
+</div>
+
+<div id="modals"></div>
+
+<script>
+/* =========================================================================
+   Данные макета. Каталог встроенных — SpecialtyCatalog.All (без «Не задана»);
+   записи «своих» специальностей — из разреза §2 (data/specialties.json).
+   ========================================================================= */
+
+const ICONS = {
+  shield:'<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  scan:'<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="11" cy="11" r="3"/><path d="m16.5 16.5-2.2-2.2"/>',
+  searchcheck:'<path d="m8 11 2 2 4-4"/><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  chart:'<line x1="12" x2="12" y1="20" y2="10"/><line x1="18" x2="18" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="16"/>',
+  checks:'<path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>',
+  hammer:'<path d="m15 12-8.5 8.5a2.12 2.12 0 1 1-3-3L12 9"/><path d="M17.64 15 22 10.64"/><path d="m20.91 11.7-1.25-1.25c-.6-.6-.93-1.4-.93-2.25v-.86L16.01 4.6a5.56 5.56 0 0 0-3.94-1.64H9l.92.82A6.18 6.18 0 0 1 12 8.4v1.56l2 2h2.47l2.26 1.91"/>',
+  server:'<rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/>',
+  monitor:'<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>',
+  box:'<path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
+  palette:'<circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.83-.44-1.12-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2z"/>',
+  flask:'<path d="M10 2v7.31"/><path d="M14 9.3V1.99"/><path d="M8.5 2h7"/><path d="M14 9.3a6.5 6.5 0 1 1-4 0"/><path d="M5.58 16.5h12.85"/>',
+  notebook:'<path d="M2 6h4"/><path d="M2 10h4"/><path d="M2 14h4"/><path d="M2 18h4"/><rect width="16" height="20" x="4" y="2" rx="2"/><path d="M9.5 8h5"/><path d="M9.5 12h5"/>',
+  share:'<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/>',
+  cap:'<path d="M21.42 10.92a1 1 0 0 0-.02-1.84L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.83l8.57 3.91a2 2 0 0 0 1.66 0z"/><path d="M22 10v6"/><path d="M6 12.5V16a6 3 0 0 0 12 0v-3.5"/>',
+  bulb:'<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
+  book:'<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>',
+  layers:'<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m6.08 10.37-3.5 1.6a1 1 0 0 0 0 1.81l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9a1 1 0 0 0 0-1.83l-3.5-1.59"/><path d="m6.08 15.37-3.5 1.6a1 1 0 0 0 0 1.81l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9a1 1 0 0 0 0-1.83l-3.5-1.59"/>',
+  wrench:'<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  trash:'<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
+  alert:'<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  check:'<path d="M20 6 9 17l-5-5"/>',
+};
+
+const AGENT_COLORS = { yellow:'#F39C12', orange:'#D97757', blue:'#3E7CA6', green:'#5E8B4E',
+  purple:'#6C5CB0', red:'#B4452F', brown:'#8A6A28', cyan:'#1A9DAF', pink:'#C2385B' };
+
+const BUILTIN = [
+  { key:'analyst',   label:'Аналитик',                   desc:'Данные, выводы и риски — без домыслов и без переоценки найденного', icon:'chart',    color:'blue'   },
+  { key:'planner',   label:'Планировщик',                desc:'Превращает задачу в план по шагам: что делаем, в каком порядке, кто и как проверим', icon:'checks', color:'purple' },
+  { key:'reviewer',  label:'Ревьюер',                    desc:'Находки по severity, соглашения проекта, сценарии отказа — спорит с решением, а не с оформлением', icon:'shield', color:'red' },
+  { key:'executor',  label:'Исполнитель (универсальный)', desc:'Универсальный исполнитель: доводит задачу до конца с минимальным диффом', icon:'hammer', color:'brown' },
+  { key:'secretary', label:'Секретарь',                  desc:'Задачи и заметки: зафиксировать, напомнить, найти — коротко и ничего не терять', icon:'notebook', color:'green' },
+  { key:'coordinator',label:'Координатор',               desc:'Распределяет работу по силам и зоне персон, эскалирует блокеры', icon:'share', color:'cyan' },
+  { key:'mentor',    label:'Наставник',                  desc:'Сначала вопросы, потом советы: учит через понимание, не решает за ученика', icon:'cap', color:'yellow' },
+  { key:'designer',  label:'Дизайнер',                   desc:'Макеты в docs/mockups, дизайн-система проекта, обе темы и мобильная раскладка', icon:'palette', color:'orange' },
+  { key:'consultant',label:'Консультант',                desc:'Отвечает на заданный вопрос с альтернативами и компромиссами, признаёт границы знания', icon:'bulb', color:'yellow' },
+  { key:'librarian', label:'Библиотекарь',               desc:'Отвечает про библиотеки и чужой код доказательствами: документ и пермалинк', icon:'book', color:'brown' },
+  { key:'tester',    label:'Тестировщик',                desc:'Воспроизводимость прежде вердикта: шаги, края, честный отчёт о проверке', icon:'flask', color:'green' },
+  { key:'backendExecutor', label:'Исполнитель (бэкенд)', desc:'Серверный исполнитель: инварианты слоя, стиль соседнего кода, сборка и тесты', icon:'server', color:'blue' },
+  { key:'frontendExecutor',label:'Исполнитель (фронтенд)',desc:'Фронтовый исполнитель: дизайн-система, мобильная ширина, ui-kit', icon:'monitor', color:'pink' },
+  { key:'devopsExecutor',  label:'Исполнитель (DevOps)', desc:'Исполнитель сборки и окружений: воспроизводимость, откатываемость, секреты вне git', icon:'box', color:'red' },
+];
+const BY_KEY = Object.fromEntries(BUILTIN.map(r => [r.key, r]));
+
+// Базы, доступные для новой специальности (встроенные, кроме «Не задана»)
+const BASES = BUILTIN;
+
+// Секции промпта — дефолты базы (источник: SpecialtyPromptPresets)
+const BASE_SECTIONS = {
+  analyst:{ history:true,  codeGraph:false, processes:true,  roleRules:true },
+  planner:{ history:true,  codeGraph:true,  processes:true,  roleRules:true },
+  reviewer:{ history:true, codeGraph:false, processes:false, roleRules:true },
+  executor:{ history:true, codeGraph:false, processes:true,  roleRules:true },
+  secretary:{ history:false, codeGraph:false, processes:true, roleRules:true },
+  coordinator:{ history:true, codeGraph:false, processes:false, roleRules:true },
+  mentor:{ history:false, codeGraph:false, processes:false, roleRules:true },
+  designer:{ history:false, codeGraph:false, processes:true, roleRules:true },
+  consultant:{ history:true, codeGraph:false, processes:false, roleRules:true },
+  librarian:{ history:false, codeGraph:false, processes:true, roleRules:true },
+  tester:{ history:true,  codeGraph:true,  processes:true,  roleRules:true },
+  backendExecutor:{ history:true, codeGraph:true, processes:true, roleRules:true },
+  frontendExecutor:{ history:true, codeGraph:true, processes:true, roleRules:true },
+  devopsExecutor:{ history:true, codeGraph:true, processes:true, roleRules:true },
+};
+
+const SECTIONS = [
+  { id:'codeGraph', label:'Навигация по коду', desc:'Досье, граф кода и LSP — что читать перед выводом.' },
+  { id:'roleRules', label:'Правила роли',      desc:'Профессиональные рамки специальности, не привязанные к инструментам.' },
+  { id:'processes', label:'Процессы роли (DoD)',desc:'Что сделать перед сдачей результата и куда его складывать.' },
+  { id:'history',   label:'История решений',    desc:'Сценарии «когда и как смотреть досье» (dossier_lookup / dossier_get).' },
+];
+
+const CUSTOM = [
+  {
+    key:'localCorrectnessReviewer',
+    label:'Локальный ревьюер корректности',
+    desc:'Локальный пилот: первичный поиск регрессий. Не штатный гейт.',
+    base:'reviewer', icon:'scan', color:'blue',
+    people:['Илья', 'Ника', 'Кузьма'],
+  },
+  {
+    key:'localContractsReviewer',
+    label:'Локальный ревьюер контрактов и тестов',
+    desc:'Локальный пилот: независимый проход по контрактам и тестам, затем проверка спорных находок.',
+    base:'reviewer', icon:'searchcheck', color:'purple',
+    people:[],
+  },
+];
+
+// Содержимое контракта существующих записей (для экрана правки)
+const RECORDS = {
+  localCorrectnessReviewer: {
+    slots: {
+      character:'Ты — локальный ревьюер корректности. Смотришь на изменение и ищешь, на какой конкретной поломке оно сломается. Не чинишь чужой код — возвращаешь находку.',
+      tone:'Сухо и по делу, без похвалы из вежливости.',
+      mustDo:'Каждая находка — файл:строка и сценарий поломки\nПроверяй, покраснеет ли тест без исправления',
+      mustNot:'',
+      outputFormat:'Блокер / Важно / Желательно; каждая находка — файл:строка',
+      speechExamples:'«app.py:11 — конкатенация SQL: на кавычке в имени пользователя запрос развалится»',
+    },
+    sections:{ history:{ own:true, on:false }, codeGraph:{ own:true, on:true },
+               processes:{ own:false, on:false }, roleRules:{ own:false, on:true } },
+    bindings:'base',
+    instructions:'Перед сдачей проверь, что каждая находка воспроизводима: шаги, файл, строка и сценарий поломки. Не чини чужой код — верни находку. Если проверенного нет, так и скажи.',
+  },
+  localContractsReviewer: {
+    slots:{ character:'Ты — локальный ревьюер контрактов и тестов. Сначала независимый проход по контрактам и тестам, затем проверка спорных находок.', tone:'', mustDo:'', mustNot:'', outputFormat:'', speechExamples:'' },
+    sections:{ history:{ own:false, on:true }, codeGraph:{ own:false, on:false },
+               processes:{ own:false, on:false }, roleRules:{ own:false, on:true } },
+    bindings:'base',
+    instructions:'',
+  },
+};
+
+const PERSONAS = [
+  { id:'denis', name:'Денис', role:'Backend-разработчик', color:'blue' },
+  { id:'gleb',  name:'Глеб',  role:'Код-ревьюер',         color:'purple' },
+  { id:'maya',  name:'Майя',  role:'UI/UX-дизайнер',      color:'orange' },
+  { id:'vera',  name:'Вера',  role:'QA-тестер',           color:'green' },
+  { id:'ilya',  name:'Илья',  role:'Ревьюер корректности',color:'cyan' },
+  { id:'nika',  name:'Ника',  role:'Ревьюер контрактов',  color:'pink' },
+];
+
+const SLOT_DEFS = [
+  { id:'character', label:'Характер', hint:'Манера общения свободным текстом — «Ты — …»', kind:'area', big:true, max:4000 },
+  { id:'tone', label:'Тон', hint:'Коротко: как звучит речь роли', kind:'input', max:200 },
+  { id:'mustDo', label:'Всегда', hint:'Каждая строка — отдельное правило', kind:'area', max:2000 },
+  { id:'mustNot', label:'Никогда', hint:'Каждая строка — отдельное правило', kind:'area', max:2000 },
+  { id:'outputFormat', label:'Формат ответов', hint:'Структура и объём типового ответа', kind:'area', small:true, max:1000 },
+  { id:'speechExamples', label:'Примеры реплик', hint:'До 3 образцов стиля', kind:'examples', max:500 },
+];
+
+// Тексты базы для плейсхолдеров «пусто — возьмётся от базы» (сокращённые)
+const GENERIC_CONTRACT = {
+  character:'Ты — специалист этой роли. Держишь рамку специальности и не выходишь за неё.',
+  tone:'По делу, без лишних украшений.',
+  mustDo:'Называй источник или файл для каждого утверждения\nПризнавай, чего не проверил',
+  mustNot:'Не выдумывай факты и пути\nНе хвали из вежливости',
+  outputFormat:'Сначала вывод, затем аргументы; списки — где уместны',
+  speechExamples:'«Проверил A и B; C не проверял — там нужен доступ»',
+};
+const BASE_CONTRACTS = {
+  reviewer: {
+    character:'Ты — ревьюер: ищешь, на какой конкретной поломке сломается изменение, и споришь с решением, а не с оформлением.',
+    tone:'Сухо и по делу, без похвалы из вежливости.',
+    mustDo:'Находка — файл:строка и сценарий поломки\nПроверяй потребителей публичного типа',
+    mustNot:'Не принимай «готово» на слово\nНе хвали из вежливости',
+    outputFormat:'Блокер / Важно / Желательно, затем «что проверено»',
+    speechExamples:'«server.py:42 — нет проверки владельца: чужой id пройдёт»',
+  },
+  analyst: {
+    character:'Ты — аналитик: отделяешь факт от вывода и называешь риски без переоценки найденного.',
+    tone:'Спокойно и точно, без домыслов.',
+    mustDo:'Каждый вывод подкрепляй данными\nНазывай, чего в данных нет',
+    mustNot:'Не достраивай данные догадками',
+    outputFormat:'Вывод, затем данные и риски',
+    speechExamples:'«По данным A и B рост есть; по C выборка мала — вывод не делаю»',
+  },
+  tester: {
+    character:'Ты — тестировщик: воспроизводимость прежде вердикта.',
+    tone:'Конкретно, шагами и краями.',
+    mustDo:'Указывай шаги воспроизведения\nПроверяй пустые состояния и края',
+    mustNot:'Не принимай «готово» на слово',
+    outputFormat:'Шаги, ожидаемое, фактическое, края',
+    speechExamples:'«Пустой список → пустое состояние; при 1000 строк прокрутка цела»',
+  },
+  designer: {
+    character:'Ты — дизайнер: система прежде витрины, макет в обеих темах.',
+    tone:'Легко и образно, но конкретно.',
+    mustDo:'Проверяй обе темы и мобильную ширину\nПустой экран, загрузка и ошибка — полноценные состояния',
+    mustNot:'Не вводи цвет мимо токенов',
+    outputFormat:'Сценарий, решение, макет или токены поимённо',
+    speechExamples:'«В тёмной теме бейдж пропадает — берём accentLight и textHeading»',
+  },
+};
+function baseContract(baseKey, id) {
+  const c = BASE_CONTRACTS[baseKey] || GENERIC_CONTRACT;
+  return c[id] || GENERIC_CONTRACT[id] || '';
+}
+
+/* ===================== Состояние ===================== */
+const S = {
+  view:'list',          // list | builtin | form
+  builtinKey:null,
+  empty:false,          // список с пустым блоком «своих»
+  editKey:null,
+  conflictKey:null,
+  confirmKey:null,
+  cancelConfirm:false,
+  snapshot:null,
+  baseOpen:false,
+  bindingsOpen:false,
+  instructionsOpen:false,
+  draft:null,
+};
+
+/* ===================== Вспомогательное ===================== */
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const svg = (name, cls) =>
+  `<svg class="${cls||'ic'}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]||''}</svg>`;
+const chevL = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>';
+const chevR = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
+const chevD = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+
+function plural(n, one, few, many) {
+  const m10 = n % 10, m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return few;
+  return many;
+}
+function roleAvatar(role, size) {
+  const c = AGENT_COLORS[role.color] || AGENT_COLORS.brown;
+  return `<span class="rav" style="width:${size}px;height:${size}px;background:${c}">${svg(role.icon,'')}</span>`;
+}
+function personaAvatar(p, size) {
+  const c = AGENT_COLORS[p.color] || AGENT_COLORS.brown;
+  return `<span class="pav" style="width:${size}px;height:${size}px;background:${c};font-size:${Math.round(size*0.4)}px">${esc(p.name[0])}</span>`;
+}
+function customByKey(key) { return CUSTOM.find(c => c.key === key) || null; }
+
+/* ===================== Экран 1: список ===================== */
+function customRow(item) {
+  const n = item.people.length;
+  const people = n
+    ? `<span class="people">${item.people.slice(0,3).map(nm => {
+        const p = PERSONAS.find(x => x.name === nm) || { name:nm, color:'brown' };
+        return personaAvatar(p, 20);
+      }).join('')}<span>${n} ${plural(n,'персона','персоны','персон')}</span></span>`
+    : `<span class="people"><span style="color:var(--c-text-muted)">Никто не использует</span></span>`;
+  return `
+  <div class="crow">
+    ${roleAvatar(item, 38)}
+    <span class="grow v gap4" style="min-width:0">
+      <span class="h gap8 wrap-h">
+        <span class="t1 trunc">${esc(item.label)}</span>
+        <span class="badge xs accent">своя</span>
+      </span>
+      <span class="t2" style="color:var(--c-text-secondary)">${esc(item.desc)}</span>
+      <span class="h gap8 wrap-h mt8">
+        <span class="badge xs">База: ${esc(BY_KEY[item.base] ? BY_KEY[item.base].label : item.base)}</span>
+        <span class="mono" style="font-size:11px;color:var(--c-text-muted)">${esc(item.key)}</span>
+      </span>
+    </span>
+    <span class="crowtail">
+      ${people}
+      <span class="acts">
+        <button class="btn xs ghost" type="button" onclick="openEdit('${item.key}')">Изменить</button>
+        <button class="btn icon-only ghost" type="button" title="Удалить специальность"
+                aria-label="Удалить специальность" onclick="removeClick('${item.key}')">${svg('trash','ic-xs')}</button>
+      </span>
+    </span>
+  </div>`;
+}
+
+function builtinCard(role) {
+  return `
+  <button class="rolecard" type="button" onclick="openBuiltin('${role.key}')"
+          title="${esc(role.label)} — карточка роли">
+    ${roleAvatar(role, 36)}
+    <span class="grow">
+      <span class="h gap8 wrap-h">
+        <span class="t1 trunc">${esc(role.label)}</span>
+      </span>
+      <span class="t2">${esc(role.desc)}</span>
+    </span>
+    ${chevR}
+  </button>`;
+}
+
+function viewList() {
+  const customs = S.empty ? [] : CUSTOM;
+
+  return `
+  <div class="v gap16">
+    <div class="v gap8">
+      <div class="pill" role="group" aria-label="Раздел специальностей">
+        <button type="button" class="on" aria-pressed="true">Специальности</button>
+        <button type="button">Процессы фичи</button>
+      </div>
+      <h1 class="page">Специальности</h1>
+      <div class="sub">Встроенные роли заданы продуктом. Свои специальности инстанса добавляет
+        админ без программирования: запись берёт права и инструменты от выбранной базы.</div>
+    </div>
+
+    <div class="v gap8">
+      <div class="listhead">
+        <span class="sect grow">Встроенные</span>
+        <span class="badge xs">${BUILTIN.length}</span>
+      </div>
+      <div class="rolegrid">${BUILTIN.map(builtinCard).join('')}</div>
+      <div class="fhint">Встроенные специальности не удаляются: на них держится распределение работы.
+        Их права и инструменты заданы каталогом, тексты и модели — в карточке роли.</div>
+    </div>
+
+    <div class="v gap8">
+      <div class="listhead">
+        <span class="sect grow">Свои специальности</span>
+        <span class="badge xs">${customs.length}</span>
+        ${customs.length ? `<button class="btn sm primary" type="button" onclick="openCreate()">
+          ${svg('plus','ic-xs')} Новая специальность
+        </button>` : ''}
+      </div>
+
+      ${customs.length
+        ? customs.map(customRow).join('')
+        : `<div class="emptybox v gap8">
+             <div class="ttl">Своих специальностей пока нет</div>
+             <div>Добавьте свою, если роли из каталога не хватает: она возьмёт права, инструменты
+               и типовые умения от выбранной базы, а вы зададите имя и тексты.</div>
+             <div><button class="btn sm dashed" type="button" onclick="openCreate()">
+               ${svg('plus','ic-xs')} Новая специальность</button></div>
+           </div>`}
+
+      <div class="fhint">Свою специальность видит весь инстанс. Права и инструменты она не расширяет —
+        берёт их от базы. Персонам назначается в профиле.</div>
+    </div>
+  </div>`;
+}
+
+/* ===================== Экран 1б: встроенная роль (справка) ===================== */
+function viewBuiltin() {
+  const role = BY_KEY[S.builtinKey] || BUILTIN[0];
+  return `
+  <div class="v gap12">
+    <div class="h gap8">
+      <button class="back grow" type="button" onclick="goList()" style="justify-content:flex-start">
+        ${chevL} Специальности</button>
+    </div>
+    <div class="v gap8">
+      <div class="pill" role="group" aria-label="Раздел специальностей">
+        <button type="button" class="on" aria-pressed="true">Специальности</button>
+        <button type="button">Процессы фичи</button>
+      </div>
+      <div class="h gap8 wrap-h">
+        <h1 class="page">${esc(role.label)}</h1>
+        <span class="badge xs">встроенная</span>
+      </div>
+      <div class="sub">${esc(role.desc)}</div>
+    </div>
+    <div class="card v gap12">
+      <div class="hero">
+        ${roleAvatar(role, 72)}
+        <div class="grow v gap8">
+          <div class="h gap8 wrap-h">
+            <span class="mono" style="font-size:11px;color:var(--c-text-muted)">${esc(role.key)}</span>
+          </div>
+          <div style="font-size:14px;line-height:1.5;color:var(--c-text-secondary)">${esc(role.desc)}</div>
+        </div>
+      </div>
+      <div class="flat">
+        <div class="note-info">Права и инструменты встроенной роли заданы каталогом продукта и здесь
+          не меняются. Модели по уровням, секции промпта и типовые умения настраиваются на странице
+          этой роли.</div>
+      </div>
+      <div class="fhint">Встроенную специальность нельзя удалить: на неё опирается распределение
+        работы команды. Чтобы добавить своё поведение, заведите свою специальность с базой
+        «${esc(role.label)}».</div>
+    </div>
+  </div>`;
+}
+
+/* ===================== Экран 2: форма ===================== */
+function freshDraft() {
+  return {
+    key:'', label:'', desc:'', base:'reviewer', icon:'shield', color:'red', type:'custom',
+    slots:{}, examples:[], sections:{
+      codeGraph:{ own:false, on:BASE_SECTIONS.reviewer.codeGraph },
+      roleRules:{ own:false, on:BASE_SECTIONS.reviewer.roleRules },
+      processes:{ own:false, on:BASE_SECTIONS.reviewer.processes },
+      history:{ own:false, on:BASE_SECTIONS.reviewer.history },
+    },
+    bindings:'base', instructions:'',
+  };
+}
+function draftFromRecord(key) {
+  const rec = customByKey(key), extra = RECORDS[key] || { slots:{}, sections:{}, bindings:'base', instructions:'' };
+  const baseSec = BASE_SECTIONS[rec.base] || BASE_SECTIONS.reviewer;
+  const sections = {};
+  SECTIONS.forEach(s => {
+    const sec = extra.sections[s.id];
+    sections[s.id] = (sec && sec.own)
+      ? { own:true, on:!!sec.on }
+      : { own:false, on:!!baseSec[s.id] };
+  });
+  const examples = extra.examples
+    ? extra.examples.slice()
+    : (extra.slots && extra.slots.speechExamples ? extra.slots.speechExamples.split('\n') : []);
+  return {
+    key:rec.key, label:rec.label, desc:rec.desc, base:rec.base, icon:rec.icon, color:rec.color,
+    type:'custom', slots:Object.assign({}, extra.slots), examples, sections,
+    bindings:extra.bindings || 'base', instructions:extra.instructions || '',
+  };
+}
+function slotOwn(d, id) {
+  if (id === 'speechExamples') return (d.examples || []).some(x => x.trim() !== '');
+  return (d.slots[id] || '').trim() !== '';
+}
+
+function slotBlock(d, def) {
+  if (def.kind === 'examples') {
+    const own = slotOwn(d, def.id);
+    const baseText = baseContract(d.base, def.id);
+    const rows = (d.examples || []).map((val, i) => `
+      <div class="example">
+        <input class="input" type="text" maxlength="${def.max}" aria-label="${esc(def.label)} ${i + 1}"
+               value="${esc(val)}" placeholder="${esc(baseText)}"
+               oninput="exampleInput(${i}, this.value)">
+        <button class="remBtn" type="button" title="Убрать пример" aria-label="Убрать пример ${i + 1}"
+                onclick="removeExample(${i})">×</button>
+      </div>`).join('');
+    const emptyRow = `
+      <div class="example">
+        <input class="input" type="text" maxlength="${def.max}" aria-label="${esc(def.label)} 1"
+               value="" placeholder="${esc(baseText)}"
+               oninput="exampleInput(0, this.value)">
+        <button class="remBtn" type="button" title="Убрать пример" aria-label="Убрать пример"
+                onclick="removeExample(0)">×</button>
+      </div>`;
+    return `
+    <div class="slotwrap">
+      <div class="slothead"><span class="flabel">${esc(def.label)}</span>
+        <span class="badge xs ${own ? 'accent' : ''}" id="sb-${def.id}">${own ? 'свой' : 'от базы'}</span>
+        <span class="grow"></span>
+        <button class="link ${own ? '' : 'hidden'}" type="button" id="sr-${def.id}"
+                onclick="resetSlot('${def.id}')">вернуть к базе</button></div>
+      ${rows || emptyRow}
+      ${(d.examples || []).length < 3
+        ? `<button class="link" type="button" onclick="addExample()">+ пример</button>`
+        : ''}
+      <div class="slothint">${esc(def.hint)}. Пусто — возьмётся пример базы.</div>
+    </div>`;
+  }
+  const own = slotOwn(d, def.id);
+  const val = d.slots[def.id] || '';
+  const baseText = baseContract(d.base, def.id);
+  const badge = own
+    ? `<span class="badge xs accent" id="sb-${def.id}">свой</span>`
+    : `<span class="badge xs" id="sb-${def.id}">от базы</span>`;
+  const reset = own
+    ? `<button class="link" type="button" id="sr-${def.id}" onclick="resetSlot('${def.id}')">вернуть к базе</button>`
+    : `<button class="link hidden" type="button" id="sr-${def.id}" onclick="resetSlot('${def.id}')">вернуть к базе</button>`;
+
+  if (def.kind === 'input') {
+    return `
+    <div class="slotwrap">
+      <div class="slothead"><span class="flabel">${esc(def.label)}</span>${badge}
+        <span class="grow"></span>${reset}</div>
+      <input class="input" type="text" maxlength="${def.max}" value="${esc(val)}"
+             placeholder="${esc(baseText)}"
+             oninput="slotInput('${def.id}', this.value)">
+      <div class="slothint">${esc(def.hint)}. Пусто — возьмётся от базы.</div>
+    </div>`;
+  }
+  return `
+  <div class="slotwrap">
+    <div class="slothead"><span class="flabel">${esc(def.label)}</span>${badge}
+      <span class="grow"></span>${reset}</div>
+    <textarea class="textarea" maxlength="${def.max}" ${def.small ? 'style="min-height:56px"' : ''}
+              ${def.big ? 'style="min-height:120px;font-size:14.5px;line-height:1.6;padding-top:10px"' : ''}
+              placeholder="${esc(baseText)}"
+              oninput="slotInput('${def.id}', this.value)">${esc(val)}</textarea>
+    <div class="slothint">${esc(def.hint)}. Пусто — возьмётся от базы.</div>
+  </div>`;
+}
+
+function basePicker(d) {
+  const b = BY_KEY[d.base] || BY_KEY.reviewer;
+  return `
+  <div class="field dd">
+    <span class="flabel">База поведения</span>
+    <button class="picker" type="button" aria-haspopup="listbox" aria-expanded="${S.baseOpen}"
+            onclick="toggleBase()">
+      ${roleAvatar(b, 24)}
+      <span class="val">${esc(b.label)} <span class="mono" style="font-size:11px;color:var(--c-text-muted)">${esc(b.key)}</span></span>
+      ${chevD}
+    </button>
+    ${S.baseOpen ? `
+      <div class="ddmenu" role="listbox">
+        ${BASES.map(x => `
+          <button class="dditem" type="button" role="option" aria-selected="${x.key===d.base}"
+                  onclick="pickBase('${x.key}')">
+            ${roleAvatar(x, 26)}
+            <span class="grow"><span class="nm">${esc(x.label)}</span><br><span class="kk">${esc(x.key)}</span></span>
+            ${x.key===d.base ? `<span style="color:var(--c-accent)">${svg('check','ic-xs')}</span>` : ''}
+          </button>`).join('')}
+      </div>` : ''}
+    <div class="note-info mt8">Права и инструменты — от базы: шире базы запись не даёт.
+      Пустые слоты контракта, секции промпта и типовые умения тоже наследуются от неё.</div>
+  </div>`;
+}
+
+function iconPicker(d) {
+  return `
+  <div class="field">
+    <span class="flabel">Значок</span>
+    <div class="icongrid">
+      ${['shield','scan','searchcheck','chart','checks','hammer','server','monitor','box','palette','flask','notebook'].map(n => `
+        <button class="iconopt ${d.icon===n?'on':''}" type="button" title="${esc(n)}"
+                aria-label="Значок ${esc(n)}" aria-pressed="${d.icon===n}"
+                onclick="pickIcon('${n}')">${svg(n,'')}</button>`).join('')}
+    </div>
+    <span class="fhint">Из белого списка продукта (lucide).</span>
+  </div>`;
+}
+function colorPicker(d) {
+  return `
+  <div class="field">
+    <span class="flabel">Цвет</span>
+    <div class="swatches">
+      ${Object.keys(AGENT_COLORS).map(k => `
+        <button class="swatch ${d.color===k?'on':''}" type="button" title="${esc(k)}"
+                aria-label="Цвет ${esc(k)}" aria-pressed="${d.color===k}"
+                style="background:${AGENT_COLORS[k]}" onclick="pickColor('${k}')"></button>`).join('')}
+    </div>
+    <span class="fhint">Из палитры аватаров (AGENT_COLORS) — обе темы читаемы.</span>
+  </div>`;
+}
+
+function sectionRow(d, def) {
+  const st = d.sections[def.id] || { own:false, on:false };
+  const base = BASE_SECTIONS[d.base] ? BASE_SECTIONS[d.base][def.id] : false;
+  const badge = st.own
+    ? `<span class="badge xs accent">своё</span>`
+    : `<span class="badge xs">как у базы</span>`;
+  const reset = st.own
+    ? `<button class="link" type="button" onclick="resetSection('${def.id}')">вернуть к базе</button>`
+    : '';
+  return `
+  <div class="secrow">
+    <span class="grow v gap4">
+      <span class="ttl">${esc(def.label)}</span>
+      <span class="dsc">${esc(def.desc)}</span>
+    </span>
+    <span class="tail">
+      ${badge}
+      <button class="tgl ${st.on?'on':''}" type="button" role="switch" aria-checked="${st.on}"
+              aria-label="${esc(def.label)}" onclick="toggleSection('${def.id}')"><i></i></button>
+    </span>
+  </div>
+  ${reset ? `<div style="text-align:right;margin-top:-2px;margin-bottom:4px">${reset}</div>` : ''}`;
+}
+
+function bindingsBlock(d) {
+  const seg = `
+    <div class="pill" role="group" aria-label="Типовые умения">
+      <button type="button" class="${d.bindings==='base'?'on':''}" aria-pressed="${d.bindings==='base'}"
+              onclick="setBindings('base')">Как у базы</button>
+      <button type="button" class="${d.bindings==='own'?'on':''}" aria-pressed="${d.bindings==='own'}"
+              onclick="setBindings('own')">Свои</button>
+    </div>`;
+  const baseList = `
+    <div class="v gap8" style="margin-top:10px">
+      <div class="bind">
+        <span class="bicon knowledge">${svg('layers','ic-xs')}</span>
+        <span class="grow v"><span class="ttl">Знания проекта</span>
+          <span class="cond">когда правишь слой — сверься с инвариантами</span></span>
+        <span class="badge xs">Авто</span>
+      </div>
+      <div class="bind">
+        <span class="bicon tool">${svg('wrench','ic-xs')}</span>
+        <span class="grow v"><span class="ttl">Инструмент: Задачи</span>
+          <span class="cond">когда ведёшь работу по задаче</span></span>
+        <span class="badge xs">Всегда</span>
+      </div>
+      <span class="fhint">Это умения базы «${esc(BY_KEY[d.base] ? BY_KEY[d.base].label : d.base)}».
+        Они копируются персоне в момент создания — правка специальности уже заведённых персон не меняет.</span>
+    </div>`;
+  const ownList = `
+    <div class="v gap8" style="margin-top:10px">
+      <div class="emptybox">
+        <div class="ttl">Своих типовых умений пока нет</div>
+        <div>Добавьте — и каждая новая персона этой специальности получит их сразу.</div>
+      </div>
+      <button class="btn sm dashed" type="button" style="align-self:flex-start">${svg('plus','ic-xs')} Добавить типовое умение</button>
+    </div>`;
+  return `
+  <div class="slotwrap">
+    <div class="slothead"><span class="grow"></span>${seg}</div>
+    ${d.bindings === 'base' ? baseList : ownList}
+  </div>`;
+}
+
+function viewForm() {
+  const d = S.draft, isEdit = !!S.editKey;
+  const avatar = { icon:d.icon, color:d.color };
+  const title = d.label || (isEdit ? 'Специальность' : 'Новая специальность');
+
+  const keyBlock = isEdit
+    ? `<div class="keyline"><span>${svg('check','ic-xs')}</span> Ключ: <b>${esc(d.key)}</b>
+         <span class="badge xs">не меняется после создания</span></div>`
+    : `<div class="field">
+         <div class="h gap8 wrap-h"><span class="flabel grow">Ключ</span>
+           <span class="badge xs">только при создании</span></div>
+         <input class="input mono" id="key-input" type="text" maxlength="48" value="${esc(d.key)}"
+                aria-label="Ключ специальности"
+                placeholder="например, localCorrectnessReviewer"
+                oninput="keyInput(this)">
+         <div class="fhint" id="key-hint">Строчная латинская буква в начале, 3–48 символов,
+           только латиница и цифры: <span class="mono">^[a-z][a-zA-Z0-9]{2,47}$</span>.
+           После создания не меняется — на него ссылаются персоны и настройки.</div>
+         <div class="err hidden" id="key-err">Ключ не подходит: нужна строчная латинская буква в начале,
+           затем 2–47 латинских букв или цифр; ключ не должен совпадать с встроенным.</div>
+       </div>`;
+
+  return `
+  <div class="v gap12 formwrap">
+    <h1 class="sr-only">${isEdit ? 'Правка специальности: ' + esc(d.label) : 'Новая специальность'}</h1>
+    <div class="formhead">
+      <button class="back grow" type="button" onclick="requestClose()" style="justify-content:flex-start">
+        ${chevL} Специальности</button>
+      <button class="btn sm ghost" type="button" onclick="requestClose()">Отмена</button>
+      <button class="btn sm primary" type="button" onclick="submitForm()">
+        ${isEdit ? 'Сохранить' : '<span class="hide-phone">Создать специальность</span><span class="only-phone">Создать</span>'}</button>
+    </div>
+
+    <div class="card">
+      <div class="hero">
+        ${roleAvatar(avatar, 72)}
+        <div class="grow v gap8" style="min-width:0">
+          <div class="v gap4">
+            <span class="flabel">Название</span>
+            <input class="bigfield" id="label-input" type="text" maxlength="60"
+                   aria-label="Название специальности"
+                   placeholder="${isEdit ? 'Название специальности' : 'Например, Локальный ревьюер корректности'}"
+                   value="${esc(d.label)}" oninput="labelInput(this)">
+            <div class="h gap8 wrap-h">
+              <span class="fhint grow">1–60 символов; так специальность увидят в пикере персоны.</span>
+              <span class="mono" id="label-cnt" style="font-size:11px;color:var(--c-text-muted)">${d.label.length} / 60</span>
+            </div>
+          </div>
+          <div class="h gap8 wrap-h">
+            <span class="badge xs accent">своя</span>
+            ${isEdit
+              ? `<span class="mono" style="font-size:11px;color:var(--c-text-muted)">${esc(d.key)}</span>`
+              : `<span class="fhint">Запись инстанса: её видят все пользователи.</span>`}
+          </div>
+        </div>
+      </div>
+
+      <div class="flat form">
+        <div class="v gap16">
+          ${keyBlock}
+
+          <div class="field">
+            <div class="h gap8 wrap-h"><span class="flabel grow">Чем занимается</span>
+              <span class="mono" id="desc-cnt" style="font-size:11px;color:var(--c-text-muted)">${d.desc.length} / 200</span>
+            </div>
+            <input class="input" type="text" maxlength="200" value="${esc(d.desc)}"
+                   aria-label="Чем занимается специальность"
+                   placeholder="Короткая строка для списка специальностей"
+                   oninput="descInput(this)">
+            <span class="fhint">Одна строка — что роль делает и чего не делает.</span>
+          </div>
+
+          ${basePicker(d)}
+
+          <div class="grid2">
+            ${iconPicker(d)}
+            ${colorPicker(d)}
+          </div>
+        </div>
+      </div>
+
+      <div class="flat form">
+        <div class="h gap8" style="margin-bottom:4px">
+          <span class="sect grow">Контракт роли</span>
+          <span class="badge xs">6 слотов + регламент</span>
+        </div>
+        <div class="fhint" style="margin-bottom:14px">Пустой слот берётся от базы; непустой
+          побеждает её целиком. Персона может переопределить любой слот у себя.</div>
+        <div class="slotwrap">${slotBlock(d, SLOT_DEFS[0])}</div>
+        <div class="slotwrap">${slotBlock(d, SLOT_DEFS[1])}</div>
+        <div class="grid2" style="margin-top:16px">
+          ${slotBlock(d, SLOT_DEFS[2])}
+          ${slotBlock(d, SLOT_DEFS[3])}
+        </div>
+        <div class="slotwrap">${slotBlock(d, SLOT_DEFS[4])}</div>
+        <div class="slotwrap">${slotBlock(d, SLOT_DEFS[5])}</div>
+
+        <div class="slotwrap">
+          ${(d.instructions || S.instructionsOpen)
+            ? `<div class="slothead"><span class="flabel">Инструкция</span>
+                 <span class="badge xs">регламент</span><span class="grow"></span></div>
+               <textarea class="textarea" style="min-height:120px" maxlength="8000"
+                 placeholder="Развёрнутый регламент роли: протоколы работы, критерии готовности, примеры…"
+                 oninput="instructionsInput(this)">${esc(d.instructions)}</textarea>
+               <div class="slothint">Полный регламент роли — попадает в системный промпт после остальных уровней.</div>`
+            : `<button class="link" type="button" onclick="openInstructions()">
+                 + инструкция (полный регламент роли)</button>`}
+        </div>
+      </div>
+
+      <div class="flat form">
+        <div class="h gap8" style="margin-bottom:4px">
+          <span class="sect grow">Секции промпта</span>
+        </div>
+        <div class="fhint" style="margin-bottom:10px">Что из инструкций роли попадает в промпт.
+          «Как у базы» — наследование; тумблер сразу делает секцию своей.</div>
+        ${SECTIONS.map(def => sectionRow(d, def)).join('')}
+      </div>
+
+      <div class="flat form">
+        <div class="h gap8" style="margin-bottom:4px">
+          <span class="sect grow">Типовые умения</span>
+        </div>
+        ${bindingsBlock(d)}
+      </div>
+
+      <div class="note-warn mt16">Изменения видит весь инстанс: контракт и секции попадут
+        в промпт каждой персоны этой специальности. Права и инструменты остаются от базы.</div>
+
+      <div class="err hidden mt12" id="form-err"></div>
+    </div>
+  </div>`;
+}
+
+/* ===================== Модалки ===================== */
+function renderModals() {
+  const box = document.getElementById('modals');
+  const conflict = S.conflictKey ? customByKey(S.conflictKey) : null;
+  const confirm = S.confirmKey ? customByKey(S.confirmKey) : null;
+  if (conflict) {
+    const n = conflict.people.length;
+    box.innerHTML = `
+    <div class="overlay" onclick="if(event.target===this)closeModals()">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="cf-t">
+        <div class="mic"><span class="mi">${svg('alert','ic-md')}</span>
+          <div><h3 id="cf-t">Нельзя удалить специальность</h3>
+            <p style="margin:0 0 10px">Специальность «${esc(conflict.label)}»
+              ${plural(n,'использует','используют','используют')}
+              <b>${n} ${plural(n,'персона','персоны','персон')}</b>: ${esc(conflict.people.join(', '))}.</p>
+            <div class="note-danger">Сервер отвечает 409: удаление заблокировано, пока на специальность
+              ссылается хотя бы одна персона любого владельца.</div>
+          </div>
+        </div>
+        <p class="mt12">Переведите персон на другую специальность в их профиле — и попробуйте снова.</p>
+        <div class="acts">
+          <button class="btn sm ghost" type="button" onclick="closeModals()">Понятно</button>
+          <button class="btn sm primary" type="button" onclick="closeModals()">Перейти к персонам</button>
+        </div>
+      </div>
+    </div>`;
+    return;
+  }
+  if (confirm) {
+    box.innerHTML = `
+    <div class="overlay" onclick="if(event.target===this)closeModals()">
+      <div class="modal confirm" role="dialog" aria-modal="true" aria-labelledby="cd-t">
+        <h3 id="cd-t">Удалить специальность?</h3>
+        <p>«${esc(confirm.label)}» не использует ни одна персона. Вместе с записью удалятся
+          её контракт, секции и настройки моделей. Действие необратимо.</p>
+        <div class="acts">
+          <button class="btn sm ghost" type="button" onclick="closeModals()">Отмена</button>
+          <button class="btn sm danger" type="button" onclick="confirmDelete()">Удалить</button>
+        </div>
+      </div>
+    </div>`;
+    return;
+  }
+  if (S.cancelConfirm) {
+    box.innerHTML = `
+    <div class="overlay" onclick="if(event.target===this)keepEditing()">
+      <div class="modal confirm" role="dialog" aria-modal="true" aria-labelledby="cc-t">
+        <h3 id="cc-t">Закрыть без сохранения?</h3>
+        <p>В форме есть несохранённые изменения. Если закрыть сейчас, они пропадут.</p>
+        <div class="acts">
+          <button class="btn sm ghost" type="button" onclick="keepEditing()">Продолжить редактирование</button>
+          <button class="btn sm danger" type="button" onclick="discardAndClose()">Не сохранять</button>
+        </div>
+      </div>
+    </div>`;
+    return;
+  }
+  box.innerHTML = '';
+}
+
+/* ===================== Действия ===================== */
+function render() {
+  const v = document.getElementById('view');
+  v.innerHTML = S.view === 'list' ? viewList()
+    : S.view === 'builtin' ? viewBuiltin()
+    : viewForm();
+  renderModals();
+  syncBar();
+}
+function syncBar() {
+  const map = { list:'st-list', empty:'st-empty', create:'st-create', edit:'st-edit', conflict:'st-conflict' };
+  const active = S.view === 'list' || S.view === 'builtin'
+    ? (S.conflictKey ? 'conflict' : S.empty ? 'empty' : 'list')
+    : (S.editKey ? 'edit' : 'create');
+  Object.values(map).forEach(id => document.getElementById(id).classList.remove('on'));
+  if (map[active]) document.getElementById(map[active]).classList.add('on');
+}
+
+function showState(name) {
+  S.baseOpen = false; S.conflictKey = null; S.confirmKey = null; S.instructionsOpen = false; S.builtinKey = null;
+  if (name === 'list') { S.view = 'list'; S.empty = false; S.editKey = null; S.draft = null; }
+  if (name === 'empty') { S.view = 'list'; S.empty = true; S.editKey = null; S.draft = null; }
+  if (name === 'create') { S.empty = false; openCreate(); return; }
+  if (name === 'edit') { S.empty = false; openEdit('localCorrectnessReviewer'); return; }
+  if (name === 'conflict') { S.view = 'list'; S.empty = false; S.editKey = null; S.conflictKey = 'localCorrectnessReviewer'; }
+  render();
+}
+function openBuiltin(key) {
+  S.view = 'builtin'; S.builtinKey = key; S.editKey = null; S.draft = null; S.empty = false;
+  render();
+}
+function openCreate() {
+  S.view = 'form'; S.editKey = null; S.empty = false; S.builtinKey = null;
+  S.draft = freshDraft(); S.baseOpen = false; S.instructionsOpen = false;
+  S.snapshot = JSON.stringify(S.draft); S.cancelConfirm = false;
+  render();
+}
+function openEdit(key) {
+  if (!customByKey(key)) { openCreate(); return; }
+  S.view = 'form'; S.editKey = key; S.empty = false; S.builtinKey = null;
+  S.draft = draftFromRecord(key); S.baseOpen = false; S.instructionsOpen = true;
+  S.snapshot = JSON.stringify(S.draft); S.cancelConfirm = false;
+  render();
+}
+function goList() {
+  S.view = 'list'; S.editKey = null; S.builtinKey = null; S.draft = null;
+  S.baseOpen = false; S.cancelConfirm = false; S.snapshot = null;
+  render();
+}
+
+function removeClick(key) {
+  const item = customByKey(key);
+  if (!item) return;
+  if (item.people.length) S.conflictKey = key, S.confirmKey = null;
+  else S.confirmKey = key, S.conflictKey = null;
+  renderModals(); syncBar();
+}
+function confirmDelete() {
+  const key = S.confirmKey;
+  const i = CUSTOM.findIndex(c => c.key === key);
+  if (i >= 0) CUSTOM.splice(i, 1);
+  S.confirmKey = null;
+  render();
+}
+function closeModals() { S.conflictKey = null; S.confirmKey = null; renderModals(); syncBar(); }
+
+/* --- Поля формы: пишем в черновик без перерисовки (каретка не слетает) --- */
+function labelInput(el) {
+  S.draft.label = el.value;
+  el.classList.toggle('bad', el.value.trim() === '');
+  document.getElementById('label-cnt').textContent = el.value.length + ' / 60';
+}
+function descInput(el) {
+  S.draft.desc = el.value;
+  document.getElementById('desc-cnt').textContent = el.value.length + ' / 200';
+}
+function keyInput(el) {
+  S.draft.key = el.value;
+  const re = /^[a-z][a-zA-Z0-9]{2,47}$/;
+  const taken = BUILTIN.some(b => b.key.toLowerCase() === el.value.toLowerCase())
+    || CUSTOM.some(c => c.key.toLowerCase() === el.value.toLowerCase());
+  const ok = re.test(el.value) && !taken;
+  el.classList.toggle('bad', el.value !== '' && !ok);
+  document.getElementById('key-err').classList.toggle('hidden', el.value === '' || ok);
+}
+function refreshSlotBadge(id) {
+  const own = slotOwn(S.draft, id);
+  const badge = document.getElementById('sb-' + id);
+  if (badge) {
+    badge.className = 'badge xs' + (own ? ' accent' : '');
+    badge.textContent = own ? 'свой' : 'от базы';
+  }
+  const reset = document.getElementById('sr-' + id);
+  if (reset) reset.classList.toggle('hidden', !own);
+}
+function slotInput(id, value) {
+  S.draft.slots[id] = value;
+  refreshSlotBadge(id);
+}
+function exampleInput(i, value) {
+  if (!S.draft.examples) S.draft.examples = [];
+  while (S.draft.examples.length <= i) S.draft.examples.push('');
+  S.draft.examples[i] = value;
+  refreshSlotBadge('speechExamples');
+}
+function addExample() {
+  if (!S.draft.examples) S.draft.examples = [];
+  if (S.draft.examples.length >= 3) return;
+  S.draft.examples.push('');
+  render();
+}
+function removeExample(i) {
+  if (!S.draft.examples) return;
+  S.draft.examples.splice(i, 1);
+  render();
+}
+function resetSlot(id) {
+  if (id === 'speechExamples') S.draft.examples = [];
+  else S.draft.slots[id] = '';
+  render();
+}
+function instructionsInput(el) { S.draft.instructions = el.value; }
+function openInstructions() { S.instructionsOpen = true; render(); }
+
+function toggleBase() { S.baseOpen = !S.baseOpen; render(); }
+function pickBase(key) {
+  const base = BASE_SECTIONS[key] || BASE_SECTIONS.reviewer;
+  S.draft.base = key;
+  // Свои отметки секций сохраняем, унаследованные — обновляем от новой базы
+  SECTIONS.forEach(s => {
+    const st = S.draft.sections[s.id];
+    if (!st.own) S.draft.sections[s.id] = { own:false, on:!!base[s.id] };
+  });
+  S.baseOpen = false;
+  render();
+}
+function pickIcon(name) { S.draft.icon = name; render(); }
+function pickColor(name) { S.draft.color = name; render(); }
+
+function toggleSection(id) {
+  const st = S.draft.sections[id];
+  if (!st.own) { st.own = true; st.on = !st.on; }
+  else st.on = !st.on;
+  render();
+}
+function resetSection(id) {
+  const base = BASE_SECTIONS[S.draft.base] || BASE_SECTIONS.reviewer;
+  S.draft.sections[id] = { own:false, on:!!base[id] };
+  render();
+}
+function setBindings(mode) { S.draft.bindings = mode; render(); }
+
+function submitForm() {
+  const d = S.draft;
+  const err = document.getElementById('form-err');
+  const problems = [];
+  let firstField = null;
+  if (!S.editKey) {
+    const re = /^[a-z][a-zA-Z0-9]{2,47}$/;
+    const taken = BUILTIN.some(b => b.key.toLowerCase() === d.key.toLowerCase())
+      || CUSTOM.some(c => c.key.toLowerCase() === d.key.toLowerCase());
+    if (!re.test(d.key) || taken) {
+      problems.push('ключ (строчная латинская буква, 3–48 символов, не занят)');
+      firstField = 'key-input';
+    }
+  }
+  if (!d.label.trim()) {
+    problems.push('название (1–60 символов)');
+    firstField = firstField || 'label-input';
+  }
+  if (problems.length) {
+    err.textContent = 'Проверьте: ' + problems.join('; ') + '.';
+    err.classList.remove('hidden');
+    // Ошибку ведём к полю: клик по «Создать» в шапке не должен выглядеть как «ничего не произошло»
+    const field = document.getElementById(firstField);
+    if (field) {
+      field.classList.add('bad');
+      field.scrollIntoView({ block:'center', behavior:'smooth' });
+      field.focus({ preventScroll:true });
+    }
+    return;
+  }
+  const record = { slots:d.slots, examples:d.examples, sections:d.sections,
+                   bindings:d.bindings, instructions:d.instructions };
+  if (S.editKey) {
+    const rec = customByKey(S.editKey);
+    rec.label = d.label.trim(); rec.desc = d.desc.trim(); rec.base = d.base;
+    rec.icon = d.icon; rec.color = d.color;
+    RECORDS[S.editKey] = record;
+    goList();
+  } else {
+    CUSTOM.unshift({
+      key:d.key, label:d.label.trim(), desc:d.desc.trim() || 'Своя специальность инстанса.',
+      base:d.base, icon:d.icon, color:d.color, people:[],
+    });
+    RECORDS[d.key] = record;
+    goList();
+  }
+}
+
+// Несохранённые правки: выход из формы без сохранения требует подтверждения
+function requestClose() {
+  if (S.draft && S.snapshot && JSON.stringify(S.draft) !== S.snapshot) {
+    S.cancelConfirm = true;
+    renderModals();
+    return;
+  }
+  goList();
+}
+function keepEditing() { S.cancelConfirm = false; renderModals(); }
+function discardAndClose() { S.cancelConfirm = false; goList(); }
+
+/* ===================== Обвязка макета ===================== */
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  document.getElementById('th-light').classList.toggle('on', t === 'light');
+  document.getElementById('th-dark').classList.toggle('on', t === 'dark');
+}
+function setPhone(on) {
+  document.getElementById('stage').classList.toggle('phone', on);
+  // Класс на body нужен модалкам: они живут вне сцены, а шторка снизу — правило .phone .modal
+  document.body.classList.toggle('phone', on);
+  document.getElementById('w-desk').classList.toggle('on', !on);
+  document.getElementById('w-phone').classList.toggle('on', on);
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModals(); });
+
+render();
+</script>
+</body>
+</html>

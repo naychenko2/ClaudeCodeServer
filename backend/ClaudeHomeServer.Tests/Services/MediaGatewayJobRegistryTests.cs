@@ -79,6 +79,7 @@ public class MediaGatewayJobRegistryTests : IDisposable
         var job = new MediaGatewayJobRegistry.Job
         {
             Id = "job-x", InstallId = "install-1", Op = "generate", Model = null, Kind = "image",
+            MediaKind = MediaGatewayProtocol.MediaTypeImage,
         };
 
         job.CreatedAt.Should().NotBe(default,

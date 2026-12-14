@@ -124,4 +124,46 @@ describe('D2: тач-цели редактора шаблонов на моби�
       expectHeight(container, 'Создать проектный');
     });
   });
+
+  // F-A (разрез d605d245 §2.1): новые контролы настройки этапа на 360 px — тумблеры
+  // «Показать»/«Требовать согласования» (мобильная ветка Toggle: цель 56×40) и сегмент
+  // «План ведёт» (InlineSegmented md: minHeight 40 на мобиле). Шторка настройки на
+  // мобиле — экран (position fixed, inset 0): горизонтального переполнения у неё нет,
+  // вложенные секции — flex-колонки с minWidth 0, как у прочих полей этапа.
+  it('360 px, настройка этапа plan: тумблеры результата и сегмент «План ведёт» — тач-цели ≥40', async () => {
+    installFakeDom();
+    await asMobile(async () => {
+      vi.mocked(workflowTemplatesApi.listTemplates).mockResolvedValue([{
+        scope: 'global', projectId: null,
+        template: {
+          id: 'g1', name: 'Полный цикл', version: 4, builtInKey: 'full-cycle',
+          stages: [
+            { role: 'cut', presence: 'on' },
+            { role: 'plan', presence: 'on', after: ['cut'] },
+            { role: 'merge', presence: 'on', after: ['plan'] },
+          ],
+        },
+        stageCount: 3,
+      }]);
+      const { container } = mountEditor({ isAdmin: true });
+      await flush();
+      click(buttonByText(container, 'Полный цикл')!);
+      await flush();
+      const row = findNodeByAttr(container, 'aria-label', 'Этап «План»');
+      expect(row).not.toBeNull();
+      click(row!);
+      await flush();
+      for (const label of ['Показать результат в чате', 'Требовать согласования']) {
+        const tgl = findNodeByAttr(container, 'aria-label', label);
+        expect(tgl, label).not.toBeNull();
+        expect(parseFloat(tgl!.style.height), label).toBeGreaterThanOrEqual(40);
+      }
+      const staff = buttonByText(container, 'Штаб');
+      const task = buttonByText(container, 'Задача');
+      expect(staff).not.toBeNull();
+      expect(task).not.toBeNull();
+      expect(parseFloat(staff!.style.minHeight)).toBeGreaterThanOrEqual(40);
+      expect(parseFloat(task!.style.minHeight)).toBeGreaterThanOrEqual(40);
+    });
+  });
 });

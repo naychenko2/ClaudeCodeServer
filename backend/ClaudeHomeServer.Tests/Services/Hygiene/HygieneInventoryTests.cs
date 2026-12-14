@@ -77,10 +77,12 @@ public class HygieneInventoryTests : IAsyncLifetime
     }
 
     private HygieneInventory MakeInventory(Project project, IReadOnlyList<GitWorktreeInfo> trees,
-        Func<HygieneFacts, HygieneFacts>? expand = null, IWorktreeProcessProbe? probe = null)
+        Func<HygieneFacts, HygieneFacts>? expand = null, IWorktreeProcessProbe? probe = null,
+        string? auditProjectId = null)
     {
         var config = new ConfigurationBuilder()
-            .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(_dataDir, "projects.json"))])
+            .AddInMemoryCollection([new KeyValuePair<string, string?>("DataPath", Path.Combine(_dataDir, "projects.json")),
+                new KeyValuePair<string, string?>("WorktreeCleanup:AuditProjectId", auditProjectId)])
             .Build();
         var inv = new HygieneInventory(null!, null!, null, null, null, new LocalOnlyFactory(), _sizes, config,
             NullLogger<HygieneInventory>.Instance, null);
@@ -103,6 +105,33 @@ public class HygieneInventoryTests : IAsyncLifetime
         TmpMaxAgeHours = 2,
         ObservePaths = observe,
     };
+
+    [Fact]
+    public async Task ВложенныеВыходы_ТолькоРучнойОтчёт_РешениеИКатегорииНеМеняются()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var wt = Path.Combine(_root, "audit-tree");
+        var module = Path.Combine(wt, "backend", "src", "nested", "app");
+        Directory.CreateDirectory(Path.Combine(module, "bin"));
+        File.WriteAllText(Path.Combine(wt, ".git"), "gitdir: unavailable");
+        File.WriteAllText(Path.Combine(module, "app.csproj"), "");
+        var file = Path.Combine(module, "bin", "data");
+        File.WriteAllText(file, "abc");
+        var project = new Project { Id = "p1", Name = "Тест", RootPath = _root };
+        GitWorktreeInfo[] trees = [new(_root, "main", "main", false, false), new(wt, "sha", "wt", false, false)];
+        var inv = MakeInventory(project, trees, auditProjectId: project.Id);
+        var regular = await inv.ScanAsync(Options(), "startup", CancellationToken.None);
+        var manual = await inv.ScanAsync(Options(), "manual", CancellationToken.None);
+        manual.Projects.Single().Trees.Single(t => t.IsPrimary).BuildAudit.Should().BeNull();
+        var row = manual.Projects.Single().Trees.Single(t => !t.IsPrimary);
+        var baseline = regular.Projects.Single().Trees.Single(t => !t.IsPrimary);
+        baseline.BuildAudit.Should().BeNull();
+        row.Decision.Should().Be(baseline.Decision).And.Be("Skip");
+        row.BuildAudit!.Error.Should().BeNull();
+        row.BuildAudit.Outputs.Single().LogicalBytes.Should().Be(3);
+        Cat(manual, HygieneCategory.TreeArtifacts).Count.Should().Be(0);
+        File.ReadAllText(file).Should().Be("abc");
+    }
 
     private InventoryCategoryEntry Cat(InventorySnapshot snapshot, HygieneCategory category) =>
         snapshot.Categories.First(c => c.Id == (int)category);

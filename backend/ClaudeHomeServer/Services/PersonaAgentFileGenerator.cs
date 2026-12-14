@@ -35,7 +35,8 @@ public sealed record PersonaAgentSpec(
 // по фактической схеме CLI (name/description/tools/model/effort/color/mcpServers/maxTurns);
 // тело markdown = системный промпт сабагента (без лимита размера — сюда влезают и полные
 // регламенты пантеона OmO на десятки килобайт, которые не проходят в inline --agents JSON).
-public sealed class PersonaAgentFileGenerator(PersonaPromptBuilder promptBuilder)
+public sealed class PersonaAgentFileGenerator(PersonaPromptBuilder promptBuilder,
+    ISpecialtyRegistry? specialtyRegistry = null)
 {
     // Лимит description: это строка маршрутизации в листинге Task, не промпт
     private const int DescriptionMaxChars = 800;
@@ -76,7 +77,7 @@ public sealed class PersonaAgentFileGenerator(PersonaPromptBuilder promptBuilder
         var tools = PersonaConsultantToolset.Build(persona, context.WebAllowed,
             context.TasksAllowed, context.NotesAllowed,
             notesWriteAllowed: context.NotesAllowed, tasksWriteAllowed: context.TasksAllowed,
-            context.CodeGraphAllowed);
+            context.CodeGraphAllowed, specialtyRegistry);
         var pmemKey = PersonaConsultantToolset.PmemServerKey(persona.Handle);
 
         // mcpServers: имена серверов из конфига хода, доступных сабагенту. pmem — своя
@@ -121,7 +122,7 @@ public sealed class PersonaAgentFileGenerator(PersonaPromptBuilder promptBuilder
         }
 
         sb.AppendLine();
-        if (PersonaConsultantToolset.IsExecutor(persona))
+        if (PersonaConsultantToolset.IsExecutor(persona, specialtyRegistry))
         {
             sb.AppendLine("## Рабочий доступ исполнителя");
             sb.AppendLine("Тебе доверен рабочий доступ: можешь править файлы и запускать команды, " +
@@ -144,7 +145,7 @@ public sealed class PersonaAgentFileGenerator(PersonaPromptBuilder promptBuilder
             Tools: tools,
             Model: context.ModelAlias?.Trim(),
             McpServers: servers.Count > 0 ? servers : null,
-            MaxTurns: PersonaConsultantToolset.IsExecutor(persona) ? ExecutorMaxTurns : MaxTurns,
+            MaxTurns: PersonaConsultantToolset.IsExecutor(persona, specialtyRegistry) ? ExecutorMaxTurns : MaxTurns,
             // Усилие — из контекста (пин PersonaSubagentPin: ячейка персоны, фолбэк — persona.Effort),
             // а не напрямую из персоны: путь запуска берёт усилие выигравшей ячейки (фича tier-effort)
             Effort: context.Effort?.Trim());
@@ -191,7 +192,7 @@ public sealed class PersonaAgentFileGenerator(PersonaPromptBuilder promptBuilder
     }
 
     // Строка маршрутизации: по ней модель решает, когда звать этого сабагента
-    private static string BuildDescription(Persona persona)
+    private string BuildDescription(Persona persona)
     {
         var title = string.IsNullOrWhiteSpace(persona.Role)
             ? persona.Name
@@ -204,7 +205,7 @@ public sealed class PersonaAgentFileGenerator(PersonaPromptBuilder promptBuilder
                   "она не видит текущий разговор. Для вызова в Workflow (скрипт через /workflow " +
                   "или штатный запуск) используй agentType \"" + persona.Handle + "\" — это имя " +
                   "её .md-агента в файловой системе.");
-        var isExecutor = PersonaConsultantToolset.IsExecutor(persona);
+        var isExecutor = PersonaConsultantToolset.IsExecutor(persona, specialtyRegistry);
         if (isExecutor)
             sb.Append(" Исполнитель: может править файлы и запускать команды в рамках задачи.");
         // Нотация oh-my-claudecode: по специальности оркестратор замещает персоной

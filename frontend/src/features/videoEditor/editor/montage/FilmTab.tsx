@@ -355,6 +355,12 @@ export function FilmTab({ ctx, path: pathOverride, editor }: {
       {f.build?.state === 'failed' && (
         <div data-video-build-failed="" style={{ marginTop: SP.sm, fontSize: FS.sm, color: C.warningText }}>Прошлая сборка не получилась: {f.build.error ?? 'причина не пришла'}</div>
       )}
+      {/* Отказ обновления при живом кеше тихим не остаётся: человек видит, что показаны данные из кеша, и причину */}
+      {film.error && (
+        <div data-video-film-read-error="" style={{ marginTop: SP.sm, fontSize: FS.sm, color: C.warningText }}>
+          Фильм показан из кеша — обновление не получилось: {film.error}
+        </div>
+      )}
       <Label aside={<Button size="xs" variant="ghost" leftIcon={ic(ListVideo)} onClick={() => setScript(true)} disabled={!doc.items.length} style={touchH(isMobile)}>Сценарий</Button>}>
         Сцены · {doc.items.length} · {filmClock(doc)}
       </Label>

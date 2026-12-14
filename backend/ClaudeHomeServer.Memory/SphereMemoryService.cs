@@ -57,6 +57,9 @@ public class SphereMemoryService : Knowledge.IKnowledgeSyncParticipant, IDisposa
         _shelf.Add(ownerId, sphereId, text, type, TeamMemorySource.Manual, null, salience, promotedFrom);
 
     // Семантический write-path: при настроенном Dify ищет близкий по смыслу дубль того же типа
+    // B5 (фича «Запрещённые провайдеры в локальных проектах»): признак localProject не передаётся —
+    // сферная полка не проектный скоуп (владелец + сфера), проектного контекста у пути нет;
+    // источник Manual — сжатие в полке пропускается, LLM-вызовов путь не делает.
     public Task<TeamMemoryEntry> AddAsync(string ownerId, string sphereId, string text,
         TeamMemoryType type = TeamMemoryType.Fact, double? salience = null,
         MemoryPromotion? promotedFrom = null) =>

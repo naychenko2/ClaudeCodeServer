@@ -1,6 +1,7 @@
 ﻿using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
@@ -60,7 +61,8 @@ public class SpecialtiesControllerTests : IClassFixture<TestWebApplicationFactor
         var items = (await (await _user.GetAsync("/api/specialties")).Content
             .ReadFromJsonAsync<JsonElement>()).EnumerateArray().ToList();
 
-        items.Should().HaveCount(15);
+        // Каталог: 16 ролей (с двумя локальными ревьюерами) плюс «Не задана».
+        items.Should().HaveCount(SpecialtyCatalog.All.Count);
         foreach (var item in items)
         {
             item.TryGetProperty("icon", out var icon).Should().BeTrue();

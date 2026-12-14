@@ -51,8 +51,8 @@ public class SessionManager : IDisposable, ITeamNotifier, ISessionDirectory,
     // цикл «ядро ↔ вертикаль штаба» без Lazy<T> и без нового Func-канала.
     private readonly TeamCoordinator _teamCoordinator;
     // Хранитель состояния режима (этап 4, шаг 2г-3в, волна А): owning по тому же шаблону,
-    // что _teamCoordinator. Шесть блоков тела штаба (WithTeamState,
-    // BroadcastTeamImplementAsync, NewTeamImplementBudget, TeamImplementSetupError,
+    // что _teamCoordinator. Блоки тела штаба (WithTeamState,
+    // BroadcastTeamImplementAsync, NewMaxWakeups, TeamImplementSetupError,
     // ResolveTeamPlanRoot, GetTeamPlanAsync) переехали сюда; SessionManager держит тонкие
     // обёртки-делегаты, чтобы не переписывать тесты. Седьмой блок,
     // SaveTeamImplementStateAsync, снят в шаге 2г-4 волны 3 — его тело живёт
@@ -230,14 +230,16 @@ public class SessionManager : IDisposable, ITeamNotifier, ISessionDirectory,
     // и реакция на карточку плана. Owning-паттерн (создаётся в конструкторе, в DI
     // переедет на шаге 2г-4).
     private readonly TeamDecisionService _teamDecision;
-    // Квоты и бюджет практики (волна Е): гейт запуска исполнителей и пробуждения штаба
-    // агентом, подъём от чата исполнения к штабу, карточка «бюджет исрасходован».
+    // Пробуждения штаба агентом без прогресса (волна Е; переписан в фиче «Снять бюджетные
+    // лимиты», 12.12.2026 — прежний TeamBudgetService с бюджетом итерации снят):
+    // серия пробуждений (доклад-блокер, chats_send), отпечаток продвижения step-задач,
+    // карточка «координатор крутится без прогресса».
     // Owning-паттерн (создаётся в конструкторе, в DI переедет на шаге 2г-4).
-    private readonly TeamBudgetService _teamBudget;
+    private readonly TeamWakeupService _teamWakeups;
     // Шапка разбора хода штаба и доклад о блокере (волна Ж): HandleTeamTurnCompletedShim
     // (подписчик turn/completed), HandleTeamTurnEndAsync (тело разбора маркеров),
     // RestoreWaveWatchdogIfPaused, TryAutoResolveTeamBlockerAsync, ReportBlockerAsync.
-    // Owning-паттерн по тому же рецепту, что у _teamDecision/_teamBudget.
+    // Owning-паттерн по тому же рецепту, что у _teamDecision/_teamWakeups.
     private readonly TeamTurnCompletionService _teamTurnCompletion;
     // Включение и переключение режима «Командная реализация» (волна Ж): SetTeamImplementAsync
     // и SetTeamImplementAutoAsync. Owning-паттерн по тому же рецепту.
@@ -394,14 +396,15 @@ public class SessionManager : IDisposable, ITeamNotifier, ISessionDirectory,
         _teamDecision = new TeamDecisionService(this, this, _teamHistory, _teamRunState, _teamIntake,
             _personas, _teamState, _teamPlan, loggerFactory.CreateLogger<TeamDecisionService>(),
             tasks, broadcaster);
-        // Квоты и бюджет практики (волна Е). Owning-паттерн (создаётся в конструкторе,
-        // в DI переедет на шаге 2г-4) разрывает цикл «SessionManager хочет TeamBudgetService,
-        // TeamBudgetService хочет SessionManager» — вертикаль видит ядро по прямой ссылке,
-        // а ядро знает о вертикали через поле _teamBudget.
-        _teamBudget = new TeamBudgetService(this, this, _teamRunState, _teamState,
-            loggerFactory.CreateLogger<TeamBudgetService>(), tasks);
+        // Пробуждения штаба без прогресса (волна Е; бюджет итерации снят, 12.12.2026).
+        // Owning-паттерн (создаётся в конструкторе, в DI переедет на шаге 2г-4) разрывает
+        // цикл «SessionManager хочет TeamWakeupService, TeamWakeupService хочет
+        // SessionManager» — вертикаль видит ядро по прямой ссылке,
+        // а ядро знает о вертикали через поле _teamWakeups.
+        _teamWakeups = new TeamWakeupService(this, this, _teamRunState, _teamState,
+            loggerFactory.CreateLogger<TeamWakeupService>(), tasks);
         // Шапка разбора хода штаба и доклад о блокере (волна Ж): owning-паттерн по тому же
-        // рецепту, что у _teamDecision/_teamBudget. Подписчик turn/completed переехал в
+        // рецепту, что у _teamDecision/_teamWakeups. Подписчик turn/completed переехал в
         // вертикаль — шинная подписка ниже регистрирует делегат на метод TeamTurnCompletionService.
         // FeatureStartStore (D1): факт «tasks_start_feature вызван в ходе» для исхода
         // обсуждения. Берётся из контейнера (зарегистрирован в TasksSubsystem); без стора
@@ -410,9 +413,15 @@ public class SessionManager : IDisposable, ITeamNotifier, ISessionDirectory,
             _teamDecision, loggerFactory.CreateLogger<TeamTurnCompletionService>(), tasks,
             services.GetService<FeatureStartStore>());
         // Включение и переключение режима «Командная реализация» (волна Ж): SetTeamImplementAsync
-        // и SetTeamImplementAutoAsync. Owning-паттерн по тому же рецепту, что и _teamBudget.
+        // и SetTeamImplementAutoAsync. Owning-паттерн по тому же рецепту, что и _teamWakeups.
+        // S-IVS: стартер интервью создаётся здесь же (owning-паттерн): DI-экземпляр
+        // FeatureInterviewStarter зависит от SessionManager, а этот конструктор — его
+        // потребитель, резолв из контейнера замкнул бы цикл. Состояния у стартера нет —
+        // второй экземпляр (DI, для FeatureStartContinuationService) эквивалентен.
         _teamEnable = new TeamEnableService(this, this, _teamHistory, _teamRunState, _teamState,
-            loggerFactory.CreateLogger<TeamEnableService>(), tasks);
+            loggerFactory.CreateLogger<TeamEnableService>(), tasks,
+            tasks is null ? null : new FeatureInterviewStarter(tasks, this,
+                loggerFactory.CreateLogger<FeatureInterviewStarter>()));
 
         // Переходный хук «пустая очередь при активном цикле — цикл продолжит директивой»:
         // ядро регистрирует факт, тело цикла живёт здесь до шага 2 (вынос TurnContinuation),
@@ -954,18 +963,19 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         string? effort = null, string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? createdByUserId = null, string? privateToUserId = null,
         string? childSpace = null, string? childSubject = null, string? providerKey = null,
-        string? sessionId = null)
+        bool inheritPair = false, string? sessionId = null, string? personaRouteModel = null)
         => await _creation.CreateAsync(projectId, mode, resumeSessionId, name, model, agentName, effort,
             personaId, taskExecution, taskId, onboardingKind, createdByUserId, privateToUserId,
-            childSpace, childSubject, providerKey, sessionId);
+            childSpace, childSubject, providerKey, inheritPair, sessionId, personaRouteModel);
 
     public async Task<Session> CreateChatAsync(string ownerId, ClaudeMode mode,
         string? resumeSessionId = null, string? name = null, string? model = null, string? effort = null,
         string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? childSpace = null, string? providerKey = null,
-        string? childSubject = null)
+        bool inheritPair = false, string? childSubject = null, string? personaRouteModel = null)
         => await _creation.CreateChatAsync(ownerId, mode, resumeSessionId, name, model, effort,
-            personaId, taskExecution, taskId, onboardingKind, childSpace, providerKey, childSubject);
+            personaId, taskExecution, taskId, onboardingKind, childSpace, providerKey, inheritPair,
+            childSubject, personaRouteModel);
 
     public async Task<Session> CreatePersonaChatAsync(string ownerId, string personaId,
         ClaudeMode mode, string? resumeSessionId = null, string? name = null,
@@ -1253,9 +1263,9 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         string? senderOrigin = null, string? senderChatName = null,
         DeliveryMode mode = DeliveryMode.Preempt,
         bool systemDirective = false, string? senderUserId = null,
-        bool allowTaskExecutorAutoSteer = false)
+        bool allowFencedSteer = false)
         => _intake.SendMessageAndWaitAsync(sessionId, text, timeout, agentDepth, senderPersonaId,
-            senderOrigin, senderChatName, mode, systemDirective, senderUserId, allowTaskExecutorAutoSteer);
+            senderOrigin, senderChatName, mode, systemDirective, senderUserId, allowFencedSteer);
 
 
 
@@ -1353,10 +1363,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
 
     // Доклад о блокере (Э4): в отличие от промежуточного отчёта БУДИТ постановщика — ход
     // запускается сразу. Тело переехало в TeamTurnCompletionService (волна Ж): пробуждение
-    // штаба через `TryConsumeTeamWakeup` с правильным шаблоном карточки при исчерпанной
-    // квоте (Stopped vs BudgetExhausted), компенсация квоты через `RefundTeamWakeup`,
+    // штаба через `TryConsumeTeamWakeup` (серия без прогресса; отказ Stopped или
+    // «крутится без прогресса» с карточкой от TeamWakeupService), компенсация
+    // несостоявшегося вызова через `RefundTeamWakeup`,
     // подъём от чата исполнителя к штабу — собственное дело штабного цикла «блокер»,
-    // и вертикаль владеет единым тестом, чтобы не размазывать развилку «квота выбрана
+    // и вертикаль владеет единым тестом, чтобы не размазывать развилку «серия выбрана
     // vs практика остановлена» между ядром и обёрткой. Обёртка сохранена ради
     // публичной сигнатуры (контроллеры и TaskExecutionService зовут по этому контракту).
     public Task<ReportUpResult> ReportBlockerAsync(string sessionId, string text, string ownerId)
@@ -1372,8 +1383,10 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     public bool HasPendingMessage(string sessionId) => GetPending(sessionId).Count > 0;
 
     // «Прервать ход и доставить ждущее сейчас» (S3-7): тело — в ядре приёма (прерывание
-    // принадлежит той же границе, что и очередь). Фасад — переадресация кнопки карточки.
-    public bool PreemptForPending(string sessionId) => _intake.PreemptForPending(sessionId);
+    // принадлежит той же границе, что и очередь). Фасад — переадресация кнопки карточки;
+    // messageId — перебой ради конкретной записи очереди (без него — голова очереди).
+    public PendingPreemptOutcome PreemptForPending(string sessionId, string? messageId = null)
+        => _intake.PreemptForPending(sessionId, messageId);
 
     // Отменить ожидающее сообщение (S3-7): тело — в ядре приёма (очередь — его владение).
     public Task<bool> CancelPendingAsync(string sessionId, string messageId) => _intake.CancelPendingAsync(sessionId, messageId);
@@ -1751,9 +1764,9 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     public Task<Session?> SetTeamImplementAsync(string sessionId, bool enabled,
         bool autoWaves = true, string? coordinatorPersonaId = null, string? plannerPersonaId = null,
         IReadOnlyCollection<string>? executorPersonaIds = null, string? userId = null,
-        bool coordinatorNoCode = true)
+        bool coordinatorNoCode = true, WorkflowTemplate? routeTemplate = null)
         => _teamEnable.SetTeamImplementAsync(sessionId, enabled, autoWaves, coordinatorPersonaId,
-            plannerPersonaId, executorPersonaIds, userId, coordinatorNoCode);
+            plannerPersonaId, executorPersonaIds, userId, coordinatorNoCode, routeTemplate);
 
     // Причина, по которой режим включать нельзя — до единого хода интервью (B2 приёмки).
     // Тело переехало в TeamStateService (волна А): тонкая обёртка сохраняет публичную
@@ -1791,11 +1804,6 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     internal void RestoreUserMode(string sessionId)
         => _teamState.RestoreUserMode(sessionId);
 
-    // Бюджет итерации из дефолтов плана с optional override из конфига TeamImplement:Max*
-    // Публичный (волна Г): TeamDecisionService.StartTeamWorkAsync зовёт при открытии
-    // свежей итерации в Idle.
-    internal TeamImplementBudget NewTeamImplementBudget() => _teamState.NewTeamImplementBudget();
-
     // Рассылка TeamImplementMessage по группе чата. Тело в TeamStateService. Публичный
     // (волна В): TeamPlanService публикует состояние режима после правки PlanCardId/
     // PlanVersion/Replanning — через тот же канал, что и TeamWaveService.
@@ -1830,6 +1838,14 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         _teamDecision.RespondTeamPlanAsync(sessionId, planId, decision, subtaskId,
             executorPersonaId, userId, feedback);
 
+    // SA1: продолжение после согласования плана версии N — ОДНА функция на обе двери
+    // (хаб «Запустить» и REST-дверь «Согласовать»); тело в TeamDecisionService.
+    // Обёртка — существующий доступ Main → Services/Team (как RespondTeamPlanAsync выше):
+    // TasksController (та же сборка) зовёт её, новый шов не заводится.
+    internal Task<PlanContinuation> ContinueAfterPlanApprovedAsync(string sessionId,
+        string planTaskId, int version, string? actorUserId) =>
+        _teamDecision.ContinueAfterPlanApprovedAsync(sessionId, planTaskId, version, actorUserId);
+
     // Гасим устаревшую карточку и объясняем человеку, почему решение по ней не сработало.
     // Тело — в TeamPlanService (волна В). Обёртка сохранена ради сигнатуры и единого
     // канала: RespondTeamPlanAsync вызывает её в той же ветке, что и раньше.
@@ -1846,6 +1862,16 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // (ветка Edit) вызывают её по тому же контракту.
     internal Task SupersedeCurrentPlanCardAsync(string sessionId, Session session, int nextVersion) =>
         _teamPlan.SupersedeCurrentPlanCardAsync(sessionId, session, nextVersion);
+
+    // P2-6: адаптер plan-задачи (TeamWaveService.TryAdaptPlanTaskAsync) публикует карточку
+    // плана тем же путём, что и план штаба — обёртка по образцу остальных (тело в
+    // TeamPlanService.PublishTeamPlanAsync): версия, файл плана, стадия Confirming и
+    // рассылка TeamPlanMessage — одна точка на оба источника плана.
+    // versionBase — база версии из снимка вызывающего (ревью 04b9d872); null — база
+    // берётся из переданной сессии (адаптер перечитывает состояние под замком волны).
+    internal Task PublishTeamPlanAsync(string sessionId, Session session, TeamImplementPlan plan,
+        bool fromHuman, int? versionBase = null) =>
+        _teamPlan.PublishTeamPlanAsync(sessionId, session, plan, fromHuman, versionBase);
 
     // Обработчики волны переехали в вертикаль (шаг 2г-4, волна 1): их держит
     // TeamCoordinator, а ядро отдаёт его одной ссылкой вместо четырёх публичных
@@ -1866,7 +1892,7 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     internal Composition.FeatureStartService? FeatureStarts =>
         _services?.GetService<Composition.FeatureStartService>();
 
-    // --- Э4: автономный цикл, бюджет и эскалации ---
+    // --- Э4: автономный цикл и эскалации (бюджет итерации снят 12.12.2026) ---
 
     // Сессии с включённым режимом — сторожу зависших волн (TeamWaveWatchdog) и сводкам.
     public IReadOnlyList<Session> GetTeamImplementSessions() =>
@@ -1932,11 +1958,12 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         Func<T, bool> match, Action<T> mutate) where T : StoredMessage =>
         _sessionHistory.MutateStoredAsync(entry, sessionId, match, mutate);
 
-    // Транзакция над состоянием режима: ЕДИНСТВЕННЫЙ способ править счётчики бюджета и
-    // попытки под-задач. Точки записи разнесены по потокам (раздача волны из колбэка
-    // завершения задачи, перевыдача из колбэка провала хода, квота из HTTP-фильтра), а
-    // `int++` не атомарен — частичный лок означал бы потерянные инкременты и нечестный счёт
-    // ровно там, ради чего Э4 и делался. Внутри — только синхронная работа с моделью.
+    // Транзакция над состоянием режима: ЕДИНСТВЕННЫЙ способ править счётчики серии
+    // пробуждений и попытки под-задач. Точки записи разнесены по потокам (раздача
+    // волны из колбэка завершения задачи, перевыдача из колбэка провала хода, пробуждение
+    // из доклада-блокера и chats_send), а `int++` не атомарен — частичный лок означал бы
+    // потерянные инкременты и нечестный счёт ровно там, ради чего Э4 и делался.
+    // Внутри — только синхронная работа с моделью.
     internal T? WithTeamState<T>(string sessionId, Func<SessionTeamImplement, T> mutate) =>
         _teamState.WithTeamState(sessionId, mutate);
 
@@ -1966,8 +1993,9 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         }
     }
 
-    // Синхронный собрат ListOpenEscalationsAsync (S6, фикс-волна): шов для TeamBudgetService/
-    // TeamDecisionService. Тело — в SessionHistory (S3-2); здесь остаётся реализация шва.
+    // Синхронный собрат ListOpenEscalationsAsync (S6, фикс-волна): шов для
+    // TeamWakeupService/TeamDecisionService. Тело — в SessionHistory (S3-2); здесь
+    // остаётся реализация шва.
     IReadOnlyList<TeamEscalation> ITeamHistoryStore.GetOpenTeamEscalationsSync(string sessionId) =>
         _sessionHistory.GetOpenTeamEscalationsSync(sessionId);
 
@@ -2081,42 +2109,89 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         return card?.Escalation;
     }
 
-    // Вердикт квоты запуска исполнителя со штабного хода-реакции (Э4). Enum в Models
-    // (TeamRunQuota) живёт под тем же именем, что и nested SessionManager.TeamRunQuota:
-    // тесты и фильтр DenyOnDelegatedTurn пользуются nested (контракт публичной сигнатуры
-    // ядра), TeamBudgetService — Models (вертикаль не должна ссылаться на ядро через
-    // nested-тип). Каст через (int) безопасен: оба enum'а имеют одинаковые значения.
+    // Вердикт гейта запуска исполнителя со штабного хода-реакции (Э4). Enum в Models
+    // живёт под тем же именем, что и nested SessionManager.TeamRunQuota:
+    // тесты пользуются nested (контракт публичной сигнатуры ядра). Каст через (int)
+    // безопасен: оба enum'а имеют одинаковые значения.
     public enum TeamRunQuota { NotTeamMode, Allowed, Exhausted }
 
-    // Гейт лавины запусков: на реакционном ходу координатора (ответ на доклад исполнителя)
-    // запуск задачи разрешён, ПОКА цел бюджет итерации — запрет заменён квотой, а не снят.
-    // Тело переехало в TeamBudgetService (волна Е). Обёртка сохранена ради публичной
-    // сигнатуры: DenyOnDelegatedTurn.Decide и фильтр OnActionExecuted зовут по этому контракту.
+    // Гейт запуска исполнителей со штабного хода (REST/MCP через DelegatedTurnGate).
+    // Имя историческое («TryConsume»): списаний больше нет — бюджет итерации снят
+    // (фича «Снять бюджетные лимиты», 12.12.2026), метод теперь ЧИСТЫЙ гейт состояний:
+    // «остановлено человеком», стадия (план подтверждён / волна), открытые решающие
+    // карточки. Exhausted в вердикте означает «отказано гейтом», не «кончился бюджет».
     public (TeamRunQuota Verdict, string? Reason) TryConsumeTeamImplementRun(string sessionId, string ownerId)
     {
-        var (v, r) = _teamBudget.TryConsumeTeamImplementRun(sessionId, ownerId);
-        return ((TeamRunQuota)(int)v, r);
+        if (ResolveTeamStabId(sessionId, ownerId) is not { } stabId) return (TeamRunQuota.NotTeamMode, null);
+        if (GetById(stabId) is not { TeamImplement: { } team })
+            return (TeamRunQuota.NotTeamMode, null);
+
+        // C1b1: стадия — через единый читатель (штаб-фича — проекция, легаси — Stage).
+        var stage = TeamStageReader.Read(stabId, team, _teamHistory, _teamRunState, _tasks, _log);
+        string? reason = null;
+        // 1) Stopped — человек сам остановил практику
+        if (team.Stopped)
+            reason = "практика остановлена человеком — новые запуски не идут, пока он не продолжит";
+        // 2) Стадия: запуск доступен только в волне (или в «ждёт решения» — открытых
+        // карточек ниже)
+        else if (stage != TeamImplementStage.AwaitingDecision && stage != TeamImplementStage.Wave)
+            reason = "план ещё не подтверждён человеком — запуск исполнителей доступен только " +
+                     "в стадии волны, единственное согласование — карточка плана";
+
+        // Проверка открытых карточек отдельно от состояния режима: она читает чужое
+        // хранилище. Если в «ждёт решения» все открытые карточки — блокеры, координатор
+        // сам разбирается с ними, и запуск исполнителя не должен отбиваться текстом
+        // про «ждёт вашего решения». Если открытых карточек вообще нет — стадия
+        // «ждёт решения» осталась по инерции, и запуск всё равно разрешён.
+        if (reason is null && stage == TeamImplementStage.AwaitingDecision)
+        {
+            var openCards = _teamHistory.GetOpenTeamEscalationsSync(stabId);
+            // Решающая НЕ-блокер карточка — ждём человека. Блокер — координатор обычно
+            // снимает сам, и гейт обязан это уважать.
+            var hasNonBlockerDecisional = openCards.Any(c =>
+                !c.Kind.IsInformational() && c.Kind != TeamEscalationKind.Blocker);
+            if (hasNonBlockerDecisional)
+                reason = "практика ждёт решения человека по карточке остановки — запуск исполнителей " +
+                         "возобновится, когда он ответит (кнопкой карточки или сообщением в чат)";
+        }
+
+        if (reason is not null) return (TeamRunQuota.Exhausted, reason);
+        return (TeamRunQuota.Allowed, null);
     }
 
-    // Компенсация квоты запуска (m3, второй проход Глеба). Тело в TeamBudgetService.
-    // Обёртка сохранена ради сигнатуры DenyOnDelegatedTurn.OnActionExecuted.
-    public void RefundTeamImplementRun(string sessionId, string ownerId) =>
-        _teamBudget.RefundTeamImplementRun(sessionId, ownerId);
+    // Чат-штаб для запроса: сам чат, если режим включён у него, иначе ближайший предок
+    // в режиме (чат исполнения висит под штабом через вычисляемый ParentSessionId).
+    // null — к режиму запрос отношения не имеет. Шагов немного: иерархия исполнения мелкая.
+    private string? ResolveTeamStabId(string sessionId, string ownerId)
+    {
+        var cur = GetOwned(sessionId, ownerId);
+        for (var steps = 0; cur is not null && steps < 8; steps++)
+        {
+            if (cur.TeamImplement is not null) return cur.Id;
+            if (EffectiveParentSessionId(cur) is not { } parentId) return null;
+            cur = GetOwned(parentId, ownerId);
+        }
+        return null;
+    }
 
-    // Квота пробуждения штаба агентом (Э4). Тело переехало в TeamBudgetService (волна Е):
-    // квота — собственное дело вертикали. Обёртки сохранены ради публичных сигнатур:
-    // ReportBlockerAsync (метод уезжает в волну Ж) и SessionMessagingService.SendAsync
-    // ходят по этому контракту.
+    // Серия пробуждений штаба агентом без прогресса (Э4-наследие; бюджет снят, 12.12.2026).
+    // Тело в TeamWakeupService. Generation — поколение серии на момент списания: уходит
+    // в RefundTeamWakeup, чтобы возврат несостоявшегося вызова НЕ уменьшал счётчик новой
+    // серии, если между списанием и возвратом серию обнулило продвижение шагов.
     // TeamMode=false — чат не штаб: ограничение не наше дело, пропускаем как раньше.
-    public (bool TeamMode, bool Allowed, string? Reason) TryConsumeTeamWakeup(string sessionId) =>
-        _teamBudget.TryConsumeTeamWakeup(sessionId);
+    public (bool TeamMode, bool Allowed, string? Reason, int Generation) TryConsumeTeamWakeup(string sessionId) =>
+        _teamWakeups.TryConsumeTeamWakeup(sessionId);
 
-    // Компенсация квоты пробуждения (m3, второй проход Глеба). Тело в TeamBudgetService.
-    public void RefundTeamWakeup(string sessionId) =>
-        _teamBudget.RefundTeamWakeup(sessionId);
+    // Сервис пробуждений вертикали — для точки сброса серии в TeamDecisionService
+    // (ветка Idle): гашение карточки «координатор крутится» после новой вводной.
+    internal TeamWakeupService TeamWakeups => _teamWakeups;
+
+    // Компенсация несостоявшегося пробуждения. generation — поколение списания.
+    public void RefundTeamWakeup(string sessionId, int generation) =>
+        _teamWakeups.RefundTeamWakeup(sessionId, generation);
 
     // Решение человека по карточке остановки (SessionHub.RespondTeamEscalation).
-    // Тело переехало в TeamDecisionService (волна Д): addBudget / runNext / resume / retryPlan
+    // Тело переехало в TeamDecisionService (волна Д): runNext / resume / retryPlan
     // и остальные ветки — собственное дело вертикали (включая развилку Accumulator/диск,
     // которую спрятал публичный ResolveEscalationAsync в ядре). Обёртка сохранена ради
     // публичной сигнатуры — SessionHub зовёт её по этому контракту.
@@ -2416,7 +2491,10 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         {
             // B1: эпик легаси-штаба, созданный выше, — привязка фичи в той же транзакции
             if (legacyFeatureId is not null) t.FeatureId = legacyFeatureId;
-            t.Budget = NewTeamImplementBudget();
+            // Новая вводная — новая серия пробуждений без прогресса с нуля
+            // (бюджет итерации снят, фича «Снять бюджетные лимиты», 12.12.2026).
+            // Единая точка сброса под локом (доработка B1, пункт 4).
+            TeamWakeupService.ResetSeriesLocked(t);
             // C1c (I5): номер/закрытость/отсечки волны не хранятся — вычисляются из
             // step-задач (TeamStageReader.ReadWave). Обнулять нечего.
             // «Остановить» относилось к прошлой итерации — новая вводная человека её снимает
@@ -2429,12 +2507,25 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
             t.Phase = TeamImplementPhase.Interview;
             t.InterviewRounds = 0;
             t.Replanning = false;
+            // P2-6 (доработка, пункт 1): состояние плана — признаку ТЕКУЩЕЙ итерации. Новая
+            // итерация начинается с чистой карточки: версия плана обнуляется — CAS адаптера
+            // (PlanVersion >= 1, TeamWaveService.cs:939) и гард идущей итерации
+            // (ApprovedPlanVersion > 0, TeamWaveService.cs:920) привязаны к итерации.
+            // PlanCardId НЕ сбрасываем (см. комментарий в ветке Idle TeamDecisionService).
+            t.PlanVersion = 0;
+            t.ApprovedPlanVersion = 0;
             t.FirstIterationOpened = true;
             // Э8-фикс (прод 2026-08-03): счёт вводных — под файловые пути плана, растёт
             // на каждой новой (см. IterationNumber).
             t.IterationNumber++;
             return true;
         });
+        // Новая вводная гасит карточку прошлой серии «координатор крутится без прогресса»
+        // (путь погашения карточки, доработка B1, пункт 3): человек дал новую вводную —
+        // прошлая серия мертва, карточка устарела. Гашение — в фон, приём сообщения его ждёт.
+        FireAndForget(_teamWakeups.AcknowledgeSpinningCardsAsync(sessionId,
+                "новая вводная человека — серия пробуждений начата заново"),
+            $"гашение карточки «координатор крутится без прогресса» ({sessionId})");
         // План-режим ставим ПОСЛЕ смены стадии: ход по этой самой вводной уже уйдёт в CLI
         // с --permission-mode plan, а не со следующего сообщения (ResetTeamIterationOnUserInput
         // зовётся на приёме сообщения, до очереди и до запуска процесса).
@@ -2458,11 +2549,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // Проходим по всем открытым карточкам с этим TaskId (включая блокеры) и гасим через
     // ResolveEscalationAsync; у блокеров — резолюшн-нота «Ответ сообщением».
     // Карточки, чьё решение по сути и есть текст (S5, фикс-волна). Их гасим текстовым
-    // ответом из «ждёт решения». Прочие решающие карточки (BudgetExhausted, WaveGate,
-    // Stopped) оставляем человеку: их кнопка делает серверное действие (поднять потолки,
-    // раздать волну, снять «Стоп»), которое текст заменить не может. У BudgetExhausted
-    // кнопка «Добавить бюджет» — единственный способ поднять потолки, и при погашенной
-    // карточке человек остался бы без неё (прод 2026-09 — зафиксировано Глебом).
+    // ответом из «ждёт решения». Прочие решающие карточки (WaveGate,
+    // Stopped) оставляем человеку: их кнопка делает серверное действие
+    // (раздать волну, снять «Стоп»), которое текст заменить не может.
+    // (BudgetExhausted — легаси-вид, снят 12.12.2026 вместе с бюджетом: открытые
+    // карточки этого вида закрывает нормализация при загрузке истории, в списке нет.)
     private static bool ExtinguishedByMessage(TeamEscalationKind kind) =>
         kind is TeamEscalationKind.Blocker
                 or TeamEscalationKind.TaskFailed
@@ -2479,7 +2570,7 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         if (stage != TeamImplementStage.AwaitingDecision) return;
 
         // S5 (фикс-волна): гасим сообщением ТОЛЬКО карточки, чьё решение и есть текст.
-        // Не-гасимые (BudgetExhausted, WaveGate, Stopped) оставляем открытыми — иначе
+        // Не-гасимые (WaveGate, Stopped) оставляем открытыми — иначе
         // человек теряет серверные кнопки.
         var openCards = await ListOpenEscalationsAsync(sessionId);
         foreach (var card in openCards.Where(c => !c.Kind.IsInformational()
@@ -2703,6 +2794,29 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     bool ITeamRunState.RollbackSilentStallClaim(string sessionId) =>
         _teamRunState.RollbackSilentStallClaim(sessionId);
 
+    // P1-1 (дефект 5b72a084): резерв входа в планирование — рантайм-маркер
+    // SessionEntry.TeamPlanningClaimed под тем же локом состояния (образец — клеймо
+    // тишины выше; реализация в SessionStore, фасад делегирует).
+    bool ITeamRunState.TryClaimTeamPlanning(string sessionId) =>
+        _teamRunState.TryClaimTeamPlanning(sessionId);
+
+    // AR1 (пункт б): метка видимого отказа маркера работы по ключу чат+стадия —
+    // реализация в SessionStore (образец — TryClaimTeamPlanning выше), фасад делегирует.
+    bool ITeamRunState.TryNotifyMarkerRejection(string sessionId, TeamImplementStage stage) =>
+        _teamRunState.TryNotifyMarkerRejection(sessionId, stage);
+
+    bool ITeamRunState.RollbackTeamPlanningClaim(string sessionId) =>
+        _teamRunState.RollbackTeamPlanningClaim(sessionId);
+
+    // SA1: резерв «раздача волны карточки {planId} версии N начата» — делегирование тому же
+    // SessionStore (ключ карточка+версия, R-SA1 B1; образцы — клейма тишины и входа в
+    // планирование выше).
+    bool ITeamRunState.TryClaimTeamWave(string sessionId, string planId, int version) =>
+        _teamRunState.TryClaimTeamWave(sessionId, planId, version);
+
+    bool ITeamRunState.RollbackTeamWaveClaim(string sessionId, string planId, int version) =>
+        _teamRunState.RollbackTeamWaveClaim(sessionId, planId, version);
+
     bool ITeamNotifier.IsSessionBusy(string sessionId)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry)) return false;
@@ -2719,6 +2833,17 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         var stage = TeamStageReader.Read(sessionId, team, _teamHistory, _teamRunState, _tasks, _log);
         var wave = TeamStageReader.ReadWave(sessionId, team, _tasks);
         return (stage, wave.WaveNumber, wave.PlannedWaves);
+    }
+
+    // 2A (шаг фичи «требования фичи и сходимость»): флаг требований этапа интервью для
+    // промпта координатора — тот же реестр задач, что у ReadTeamPromptState (TeamStageReader).
+    // Нет сессии или режима — false: «по ситуации».
+    bool ITeamNotifier.InterviewRequiresRequirements(string sessionId)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var entry)
+            || entry.Info.TeamImplement is not { } team)
+            return false;
+        return TeamStageReader.ReadRequirementsFlag(team.FeatureId, _tasks);
     }
 
     // === Четыре шва данных «штаб → ядро» (этап 4, шаг 2г-3б) ===

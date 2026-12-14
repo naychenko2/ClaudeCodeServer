@@ -22,6 +22,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('../../features/workflowTemplates/api', () => ({
   workflowTemplatesApi: {
+    getWorkflowState: () => Promise.resolve({ mandate: null, pendingRequest: null, history: [], lastChange: null }),
     listTemplates: () => Promise.resolve(api.entries),
     confirmWorkflow: (...a: unknown[]) => api.confirm(...a),
     keepVersion: (...a: unknown[]) => api.keep(...a),

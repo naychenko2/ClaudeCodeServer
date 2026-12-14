@@ -43,7 +43,7 @@ public sealed class PhasePipeline
     // бы снять маркер в окне между проверкой счётчика и записью
     private readonly object _sync = new();
 
-    public PhasePipeline() : this(gate: null, exitGrace: TimeSpan.FromSeconds(10)) { }
+    public PhasePipeline() : this(null, TimeSpan.FromSeconds(10)) { }
 
     // Для тестов: свой экземпляр гейта вместо процесс-глобального и короткая пауза на выход
     internal PhasePipeline(BuildConcurrencyGate? gate, TimeSpan exitGrace)
@@ -203,16 +203,21 @@ public sealed class PhasePipeline
         return limit;
     }
 
-    // Захват слота гейта. Свободно — сразу; иначе onQueued(лимит гейта) и ожидание. null —
-    // оборвано в очереди (отмена или потолок): процесс не запускался
-    public async Task<IDisposable?> AcquireAsync(ProcessSpec spec, Action<int> onQueued, CancellationToken limit)
+    // Захват слота гейта: проба → очередь → освобождение. Свободно — сразу; иначе
+    // onQueued(лимит гейта) и ожидание. null — оборвано в очереди (отмена или потолок):
+    // процесс не запускался. Учёт занятия слота («BuildQueue …») пишет сам гейт: метки
+    // operation и lane уходят ему, учёт один на всех держателей слота — дублирующих
+    // записей здесь нет
+    public async Task<BuildSlot?> AcquireAsync(ProcessSpec spec, Action<int> onQueued, CancellationToken limit,
+        string operation = "other", string lane = "other")
     {
         var gate = Gate;
-        if (gate.TryAcquire(spec) is { } slot) return slot;
+        var slot = gate.TryAcquire(spec, operation, lane);
+        if (slot is not null) return slot;
         onQueued(gate.Limit);
         try
         {
-            return await gate.AcquireAsync(spec, limit);
+            return await gate.AcquireAsync(spec, limit, operation, lane);
         }
         catch (OperationCanceledException)
         {

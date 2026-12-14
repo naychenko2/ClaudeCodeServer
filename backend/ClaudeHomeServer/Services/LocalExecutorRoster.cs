@@ -15,7 +15,7 @@ namespace ClaudeHomeServer.Services;
 // провайдера); второго счёта занятости нет.
 public sealed class LocalExecutorRoster(
     PersonaManager personas, ModelAssignmentResolver models, IModelResolver resolver, LlmProviderRegistry registry,
-    LocalEngineBusyTracker? busy = null)
+    LocalEngineBusyTracker? busy = null, ISpecialtyRegistry? specialtyRegistry = null)
     : ILocalExecutorRoster
 {
     private readonly LocalEngineBusyTracker _busy = busy ?? LocalEngineBusyTracker.Instance;
@@ -60,7 +60,8 @@ public sealed class LocalExecutorRoster(
     }
 
     private IEnumerable<Persona> Executors(string ownerId, string? projectId) =>
-        personas.GetForContext(ownerId, projectId).Where(PersonaConsultantToolset.IsExecutor);
+        personas.GetForContext(ownerId, projectId)
+            .Where(p => PersonaConsultantToolset.IsExecutor(p, specialtyRegistry));
 
     // Ключ включённого локального провайдера модели персоны; null — персона не локальная
     private string? LocalKeyOf(Persona persona, string ownerId)

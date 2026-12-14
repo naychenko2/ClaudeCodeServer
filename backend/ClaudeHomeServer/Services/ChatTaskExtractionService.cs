@@ -39,11 +39,16 @@ public sealed class ChatTaskExtractionService(
         if (string.IsNullOrWhiteSpace(transcript))
             throw new InvalidOperationException("В сессии ещё нет сообщений");
 
+        // B5 (фича «Запрещённые провайдеры в локальных проектах»): локальный ли проект чата —
+        // шаг запрещённого провайдера в цепочке раннера пропускается
+        var localProject = session.ProjectId is { } pid
+            && projects.GetById(pid) is { } project
+            && ProjectCapabilities.IsDeviceBound(project);
         var raw = await cheap.RunAsync(
             Llm.LocalActionCatalog.ChatExtractTasks,
             BuildPrompt(transcript),
             config["Tasks:AiModel"] ?? config["Notes:AiModel"] ?? "haiku",
-            ownerId, ct: ct);
+            ownerId, jsonFormat: null, localProject: localProject, ct: ct);
 
         var result = ParseTasks(raw);
         log.LogInformation(

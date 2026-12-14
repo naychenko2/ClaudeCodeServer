@@ -444,7 +444,7 @@ OpenTelemetry в двух режимах: dev → Aspire Dashboard, prod → Sig
   `run_in_background` харнесса живут внутри процесса CLI и умирают вместе с ним
   ([ADR-013](docs/adr/ADR-013-server-chat-watchdogs.md)).
 
-Командная работа — единый контур фичи: штаб «Командной реализации» привязан к фиче (`SessionTeamImplement.FeatureId`), стадия и волна вычисляются из задач, будильник у фичи один, с бюджетом ([ADR-043](docs/adr/ADR-043-feature-team-unified-loop.md), подробности — [team-implement-mode.md](docs/architecture/team-implement-mode.md)).
+Командная работа — единый контур фичи: штаб «Командной реализации» привязан к фиче (`SessionTeamImplement.FeatureId`), стадия и волна вычисляются из задач, будильник у фичи один: у фич без штаба — накопительный бюджет пробуждений, у штабной — серия без продвижения задач (поправка ADR-043 §4, 12.12.2026) ([ADR-043](docs/adr/ADR-043-feature-team-unified-loop.md), подробности — [team-implement-mode.md](docs/architecture/team-implement-mode.md)).
 Детали каждой фичи — [docs/architecture/features.md](docs/architecture/features.md).
 
 ## Фич-флаги (feature toggles)

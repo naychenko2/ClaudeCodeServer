@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { MessageCircle, Plus } from 'lucide-react';
 import type { AuthState, Session, SkillInfo } from '../types';
 import { api } from '../lib/api';
@@ -13,7 +13,7 @@ import { showToast } from '../lib/toast';
 import { showArchivedToast } from '../lib/archiveToast';
 import { C, FONT, CHAT_COLUMN_W, SPLASH_W, SP } from '../lib/design';
 import { useIsMobile, useWindowWidth, MOBILE_MAX, TABLET_MAX } from '../lib/breakpoints';
-import { Button, Island, IslandScaffold } from '../components/ui';
+import { Button, Island, IslandScaffold, Modal } from '../components/ui';
 import { PageCanvas } from '../components/ui/PageCanvas';
 import { ICON_SIZE } from '../components/ui/icons';
 import type { HubTabValue } from '../components/HubTabs';
@@ -30,8 +30,23 @@ import { IslandSplitter } from '../components/ui/IslandSplitter';
 import { useSessionPanels } from './workspace/useSessionPanels';
 import { chatPanels } from './workspace/panelStackState';
 import { CHAT_KEYS, CHAT_RIGHT_KEYS, chatPanelDefAllowed, keyAllowed, type PanelKey } from './workspace/panelCatalog';
+// M2-E1: мобильная шторка личной области (K1/K3/K4/K6) и билет возврата (K5)
+import { MobilePanelSheet } from './workspace/MobilePanelSheet';
+import {
+  resolveMobilePanels, mobileRailKeys, resolveSheetPanel, setMobileSheetHost,
+  SESSION_PANEL_KEYS, type MobilePanelDeps,
+} from './workspace/mobilePanels';
+import { getPersonalPanelSheet, setPersonalPanelSheet } from '../lib/panelSheetState';
+import { issueReturnTicket } from '../lib/chatReturn';
+import { isSubsystemEnabled } from '../lib/subsystems';
 import { ContextPanelHost } from '../components/generation/ContextPanelHost';
 import { PersonalFilesPanel } from '../features/files/PersonalFilesPanel';
+// Швы W1C/W1L (M2-W3): сессионные тела и личные адаптеры — вход K2 для hosts
+import { sessionPanelBody } from './workspace/mobileBodies/session';
+import { personalFilesBody, personalSoundBody } from './workspace/mobileBodies/personal';
+import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
+import { noteCompanionSwitchIn } from '../hooks/useSession';
+import { isGlobalPersona } from '../lib/personaZone';
 import { REVEAL_PANEL_EVENT, SLOT_WORKSPACE_PANEL_DEF, useSlot } from '../lib/subsystems/registry';
 import type { RevealPanelDetail, WorkspacePanelDefApi, WorkspacePanelDefCtx } from '../lib/subsystems/registryCore';
 import { isGenPanelKey, markGenPanelDismissed } from '../lib/genPanelDismissed';
@@ -276,12 +291,38 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
     return () => window.removeEventListener(NAV_CHANGE_EVENT, sync);
   }, []);
 
+  // E2 (№7, единственный владелец): проектный чат из хаба НЕ открывается в хосте —
+  // он направляется штатным диплинком владельца (App: подтверждение проекта списком,
+  // запись pending, openProject с chatId). Область берётся из СЕССИИ (projectId),
+  // не из вида списка: строки всех трёх видов (список/по проектам/по фичам) и
+  // карман зовут selectChat — одна развилка; быстрый «ключевой чат» вида фич
+  // идёт через lib/openChat.openChatById — тот же адрес владельца. Гонку
+  // двойного тапа и одновременного прихода адреса гасит App (пары «проект/чат» —
+  // один переход); здесь повторный тап по тому же чату отсекается hubRace-
+  // проверкой выше. false — чат личный, ветка не сработала
+  const openProjectChatInWorkspace = (chat: Session): boolean => {
+    if (chat.projectId == null) return false;
+    window.dispatchEvent(new CustomEvent('cc-open-url', {
+      detail: { url: `#/project/${encodeURIComponent(chat.projectId)}/chat/${encodeURIComponent(chat.id)}` },
+    }));
+    return true;
+  };
+
   // Форк «Сменить персону» из открытого чата: App переключает сюда, а мы открываем
   // новый чат по id (список перечитываем, чтобы плашка нового чата появилась сразу).
   useEffect(() => {
     const open = (e: Event) => {
       const chatId = (e as CustomEvent<{ chatId?: string }>).detail?.chatId;
       if (!chatId) return;
+      // hubRace: повторный канал по тому же чату — no-op: один переход по ключу
+      // чата, история не растёт (двойной диспатч уведомления и тапа)
+      if (activeIdRef.current === chatId) return;
+      // E2 (№15, внешний cc-open-chat): проектный чат в хосте не открывается —
+      // область берётся из сессии в загруженном списке и направляется владельцу
+      const known = chatsRef.current.find(c => c.id === chatId);
+      if (known && openProjectChatInWorkspace(known)) return;
+      // K5: смена чата по внешнему каналу — тот же билет ухода, что у selectChat
+      issuePersonalReturn();
       setActiveId(chatId);
       localStorage.setItem(OPEN_CHAT_KEY, chatId);
       navPush({ screen: 'chats', chatId });
@@ -310,7 +351,86 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
     return () => window.removeEventListener('cc-draft-reply', onDraftReply);
   }, []);
 
+  // ===== M2-E1 (K5): билет возврата личного чата при уходе =====
+  // Зеркало списка для колбэка ухода: issuePersonalReturn вызывается из
+  // обработчиков с фиксированными deps и читает актуальные chats через ref.
+  const chatsRef = useRef<Session[]>(chats);
+  chatsRef.current = chats;
+  // Уход из личного чата (назад к списку или переключение на другой чат) выдаёт
+  // ОДИН билет: источник hub, область personal (берётся из сессии: у чата с
+  // проектом личной области нет — она принадлежит проектной вертикали, E2),
+  // фильтр списка, якорь и смещение ленты. Текст в билете не хранится — черновик
+  // живёт только в drafts.ts. Погашение и восстановление позиции — потребитель
+  // (hooks/useChatScroll, K5/S1): билет гасится однократно, позднее применение
+  // отсекается поколением.
+  const mobileChatBoxRef = useRef<HTMLDivElement | null>(null);
+  // Блокер 1 (вердикт 5da70ed9): билет возврата выдаётся ТОЛЬКО на мобильном
+  // экране. Замер ленты опирается на mobileChatBoxRef, который прикреплён лишь
+  // в мобильной ветке: на десктопе замер пуст, и потребитель (useChatScroll
+  // applyReturn с fire=true при монтировании) ставил бы ленту в НОЛЬ и гасил
+  // билет — возврат «назад» (popstate, билет не перезаписывается) после ухода
+  // в другой чат открывал бы чат в НАЧАЛЕ ленты. Десктопные зоны не двигаются.
+  // Зеркало нужно, потому что слушатель cc-open-chat зарегистрирован с пустыми
+  // deps и держит closure первого рендера.
+  const isMobileHostRef = useRef(isMobile);
+  isMobileHostRef.current = isMobile;
+  // Замер ленты по образцу ChatPanel.issueReturnRef: якорь — верхний видимый
+  // [data-feed-index], смещение — scrollTop ленты. Сбой измерения не роняет уход:
+  // билет без якоря — при возвращении чат просто откроется в конце ленты.
+  // Обход через querySelectorAll('div')+фильтр, а не '[data-feed-index]': у
+  // фейкового DOM тестов attribute-селектор в querySelectorAll не поддерживается,
+  // а записи ленты — всегда div'ы (ChatPanel размечает их с data-feed-index).
+  const measurePersonalFeed = (): { anchor?: string; offset?: number } => {
+    const box = mobileChatBoxRef.current;
+    if (!box) return {};
+    try {
+      const scroller = box.querySelector('[data-selection-scope="chat"]');
+      if (!scroller) return {};
+      let anchor: string | undefined;
+      const rootTop = scroller.getBoundingClientRect().top;
+      const nodes = Array.from(scroller.querySelectorAll('div'))
+        .filter(n => n.getAttribute('data-feed-index') != null);
+      for (const n of nodes) {
+        if (n.getBoundingClientRect().top >= rootTop - 1) {
+          anchor = n.getAttribute('data-feed-index') ?? undefined;
+          break;
+        }
+      }
+      return { anchor, offset: (scroller as HTMLElement).scrollTop };
+    } catch { return {}; }
+  };
+  const issuePersonalReturn = () => {
+    // Гейт мобильности (Блокер 1, вердикт 5da70ed9): на десктопе замер пуст
+    // (mobileChatBoxRef не прикреплён), и билет без якоря и смещения уводил бы
+    // ленту чата в ноль при возврате. Десктопу билет не нужен вовсе.
+    if (!isMobileHostRef.current) return;
+    const chat = chatsRef.current.find(c => c.id === activeIdRef.current);
+    // Только личная область: неразрешённый проект личным чатом не считается —
+    // билет чата с проектом принадлежит проектной области (source project, E2)
+    if (!chat || chat.projectId != null) return;
+    const { anchor, offset } = measurePersonalFeed();
+    // Фильтр источника — поиск глобального списка (персистентная копия, тот же
+    // scope 'global', что читает ChatList): «возврат без сброса поиска»
+    issueReturnTicket({
+      sessionId: chat.id,
+      scope: 'personal',
+      source: 'hub',
+      listFilter: loadChatFilters('global').search || undefined,
+      anchorMessageId: anchor,
+      scrollOffset: offset,
+    });
+  };
+
   const selectChat = (chat: Session) => {
+    // hubRace: двойной тап по тому же чату — no-op: один переход по ключу чата,
+    // второй билет не выдаётся и история не растёт
+    if (activeIdRef.current === chat.id) return;
+    // K5: уход из текущего личного чата — билет возврата (замер по СТАРОМУ чату,
+    // до переключения activeId)
+    issuePersonalReturn();
+    // E2 (№7): проектный чат из любого вида списка и кармана — не открывается
+    // в хосте, направляется единственному владельцу (область из сессии)
+    if (openProjectChatInWorkspace(chat)) return;
     // Эфир трогать не надо: развёрнутый кадр занимает центр вместо ленты, но
     // выбор чата его не гасит — кадр сворачивают сами, кнопкой или крестиком,
     // а насильный возврат прервал бы просмотр на полуслове.
@@ -327,6 +447,9 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
   // персоны, — «назад» ведёт в профиль: адрес-источник уходит в App диплинком
   // (тот же канал cc-open-url, что у уведомлений), App смонтирует «Персоны».
   const backToList = () => {
+    // K5: уход личного чата к списку — билет возврата (один на уход; повторный
+    // тап «назад» при уже снятом activeId билета не выдаёт)
+    issuePersonalReturn();
     const originUrl = takeChatBackOrigin(activeId ?? '');
     setActiveId(null);
     localStorage.removeItem(OPEN_CHAT_KEY);
@@ -438,6 +561,175 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
     window.addEventListener(VIDEO_PANEL_EVENT, show);
     return () => window.removeEventListener(VIDEO_PANEL_EVENT, show);
   }, [reveal]);
+  // ===== M2-E1 (K1/K3/K4/K6): шторка панелей ЛИЧНОЙ области на мобиле =====
+  // Состав набора — единственный резолвер (resolveMobilePanels, scope personal):
+  // CHAT_RIGHT_KEYS ∩ chatPanelDefAllowed ∩ доступность вкладов слота ∩ наличие
+  // тела. Проектных ключей у личной области нет по построению; «Локальные модели»
+  // — только админу. Неразрешённый проект личным чатом не считается: шторка
+  // доступна чату без projectId (маршрут проектного чата из хаба — E2).
+  // Состояние панели/высоты — panelSheetState под личным ключом: проектная
+  // запись шторки не перетирается и не подсматривается.
+  const isAdminChat = auth.role === 'admin';
+  const personalPanelDeps = useMemo<MobilePanelDeps>(() => ({
+    isSubsystemEnabled: k => isSubsystemEnabled(k),
+    // Вклад слота (workspace-panel-def): вклад есть и isAvailable истинна
+    // (образец WorkspacePage:927 — у личного projectId null, это сервер)
+    defAvailable: (key: string) => {
+      const d = panelDefs.find(x => x.name === key);
+      return d?.action?.isAvailable?.(null) ?? true;
+    },
+  }), [panelDefs]);
+  const personalEntries = useMemo(() => resolveMobilePanels(
+    { kind: 'personal', session: activeChat, isAdmin: isAdminChat },
+    personalPanelDeps,
+  ), [activeChat, isAdminChat, personalPanelDeps]);
+  // Сессионные тела W1C (План/Агенты/Персона): артефакты личного чата —
+  // подписка ХОСТА (у тела второй подписки нет, контракт mobileBodies/session).
+  // Личный чат: projectId не передаётся — лента едет через api.chats
+  const personalArtifacts = useSessionArtifacts(activeChat?.id ?? null, undefined, '', null);
+  // Зеркала набора и чата для колбэков: ensurePersonalPanel зовётся из слушателя
+  // события с фиксированными deps, актуальные значения читает через ref
+  // (образец WorkspacePage sheetEntriesRef/mobileRevealRef)
+  const personalEntriesRef = useRef(personalEntries);
+  personalEntriesRef.current = personalEntries;
+  const activeChatRef = useRef(activeChat);
+  activeChatRef.current = activeChat;
+
+  const [personalSheetOpen, setPersonalSheetOpen] = useState(false);
+  const [personalSheetMode, setPersonalSheetMode] = useState<'panel' | 'all'>('panel');
+  const [personalSheetPanel, setPersonalSheetPanel] = useState(() => getPersonalPanelSheet().panel);
+  // «Локальные модели» из каталога шторки — модалка (K2: presentation modal),
+  // та же, что в воркспейсе («Ферма»), а не тело шторки
+  const [localModelSheetOpen, setLocalModelSheetOpen] = useState(false);
+  const localModelDef = panelDefs.find(x => x.name === 'localModel');
+  // Шторка привязана к чату: смена/удаление чата закрывает её — панель принадлежит
+  // прежнему чату (K4: сессионная панель в другом чате не восстанавливается)
+  useEffect(() => {
+    setPersonalSheetOpen(false);
+    setLocalModelSheetOpen(false);
+  }, [activeId]);
+
+  // K6: пока мобильный личный хост смонтирован, показ ведёт его шторка —
+  // ContextSheet своих слушателей REVEAL не обрабатывает (иначе два слушателя
+  // дают двойное открытие; разрез §2 K6). Десктопные зоны флагом не закрыты.
+  // E2 (регресс ревью E1): флаг поднимается ТОЛЬКО пока активный чат личный —
+  // у чата с projectId в хабе нет личного host- шторки (ensurePersonalPanel
+  // проект отвергает), и флаг закрывал бы слушатель ContextSheet, оставляя
+  // REVEAL без хозяина. Смена чата (личный ↔ проектный) снимает и поднимает
+  // флаг тем же эффектом — очистка по зависимостям.
+  const k6PersonalHost = isMobile && activeChat?.projectId == null;
+  useEffect(() => {
+    if (!k6PersonalHost) return;
+    setMobileSheetHost(true);
+    return () => setMobileSheetHost(false);
+  }, [k6PersonalHost]);
+
+  // E2 (№15, холодная загрузка и восстановление): cc_open_chat / #/chats/{id} /
+  // popstate на снимке могут помнить ПРОЕКТНЫЙ чат — хост его не держит. Пока
+  // список не загружен (activeChat null), проверять нечего; после — чат
+  // направляется владельцу тем же каналом, что тап по списку. Эффект стоит
+  // ПОСЛЕ эффекта K6: в том же коммите флаг хоста уже опущен для проектного
+  // чата — передача не застаёт хост с поднятым флагом. Запись хоста
+  // сворачивается в список (navReplace без chatId): адрес, обещавший чат, не
+  // остаётся под проектной записью — «назад» возвращает в безопасный список,
+  // а не в чат, который хост не открывает (иначе возврат зацикливался бы
+  // с повторным направлением)
+  useEffect(() => {
+    const chat = chats.find(c => c.id === activeId);
+    if (!chat || chat.projectId == null) return;
+    setActiveId(null);
+    localStorage.removeItem(OPEN_CHAT_KEY);
+    if (getNav()?.chatId) navReplace({ screen: 'chats' });
+    openProjectChatInWorkspace(chat);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- openProjectChatInWorkspace чистая:
+    // триггеры — загрузка списка и смена активного чата
+  }, [chats, activeId]);
+
+  // Кнопка «Панели» (onOpenPanels): шторка с сохранённой панелью. K4: сохранённый
+  // ключ открывается, только если он в РАЗРЕШЁННОМ наборе; сессионная панель —
+  // только в том же чате; недействительный ключ откатывается на первый разрешённый.
+  // Пустой набор — слой не открывается. Пустой чат (0 сообщений) — как и чат
+  // после ответа: гейта по messageCount у мобильной шторки нет (десктопная
+  // правая зона скрыта для пустого чата — это её правило, не общее).
+  const openPersonalPanelSheet = () => {
+    const chat = activeChatRef.current;
+    if (!chat || chat.projectId != null) return;
+    const entries = personalEntriesRef.current;
+    if (entries.length === 0) return;
+    const saved = getPersonalPanelSheet();
+    const panel = resolveSheetPanel(saved.panel, saved.sessionId, entries, chat.id);
+    const sessionId = SESSION_PANEL_KEYS.includes(panel) ? chat.id : null;
+    if (panel !== saved.panel || sessionId !== saved.sessionId) setPersonalPanelSheet({ panel, sessionId });
+    setPersonalSheetMode('panel');
+    setPersonalSheetPanel(panel);
+    setPersonalSheetOpen(true);
+  };
+  const closePersonalPanelSheet = () => setPersonalSheetOpen(false);
+
+  // Внешний показ панели (REVEAL_PANEL_EVENT, путь 9/10 разреза) на мобиле ведёт
+  // шторка — ЕДИНСТВЕННАЯ точка входа. Инварианты (hubGate): ключа нет в
+  // разрешённом наборе — 0 открытий и 0 запросов тел; запрос с сессией другого
+  // чата отбрасывается; неразрешённый проект личным чатом не считается.
+  const ensurePersonalPanel = (key: string, reqSessionId: string | null) => {
+    const chat = activeChatRef.current;
+    if (!chat || chat.projectId != null) return;
+    if (reqSessionId && reqSessionId !== chat.id) return;
+    const entry = personalEntriesRef.current.find(e => e.key === key);
+    // Инвариант «только разрешённое»: ключа нет в наборе — ничего не делаем
+    if (!entry) return;
+    if (entry?.presentation === 'modal') {
+      if (key === 'localModel') setLocalModelSheetOpen(true);
+      return;
+    }
+    setPersonalSheetMode('panel');
+    setPersonalSheetPanel(key);
+    setPersonalPanelSheet({ panel: key, sessionId: SESSION_PANEL_KEYS.includes(key) ? chat.id : null });
+    setPersonalSheetOpen(true);
+  };
+  const ensurePersonalPanelRef = useRef(ensurePersonalPanel);
+  ensurePersonalPanelRef.current = ensurePersonalPanel;
+
+  // Тела мобильных панелей личной области (швы W1C/W1L подключены):
+  //  • «Мои файлы» — тело адаптера personalFilesBody (папка «Личного», isMobile);
+  //  • «Контекст» — ContextPanelHost в мобильной раскладке (оболочка вклада нет);
+  //  • «План»/«Агенты»/«Персона» (W1C) — тот же вход sessionPanelBody, что у
+  //    реестра K2, но область ЛИЧНАЯ; допуск sessionGate внутри тела — прямой
+  //    переход из сохранённой раскладки его не обходит;
+  //  • «Звук из Личного» (W1L) — листовое тело вклада audioEditor (layout='sheet').
+  // Свой заголовок тела не рисуют — его даёт общая шапка шторки.
+  const renderPersonalSheetBody = (key: string): ReactNode => {
+    const chat = activeChatRef.current;
+    if (!chat) return null;
+    if (key === 'files') return personalFilesBody(chat.id);
+    if (key === 'chatContext') return <ContextPanelHost session={chat} project={null} isMobile embedded layout="column" />;
+    if (key === 'plan' || key === 'agents' || key === 'context') {
+      return sessionPanelBody(key, {
+        area: { kind: 'personal' },
+        session: chat,
+        artifacts: personalArtifacts,
+        // Собеседники личного чата — глобальные персоны (контракт W1C)
+        personas: personas.filter(isGlobalPersona),
+        // Выбор собеседника применяет хозяин тем же обновлением, что и ChatPanel
+        onSessionUpdated: handleChatEdited,
+        // Разделитель смены и заморозка автора прежних live-реплик (M2-W3д,
+        // пункт 3): тот же вызов, что у ChatPanel.handleCompanionChange
+        onCompanionSwitch: (label, prevPersonaId) => {
+          noteCompanionSwitchIn(chat.id, label, prevPersonaId);
+        },
+        requestReturn: closePersonalPanelSheet,
+        // Тап без перехода (onGoToTurn хост не даёт) — шторка закрывается
+        closeSheet: closePersonalPanelSheet,
+      });
+    }
+    if (key === 'personal-sound') {
+      return personalSoundBody({
+        projectId: null, sessionId: chat.id, isMobile: true,
+        onClose: closePersonalPanelSheet,
+      });
+    }
+    return null;
+  };
+
   // Показ панели правой зоны по просьбе подсистемы (revealWorkspacePanel): чужие
   // ключи — проектные панели вроде «Персонажей» — здесь пропускаются. Вкладку
   // detail.tab панель разбирает сама.
@@ -445,13 +737,24 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
   // обязана появиться и в нём («＋» → Звук/Картинка в новом чате): запрос держит
   // зону на экране до смены чата
   const [genZoneFor, setGenZoneFor] = useState<string | null>(null);
+  // K6: зеркало флага хоста для слушателя — присваивается при рендере, читается
+  // в момент события. Мобила — показ ведёт личная шторка (один слушатель,
+  // десктопные зоны не двигаются), десктоп — правая зона как прежде.
+  const mobileHostRef = useRef(false);
+  mobileHostRef.current = isMobile;
   useEffect(() => {
     const onReveal = (e: Event) => {
       const d = (e as CustomEvent<Partial<RevealPanelDetail>>).detail;
-      const key = d?.key as PanelKey | undefined;
-      if (!key || !keyAllowed(key, chatRight)) return;
-      if (isGenPanelKey(key)) setGenZoneFor(activeId);
-      reveal(key);
+      const key = d?.key;
+      if (!key) return;
+      if (mobileHostRef.current) {
+        ensurePersonalPanelRef.current(key, d?.sessionId ?? null);
+        return;
+      }
+      const pk = key as PanelKey;
+      if (!keyAllowed(pk, chatRight)) return;
+      if (isGenPanelKey(pk)) setGenZoneFor(activeId);
+      reveal(pk);
     };
     window.addEventListener(REVEAL_PANEL_EVENT, onReveal);
     return () => window.removeEventListener(REVEAL_PANEL_EVENT, onReveal);
@@ -519,7 +822,12 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
   // Чат удалён — убрать из списка; если был активным — вернуться к списку
   const handleChatDeleted = (id: string) => {
     setChats(prev => prev.filter(c => c.id !== id));
-    if (activeId === id) backToList();
+    if (activeId === id) {
+      // Зеркало списка синхронно: backToList выдаёт билет ухода, а удалённому
+      // чату билета не будет — в списке его уже нет
+      chatsRef.current = chatsRef.current.filter(c => c.id !== id);
+      backToList();
+    }
   };
 
   // Убрать чат в архив или вернуть из архива (пункт меню карточки и кнопка в шапке).
@@ -550,7 +858,7 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
       // Дудл-фон и на мобиле: виден под лентой чата и в пустых состояниях
       <PageCanvas>
         {activeChat ? (
-          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative' }}>
+          <div ref={mobileChatBoxRef} style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative' }}>
             <ChatPanel
               key={activeChat.id}
               session={activeChat}
@@ -563,6 +871,10 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
               onSessionUpdated={handleChatEdited}
               onWorkflowRunning={handleWorkflowRunning}
               availableChatIds={availableChatIds}
+              // M2-E1: «Панели» — вход в шторку ЛИЧНОЙ области (K1/K3). Неразрешённый
+              // проект личным чатом не считается: у чата с projectId кнопки нет —
+              // проектный маршрут из хаба даёт E2
+              onOpenPanels={activeChat.projectId == null ? openPersonalPanelSheet : undefined}
               // Ч1: карман по тапу на название — роль прежней шторки «Недавние»
               // (ChatSwitcherSheet). В хабе проекта нет: имя кармана — «Чаты», дерево
               // — весь список хаба, «Все чаты» уводит на список (вершина стека таба)
@@ -575,6 +887,42 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
                 onAllChats: backToList,
               }}
             />
+            {/* M2-E1 (K3): шторка панелей личной области — тот же компонент, что у
+                проекта, но набор из personal-резолвера (K1), состояние — из личного
+                ключа panelSheetState (K4), тела — личные (K2). Один слой на чат. */}
+            {personalSheetOpen && activeChat.projectId == null && (
+              <MobilePanelSheet
+                entries={personalEntries}
+                railKeys={mobileRailKeys({ kind: 'personal', session: activeChat, isAdmin: isAdminChat }, personalEntries)}
+                mode={personalSheetMode}
+                onMode={setPersonalSheetMode}
+                panel={personalSheetPanel}
+                onPanel={k => {
+                  const entry = personalEntries.find(e => e.key === k);
+                  // K2: модалка каталога («Локальные модели») ведёт В ту же модалку,
+                  // а не в тело шторки — как в воркспейсе
+                  if (entry?.presentation === 'modal') {
+                    if (k === 'localModel') setLocalModelSheetOpen(true);
+                    return;
+                  }
+                  setPersonalPanelSheet({ panel: k, sessionId: SESSION_PANEL_KEYS.includes(k) ? activeChat.id : null });
+                  setPersonalSheetPanel(k);
+                }}
+                onClose={closePersonalPanelSheet}
+                badges={{}}
+                defaultHeight={getPersonalPanelSheet().height}
+                onHeightChange={h => setPersonalPanelSheet({ height: h })}
+                renderBody={renderPersonalSheetBody}
+                ariaLabel="Панели"
+              />
+            )}
+            {/* «Локальные модели» — модалка из каталога шторки (только админ:
+                chatPanelDefAllowed), тело — вклад слота, projectId null (сервер) */}
+            {localModelSheetOpen && activeChat.projectId == null && localModelDef?.render && (
+              <Modal title="Ферма" onClose={() => setLocalModelSheetOpen(false)}>
+                {localModelDef.render({ projectId: null, sessionId: activeChat.id, isMobile: true, onClose: () => setLocalModelSheetOpen(false) })}
+              </Modal>
+            )}
           </div>
         ) : (
           <>

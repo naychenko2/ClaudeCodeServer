@@ -57,11 +57,22 @@ public static class LocalMediaRegistration
         // Шов для поставщика «Локальные модели» редактора картинок (модуль ImageEditor):
         // маршрутизатор по режиму поставщика — comfy → ComfyUI, gateway → шлюз, off → недоступно
         services.AddSingleton<ClaudeHomeServer.Services.ImageEditor.ILocalImageMedia, LocalImageMediaRouter>();
-        // Шов локальных аудио-моделей для модуля «Звук» (ADR-021) — только локальный адаптер
-        services.AddSingleton<ClaudeHomeServer.Services.Media.ILocalAudioMedia, LocalAudioMediaAdapter>();
-        // Шов локальной съёмки видео для модуля «Видео» (ADR-022)
+        // Шов локальных аудио-моделей для модуля «Звук» (ADR-021): маршрутизатор по режиму
+        // поставщика (М6, по образцу видео М4) — comfy → ComfyUI, gateway → медиа-шлюз v2,
+        // off → недоступно. Локальный адаптер регистрируется КОНКРЕТНЫМ типом: его берут
+        // роутер и DI-проверка монитора (LocalMediaDiTests)
+        services.AddSingleton<LocalAudioMediaAdapter>();
+        services.AddSingleton<RemoteAudioMediaAdapter>();
+        services.AddSingleton<LocalAudioMediaRouter>();
+        services.AddSingleton<ClaudeHomeServer.Services.Media.ILocalAudioMedia>(sp => sp.GetRequiredService<LocalAudioMediaRouter>());
+        // Шов локальной съёмки видео для модуля «Видео» (ADR-022): маршрутизатор по режиму
+        // поставщика (М4, по образцу картинок) — comfy → ComfyUI, gateway → медиа-шлюз v2,
+        // off → недоступно. Локальный адаптер регистрируется КОНКРЕТНЫМ типом: его берут
+        // роутер и LocalMediaCollector (Sweep)
         services.AddSingleton<LocalVideoMediaAdapter>();
-        services.AddSingleton<ClaudeHomeServer.Services.Media.ILocalVideoMedia>(sp => sp.GetRequiredService<LocalVideoMediaAdapter>());
+        services.AddSingleton<RemoteVideoMediaAdapter>();
+        services.AddSingleton<LocalVideoMediaRouter>();
+        services.AddSingleton<ClaudeHomeServer.Services.Media.ILocalVideoMedia>(sp => sp.GetRequiredService<LocalVideoMediaRouter>());
         // Шов обучения LoRA персонажа (ADR-026): потребитель берёт его необязательным параметром, без Images он null
         services.AddSingleton<ClaudeHomeServer.Services.ImageEditor.ILocalLoraTrainer, LocalLoraTrainerAdapter>();
         // Монтаж без ИИ (IAudioDsp/IVideoDsp) здесь НЕ регистрируется: это не генерация картинок,

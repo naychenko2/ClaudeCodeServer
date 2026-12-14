@@ -17,52 +17,50 @@ import {
 } from '../lib/teamImplement';
 import { TeamPlanningIndicator } from '../components/chat/TeamPlanningIndicator';
 import { EscalationStickyBanner, findOpenEscalations } from '../components/chat/EscalationStickyBanner';
+import { TeamImplementBadge } from '../features/team/TeamImplementBadge';
 import type { ServerMessage } from '../types';
 import { C, FS, FONT, R, SP } from '../lib/design';
 
-const BUDGET = {
-  tasksUsed: 0, wavesUsed: 0, runsUsed: 0, retriesUsed: 0, wakeupsUsed: 0,
-  maxTasks: 6, maxWaves: 4, maxRuns: 20, maxRetries: 3, maxWakeups: 3,
-};
-
-// Те же поля, что у wire-событий бэкенда (Protocol/ServerMessage.cs)
+// Те же поля, что у wire-событий бэкенда (Protocol/ServerMessage.cs).
+// Бюджет итерации снят (фича «Снять бюджетные лимиты», 12.12.2026): в событиях
+// team_implement поля budget больше нет
 const MSG = {
   planning: {
     type: 'team_implement', active: true, stage: 'planning', waveNumber: 0,
     autoWaves: true, coordinatorPersonaId: 'p-coord', plannerPersonaId: 'p-plan',
-    executorPersonaIds: ['p-exec'], budget: BUDGET, planCardId: null, modeLocked: true,
+    executorPersonaIds: ['p-exec'], planCardId: null, modeLocked: true,
   },
   awaitingDecision: {
     // Кнопка для проверки новой полосы: стадия awaitingDecision — на ней открытые
     // карточки эскалации прорастают в полосу. Без этой стадии полоса не рисуется
     type: 'team_implement', active: true, stage: 'awaitingDecision', waveNumber: 1,
     autoWaves: true, coordinatorPersonaId: 'p-coord', plannerPersonaId: 'p-plan',
-    executorPersonaIds: ['p-exec'], budget: BUDGET, planCardId: 'plan-1', modeLocked: false,
+    executorPersonaIds: ['p-exec'], planCardId: 'plan-1', modeLocked: false,
   },
   interview: {
     // Для карточек needsClarification: стадия interview — единственное, на которой
     // такие карточки считаются открытыми по новому предикату
     type: 'team_implement', active: true, stage: 'interview', waveNumber: 0,
     autoWaves: true, coordinatorPersonaId: 'p-coord', plannerPersonaId: 'p-plan',
-    executorPersonaIds: [], budget: BUDGET, planCardId: null, modeLocked: true,
+    executorPersonaIds: [], planCardId: null, modeLocked: true,
   },
   // «Сбросить стадию»: выключает режим (active=false). Полоса не рисуется,
   // даже если открытая карточка есть — режима нет, «ждать вашего решения» нечего
   implementOff: {
     type: 'team_implement', active: false, stage: null, waveNumber: 0,
     autoWaves: true, coordinatorPersonaId: null, plannerPersonaId: null,
-    executorPersonaIds: [], budget: null, planCardId: null, modeLocked: false,
+    executorPersonaIds: [], planCardId: null, modeLocked: false,
   },
   planningNewPlanner: {
     // После правки бэка: тот же стади-планинг + plannerPersonaId уже заполнен
     type: 'team_implement', active: true, stage: 'planning', waveNumber: 0,
     autoWaves: true, coordinatorPersonaId: 'p-coord', plannerPersonaId: 'p-planner-2',
-    executorPersonaIds: ['p-exec'], budget: BUDGET, planCardId: null, modeLocked: true,
+    executorPersonaIds: ['p-exec'], planCardId: null, modeLocked: true,
   },
   confirming: {
     type: 'team_implement', active: true, stage: 'confirming', waveNumber: 0,
     autoWaves: true, coordinatorPersonaId: 'p-coord', plannerPersonaId: 'p-plan',
-    executorPersonaIds: ['p-exec'], budget: BUDGET, planCardId: 'plan-1', modeLocked: false,
+    executorPersonaIds: ['p-exec'], planCardId: 'plan-1', modeLocked: false,
   },
   // Транзитное событие team_planning (новое поле personaId). Симулирует бэкенд,
   // протащивший ResolvePlanner в BroadcastTeamPlanningStartedAsync
@@ -115,7 +113,11 @@ const MSG = {
     actions: [{ id: 'explain', label: 'Объяснить подробнее' }],
     taskId: 'task-7', wave: 1, resolved: false, chosenActionId: null,
   },
-  escalationBudget: {
+  // Карточка СНЯТОГО вида из старой истории: бюджет итерации убран
+  // (фича «Снять бюджетные лимиты», 12.12.2026), но в транскриптах остался вид
+  // budgetExhausted С действиями. Живой бэкенд такое не шлёт — сценарий проверяет,
+  // что незнакомый вид показывается текстом, без кнопок и полей ответа
+  escalationLegacy: {
     type: 'team_escalation', escalationId: 'esc-3', kind: 'budgetExhausted',
     title: 'Бюджет итерации исчерпан: задачи 12 из 12, волны 4 из 4',
     details: 'Продолжать нечем — поднимите бюджет или завершите итерацию.',
@@ -268,7 +270,7 @@ export function TeamPlanSimPage() {
           <SimButton label="plan-failed" onClick={() => dispatch(wireMsg(MSG.escalationOpen as unknown as ServerMessage))} />
           <SimButton label="escalation-resolve" onClick={() => dispatch(wireMsg(MSG.escalationResolved as unknown as ServerMessage))} />
           <SimButton label="add-second-escalation" onClick={() => dispatch(wireMsg(MSG.escalationBlocker as unknown as ServerMessage))} />
-          <SimButton label="add-third-escalation" onClick={() => dispatch(wireMsg(MSG.escalationBudget as unknown as ServerMessage))} />
+          <SimButton label="add-legacy-escalation" onClick={() => dispatch(wireMsg(MSG.escalationLegacy as unknown as ServerMessage))} />
           <SimButton label="reset" onClick={() => dispatch(RESET)} />
         </div>
 
@@ -382,6 +384,30 @@ export function TeamPlanSimPage() {
 
           {showIndicator && <TeamPlanningIndicator persona={plannerPersona} />}
         </div>
+
+        {/* Бейдж режима из state.teamImplement — после снятия бюджета (фича
+            «Снять бюджетные лимиты», 12.12.2026) рисуется без строк расхода:
+            визуальная проверка на этом же маршруте, 360/1280 px */}
+        {state.teamImplement?.active && (
+          <div data-testid="sim-badge" style={{ display: 'flex', justifyContent: 'flex-start' }}>
+            <TeamImplementBadge
+              state={state.teamImplement}
+              chatMode="auto"
+              onToggleAuto={() => {
+                const cur = state.teamImplement;
+                if (!cur) return;
+                dispatch(wireMsg({
+                  type: 'team_implement', active: true, stage: cur.stage, waveNumber: cur.waveNumber,
+                  plannedWaves: cur.plannedWaves, autoWaves: !cur.autoWaves,
+                  coordinatorPersonaId: cur.coordinatorPersonaId, plannerPersonaId: cur.plannerPersonaId,
+                  executorPersonaIds: cur.executorPersonaIds, planCardId: cur.planCardId,
+                  modeLocked: cur.modeLocked, planVersion: cur.planVersion,
+                } as unknown as ServerMessage));
+              }}
+              onDisable={() => dispatch(wireMsg(MSG.implementOff as unknown as ServerMessage))}
+            />
+          </div>
+        )}
 
         {/* Закреплённая полоса над композером + сам «композер» */}
         <div style={{

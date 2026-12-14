@@ -100,10 +100,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     // лечится — соседняя модель пойдёт тем же путём). null (тесты/без DI) — прежнее поведение.
     private readonly IEgressProbe? _egress;
     // Pre-flight проба локального эндпоинта (LocalEndpointProbe). Отличает «локальный
-    // llama.cpp/vLLM выключен» от «облачный провайдер упал»: локальный Down → сразу
-    // понятная красная карточка (TurnFailureText.LocalModelDown), без шагов цепочки —
-    // сосед-облако всё равно не починит мёртвый эндпоинт. null (тесты/без DI) — проба
-    // выключена, прежнее поведение (Unreachable → цепочка).
+    // llama.cpp/vLLM выключен» от «облачный провайдер упал»: локальный Down на стартовой
+    // паре → старт на первом живом шаге цепочки (мёртв эндпоинт, а не разговор); живых
+    // шагов нет — понятная красная карточка (TurnFailureText.LocalModelDown). null
+    // (тесты/без DI) — проба выключена, прежнее поведение (Unreachable → цепочка).
     private readonly ILocalEndpointProbe? _localProbe;
     // Гейт допуска ходов к локальному движку (потолок N, очередь FIFO, таймаут). Слот держит
     // ПОПЫТКА на локальном провайдере, а не ход целиком. null (тесты/без DI) — допуска нет.
@@ -126,6 +126,12 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     // steerId); false — отказ постановки (QueueFull): id считается Lost. null (тесты без
     // SessionManager) — восстановления нет, недоказанные id считаются Lost без попытки.
     private readonly Func<string, string, Task<bool>>? _restoreSteer;
+    // Проектный допуск провайдеров (фича «Запрещённые провайдеры в локальных проектах», B2):
+    // предикат допуска по КЛЮЧУ ПРОВАЙДЕРА (хвост ревью B1), строит фабрику из единого
+    // LlmProviderAvailability.IsAllowedInProject. Замыкание есть — чат в ЛОКАЛЬНОМ проекте и
+    // проверка подана; null (серверный проект, тесты) — проверок нет. Запрет — настройка, а не
+    // наблюдение: в ProviderHealthRegistry НЕ пишем (хвост ревью B1) и fail-open по нему нет.
+    private readonly Func<string?, bool>? _projectPolicy;
     // Транскрипт чата на диске сервера. false — локальный проект (ADR-016): транскрипт на
     // устройстве в единственном профиле CLI, провайдера выбирает шлюз — переносить нечего
     private readonly bool _transcriptOnServer;
@@ -174,8 +180,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         LocalEngineBusyTracker? localGate = null,
         Func<TurnStartTimings>? startTimings = null,
         Func<(int Calls, long MsTotal)?>? drainTimings = null,
-        Func<string, string, Task<bool>>? restoreSteer = null)
+        Func<string, string, Task<bool>>? restoreSteer = null,
+        Func<string?, bool>? projectPolicy = null)
     {
+        _projectPolicy = projectPolicy;
         _isChildTurn = isChildTurn;
         _startTimings = startTimings;
         _drainTimings = drainTimings;
@@ -488,14 +496,23 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 // переживает сам. Вниз сообщение не идёт никогда.
                 lock (turn.Sync)
                 {
-                    if (turn.Settled || turn.AttemptResolved || !ShouldAbortRetryWait(ar)) return Task.CompletedTask;
+                    if (turn.Settled || turn.AttemptResolved) return Task.CompletedTask;
+                    // Время «сброса» = пауза, названная провайдером (Retry-After). Пишется НЕЗАВИСИМО
+                    // от того, сработал ли обрыв (фолбэки-д2, major ревью R-ПП): CLI сообщает
+                    // Retry-After и на короткую паузу, которую пережил сам (инцидент 2026-12-12:
+                    // 5153 мс под порогом 12 с), и если повтор затем вернёт финальный 5xx,
+                    // health-блок возьмёт настоящий срок из хода, а не фиксированный
+                    // CooldownMinutes — 503, глушивший движок на секунды, не должен глохнуть
+                    // пять минут. Набор статусов тот же, что у обрыва (429/5xx): прочие ничего
+                    // не обещают. Подписка пула Claude: пул пропустит её ровно на столько,
+                    // сколько просил провайдер, а не на DefaultExhaustion (30 мин) — короткий 429
+                    // с Retry-After не выводит живую подписку из пула на полчаса.
+                    if (HasProviderRetryStatus(ar))
+                        turn.RateLimitResetsAt ??= DateTime.UtcNow.AddMilliseconds(ar.DelayMs)
+                            .ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+                    if (!ShouldAbortRetryWait(ar)) return Task.CompletedTask;
                     turn.RetryAbortStatus = ar.Status;
                     turn.RetryAbortDelayMs = ar.DelayMs;
-                    // Время «сброса» = обещанная пауза: подписку пула Claude пул пропустит ровно на
-                    // столько, сколько просил провайдер, а не на DefaultExhaustion (30 мин) —
-                    // короткий 429 с Retry-After не выводит живую подписку из пула на полчаса.
-                    turn.RateLimitResetsAt ??= DateTime.UtcNow.AddMilliseconds(ar.DelayMs)
-                        .ToString("o", System.Globalization.CultureInfo.InvariantCulture);
                     var raw = $"API Error: {ar.Status} · CLI собирался ждать повтор {ar.DelayMs} мс "
                         + $"(попытка {ar.Attempt}, {ar.Error ?? "—"}) — попытка прервана сервером, порог {_providers?.AbortRetryDelayMs} мс";
                     turn.NoteErrorText(raw);
@@ -779,13 +796,116 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         // Освобождается по концу попытки, перед переходом на следующую пару и в finally.
         IDisposable? attemptSlot = null;
 
+        // «Стоп» во время await-окна стартовых блоков (проба CheckAsync и StepLocalDownAsync
+        // в поисковых циклах (0)/(а1)/(б)/(в)): Interrupt() лишь ставит флаг и окно доезжает
+        // до конца, поэтому проверка нужна ПРЯМО ПЕРЕД побочными эффектами (перенос
+        // транскрипта, запись Info.Model/Provider, маркер provider_switched) — иначе
+        // отменённый ход исполняет их и завершается interrupted уже после. Возвращает true,
+        // если ход прерван в окне: outcome выставлен и учёт не доказанных попыток сделан —
+        // осталось осадить held и выйти.
+        bool InterruptedInAwaitWindow()
+        {
+            if (!_userInterrupted) return false;
+            turnOutcome = "interrupted";
+            MarkUnprovenCancelled(turn);
+            return true;
+        }
+
         try
         {
+            // «Стоп» ДО блоков побочных эффектов (хвост ревью B2, п.2): блоки (0) и стартовых
+            // подмен ((а1)/(б)/(в)) переносят транскрипт и пишут маркер provider_switched —
+            // отменённый ход не должен оставлять ни того, ни другого. Финал тот же, что у
+            // проверки наверху цикла: нейтральный исход, без фолбэка.
+            if (_userInterrupted) { turnOutcome = "interrupted"; MarkUnprovenCancelled(turn); await SettleAsync(turn); return; }
+
+            // (0) Проектный допуск (фича «Запрещённые провайдеры в локальных проектах», B2):
+            // пара запрещена (провайдер с HiddenInLocalProjects в локальном проекте) — НЕ
+            // стартует, даже без health, пробы и цепочки: запрет проверяется ДО всех веток
+            // ниже и без них. Запрет — настройка, а не наблюдение (кулдаун, проба), поэтому
+            // ветка fail-CLOSED, как у пробы: исходник исполнять нельзя, «остаться на паре»
+            // (fail-open кулдауна) здесь неприменимо. Есть разрешённый шаг цепочки — стартуем
+            // с первого живого (остывший разрешённый — fail-open, как у окна 1M: кулдаун
+            // наблюдение, запрет — нет); перенос транскрипта обязателен (fail-closed — как
+            // у пробы): без --resume стартовать нельзя. Нет цели или перенос сорвался —
+            // честная ошибка хода (TurnFailureText.ProviderForbiddenInProject). ФАКТИЧЕСКИЙ
+            // ключ пары (currentKey), не сохранённый Info.Provider: подмена стартовой точки
+            // могла увести ключ, а проверка задаётся паре на ход. В health НЕ пишем (хвост
+            // ревью B1): снятие кулдауна не должно «оживлять» запрещённый провайдер.
+            if (ProviderForbidden(currentKey))
+            {
+                // «Стоп», пришедший пока читался запрет (проверка наверху try была раньше):
+                // перенос и маркер ниже — побочные эффекты, отменённый ход их не оставляет
+                // (хвост ревью B2, п.2).
+                if (_userInterrupted) { turnOutcome = "interrupted"; MarkUnprovenCancelled(turn); await SettleAsync(turn); return; }
+                var forbIdx = -1;
+                string? forbKey = null;
+                // Остывший РАЗРЕШЁННЫЙ кандидат — в очередь fail-open (кулдаун — наблюдение)
+                var cooledForbIdx = -1;
+                string? cooledForbKey = null;
+                for (var i = chainIndex; i < chain.Count; i++)
+                {
+                    // Ключ найденного шага запоминаем сразу (образец (а)/(б)/(в)): ProviderKeyFor
+                    // у нативной модели разруливает ничью подписок через Pick, повторный вызов
+                    // мог бы отдать ДРУГУЮ подписку.
+                    var k = ProviderKeyFor(chain[i]);
+                    // Запрещённый шаг — ЖЁСТКИЙ пропуск, до очереди остывших: fail-open кулдауна
+                    // не имеет права увести ход на запрещённого провайдера
+                    if (ProviderForbidden(k)) continue;
+                    if (!StepConfigured(k)) continue;
+                    if (await StepLocalDownAsync(k)) continue;
+                    if (StepUnavailable(k))
+                    {
+                        if (cooledForbIdx < 0) { cooledForbIdx = i; cooledForbKey = k; }
+                        continue;
+                    }
+                    forbIdx = i; forbKey = k; break;
+                }
+                if (forbIdx < 0 && cooledForbIdx >= 0) { forbIdx = cooledForbIdx; forbKey = cooledForbKey; }
+
+                // «Стоп», пришедший пока шли await-пробы цикла выше: перенос и маркер ниже —
+                // побочные эффекты, отменённый ход их не оставляет (хвост ревью B2, п.2).
+                if (InterruptedInAwaitWindow()) { await SettleAsync(turn); return; }
+
+                // Перенос транскрипта ДО подмены (инвариант ADR-007 §4.1). Провал fail-CLOSED
+                // (как у пробы): исходная пара заведомо не может — запускать её значило бы
+                // нарушить запрет, а стартовать без --resume нельзя.
+                var forbRoot = forbIdx >= 0 ? ResolveRootFor(forbKey!) : null;
+                if (forbIdx < 0 || !TryMigrateTranscript(forbRoot, currentKey, forbKey))
+                {
+                    LogWarn($"Проектный допуск ({Info.Id}): пара «{currentModel}» × «{currentKey}» запрещена в локальном проекте"
+                        + (forbIdx < 0
+                            ? ", разрешённого шага цепочки нет — ход не стартует"
+                            : $", транскрипт не перенесён в профиль шага «{forbKey}» — ход не стартует"));
+                    turnOutcome = "provider_forbidden";
+                    await FailProviderForbiddenAsync(turn);
+                    return;
+                }
+
+                chainIndex = forbIdx;
+                currentModel = chain[forbIdx];
+                currentKey = forbKey!;
+                Info.Model = currentModel;
+                Info.Provider = currentKey;
+                _profileRoot = forbRoot;
+                appliedModel = currentModel;
+                appliedProvider = currentKey;
+                anyProviderSwitch = true;   // старт на шаге цепочки = смена поставщика
+                // substitutions не тратим — это выбор стартовой точки, а не подмена по ошибке
+                // (та же логика, что у стартовых подмен по кулдауну/пробе).
+                var flabel = string.IsNullOrWhiteSpace(currentModel) ? KeyLabel(currentKey) : currentModel;
+                await _downstream(new ProviderSwitchedMessage(currentKey, currentModel,
+                    $"Старт на «{flabel}»: провайдер запрещён в локальном проекте",
+                    Auto: true, Reason: "forbidden_in_project"));
+                LogInfo($"Проектный допуск: «{origModel}» × «{origProvider}» запрещён в локальном проекте → старт на «{currentKey}» / «{currentModel}»");
+            }
+
             // (а1) Pre-flight проба локального эндпоинта: если стартовый провайдер локальный
-            // (IsLocal) и эндпоинт не отвечает или модель unloaded — НЕ тратим попытку.
-            // Шаг цепочки к облачному соседу всё равно не починит мёртвый llama.cpp/vLLM,
-            // только сожжёт лимит чужого провайдера и оставит пользователя без объяснения.
-            // Сразу финал с TurnFailureText.LocalModelDown, без подмены, без кулдауна (проба
+            // (IsLocal) и эндпоинт не отвечает или модель unloaded — НЕ тратим попытку на
+            // мёртвый llama.cpp/vLLM. Но мёртв эндпоинт, а не разговор: живой шаг цепочки —
+            // стартуем на нём (как при стартовой подмене по кулдауну ниже). Живых шагов нет —
+            // честный финал с TurnFailureText.LocalModelDown: только тогда смена модели не
+            // поможет, эндпоинт у локальных шагов один и тот же. Кулдаун не ставим (проба
             // сама сказала состояние — нечего помечать). Down на облачном провайдере здесь
             // невозможен: LocalEndpointProbe.CheckAsync возвращает NotApplicable для не-локальных,
             // и мы проходим мимо.
@@ -797,15 +917,64 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     var probeOutcome = await _localProbe.CheckAsync(probeProvider, _cts.Token);
                     if (probeOutcome == LocalProbeOutcome.Down)
                     {
-                        LogWarn($"Pre-flight проба локального эндпоинта {probeProvider.AnthropicBaseUrl} показала Down — "
-                            + $"ход на «{currentModel}» / «{currentKey}» не стартует, шаги цепочки не идём.");
-                        turnOutcome = "local_down";
-                        await FailLocalDownAsync(turn, new AttemptEnd(
-                            Kind: AttemptEndKind.FatalError,
-                            Result: null,
-                            ErrorText: $"Локальный эндпоинт {probeProvider.AnthropicBaseUrl} не отвечает или модель не загружена",
-                            RateLimitResetsAt: null));
-                        return;
+                        // Первый живой шаг цепочки — по тем же правилам, что у стартовой подмены
+                        // по кулдауну: настроен (StepConfigured), не мёртвая локаль
+                        // (StepLocalDownAsync), не недоступен (StepUnavailable). Ключ шага
+                        // запоминаем сразу: ProviderKeyFor у нативной модели разруливает ничью
+                        // подписок через Pick (случайно), и второй вызов мог бы отдать ДРУГУЮ.
+                        var startIdx = -1;
+                        string? startKey = null;
+                        for (var i = chainIndex + 1; i < chain.Count; i++)
+                        {
+                            var k = ProviderKeyFor(chain[i]);
+                            // Запрещённый в локальном проекте провайдер (B2) — жёсткий пропуск:
+                            // запрет не наблюдение, fail-open кулдауна на него не распространяется
+                            if (ProviderForbidden(k)) continue;
+                            if (!StepConfigured(k)) continue;
+                            if (await StepLocalDownAsync(k)) continue;
+                            if (!StepUnavailable(k)) { startIdx = i; startKey = k; break; }
+                        }
+                        // «Стоп», пришедший пока шла await-проба выше (CheckAsync) и await-пробы
+                        // цикла поиска шага: перенос и маркер ниже — побочные эффекты, отменённый
+                        // ход их не оставляет (хвост ревью B2, п.2).
+                        if (InterruptedInAwaitWindow()) { await SettleAsync(turn); return; }
+                        // Перенос транскрипта ДО подмены (инвариант ADR-007 §4.1). Провал здесь
+                        // fail-CLOSED, в отличие от стартовой подмены по кулдауну: исходная пара
+                        // заведомо не может, а старт на шаге без транскрипта потерял бы --resume;
+                        // остаться не на чем — честный LocalModelDown ниже.
+                        var startRoot = startIdx >= 0 ? ResolveRootFor(startKey!) : null;
+                        if (startIdx < 0 || !TryMigrateTranscript(startRoot, currentKey, startKey))
+                        {
+                            LogWarn($"Pre-flight проба локального эндпоинта {probeProvider.AnthropicBaseUrl} показала Down — "
+                                + $"ход на «{currentModel}» / «{currentKey}» не стартует"
+                                + (startIdx < 0
+                                    ? ", живых шагов цепочки нет."
+                                    : $", транскрипт не перенесён в профиль шага «{startKey}»."));
+                            turnOutcome = "local_down";
+                            await FailLocalDownAsync(turn, new AttemptEnd(
+                                Kind: AttemptEndKind.FatalError,
+                                Result: null,
+                                ErrorText: $"Локальный эндпоинт {probeProvider.AnthropicBaseUrl} не отвечает или модель не загружена",
+                                RateLimitResetsAt: null));
+                            return;
+                        }
+
+                        chainIndex = startIdx;
+                        currentModel = chain[startIdx];
+                        currentKey = startKey!;
+                        Info.Model = currentModel;
+                        Info.Provider = currentKey;
+                        _profileRoot = startRoot;
+                        appliedModel = currentModel;
+                        appliedProvider = currentKey;
+                        anyProviderSwitch = true;   // старт на шаге цепочки = смена поставщика
+                        // substitutions не тратим — это выбор стартовой точки, а не подмена по ошибке
+                        // (та же логика, что у стартовой подмены по кулдауну).
+                        var slabel = string.IsNullOrWhiteSpace(currentModel) ? KeyLabel(currentKey) : currentModel;
+                        await _downstream(new ProviderSwitchedMessage(currentKey, currentModel,
+                            $"Старт на «{slabel}»: локальная модель не запущена",
+                            Auto: true, Reason: "unreachable"));
+                        LogInfo($"Стартовая локаль мертва ({probeProvider.AnthropicBaseUrl}): «{origModel}» × «{origProvider}» → старт на «{currentKey}» / «{currentModel}»");
                     }
                 }
             }
@@ -838,12 +1007,17 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     // из реестра кулдауна, у нативного — из пула подписок. Внешнее условие про
                     // ТЕКУЩИЙ провайдер остаётся прежним: стартовая подмена задумана для стороннего.
                     var k = ProviderKeyFor(sm);
+                    // Запрещённый в локальном проекте провайдер (B2) — жёсткий пропуск
+                    if (ProviderForbidden(k)) continue;
                     if (!StepConfigured(k)) continue;
                     // Мёртвая локаль (проба Down) — не стартовая точка: сосед-облако в кулдауне
                     // может подняться, выключенный llama.cpp/vLLM — нет (дефект b11741fb).
                     if (await StepLocalDownAsync(k)) continue;
                     if (!StepUnavailable(k)) { stepIdx = i; stepKeyFound = k; break; }
                 }
+                // «Стоп», пришедший пока шли await-пробы цикла поиска шага: ниже побочные
+                // эффекты (перенос, запись Info, маркер) — отменённый ход их не оставляет.
+                if (InterruptedInAwaitWindow()) { await SettleAsync(turn); return; }
                 if (stepIdx > 0)
                 {
                     var stepModel = chain[stepIdx];
@@ -919,6 +1093,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     // разруливает ничью подписок через Pick (случайно), и второй вызов мог бы
                     // отдать ДРУГУЮ подписку — проверили одну, поехали на другую.
                     var k = ProviderKeyFor(sm);
+                    // Запрещённый в локальном проекте провайдер (B2) — жёсткий пропуск ДО очереди
+                    // остывших: fail-open не имеет права выбрать запрещённую пару
+                    if (ProviderForbidden(k)) continue;
                     if (!StepConfigured(k)) continue;
                     // Мёртвая локаль (проба Down) — жёсткий пропуск: в очередь остывших не кладём,
                     // fail-open увёл бы ход на заведомо мёртвый шаг (дефект b11741fb).
@@ -931,6 +1108,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     winIdx = i; winKey = k; break;
                 }
                 if (winIdx < 0 && cooledWinIdx >= 0) { winIdx = cooledWinIdx; winKey = cooledWinKey; }
+
+                // «Стоп», пришедший пока шли await-пробы цикла поиска шага: перенос и маркер
+                // ниже — побочные эффекты, отменённый ход их не оставляет.
+                if (InterruptedInAwaitWindow()) { await SettleAsync(turn); return; }
 
                 // Перенос транскрипта ДО подмены (инвариант ADR-007 §4.1). Провал переноса здесь
                 // fail-CLOSED, в отличие от стартовой подмены по кулдауну: там «остаться на
@@ -1175,6 +1356,18 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                             if (steerNext.IsProviderSwitch) substitutions++;
                             continue;
                         }
+                        // «Стоп» пришёл в await-окно стир-финализации: resolve стир-ротации
+                        // (круг 3, Blocker 1) или restore недоказанных (круг 4, Blocker).
+                        // Нейтральный финал — тот же учёт, что у остальных путей interrupted
+                        // (отмена недоказанных стиров, SettleAsync выпускает задержанный терминал).
+                        // Ни Completed (ложный success), ни рестор стиров в очередь.
+                        if (fin == SteerFinalization.Interrupted)
+                        {
+                            turnOutcome = "interrupted";
+                            MarkUnprovenCancelled(turn);
+                            await SettleAsync(turn);
+                            return;
+                        }
                         turnOutcome = fin == SteerFinalization.Completed ? "success" : "failed";
                         return;
                     }
@@ -1383,10 +1576,19 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 {
                     if (cls is FallbackErrorClass.Unreachable or FallbackErrorClass.ProviderError)
                     {
-                        _health?.MarkUnavailable(currentKey, cls);
+                        // Кулдаун по сроку провайдера (инцидент 2026-12-12, «ПП · Фолбэки RR»):
+                        // 503 с Retry-After 5 с глушил модель на фиксированные 5 минут — 43 % ходов
+                        // за двое суток стартовали на другой модели, хотя движок был занят секунды.
+                        // Срок пишется при ЛЮБОМ api_retry со статусом 429/5xx — в том числе на
+                        // пережитую CLI короткую паузу (фолбэки-д2: без записи на ветке без обрыва
+                        // финальный 503 повтора получал бы фиксированные 5 минут). Пауза = срок с
+                        // клампом [15 с; 5 мин]; без срока — прежние 5 минут (фатальные 5xx без
+                        // Retry-After лечатся именно минутным кулдауном).
+                        var deliveryDeadline = RateLimitResetOf(end);
+                        _health?.MarkUnavailable(currentKey, cls, deliveryDeadline);
                         if (multiAccount)
                             foreach (var a in _providers!.GetByKey(currentKey)!.EffectiveAccounts())
-                                _health?.MarkUnavailable(a.Key, cls);
+                                _health?.MarkUnavailable(a.Key, cls, deliveryDeadline);
                     }
                     // Исчерпанная квота стороннего провайдера (инцидент 2026-08-11, kimi): без отметки
                     // каждый следующий ход снова стартовал бы на нём, тратил попытку и падал до конца
@@ -1454,6 +1656,17 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 // kimi-k3). Запись наблюдения выше использует тот же реальный размер.
                 var ctx = ContextEstimate();
                 (var next, chainIndex) = await ResolveNextTargetAsync(cls, end, attempted, currentModel, currentKey, currentRoute, chain, chainIndex, ctx);
+                // Проверка ПОСЛЕ await-окна resolve (круг 2, Blocker 2): «Стоп», пришедший
+                // пока поисковый цикл висел в пробе CheckAsync, обязан завершить ход
+                // interrupted ДО маркера и ApplyTarget — иначе прерванный ход уходил бы в
+                // failed-финал или паузу RateLimit вместо честного прерывания.
+                // B3 круги 2–3 (хвосты): если resolve успел сместить транскрипт миграцией
+                // (TryMigrateTranscript — Copy, оригинал остаётся в исходном профиле), ход
+                // завершается с осиротевшей копией в новом профиле. Безвредно: оригинал цел,
+                // roll-back копии в finally дороже и опаснее (гонка с параллельным ходом той
+                // же пары), поэтому осознанно не делаем — см. инвариант Copy в finally
+                // главного цикла.
+                if (InterruptedInAwaitWindow()) { await SettleAsync(turn); return; }
                 if (next is null)
                 {
                     // Последний живой шаг цепочки на короткой паузе RateLimit (инцидент 2026-12-08,
@@ -1752,6 +1965,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                         // конфига хода; null — фаза/состав не наблюдались (не 0)
                         SpawnToFirstByteMs = startTimings?.SpawnToFirstByteMs,
                         McpServerCount = startTimings?.McpServerCount,
+                        // B2: сырое запрошенное усилие и фактически применённое (EffortFor →
+                        // --effort). null — не запрашивалось / флага не было / не замерено.
+                        EffortRequested = startTimings?.EffortRequested,
+                        EffortApplied = startTimings?.EffortApplied,
                         // Журнал добавок идущего хода (W3-JOURNAL): уникальные id по состояниям.
                         // Все нули — ход без уточнений (обычный путь ничем не обременён).
                         SteersAccepted = steerCounts.Accepted,
@@ -1820,10 +2037,15 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     private bool ShouldAbortRetryWait(ApiRetryMessage ar)
     {
         if (_providers is not { } providers) return false;
-        if (!int.TryParse(ar.Status, out var code) || code is not (429 or >= 500 and <= 599)) return false;
+        if (!HasProviderRetryStatus(ar)) return false;
         if (ar.DelayMs < providers.AbortRetryDelayMs) return false;
         return providers.ResolveByModel(string.IsNullOrWhiteSpace(Info.Model) ? null : Info.Model) is not { IsLocal: true };
     }
+
+    // Статус, обещающий провайдеру «окно сброса» (Retry-After): 429 и 5xx. Тот же набор, что
+    // принимает обрыв (ShouldAbortRetryWait); прочее не обещает — срок провайдера не пишем.
+    private static bool HasProviderRetryStatus(ApiRetryMessage ar) =>
+        int.TryParse(ar.Status, out var code) && code is 429 or >= 500 and <= 599;
 
     // Гасит процесс попытки, оборванной в паузе повтора, и ждёт его выхода (не дольше
     // StopRetryWaitTimeout): Exited убитого процесса глотается под SwallowCleanup и не уходит
@@ -1971,6 +2193,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
             {
                 if (attempted.Contains((model, candidate, RouteFor(candidate)))) continue;
                 var dstRoot = ResolveRootFor(candidate);
+                // Миграция — Copy, а не move: если следом вызывающий по проверке после await
+                // resolve найдёт «Стоп» и закроет ход, копия останется в новом профиле сиротой
+                // (оригинал цел) — осознанное решение, без roll-back в finally (B3 круги 2–3).
                 if (!TryMigrateTranscript(dstRoot, currentKey, candidate)) continue;
                 // Смена подписки того же пула Claude — тихо: маркер в ленте только при
                 // переходе на ДРУГОЙ тип поставщика. Причина сохраняется в LogDetail для
@@ -2013,6 +2238,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 if (attempted.Contains((stepModel, stepKey, RouteFor(stepKey)))) continue;
                 // Провайдер без ключа не обслужит ход — пропуск жёсткий, без fail-open остывших
                 if (!StepConfigured(stepKey)) continue;
+                // Запрещённый в локальном проекте провайдер (B2, фича «Запрещённые провайдеры
+                // в локальных проектах») — пропуск ЖЁСТКИЙ, до очереди остывших и до WouldFit:
+                // повтор и ротация не должны обходить запрет (кулдаун — наблюдение, запрет —
+                // настройка). Ключ аккаунтный — ProviderKeyFor отдаёт ключ провайдера.
+                if (ProviderForbidden(stepKey)) continue;
                 // Окно кандидата не вместит текущий контекст — пропускаем ЖЁСТКО, без fail-open:
                 // это уверенный отказ (модель точно упадёт с тем же «Prompt is too long»), а не
                 // наблюдение о живости (кулдаун). Какие источники сверять, WouldFit решает по
@@ -2032,6 +2262,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 // ход на заведомо мёртвый шаг (дефект b11741fb: 502 «Upstream недоступен:
                 // Connection refused» и враньё «Модель перегружена» вместо честного текста).
                 if (await StepLocalDownAsync(stepKey)) continue;
+                // Await-окно пробы за проверкой прерирования (круг 2, Blocker 2): «Стоп»,
+                // пришедший пока проба висела в CheckAsync поискового цикла, не должен
+                // приводить ни к миграции транскрипта, ни к выбору шага — исход решит
+                // проверка в цикле подмены после возврата resolve.
+                if (_userInterrupted) return (null, chainIndex);
                 if (StepUnavailable(stepKey))
                 {
                     if (cooledIdx < 0) { cooledIdx = scan; cooledKey = stepKey; }
@@ -2126,6 +2361,22 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     // Маршрут попытки для ключа-кандидата (SUB-2KEY): подписки пула резолвятся пулом,
     // прочим ключам маршрут не нужен — OAuth как безразличное значение по умолчанию.
     private ClaudeSubRoute RouteFor(string key) => _pool.ResolveRoute(key) ?? ClaudeSubRoute.OAuth;
+
+    // Запрещена ли паре проекта-получателю эта пара «модель × провайдер» (фича «Запрещённые
+    // провайдеры в локальных проектах», B2). Ключ сначала конвертируется из аккаунтного в
+    // провайдерский («acme#2» → «acme»): аккаунтные ключи через GetByKey не find-ятся (хвост
+    // ревью B1), и дальше решение отдаётся ЕДИНОМУ предикату B1 —
+    // LlmProviderAvailability.IsAllowedInProject (замыкание projectPolicy от фабрики, активно
+    // только у локального проекта). Ключи вне реестра (подписки пула Claude) флага не имеют —
+    // проверка к ним не применяется: предикат для незнакомого ключа отвечает «не провести ход»
+    // (это про доступность), а здесь спрашивается про ЗАПРЕТ настройки. Запрет — настройка, а
+    // не наблюдение: кулдауном не лечится, в ProviderHealthRegistry не пишется, fail-open нет.
+    private bool ProviderForbidden(string? key)
+    {
+        if (_projectPolicy is null) return false;
+        var providerKey = LlmProviderConfig.ProviderKeyOf(key ?? "");
+        return _providers?.GetByKey(providerKey) is not null && !_projectPolicy(providerKey);
+    }
 
     // Шаг цепочки на локальном провайдере с мёртвым эндпоинтом — недоступен для хода: та же
     // проба LocalEndpointProbe (кэш 5 с), что стоит pre-flight'ом на стартовой паре, при Down
@@ -2391,7 +2642,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
 
     // ── Журнал добавок: хелперы и стир-финализатор (W3-JOURNAL) ─────────────────────────
 
-    private enum SteerFinalization { Completed, Failed, Rotated }
+    private enum SteerFinalization { Completed, Failed, Rotated, Interrupted }
 
     // Точный путь транскрипта ТЕКУЩЕЙ пары: {profileRoot}/projects/<flat-cwd>/<csid>.jsonl —
     // TranscriptProbe.FindMainTranscriptExact. Никакого обхода AllowedRoots/чужих cwd: копия
@@ -2449,6 +2700,12 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         if (!turn.HasUnprovenSteers()) return;
         var lost = await RestoreUnprovenAsync(turn);
         if (lost) LogWarn($"Журнал: часть добавок потеряна к финалу хода (sid={Info.Id})");
+        // B3 круг 4 (Minor 1): «Стоп» в await-окне restore break-ит цикл restore — записи
+        // остаются Accepted без терминального учёта. У Fail*-финализатора вызывающего на
+        // interrupted-пути нет: он сам терминал хода. Обёртка закрывает учёт сама: proof-сверка
+        // может перевести часть в Durable, остальные — Cancelled; no-op, если цикл выше всё
+        // закрыл переходами Restored/Lost.
+        if (_userInterrupted) MarkUnprovenCancelled(turn);
     }
 
     // W5-BLOCKERS п.3: «Стоп» человека — терминальный учёт недоказанных добавок: состояние
@@ -2487,6 +2744,18 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         var lost = false;
         foreach (var (id, text) in targets)
         {
+            // B3 круг 4 (Minor 2): проверку ПЕРЕД колбэком не заводим — она недостижима:
+            // «Стоп», известный ДО входа в restore-цикл, перехватывают проверки главного
+            // цикла (у конца попытки, у классификации по InterruptedByUser, после await
+            // resolve подмены, у resolve стир-ротации в FinalizeWithSteersAsync), и до restore
+            // доходит только «Стоп», пришедший ВНУТРИ await-окна restore-колбэка. Его ловит
+            // break ПОСЛЕ await: цикл завершается, следующая итерация не заводит НОВОЙ
+            // доставки после известного «Стоп». In-flight колбэк (заведённый ДО «Стоп») не
+            // отзывается: текст доедет в очередь, а запись закроется Cancelled обёрткой (пока
+            // позднее доказательство не сделает её Durable) — пара «доедет + Cancelled»
+            // признана осознанно (Minor 2, альтернатива «фиксировать решение»); переход
+            // Restored/Lost in-flight записи не закрывается (круг 4, Blocker — существующий
+            // тест фиксирует SteersRestored=0).
             var ok = false;
             if (_restoreSteer is not null)
             {
@@ -2496,6 +2765,21 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     LogWarn($"Журнал: RestoreSteer бросил исключение (sid={Info.Id}, steer={id}): {ex.Message}");
                     ok = false;
                 }
+            }
+            // «Стоп» в await-окне restore-колбэка (B3 круг 4, Blocker): переход Restored/Lost
+            // после остановки человека не заводится. Терминальный учёт Cancelled с proof-сверкой
+            // делает вызывающий: главный цикл — на своих interrupted-путях
+            // (InterruptedInAwaitWindow и др.); Fail*-финализаторы — обёртка
+            // RestoreUnprovenBeforeTerminalAsync сразу после break (B3 круг 4, Minor 1: раньше
+            // комментарий обещал учёт «от вызывающего», а Fail*-пути его не имели — записи
+            // замирали в Accepted без терминального исхода). Отказ шва (ok=false) и после
+            // «Стоп» не пропускается: WARN — факт отказа шва, не зависящий от «Стоп»; переход
+            // Lost и его метрика — нет, учёт идёт Cancelled, а не Lost (B3 круг 4, Minor 4).
+            if (_userInterrupted)
+            {
+                if (!ok && _restoreSteer is not null)
+                    LogWarn($"Журнал: уточнение не возвращено в следующий ход (sid={Info.Id}, steer={id})");
+                break;
             }
             var counted = false;
             lock (turn.Sync)
@@ -2653,6 +2937,12 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
             var ci = chainIndex;
             (var next, ci) = await ResolveNextTargetAsync(FallbackErrorClass.None, end, attempted, currentModel,
                 currentKey, currentRoute, chain, ci, ContextEstimate());
+            // Проверка ПОСЛЕ await-окна resolve (круг 3, Blocker 1): «Стоп», пришедший пока
+            // поисковый цикл висел в пробе StepLocalDownAsync, возвращает resolve (null, chainIndex) —
+            // это НЕ «кандидатов нет»: без проверки ход ушёл бы в ветку (в) — рестор недоказанных
+            // добавок в очередь и Completed → success. Честное прерывание: учёт отмены и терминал
+            // выпускает вызывающая сторона (аналог проверки после resolve в цикле подмены).
+            if (_userInterrupted) return (SteerFinalization.Interrupted, ci, null);
             if (next is not null)
             {
                 // Расход этой попытки не будет выпущен (следующий BeginAttempt обнуляет
@@ -2673,6 +2963,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         // SessionManager разберёт очередь по result. После ожидания состояние журнала
         // перечитывается (оно под turn.Sync).
         var lost = unproven && await RestoreUnprovenAsync(turn);
+
+        // «Стоп» пришёл в await-окно restore (B3 круг 4, Blocker): нейтральный финал — тот же
+        // учёт, что у Interrupted-пути у вызывающего (отмена недоказанных стиров, SettleAsync
+        // выпускает задержанный терминал). Ни агрегированный result наружу, ни Completed.
+        if (_userInterrupted) return (SteerFinalization.Interrupted, chainIndex, null);
 
         List<ServerMessage> held;
         lock (turn.Sync)
@@ -2838,6 +3133,32 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         await _downstream(new ErrorMessage(TurnFailureText.LocalModelsPaused, ExpectResultFollows: true));
         // W5-BLOCKERS п.2: ход мог дойти до этого гейта после стир-ротации на локальную пару —
         // её расход уже сдвинул cost-state и учтётся только здесь.
+        var (unemitted, tail) = UnemittedOf(turn);
+        await _downstream(WithUnemittedCost(new ResultMessage("error", 0, 0, null, null), unemitted, tail));
+        foreach (var m in held.Where(m => m is not ResultMessage and not ErrorMessage))
+            await _downstream(m);
+    }
+
+    // Финал «провайдер запрещён в локальном проекте» (B2): запрет — настройка
+    // (LlmProviders:<key>:HiddenInLocalProjects), а не наблюдение доставки: кулдауна нет,
+    // шаг цепочки не тратится, в ProviderHealthRegistry не пишем. Форма как у FailLocalPausedAsync
+    // — ход не запускался, повтор безопасен (когда человек снимет запрет или выберет
+    // разрешённую модель). Срабатывает, когда запрещённой стартовой паре нет куда пойти:
+    // разрешённого шага цепочки нет либо перенос транскрипта к нему сорвался (fail-closed).
+    private async Task FailProviderForbiddenAsync(FallbackTurn turn)
+    {
+        await RestoreUnprovenBeforeTerminalAsync(turn);
+        List<ServerMessage> held;
+        lock (turn.Sync)
+        {
+            held = [.. turn.Held];
+            turn.Held.Clear();
+            turn.Settled = true;
+        }
+
+        await _downstream(new ErrorMessage(TurnFailureText.ProviderForbiddenInProject, ExpectResultFollows: true));
+        // W5-BLOCKERS п.2 — см. FailLocalPausedAsync: невыпущенный расход стир-ротации
+        // учитывается единственным терминалом этого хода.
         var (unemitted, tail) = UnemittedOf(turn);
         await _downstream(WithUnemittedCost(new ResultMessage("error", 0, 0, null, null), unemitted, tail));
         foreach (var m in held.Where(m => m is not ResultMessage and not ErrorMessage))

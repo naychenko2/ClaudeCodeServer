@@ -11,9 +11,11 @@ public static class WorkflowRules
 {
     // Роли этапа: ключи TaskRoles без feature/rework/consult — шаблон не вводит новых видов
     // работ (разрез §0.3); rework берёт этап step, эпик и consult вне маршрута.
+    // interview (разрез d605d245 §1.1) — осознанное расширение §0.3: новый вид работы,
+    // этап «Бриф интервью»; задачу interview создаёт только сервер (P2-2).
     public static readonly IReadOnlyList<string> StageRoles =
         [TaskRoles.Cut, TaskRoles.Design, TaskRoles.Plan, TaskRoles.Step,
-         TaskRoles.Review, TaskRoles.Qa, TaskRoles.Final, TaskRoles.Merge];
+         TaskRoles.Review, TaskRoles.Qa, TaskRoles.Final, TaskRoles.Merge, TaskRoles.Interview];
 
     // Несъёмные роли (разрез §1): step — сама работа, merge — закрытие фичи, final — единственная
     // проверка решения целиком, а его скрытый пропуск — уже названный риск эпика.
@@ -23,10 +25,29 @@ public static class WorkflowRules
 
     // Роли, которых в маршруте не больше одного (разрез 2 §1.6): cut, final и merge — по одному
     // на фичу. Повторяться могут design, plan, step, review и qa — у каждого свой id.
-    public static readonly IReadOnlyList<string> SingleRoles = [TaskRoles.Cut, TaskRoles.Final, TaskRoles.Merge];
+    // interview (разрез d605d245 §1.1) — тоже не больше одного: интервью у фичи одно.
+    public static readonly IReadOnlyList<string> SingleRoles =
+        [TaskRoles.Cut, TaskRoles.Final, TaskRoles.Merge, TaskRoles.Interview];
+
+    // Роли, которым допустимы атрибуты интерактивных этапов Show/Approval/Executor
+    // (разрез d605d245 §2.1): у прочих ролей любое из трёх — ошибка валидации.
+    public static readonly IReadOnlyList<string> GatesRoles =
+        [TaskRoles.Interview, TaskRoles.Plan, TaskRoles.Design];
+
+    // Роли, которым допустим флаг требований фичи RequireRequirements (шаг 2A фичи
+    // «требования фичи и сходимость»): interview и cut — два этапа, где список R1…Rn
+    // рождается (интервью предлагает, нарезка уточняет). Флаг не подменяет Presence/Approval
+    // и обязательности для остальных фич не вводит: у прочих ролей любое значение — ошибка.
+    public static readonly IReadOnlyList<string> RequirementsRoles =
+        [TaskRoles.Interview, TaskRoles.Cut];
 
     // Лимит текста промпта этапа (разрез §1).
     public const int PromptLimit = 4000;
+
+    // Лимит текста этапа «Оркестратору после доклада» (фича 446f75cc, разрез f7f0b82b §1):
+    // жёсткий, проверяется в Validate ДО записи (стор — Save до Normalize/Commit). Рекомендованные
+    // 300–500 знаков — подсказка фронта, не отказ; проверка на сервере обязательна.
+    public const int OnReportPromptLimit = 600;
 
     // Лимит имени этапа (G7, решение контракта a5d0c76e): 1..40 после обрезки.
     public const int TitleLimit = 40;
@@ -135,6 +156,50 @@ public static class WorkflowRules
                 errors.Add($"{label}: роль несъёмная, Presence «{presence}» запрещён.");
             }
 
+            // Интервью (разрез d605d245 §1.1): не больше одного — держит SingleRoles выше;
+            // стоит корнем или после корня и ДО cut/design/plan. Lane у interview не задаётся —
+            // это уже держит общее правило «линия только у этапа step» выше по коду.
+            if (role == TaskRoles.Interview)
+            {
+                foreach (var parent in node.After)
+                {
+                    var parentNode = nodes.FirstOrDefault(n => n.Id == parent);
+                    if (parentNode is { } p && p.After.Count > 0)
+                        errors.Add($"{label}: interview стоит не корнем и не после корня — перенесите этап выше.");
+                }
+                var firstResultIdx = nodes.FindIndex(n =>
+                    n.Role is TaskRoles.Cut or TaskRoles.Design or TaskRoles.Plan);
+                if (firstResultIdx >= 0 && i > firstResultIdx)
+                    errors.Add($"{label}: interview должен стоять до cut/design/plan — перенесите этап выше.");
+            }
+
+            // Атрибуты интерактивных этапов (разрез d605d245 §2.1): Show/Approval/Executor
+            // допустимы только у interview|plan|design; неизвестное значение Executor — ошибка
+            // с адресной меткой этапа (400 на REST).
+            if (!GatesRoles.Contains(role) &&
+                (stage.Show is not null || stage.Approval is not null || stage.Executor is not null))
+            {
+                errors.Add($"{label}: Show/Approval/Executor задаются только у этапов interview|plan|design.");
+            }
+            if (stage.Approval == true && stage.Show == false)
+                errors.Add($"{label}: Approval=true требует Show=true («Показать» включено автоматически).");
+            if (stage.Executor is { } executor && !WorkflowStageExecutors.All.Contains(executor))
+                errors.Add($"{label}: неизвестный Executor «{executor}». Допустимы: {string.Join(", ", WorkflowStageExecutors.All)}.");
+
+            // Явный признак поиска (B1): только у review — ревью-пара «поиск → проверка» есть пара
+            // РЕвью-этапов; NoVerdict на прочих ролях — ошибка разметки, молча отбрасывать нельзя
+            // (тот же принцип, что у Show/Approval/Executor выше).
+            if (stage.NoVerdict == true && role != TaskRoles.Review)
+                errors.Add($"{label}: NoVerdict задаётся только у этапа review.");
+            // Флаг требований фичи (шаг 2A): только interview|cut; у прочих ролей любое
+            // значение (и true, и false) — ошибка: поле состава результата им не принадлежит.
+            // Отказ валидации происходит ДО записи: стор зовёт Validate до лока и Commit.
+            // Текст ошибки несёт и имя из UI, и назначение: только RequireRequirements
+            // редактору пользователя ничего не говорит (поле называется «Требования»,
+            // значение — «запросить список» R1…Rn в результате этапа).
+            if (stage.RequireRequirements is not null && !RequirementsRoles.Contains(role))
+                errors.Add($"{label}: флаг «Требования» (RequireRequirements — запросить список R1…Rn в результате этапа) задаётся только у этапов interview|cut.");
+
             // Кого звать — одно: специальность ИЛИ конкретная персона (разрез §1).
             // Specialty=None — «не задана», не выбор, с PersonaId не конфликтует.
             if (stage.Specialty is { } specialty && specialty != PersonaSpecialty.None &&
@@ -146,6 +211,20 @@ public static class WorkflowRules
             if (stage.Prompt?.Length > PromptLimit)
             {
                 errors.Add($"{label}: текст промпта этапа длиннее {PromptLimit} символов");
+            }
+
+            // «Оркестратору после доклада» (фича 446f75cc): допустим у всех ролей КРОМЕ merge —
+            // мерж закрывает фичу действием человека, адресата реакции у него нет. Длина — тем же
+            // жёстким лимитом, что у Prompt: проверка на сервере обязательна (разрез f7f0b82b §1).
+            if (!string.IsNullOrWhiteSpace(stage.OnReportPrompt))
+            {
+                if (role == TaskRoles.Merge)
+                    errors.Add($"{label}: текст «Оркестратору после доклада» не допустим у роли merge.");
+                // Длина — после Trim: Normalize обрезает края перед записью (WorkflowTemplateStore),
+                // фронт считает так же. По сырой строке 600 знаков + краевой пробел давали бы 400
+                // при том, что UI говорит «можно сохранить» (вердикт Ники 7e46dc67).
+                if (stage.OnReportPrompt.Trim().Length > OnReportPromptLimit)
+                    errors.Add($"{label}: текст «Оркестратору после доклада» длиннее {OnReportPromptLimit} символов");
             }
 
             // Имя этапа (G7): длина проверяется по каждому; требования группы (обязательность
@@ -161,6 +240,12 @@ public static class WorkflowRules
             foreach (var cell in new[] { stage.TierStrong, stage.TierMedium, stage.TierWeak })
                 if (ModelCellRules.ValidateModelCell(cell, label) is { } cellError)
                     errors.Add(cellError);
+
+            // Ячейки усилия — по шкале ModelCellRules.EffortScale (та же проверка, что у
+            // ячеек усилия специальности/персоны): текст ошибки — с адресной меткой этапа.
+            foreach (var cell in new[] { stage.EffortStrong, stage.EffortMedium, stage.EffortWeak })
+                if (ModelCellRules.ValidateEffortCell(cell) is { } effortError)
+                    errors.Add($"{label}: {effortError}");
 
             if (!string.IsNullOrWhiteSpace(stallPolicy) && !WorkflowStallPolicies.All.Contains(stallPolicy))
             {

@@ -15,7 +15,7 @@
 // отсутствие любого (старые задачи без разметки не несут feature-полей).
 import type { StepProgress } from '../lib/featureProgress';
 import type { AcceptanceCriterion, AcceptanceEvidence } from './index';
-import type { WorkflowProposal } from '../features/workflowTemplates/types';
+import type { WorkflowChange, WorkflowChangeRequest, WorkflowMandate, WorkflowProposal } from '../features/workflowTemplates/types';
 import type { ConfirmedRoute } from '../components/feature/FeatureWorkflowConfirmModel';
 
 export interface FeatureTask {
@@ -78,6 +78,12 @@ export interface FeatureTask {
   // другого — блока подтверждения у него нет.
   workflowProposal?: WorkflowProposal | null;
   workflow?: ConfirmedRoute | null;
+  // Мандат агентской смены маршрута, pending-заявка и журнал смен (бэк: TaskItem.
+  // WorkflowMandate/WorkflowChangeRequest/WorkflowHistory, M2/M3). Журнал — в порядке стора
+  // (старшие в начале), не как history в GET workflow. Аддитивные: старые записи не несут.
+  workflowMandate?: WorkflowMandate | null;
+  workflowChangeRequest?: WorkflowChangeRequest | null;
+  workflowHistory?: WorkflowChange[] | null;
   // Режим маршрута (бэк: `TaskItem.RouteRequired`): true — блок маршрута показывается,
   // даже когда предложения нет (модель не ответила / ответ не разобран). У легаси-эпика
   // поля нет (undefined/null) — блока нет.
@@ -574,6 +580,13 @@ export interface FeatureRun {
   // последнего закрытого мержа заведён шаг/доработка (или к предыдущему мержу осталась
   // открытая работа) — на ганте это новая волна после последней метки мержа.
   waveAfterMerge?: boolean;
+  // Покрытие требованиями (разрез «требования фичи и сходимость» §2.3, шаг 3A; бэк:
+  // `FeatureRun.UncoveredRequirementIds`): id требований эпика (Acceptance, R1…Rn),
+  // которые не закрыт ни один шаг (Covers). Считается до Slim — переживает в снимке
+  // страницы. null/поля нет — у эпика нет требований (бэк: WhenWritingNull); [] — полное
+  // покрытие. Только предупреждение (экран — шаг 3F): условия Run покрытием не гейтятся.
+  // Порядок — как вернул сервер (по эпику, не по шагам).
+  uncoveredRequirementIds?: string[] | null;
   // Расхождения трекера с реальностью (TR-B1c, бэк: `FeatureRun.Tracker`, FeatureRun.cs:107):
   // единая точка правды — индекс несёт только Count, список здесь. Kind — словарь
   // FeatureTracker (unreviewed | returned_no_rework | dead_verdict | reported_open |

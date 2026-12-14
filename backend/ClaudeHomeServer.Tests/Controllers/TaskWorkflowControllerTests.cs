@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using ClaudeHomeServer.Models;
@@ -181,12 +182,14 @@ public class TaskWorkflowControllerTests : IClassFixture<TaskWorkflowControllerT
         wf.ConfirmedVersion.Should().Be(Templates.Get(FullCycle, WorkflowTemplateScope.Global)!.Version);
         wf.ConfirmedAt.Should().BeCloseTo(DateTime.UtcNow, TimeSpan.FromMinutes(5));
 
-        // Граф — Resolve: снятые optional обойдены рёбрами, порядок списка — топологический
-        Ids(wf).Should().Equal("cut", "plan", "step", "review", "final", "merge");
+        // Граф — Resolve: снятые optional обойдены рёбрами, порядок списка — топологический.
+        // v2 (разрез d605d245): interview не снят — стоит корнем, cut идёт после него.
+        Ids(wf).Should().Equal("interview", "cut", "plan", "step", "review", "final", "merge");
         wf.Stages.Select(s => s.Role).Should().Equal(
-            TaskRoles.Cut, TaskRoles.Plan, TaskRoles.Step, TaskRoles.Review, TaskRoles.Final, TaskRoles.Merge);
-        wf.Stages[1].After.Should().Equal("cut");
-        wf.Stages[4].After.Should().Equal("review");
+            TaskRoles.Interview, TaskRoles.Cut, TaskRoles.Plan, TaskRoles.Step, TaskRoles.Review,
+            TaskRoles.Final, TaskRoles.Merge);
+        wf.Stages[2].After.Should().Equal(new[] { "cut" }, "design снят: plan наследует его After (cut)");
+        wf.Stages[5].After.Should().Equal("review");
         // Совпадает с единственной точкой правды — WorkflowGraph.Resolve того же шаблона
         wf.Stages.Select(Shape).Should().Equal(
             WorkflowGraph.Resolve(Templates.Get(FullCycle, WorkflowTemplateScope.Global)!, new[] { "design", "qa" })
@@ -219,8 +222,10 @@ public class TaskWorkflowControllerTests : IClassFixture<TaskWorkflowControllerT
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
 
         var wf = Tasks.GetById(epic.Id)!.Workflow!;
-        Ids(wf).Should().Equal("cut", "plan", "step", "review", "qa", "final", "merge");
-        wf.Stages[0].After.Should().BeEmpty("«after: merge» из тела не доезжает: After берётся из шаблона");
+        // v2 (разрез d605d245): interview — корень маршрута, cut идёт после него.
+        Ids(wf).Should().Equal("interview", "cut", "plan", "step", "review", "qa", "final", "merge");
+        wf.Stages[1].After.Should().Equal(new[] { "interview" },
+            "«after: merge» из тела не доезжает: After берётся из шаблона");
         wf.Skipped.Should().Equal("design");
     }
 
@@ -343,6 +348,475 @@ public class TaskWorkflowControllerTests : IClassFixture<TaskWorkflowControllerT
             current.WorkflowProposal.TemplateId.Should().NotBe(current.Workflow!.TemplateId);
     }
 
+    // ─── гейты подтверждения (F-A2-back, ADR-045 §2) ───────────────────────────────────
+
+    [Fact]
+    public async Task Confirm_СГейтами_200_ShowApprovalЗамороженыВМаршруте()
+    {
+        var epic = Epic();
+        var resp = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new
+        {
+            templateId = FullCycle,
+            scope = "global",
+            skipped = new[] { "design", "qa" },
+            gates = new { plan = new { show = false }, interview = new { approval = true } },
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var wf = Tasks.GetById(epic.Id)!.Workflow!;
+        wf.Stages.Single(s => s.Id == "plan").Show.Should().BeFalse();
+        // Значение шаблона FullCycle (WorkflowTemplateStore.cs:113): оверрайд Show Approval не трогает
+        wf.Stages.Single(s => s.Id == "plan").Approval.Should().BeFalse();
+        wf.Stages.Single(s => s.Id == "interview").Approval.Should().BeTrue();
+        wf.Stages.Single(s => s.Id == "interview").Show.Should().BeTrue("Approval=true требует Show=true");
+        wf.Gates.Should().HaveCount(2);
+
+        // Ответ 200 по форме прежний: Show/Approval видны в workflow.stages[*]
+        var body = JsonSerializer.Deserialize<JsonElement>(await resp.Content.ReadAsStringAsync());
+        var stages = body.GetProperty("workflow").GetProperty("stages").EnumerateArray().ToList();
+        stages.Single(s => s.GetProperty("id").GetString() == "plan").GetProperty("show").GetBoolean().Should().BeFalse();
+        stages.Single(s => s.GetProperty("id").GetString() == "interview").GetProperty("approval").GetBoolean().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Confirm_СГейтамиНаПодтверждённом_409_NичегоНеПерезаписано()
+    {
+        var epic = Epic();
+        var first = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm",
+            new { templateId = FullCycle, skipped = new[] { "design" } });
+        first.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var second = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new
+        {
+            templateId = FullCycle,
+            skipped = new[] { "design" },
+            gates = new { plan = new { show = false } },
+        });
+        second.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        var body = JsonSerializer.Deserialize<JsonElement>(await second.Content.ReadAsStringAsync());
+        body.GetProperty("error").GetString().Should().Be("route_gates_frozen");
+        body.GetProperty("message").GetString().Should().NotBeNullOrWhiteSpace("текст отказа — по-русски");
+
+        var wf = Tasks.GetById(epic.Id)!.Workflow!;
+        wf.Gates.Should().BeNull("гейты не затёрли подтверждённый маршрут");
+        // Значение шаблона (Show=true у plan): гейты 409-го запроса не применились
+        wf.Stages.Single(s => s.Id == "plan").Show.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Confirm_ОбновлениеБезГейтов_НаследуетПремжиеОверрайды()
+    {
+        var epic = Epic();
+        var first = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new
+        {
+            templateId = FullCycle,
+            gates = new { plan = new { show = false } },
+        });
+        first.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // «Обновить маршрут до vN»: тело без gates — прежние оверрайды наследуются (образец Skipped, B03)
+        var second = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm",
+            new { templateId = FullCycle });
+        second.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var wf = Tasks.GetById(epic.Id)!.Workflow!;
+        wf.Gates!.Keys.Should().Equal("plan");
+        wf.Stages.Single(s => s.Id == "plan").Show.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Confirm_Обновление_ПропавшийЭтапОверрайдаМолчаОтбрасывается()
+    {
+        var epic = Epic();
+        var first = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new
+        {
+            templateId = FullCycle,
+            gates = new { plan = new { show = false }, design = new { approval = true } },
+        });
+        first.StatusCode.Should().Be(HttpStatusCode.OK);
+        Tasks.GetById(epic.Id)!.Workflow!.Gates!.Count.Should().Be(2);
+
+        // design снят: его оверрайд молча отбрасывается, без 400 на человеке
+        var second = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new
+        {
+            templateId = FullCycle,
+            skipped = new[] { "design" },
+        });
+        second.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var wf = Tasks.GetById(epic.Id)!.Workflow!;
+        wf.Gates!.Keys.Should().Equal("plan");
+        wf.Stages.Select(s => s.Id).Should().NotContain("design");
+        wf.Stages.Single(s => s.Id == "plan").Show.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Confirm_БитыеГейты_400_ИНичегоНеЗаписано()
+    {
+        var epic = Epic();
+        var url = $"/api/tasks/{epic.Id}/workflow/confirm";
+
+        // Чужой id этапа
+        (await _owner.PostAsJsonAsync(url, new
+        {
+            templateId = FullCycle,
+            gates = new Dictionary<string, StageGateOverride> { ["no-such-stage"] = new(false, null) },
+        })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        // Роль не из interview|plan|design
+        (await _owner.PostAsJsonAsync(url, new
+        {
+            templateId = FullCycle,
+            gates = new Dictionary<string, StageGateOverride> { ["cut"] = new(false, null) },
+        })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        // Замок S-AP: Approval=true и явный Show=false
+        (await _owner.PostAsJsonAsync(url, new
+        {
+            templateId = FullCycle,
+            gates = new Dictionary<string, StageGateOverride> { ["plan"] = new(false, true) },
+        })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        // Пустой ключ
+        (await _owner.PostAsJsonAsync(url, new
+        {
+            templateId = FullCycle,
+            gates = new Dictionary<string, StageGateOverride> { [""] = new(false, null) },
+        })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        Tasks.GetById(epic.Id)!.Workflow.Should().BeNull("отказ — до любой записи маршрута");
+    }
+
+    [Fact]
+    public async Task Confirm_ДваПараллельноСРазнымиГейтами_Один200Один409_ЦелыйМаршрутПобедителя()
+    {
+        var epic = Epic();
+        var url = $"/api/tasks/{epic.Id}/workflow/confirm";
+        var first = _owner.PostAsJsonAsync(url, new
+        {
+            templateId = FullCycle,
+            gates = new { plan = new { show = false } },
+        });
+        var second = _owner.PostAsJsonAsync(url, new
+        {
+            templateId = FullCycle,
+            gates = new { interview = new { approval = true } },
+        });
+        var results = await Task.WhenAll(first, second);
+
+        // Гейты меняются только до подтверждения: второй confirm получает 409, ничего не перезаписав
+        results.Count(r => r.StatusCode == HttpStatusCode.OK).Should().Be(1);
+        results.Count(r => r.StatusCode == HttpStatusCode.Conflict).Should().Be(1);
+        var loser = JsonSerializer.Deserialize<JsonElement>(
+            await results.Single(r => r.StatusCode == HttpStatusCode.Conflict).Content.ReadAsStringAsync());
+        loser.GetProperty("error").GetString().Should().Be("route_gates_frozen");
+
+        // В эпике целиком один FeatureWorkflow: Stages и Gates победителя, без смеси
+        var wf = Tasks.GetById(epic.Id)!.Workflow!;
+        var winnerGates = wf.Gates!;
+        winnerGates.Should().HaveCount(1);
+        if (winnerGates.ContainsKey("plan"))
+        {
+            wf.Stages.Single(s => s.Id == "plan").Show.Should().BeFalse();
+            // Значение шаблона (Approval=false у interview): гейт проигравшего (approval=true) не примешался
+            wf.Stages.Single(s => s.Id == "interview").Approval.Should().BeFalse();
+        }
+        else
+        {
+            winnerGates.ContainsKey("interview").Should().BeTrue();
+            wf.Stages.Single(s => s.Id == "interview").Approval.Should().BeTrue();
+            // Значение шаблона (Show=true у plan): гейт проигравшего (show=false) не примешался
+            wf.Stages.Single(s => s.Id == "plan").Show.Should().BeTrue();
+        }
+    }
+
+    // Гонка (а): авто-путь рекомендателя записывает маршрут МЕЖДУ проверкой «маршрута нет» и записью
+    // (шов внутри _workflowLock), а confirm человека с гейтами приходит вторым. Вызов человека —
+    // manager-уровень (образец ConfirmWorkflow_ПодЗамком_РучнаяЗаписьНеВлезаетВЗазор): он блокируется
+    // на замке детерминированно, без задержки HTTP-конвейера, поэтому шов ловит ровно зазор.
+    // Отказ человека — null + alreadyConfirmed (контроллер отображает это в 409 route_gates_frozen;
+    // сам 409 по HTTP закрыт детерминированным Confirm_СГейтамиНаПодтверждённом_409).
+    [Fact]
+    public async Task Confirm_ГейтыПротивАвтоПодтверждения_Шов_НичегоНеПерезаписано()
+    {
+        var epic = Epic();
+        var tasks = Tasks;
+        var tpl = Templates.Get(FullCycle, WorkflowTemplateScope.Global)!;
+
+        // Маршрут человека с гейтами (plan show=false) — тот объект, что wrote бы контроллер
+        var humanRoute = new FeatureWorkflow
+        {
+            TemplateId = tpl.Id,
+            Scope = "global",
+            Stages = WorkflowGraph.Resolve(tpl, []),
+            ConfirmedVersion = tpl.Version,
+            ConfirmedAt = DateTime.UtcNow,
+        };
+        WorkflowGraph.ApplyGates(humanRoute.Stages, new Dictionary<string, StageGateOverride>
+        {
+            ["plan"] = new(false, null),
+        });
+        humanRoute.Gates = new Dictionary<string, StageGateOverride> { ["plan"] = new(false, null) };
+
+        Task<(TaskItem? Written, bool AlreadyConfirmed)>? human = null;
+        // Сигнал «человек-задача стартовала»: без него Thread.Start может отложиться, и чтение
+        // человека окажется уже ПОСЛЕ записи авто-пути — мутация «проверка вне лока» останется
+        // незамеченной. Ждём старта, затем ждём завершения (человек блокируется на замке).
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        tasks.ConfirmWorkflowInterleaveHook = () =>
+        {
+            // Одноразовое срабатывание: хук сбрасывается ПЕРВОЙ строкой. Иначе человек, дождавшись
+            // замка, доберётся до хука (он ещё не сброшен) и породит второй вызов ConfirmWorkflow,
+            // который перезапишет переменную human тривиально прошедшим результатом.
+            tasks.ConfirmWorkflowInterleaveHook = null;
+            human = Task.Run(() =>
+            {
+                started.TrySetResult();
+                var written = tasks.ConfirmWorkflow(epic.Id, humanRoute, false,
+                    WorkflowConfirmationSources.Human, requireUnconfirmed: true, out var alreadyConfirmed);
+                return (written, alreadyConfirmed);
+            });
+            started.Task.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue("человек-задача не стартовала");
+            // Пять секунд — с запасом: человек блокируется на замке (авто его держит до конца зазора),
+            // а его чтение уже состоялось — до записи авто-маршрута.
+            human.Wait(TimeSpan.FromSeconds(5)).Should().BeFalse("человек не влез в зазор между проверкой и записью");
+        };
+
+        var auto = tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
+        {
+            TemplateId = tpl.Id,
+            Scope = "global",
+            Stages = WorkflowGraph.Resolve(tpl, []),
+            ConfirmedVersion = tpl.Version,
+            ConfirmedAt = DateTime.UtcNow,
+        }, onlyIfUnconfirmed: true, source: WorkflowConfirmationSources.Model);
+        auto.Should().NotBeNull("авто-путь записал маршрут");
+        tasks.ConfirmWorkflowInterleaveHook = null;
+
+        var (written, alreadyConfirmed) = await human!;
+        written.Should().BeNull("гейты человека не перезаписали авто-маршрут");
+        alreadyConfirmed.Should().BeTrue("маршрут уже подтверждён — гейты заморожены");
+
+        var wf = Tasks.GetById(epic.Id)!.Workflow!;
+        wf.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Model, "ничего не перезаписано");
+        wf.Gates.Should().BeNull("гейты человека не затёрли авто-маршрут");
+        // Значение шаблона (Show=true у plan): гейт человека не применился
+        wf.Stages.Single(s => s.Id == "plan").Show.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Confirm_ЧеловекПервым_АвтоПодтверждениеВозвращаетNull_ГейтыЦелы()
+    {
+        var epic = Epic();
+        var resp = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new
+        {
+            templateId = FullCycle,
+            gates = new { plan = new { show = false } },
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Рекомендатель приходит после решения человека: onlyIfUnconfirmed возвращает null,
+        // гейты человека целы
+        var tpl = Templates.Get(FullCycle, WorkflowTemplateScope.Global)!;
+        Tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
+        {
+            TemplateId = tpl.Id,
+            Scope = "global",
+            Stages = WorkflowGraph.Resolve(tpl, []),
+            ConfirmedVersion = tpl.Version,
+            ConfirmedAt = DateTime.UtcNow,
+        }, onlyIfUnconfirmed: true, source: WorkflowConfirmationSources.Model).Should().BeNull();
+
+        var wf = Tasks.GetById(epic.Id)!.Workflow!;
+        wf.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Human);
+        wf.Gates!.Keys.Should().Equal("plan");
+        wf.Stages.Single(s => s.Id == "plan").Show.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Confirm_БезГейтов_StagesИзResolve_GatesNull()
+    {
+        var epic = Epic();
+        var resp = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm",
+            new { templateId = FullCycle, skipped = new[] { "design" } });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Тело без gates (старые клиенты и «обновить до vN»): оверрайдов нет, граф — Resolve
+        var wf = Tasks.GetById(epic.Id)!.Workflow!;
+        wf.Gates.Should().BeNull();
+        wf.Stages.Select(Shape).Should().Equal(
+            WorkflowGraph.Resolve(Templates.Get(FullCycle, WorkflowTemplateScope.Global)!, new[] { "design" })
+                .Select(Shape));
+    }
+
+    [Fact]
+    public async Task Confirm_СГейтами_ApprovalПлюсShow_ШаблонВСтореНеМутируется()
+    {
+        var epic = Epic();
+        var storeFile = Path.Combine(_host.TempDir, "workflow-templates.json");
+        byte[]? fileBefore = File.Exists(storeFile) ? File.ReadAllBytes(storeFile) : null;
+        var tplBefore = Templates.Get(FullCycle, WorkflowTemplateScope.Global)!;
+        var versionBefore = tplBefore.Version;
+        var stagesBefore = tplBefore.Stages.Select(s => (s.Id, s.Show, s.Approval)).ToList();
+
+        var resp = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new
+        {
+            templateId = FullCycle,
+            gates = new { plan = new { approval = true } },
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var wf = Tasks.GetById(epic.Id)!.Workflow!;
+        // Approval=true без Show → пишется Show=true (замок S-AP)
+        wf.Stages.Single(s => s.Id == "plan").Show.Should().BeTrue();
+        wf.Stages.Single(s => s.Id == "plan").Approval.Should().BeTrue();
+        // Оверрайд approval=true даёт тот же явный признак S-AP, что Approval=true в шаблоне
+        StageGates.IsApprovalExplicit(wf.Stages.Single(s => s.Id == "plan")).Should().BeTrue();
+
+        // Шаблон в сторе не мутирован: Version не вырос, значения этапов прежние,
+        // файл стора шаблонов байт в байт тот же (подтверждение гейтов его не пишет)
+        var tplAfter = Templates.Get(FullCycle, WorkflowTemplateScope.Global)!;
+        tplAfter.Version.Should().Be(versionBefore);
+        tplAfter.Stages.Select(s => (s.Id, s.Show, s.Approval)).Should().Equal(stagesBefore);
+        var fileAfter = File.Exists(storeFile) ? File.ReadAllBytes(storeFile) : null;
+        if (fileBefore is null) fileAfter.Should().BeNull("подтверждение гейтов файл стора не создаёт");
+        else fileAfter.Should().Equal(fileBefore, "файл шаблона байт в байт прежний");
+    }
+
+    [Fact]
+    public async Task Confirm_ПравкаШаблонаМеждуПодтверждениями_ОверрайдЦел_НетронутыйЭтапИзШаблона()
+    {
+        // Свой шаблон: FullCycle в хосте общий, править его нельзя
+        var tpl = Templates.Save(new WorkflowTemplate
+        {
+            Name = "гейты-наследие",
+            Stages =
+            [
+                new() { Role = TaskRoles.Interview, Show = true },
+                new() { Role = TaskRoles.Design, Presence = WorkflowStagePresence.Optional, Show = true },
+                new() { Role = TaskRoles.Plan, Show = true },
+            ],
+        }, WorkflowTemplateScope.Global);
+
+        var epic = Epic();
+        var first = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new
+        {
+            templateId = tpl.Id,
+            gates = new { plan = new { show = false } },
+        });
+        first.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Правка шаблона (Version+1): у design новое значение Show=false, у plan — прежний true
+        var edited = Templates.Save(new WorkflowTemplate
+        {
+            Id = tpl.Id,
+            Name = "гейты-наследие",
+            Stages =
+            [
+                new() { Role = TaskRoles.Interview, Show = true },
+                new() { Role = TaskRoles.Design, Presence = WorkflowStagePresence.Optional, Show = false },
+                new() { Role = TaskRoles.Plan, Show = true },
+            ],
+        }, WorkflowTemplateScope.Global);
+        edited.Version.Should().Be(tpl.Version + 1);
+
+        // Повторный confirm без gates (обновление до vN): оверрайд человека у plan сохраняется,
+        // нетронутый design берёт НОВОЕ значение шаблона
+        var second = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm",
+            new { templateId = tpl.Id });
+        second.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var wf = Tasks.GetById(epic.Id)!.Workflow!;
+        wf.ConfirmedVersion.Should().Be(edited.Version);
+        wf.Gates!.Keys.Should().Equal("plan");
+        wf.Stages.Single(s => s.Id == "plan").Show.Should().BeFalse("оверрайд человека сильнее значения шаблона");
+        wf.Stages.Single(s => s.Id == "design").Show.Should().BeFalse("нетронутый этап берёт новое значение шаблона");
+        wf.Stages.Single(s => s.Id == "interview").Show.Should().BeTrue();
+    }
+
+    // Доработка F-A2-back: наследуемый оверрайд не запечатывает НОВОЕ требование согласования.
+    // Частичный оверрайд человека show=false (v1, plan без согласования) наследуется в v2,
+    // где plan требует согласования: итоговая пара выравнивается — показ остаётся включённым
+    // (WorkflowGraph.ApplyGates валидирует итог наложения, а не переданные поля).
+    [Fact]
+    public async Task Confirm_НаследованиеShowFalseПослеОбновленияШаблона_СогласованиеОстаётсяВключенным()
+    {
+        // Свой шаблон: plan без согласования (v1)
+        var tpl = Templates.Save(new WorkflowTemplate
+        {
+            Name = "наследование-гейтов",
+            Stages =
+            [
+                new() { Role = TaskRoles.Interview, Show = true },
+                new() { Role = TaskRoles.Design, Presence = WorkflowStagePresence.Optional, Show = true },
+                new() { Role = TaskRoles.Plan, Show = true },
+            ],
+        }, WorkflowTemplateScope.Global);
+
+        var epic = Epic();
+        var first = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new
+        {
+            templateId = tpl.Id,
+            gates = new { plan = new { show = false } },
+        });
+        first.StatusCode.Should().Be(HttpStatusCode.OK);
+        Tasks.GetById(epic.Id)!.Workflow!.Stages.Single(s => s.Id == "plan").Show.Should().BeFalse();
+
+        // Правка шаблона (Version+1): plan теперь требует согласования
+        var edited = Templates.Save(new WorkflowTemplate
+        {
+            Id = tpl.Id,
+            Name = "наследование-гейтов",
+            Stages =
+            [
+                new() { Role = TaskRoles.Interview, Show = true },
+                new() { Role = TaskRoles.Design, Presence = WorkflowStagePresence.Optional, Show = true },
+                new() { Role = TaskRoles.Plan, Show = true, Approval = true },
+            ],
+        }, WorkflowTemplateScope.Global);
+        edited.Version.Should().Be(tpl.Version + 1);
+
+        // Обновление без gates: наследуемый show=false не запечатывает новое требование
+        var second = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm",
+            new { templateId = tpl.Id });
+        second.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var wf = Tasks.GetById(epic.Id)!.Workflow!;
+        wf.ConfirmedVersion.Should().Be(edited.Version);
+        wf.Gates!.Keys.Should().Equal("plan");
+        wf.Stages.Single(s => s.Id == "plan").Approval.Should().BeTrue("значение нового шаблона");
+        wf.Stages.Single(s => s.Id == "plan").Show.Should().BeTrue("Show=false не наследуется при Approval=true");
+    }
+
+    // Доработка F-A2-back (ревью 1a21a3bc): прямой путь отклоняет частичный show:false на
+    // этапе с Approval=true из шаблона — 400, маршрут не записан. В запросе НЕТ поля approval:
+    // противоречие возникает из значения шаблона (итоговая пара после наложения), замок S-AP
+    // (явная пара show:false+approval:true) сюда не относится.
+    [Fact]
+    public async Task Confirm_ЧастичныйShowFalseПриApprovalИзШаблона_400_МаршрутНеЗаписан()
+    {
+        // Свой шаблон: plan требует согласования
+        var tpl = Templates.Save(new WorkflowTemplate
+        {
+            Name = "прямой-отказ-гейтов",
+            Stages =
+            [
+                new() { Role = TaskRoles.Interview, Show = true },
+                new() { Role = TaskRoles.Plan, Show = true, Approval = true },
+            ],
+        }, WorkflowTemplateScope.Global);
+
+        var epic = Epic();
+        var resp = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new
+        {
+            templateId = tpl.Id,
+            gates = new { plan = new { show = false } },
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        Tasks.GetById(epic.Id)!.Workflow.Should().BeNull("отказ — до любой записи маршрута");
+    }
+
     // ─── подбор ────────────────────────────────────────────────────────────────────────
 
     [Fact]
@@ -443,6 +917,48 @@ public class TaskWorkflowControllerTests : IClassFixture<TaskWorkflowControllerT
         Tasks.GetById(epic.Id)!.WorkflowProposal.Should().NotBeNull();
     }
 
+    // S-RC (разрез d605d245 §1.3, F-A): причины рекомендателя по optional-этапам доезжают
+    // во всех трёх дверях — recommend (proposal.stageReasons), confirm (confirmed.stageReasons)
+    // и GET (confirmed.stageReasons). Мутация «убрать stageReasons из WorkflowState/ConfirmedDto»
+    // краснит этот тест. Без причин (модель их не прислала) поле — null: фронт строк не рисует.
+    [Fact]
+    public async Task Rest_StageReasons_ПредложениеИПодтверждение()
+    {
+        var epic = Epic();
+        _host.Runner.Reset();
+        _host.Runner.Text = """
+            {"templateId":"builtin-full-cycle","skipped":["qa"],"rationale":"полный цикл","stageReasons":{"qa":"поведение покрывают тесты и ревью"}}
+            """;
+
+        var rec = await PostJsonAsync($"/api/tasks/{epic.Id}/workflow/recommend");
+        var p = rec.GetProperty("proposal");
+        p.GetProperty("state").GetString().Should().Be("proposed");
+        p.GetProperty("stageReasons").GetProperty("qa").GetString()
+            .Should().Be("поведение покрывают тесты и ревью");
+
+        var confirm = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm",
+            new { templateId = FullCycle, skipped = new[] { "qa" } });
+        confirm.StatusCode.Should().Be(HttpStatusCode.OK);
+        JsonSerializer.Deserialize<JsonElement>(await confirm.Content.ReadAsStringAsync())
+            .GetProperty("confirmed").GetProperty("stageReasons").GetProperty("qa").GetString()
+            .Should().Be("поведение покрывают тесты и ревью");
+
+        var get = JsonSerializer.Deserialize<JsonElement>(
+            await (await _owner.GetAsync($"/api/tasks/{epic.Id}/workflow")).Content.ReadAsStringAsync());
+        get.GetProperty("confirmed").GetProperty("stageReasons").GetProperty("qa").GetString()
+            .Should().Be("поведение покрывают тесты и ревью");
+
+        // Прежнее поведение: модель причин не прислала — stageReasons null (не отказ, не пустой объект).
+        var epic2 = Epic();
+        _host.Runner.Reset();
+        _host.Runner.Text = """
+            {"templateId":"builtin-full-cycle","skipped":["qa"],"rationale":"полный цикл"}
+            """;
+        var rec2 = await PostJsonAsync($"/api/tasks/{epic2.Id}/workflow/recommend");
+        rec2.GetProperty("proposal").GetProperty("stageReasons").ValueKind
+            .Should().Be(JsonValueKind.Null);
+    }
+
     /// Клон встроенного fast-track под уникальным id: поднимать версию встроенного нельзя —
     /// хост общий для всех тестов класса.
     private string OwnTemplate()
@@ -523,6 +1039,47 @@ public class TaskWorkflowControllerTests : IClassFixture<TaskWorkflowControllerT
             .Should().Be(HttpStatusCode.BadRequest, "новее текущей версии шаблона");
         (await _stranger.PostAsJsonAsync(url, new { templateVersion = 2 })).StatusCode
             .Should().Be(HttpStatusCode.NotFound);
+    }
+
+    // M1: сервисный токен (typ=svc — MCP-обвязка, JwtService.IssueServiceToken) не пишет маршрут
+    // через REST: confirm и keep-version отвечают 403. 404 остаётся раньше 403 — чужая/нет-фича
+    // и под сервисным токеном «нет»; svc-проверка стоит первой после 404.
+    private HttpClient ServiceClient()
+    {
+        var client = _host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", _host.Services.GetRequiredService<JwtService>().IssueServiceToken(OwnerId));
+        return client;
+    }
+
+    [Fact]
+    public async Task Confirm_ServiceToken_403()
+    {
+        var epic = Epic();
+        // валидный templateId: 403 не спутать с 400 валидации тела
+        var resp = await ServiceClient().PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm",
+            new { templateId = FullCycle });
+        resp.StatusCode.Should().Be(HttpStatusCode.Forbidden, "маршрут подтверждает только человек");
+        Tasks.GetById(epic.Id)!.Workflow.Should().BeNull("под сервисным токеном ничего не записывается");
+
+        // 404 по-прежнему раньше 403: нет-фича отвечает 404 и под svc
+        var missing = await ServiceClient().PostAsJsonAsync($"/api/tasks/{Guid.NewGuid():N}/workflow/confirm",
+            new { templateId = FullCycle });
+        missing.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task KeepVersion_ServiceToken_403()
+    {
+        var epic = Epic();
+        await PostJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new { templateId = FullCycle });
+        // версия 999 новее текущей: без svc-проверки вызов ответил бы 400, 403 доказывает,
+        // что svc стоит первой после 404 — раньше версионных проверок
+        var resp = await ServiceClient().PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/keep-version",
+            new { templateVersion = 999 });
+        resp.StatusCode.Should().Be(HttpStatusCode.Forbidden, "версию шаблона оставляет только человек");
+        Tasks.GetById(epic.Id)!.Workflow!.DismissedUpdateVersion.Should()
+            .BeNull("keep-version под сервисным токеном ничего не записал");
     }
 
     [Fact]

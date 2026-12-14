@@ -94,6 +94,18 @@ function freeId(taken: Set<string>, role: string): string {
   for (let n = 2; ; n++) if (!taken.has(`${base}-${n}`)) return `${base}-${n}`;
 }
 
+// Добавление этапа «Интервью» (разрез d605d245 §1.1): серверный валидатор требует, чтобы
+// interview стоял корнем или после корня и ДО cut/design/plan (позиция в списке — индекс
+// у него в проверке), поэтому этап вставляется в НАЧАЛО списка с after=[] — у пресета v2
+// тот же порядок (interview корнем, cut после него). Остальные этапы не трогаются: их
+// after (явный или ставший явным при нормализации) не меняется, граф прежний.
+// Одиночность роли здесь не проверяется — её держат stageErrors/сервер (SINGLE_ROLES).
+export function addInterviewStage(stages: WorkflowStage[]): WorkflowStage[] {
+  const norm = normalizeStages(stages);
+  const ids = new Set(norm.map(s => s.id ?? ''));
+  return [{ role: 'interview', presence: 'on', id: freeId(ids, 'interview'), after: [] }, ...norm];
+}
+
 // Добавление этапа (в том числе возврат удалённого): встаёт в конец маршрута — так порядок
 // остаётся топологическим при любых родителях. after — id существующих этапов; неизвестные
 // отбрасываются (висячую ссылку редактор сам не создаёт), повторы схлопываются.

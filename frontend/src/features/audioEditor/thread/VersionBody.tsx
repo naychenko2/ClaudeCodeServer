@@ -7,10 +7,10 @@
 import { Suspense, useEffect, useState } from 'react';
 import { Download, FileText } from 'lucide-react';
 import {
-  Button, IconButton, MidiEditor, Modal, C, FONT, FS, R, SP, ICON_SIZE, ICON_STROKE, useIsMobile,
+  Button, IconButton, MidiEditor, Modal, C, FONT, FS, R, SP, ICON_SIZE, ICON_STROKE, useIsMobile, MIDI_HASH_PREFIX,
 } from 'aihome_shell/kit';
-import { MIDI_HASH_PREFIX } from '../../../lib/tabStack';
 import { audioApi, type AudioThread, type AudioThreadVersion } from '../api';
+import { beginSelfNav } from '../../../lib/selfNav';
 import { AudioPlayer, StemMixer, type AudioSource, type Stem } from '../player';
 import { normalizeJoint } from '../player/peaks';
 import { downloadFile, mixStems } from './actions';
@@ -87,7 +87,10 @@ function MidiBlock({ scope, sessionId, thread, version }: Props) {
   };
   const closeFull = () => {
     setFull(false);
-    if (mobile && window.location.hash.startsWith(MIDI_HASH_PREFIX)) window.history.back();
+    if (mobile && window.location.hash.startsWith(MIDI_HASH_PREFIX)) {
+      beginSelfNav(window.location.hash); // M2-E2д-5: собственный обход — popstate не отменяет незавершённый вход
+      window.history.back();
+    }
   };
   return (
     <div data-audio-midi="">

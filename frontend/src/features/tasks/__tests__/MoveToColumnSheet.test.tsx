@@ -12,7 +12,8 @@ import { parseHTML } from 'linkedom';
 import type { Task } from '../../../types';
 
 const m = vi.hoisted(() => ({
-  // Фейковый стор: шторка пишет колонку через upsertTaskLocal (оптимистично и ответом)
+  // Фейковый стор: шторка пишет колонку через upsertTaskLocal (оптимистично;
+  // ответ в стор больше не пишется — M2-W2Tд-2, блокер 3: запись идёт через гейт updateTask)
   store: new Map<string, Task>(),
   // Отложенные ответы updateTask: порядок прихода задаёт тест
   deferreds: [] as { resolve: (t: Task) => void; reject: (e: Error) => void }[],

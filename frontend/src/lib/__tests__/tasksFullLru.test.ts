@@ -191,3 +191,31 @@ describe('снапшот tasks:all — тоже облегчённый', () => {
     expect(m.getTaskById('h0')?.descriptionPreview).toBe('описание h0');
   });
 });
+
+// M2-W2Tд-5 (блокер): след удаления снимается, когда задача вернулась — гидрация
+// из снапшота применяет то же правило, что reloadTasks: задача в возвращённом
+// состоянии не под следом удаления, карточка должна быть изменяемой.
+describe('гидрация снимает след удаления задачи из снапшота (M2-W2Tд-5)', () => {
+  it('задача в снапшоте — tombstone снят, realtime по id применяется', async () => {
+    vi.resetModules();
+    mocks.pending.clear();
+    mocks.handler = null;
+    mocks.idbGet.mockResolvedValue({ data: [full('hy1')], savedAt: 1 });
+    // Список сервера так и не приходит: _loaded остаётся false, источник — снапшот
+    mocks.listAll.mockImplementation(() => new Promise(() => {}));
+    m = await import('../tasks');
+    // Офлайн-удаление до загрузки: remove ставит tombstone (задачи в сторе нет —
+    // фильтровать нечего, след остаётся). offline — тот же экземпляр, что у tasks.ts
+    const offline = await import('../offline');
+    offline.setOnline(false);
+    await m.deleteTask('hy1');
+    offline.setOnline(true);
+    expect(m.getTaskById('hy1')).toBeUndefined();
+    void m.ensureTasksLoaded();
+    // Снапшот применён: задача вернулась — след должен сняться
+    await vi.waitFor(() => expect(m.getTaskById('hy1')).toBeDefined());
+    // Realtime по id применяется (без снятия — upsert отбраковал бы по следу)
+    mocks.handler?.({ type: 'task_changed', action: 'updated', task: { ...full('hy1'), priority: 'urgent' } });
+    expect(m.getTaskById('hy1')?.priority).toBe('urgent');
+  });
+});

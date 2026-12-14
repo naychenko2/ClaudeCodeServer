@@ -12,7 +12,11 @@ import { request } from '../../lib/offline';
 // (types/featureRun.ts импортирует его оттуда же): ответ confirm даёт тот же набор полей,
 // поэтому переводить их некуда.
 import type { ConfirmedRoute, RecommendAnswer } from '../../components/feature/FeatureWorkflowConfirmModel';
-import type { ConfirmWorkflowBody, WorkflowProposal, WorkflowTemplate, WorkflowTemplateEntry } from './types';
+import type {
+  ConfirmWorkflowBody, MandateIssueBody, WorkflowChangeRequest, WorkflowMandate,
+  WorkflowProposal, WorkflowRouteState, WorkflowTemplate, WorkflowTemplateEntry,
+} from './types';
+import type { ReportHintPreviewRequest } from './reportHintPreview';
 
 // Строка запроса области: без параметра — глобальная, с параметром — проектная (ScopeOf на бэке).
 function scopeQs(projectId?: string): string {
@@ -50,6 +54,16 @@ export const workflowTemplatesApi = {
   resetBuiltIn: (id: string) =>
     request<WorkflowTemplate>(`/workflow-templates/${encodeURIComponent(id)}/reset`, { method: 'POST' }),
 
+  // Предпросмотр подсказки оркестратору после доклада (фича 446f75cc, разрез f7f0b82b §1):
+  // сервер строит тот же блок, что и реакция на доклад, — на синтетической задаче из тела.
+  // Ничего не пишет: ни шаблон, ни ход. Тело — из черновика (buildPreviewRequest), отказ
+  // приходит как есть (промис с ошибкой request()), разбор — на экране (раннер
+  // reportHintPreview.ts), не здесь.
+  reportHintPreview: (req: ReportHintPreviewRequest) =>
+    request<{ text?: string | null } | null>(
+      '/workflow-templates/report-hint-preview', { method: 'POST', body: JSON.stringify(req) },
+    ),
+
   // Подбор маршрута (B4b, с B3 — разрез 6c51a42a): запускает рекомендатель. Сервер отвечает
   // состоянием эпика на момент вызова { proposal, confirmed } (TaskWorkflowController.WorkflowState):
   // при включённой оси авто-выбора это может быть записанный маршрут (model/default), а не
@@ -81,4 +95,49 @@ export const workflowTemplatesApi = {
   // предупреждение не возвращается до следующей версии. Состояние придёт штатным task_changed.
   keepVersion: (epicId: string, templateVersion: number) =>
     request<void>(`/tasks/${encodeURIComponent(epicId)}/workflow/keep-version`, { method: 'POST', body: JSON.stringify({ templateVersion }) }),
+
+  // ─── Мандат агентской смены маршрута (M3, разрез 6fa30f10 §2): ручки только для человека ───
+  // Отказы приходят как есть (промис с ошибкой request(): 409 route_changed/not_pending/
+  // not_last_change, 400, 403, 404) — разбор на экране, не здесь.
+
+  // Текущее состояние маршрута без запуска подбора: предложение, подтверждённый маршрут и
+  // поля механизма смены (mandate, pendingRequest, history НОВЫЕ ПЕРВЫМИ, lastChange).
+  // Контракт после любой записи: перечитать это, не полагаться на старый снимок.
+  getWorkflowState: (epicId: string) =>
+    request<WorkflowRouteState>(`/tasks/${encodeURIComponent(epicId)}/workflow`),
+
+  // Выдача мандата агентской смены маршрута. Ответ — выданный мандат (null не бывает).
+  issueMandate: (epicId: string, body: MandateIssueBody) =>
+    request<{ mandate: WorkflowMandate | null }>(
+      `/tasks/${encodeURIComponent(epicId)}/workflow/mandate`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  // Отзыв активного мандата. Идемпотентен: отзыва не было — тот же 200 с mandate=null.
+  revokeMandate: (epicId: string) =>
+    request<{ mandate: WorkflowMandate | null }>(
+      `/tasks/${encodeURIComponent(epicId)}/workflow/mandate`, { method: 'DELETE' },
+    ),
+
+  // Одобрение заявки агентом: сервис применяет ЕЁ от имени человека (CAS по её отпечатку;
+  // проигравший гонку — 409 route_changed).
+  approveRequest: (epicId: string, requestId: string) =>
+    request<{ workflow?: unknown; changeId?: string }>(
+      `/tasks/${encodeURIComponent(epicId)}/workflow/requests/${encodeURIComponent(requestId)}/approve`,
+      { method: 'POST' },
+    ),
+
+  // Отклонение заявки: reason человека по бюджету ≤200 принимается, но в модели не хранится.
+  rejectRequest: (epicId: string, requestId: string, reason?: string | null) =>
+    request<{ request?: WorkflowChangeRequest }>(
+      `/tasks/${encodeURIComponent(epicId)}/workflow/requests/${encodeURIComponent(requestId)}/reject`,
+      { method: 'POST', body: JSON.stringify({ reason: reason ?? null }) },
+    ),
+
+  // Откат к последнему маршруту из журнала: только ПОСЛЕДНЯЯ запись (иначе 409 not_last_change).
+  rollbackRoute: (epicId: string, changeId: string) =>
+    request<{ workflow?: unknown; changeId?: string }>(
+      `/tasks/${encodeURIComponent(epicId)}/workflow/rollback`,
+      { method: 'POST', body: JSON.stringify({ changeId }) },
+    ),
 };

@@ -91,6 +91,12 @@ describe('chatActionDeniedReason (диспетчер)', () => {
     expect(chatActionDeniedReason('tags', { myRole: 'editor' }, { createdByUserId: ME }, ME)).toBeNull();
     expect(chatActionDeniedReason('tags', { myRole: 'reader' }, { createdByUserId: ME }, ME)).toBe(CHAT_WRITE_DENIED);
   });
+  // M2-B3д (блокер 1): «Тема» — ЗАПИСЬ: PUT реестра и PUT переноса (ChatSubjectsController)
+  // требуют Right=Write — раньше диспетчер не знал ключ и обещал читателю гарантированный 403
+  it('тема чата — запись: редактору можно, читателю нет (через диспетчер)', () => {
+    expect(chatActionDeniedReason('subject', { myRole: 'editor' }, { createdByUserId: ME }, ME)).toBeNull();
+    expect(chatActionDeniedReason('subject', { myRole: 'reader' }, { createdByUserId: ME }, ME)).toBe(CHAT_WRITE_DENIED);
+  });
   it('настройки владельца («Срок», «Мьют», «Досье») — закрыты и редактору, и читателю', () => {
     for (const key of ['expiry', 'notify', 'dossier', 'wiki']) {
       expect(chatActionDeniedReason(key, { myRole: 'editor' }, { createdByUserId: ME }, ME)).toBe(OWNER_SETTINGS_DENIED);
@@ -143,6 +149,33 @@ describe('проводка в карточку и список', () => {
     }
     expect(list).toContain('const myUserId = readStoredUserId();');
     expect(list).toContain('isNotChatAuthorError(e)');
+  });
+});
+
+// M2-B3д-2 (блокер 1): третий вход — обычный список чатов — проведён через тот же
+// ролевой гейт, что шапка и сегмент: «Тема» — запись (PUT реестра и переноса),
+// читателю пункт выключен с причиной, а не активен с гарантированным 403.
+// Мутация «гейт снят» (subject не в таблице сопоставления карточки / список не
+// передаёт причину / сегмент и шапка зовут гейт без проекта и чата) — эти кейсы красные
+describe('проводка «Темы» на трёх входах (M2-B3д-2)', () => {
+  const card = readFileSync(new URL('../../../../components/ChatCard.tsx', import.meta.url), 'utf8');
+  const list = readFileSync(new URL('../../../../components/SessionList.tsx', import.meta.url), 'utf8');
+  const segment = readFileSync(new URL('../../../../components/ProjectChatsSegment.tsx', import.meta.url), 'utf8');
+  const bar = readFileSync(new URL('../../../../components/chat/ChatHeaderBar.tsx', import.meta.url), 'utf8');
+  it('список: карточка кладёт причину единого гейта на пункт «Тема»', () => {
+    expect(card).toContain('subject: subjectDeniedReason');
+    expect(card).toContain(`disabled={!!deniedReason('subject')}`);
+    expect(card).toContain(`hint={deniedReason('subject') ?? subjectHint}`);
+    expect(list).toContain(`subjectDeniedReason={chatActionDeniedReason('subject', project, s, myUserId)}`);
+  });
+  it('сегмент и шапка зовут гейт с проектом и чатом — роль читается', () => {
+    expect(segment).toContain("entry: 'segment', online: online && !!project, project, chat, myUserId,");
+    expect(bar).toContain("entry: 'header', online, project, chat: session, myUserId, channels: headerChannels");
+  });
+  it('создание темы: все три входа закрывают выбор только успехом (блокер 2)', () => {
+    expect(list).toContain('onCreate={name => createSubjectFor(subjectTarget, name).then(() => { setSubjectMenu(null); })}');
+    expect(segment).toContain('onCreate={name => createSubjectFor(subjectFor.chat, name).then(() => { setSubjectFor(null); })}');
+    expect(bar).toContain('onCreate={name => createSubjectFor(name).then(() => { setSubjectMenu(null); })}');
   });
 });
 

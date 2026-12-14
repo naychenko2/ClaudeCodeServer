@@ -3,7 +3,7 @@ import {
   formatSubscriptionMeta, splitFallbackOptions, providerSwitchReasonLabel, modelSwitchHeadline,
   providerAvailabilityFromBalance, splitByAvailability, nearestReturn,
   providersPlural, fmtReturnTime, invalidateExhaustedVerdict,
-  modelUnavailableReason, unavailableModelName, fmtRecheckTime, modelUnavailableText,
+  modelUnavailableReason, unavailableModelName, fmtRecheckTime, modelUnavailableText, filterFallbackOptions,
 } from '../providerLimit';
 import type { ProviderBalanceInfo, ProviderFallbackOption } from '../../types';
 
@@ -344,5 +344,34 @@ describe('fmtReturnTime', () => {
 
   it('некорректная дата — пустая строка', () => {
     expect(fmtReturnTime('не дата', NOW)).toBe('');
+  });
+});
+
+// F1/LimitOptions (фича «Запрещённые провайдеры в локальных проектах»): цели
+// «Продолжить на…» СТАРОГО события provider_limit фильтруются по проекту —
+// запрещённый провайдер не становится кнопкой даже по записи, пришедшей до
+// проекции или пережившей её. Ключи аккаунтов пула («claude#2») сверяются по
+// части провайдера. Пустой допустимый набор — 0 кнопок миграции.
+
+describe('filterFallbackOptions', () => {
+  it('из старых целей доступна только разрешённая; порядок сохраняется', () => {
+    const options = [sub('claude#2'), prov('gpt'), prov('glm'), prov('deepseek')];
+    const filtered = filterFallbackOptions(options, ['claude', 'glm']);
+    expect(filtered.map(o => o.key)).toEqual(['claude#2', 'glm']);
+  });
+
+  it('ключи подписок пула сверяются по части провайдера', () => {
+    expect(filterFallbackOptions([sub('claude#2'), sub('claude#3')], ['claude'])).toHaveLength(2);
+    expect(filterFallbackOptions([sub('claude#2')], ['gpt'])).toHaveLength(0);
+  });
+
+  it('allowed null — фильтра нет (серверный/личный чат, проекция не загружена)', () => {
+    const options = [prov('gpt'), sub('claude#2')];
+    expect(filterFallbackOptions(options, null)).toBe(options);
+    expect(filterFallbackOptions(options, undefined)).toBe(options);
+  });
+
+  it('допустимых вариантов нет — список пуст (кнопок миграции 0)', () => {
+    expect(filterFallbackOptions([prov('gpt'), sub('claude#2')], ['glm'])).toEqual([]);
   });
 });

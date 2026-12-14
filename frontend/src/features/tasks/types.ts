@@ -165,6 +165,27 @@ export interface Task {
   // virtual — признак вычисленного будущего повтора (реально существует только один экземпляр)
   occurrenceOf?: string;
   virtual?: boolean;
+  // Версия результата этапа (бэк TaskItem.ResultVersion, S-DL): ++ при каждом переходе
+  // этапа-артефакта (interview/plan/design) в Done. null/нет — легаси-артефакт без версии
+  // (карточки результата у него нет). Аддитивное nullable-поле.
+  resultVersion?: number | null;
+  // Решение человека по версии результата этапа (бэк TaskItem.StageDecision, S-AP):
+  // единственный писатель — POST /api/tasks/{id}/stage-decision. null/нет — решения нет
+  // (легаси-маршрут без поля Approval). Аддитивное nullable-поле.
+  stageDecision?: StageDecisionInfo | null;
+}
+
+// Решение по версии результата этапа (бэк StageDecision): version — версия результата
+// (TaskItem.ResultVersion), на которую принято решение; state — словарь состояний
+// (pending|approved|returned|superseded, StageDecisionStates); by — кто принял (id человека
+// | "auto" при Approval=off | "human-input"); at — момент решения (ISO); comment —
+// комментарий («На доработку» обязателен при returned).
+export interface StageDecisionInfo {
+  version: number;
+  state: string;
+  by: string;
+  at: string;
+  comment?: string | null;
 }
 
 // Элемент единой выдачи поиска (флаг unified-search)
@@ -253,8 +274,12 @@ export interface DefectRepro {
   actual?: string;
 }
 
-// Критерий приёмки задачи и свидетельство его выполнения (связь по criterionId)
-export interface AcceptanceCriterion { id: string; text: string }
+// Критерий приёмки задачи и свидетельство его выполнения (связь по criterionId).
+// Covers — id требований фичи (Acceptance-критерии эпика, R1…Rn), которые закрывает
+// критерий (трассировка «требование → критерий»). Нет связей — поля нет (бэк
+// nullable/WhenWritingNull); ссылки сверяются с эпиком на бэке (ValidateCovers):
+// неизвестный/чужой R — отказ 400
+export interface AcceptanceCriterion { id: string; text: string; covers?: string[] }
 export interface AcceptanceEvidence { criterionId: string; how: string; result: string }
 
 // Результат предгейта шага (бэк record PregateRecord): sha — коммит, по которому гнали проверки;
@@ -325,6 +350,11 @@ export interface UpdateTaskDto {
   verification?: TaskVerification | null;
   // Исход дефекта или эпика: только 'closedWithoutCheck' в этой волне. undefined = не менять
   outcome?: DefectOutcome | null;
+  // Критерии приёмки: поля нет = не менять, список = ЗАМЕНИТЬ ЦЕЛИКОМ (связи covers
+  // едут в каждом критерии). Форма шлёт список только когда выбор изменился и у
+  // эпика есть требования: пересылка без изменений не нужна, а список, собранный
+  // без видимых R (эпика нет в сторе), стёр бы невидимые связи на бэке
+  acceptance?: AcceptanceCriterion[];
 }
 
 // Элемент доски агентов (диспетчерская: GET /api/board/agents)

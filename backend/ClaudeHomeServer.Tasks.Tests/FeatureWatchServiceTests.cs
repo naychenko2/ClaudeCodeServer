@@ -84,6 +84,133 @@ public class FeatureWatchServiceTests : IDisposable
         card.Text.Should().Contain("reported_open");
     }
 
+    // S3: подсказка «коммит есть, сдачи нет» — у находки reported_open в дереве задачи есть
+    // коммит с трейлером CCS-Task: карточка называет sha и предлагает закрыть вручную.
+    // Мутация «не звать git / не дописывать подсказку» → этот тест красный.
+    [Fact]
+    public async Task ReportedOpenСКоммитомВДереве_КарточкаСПодсказкой()
+    {
+        var epic = Arrange();
+        var step = ReportedOpenStep(epic, "S3", order: 3);
+        step.WorktreePath = "/wt/S3";
+        var git = new FakeCommitReader();
+        git.Commits.Add(new WorktreeCommit(new string('a', 40), "фикс", T0, []));
+        var sut = Sut();
+        sut.Git = git;
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().Contain("reported_open");
+        card.Text.Should().Contain("есть коммит aaaaaaa с CCS-Task этой задачи");
+        card.Text.Should().Contain("перезапусти исполнителя");
+        git.Requests.Should().ContainSingle(r => r.Path == "/wt/S3" && r.TaskId == step.Id && r.Limit == 1);
+    }
+
+    // S3: без коммита в дереве — текст находки прежний, подсказки нет.
+    [Fact]
+    public async Task ReportedOpenБезКоммита_ТекстПрежний()
+    {
+        var epic = Arrange();
+        var step = ReportedOpenStep(epic, "S3", order: 3);
+        step.WorktreePath = "/wt/S3";
+        var git = new FakeCommitReader(); // Commits пуст
+        var sut = Sut();
+        sut.Git = git;
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().Contain("reported_open");
+        card.Text.Should().NotContain("есть коммит");
+        git.Requests.Should().ContainSingle(); // шов всё же зван — ответ пуст, подсказки нет
+    }
+
+    // S3: шов вернул null (не удалось прочитать) — подсказки нет, тик без исключения.
+    [Fact]
+    public async Task ReportedOpenШовВернулNull_ПодсказкиНет()
+    {
+        var epic = Arrange();
+        var step = ReportedOpenStep(epic, "S3", order: 3);
+        step.WorktreePath = "/wt/S3";
+        var git = new FakeCommitReader { Null = true };
+        var sut = Sut();
+        sut.Git = git;
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle("шов вернул null — тик жив").Subject;
+        card.Text.Should().NotContain("есть коммит");
+    }
+
+    // S3 (c2): чат исполнителя занят — находки reported_open нет, шов не зовётся,
+    // статус задачи после тика не изменился.
+    [Fact]
+    public async Task ЧатЗанят_GitНеЗовётся_СтатусНеИзменился()
+    {
+        var epic = Arrange();
+        var step = _kit.NewStep(epic, "S3", order: 3);
+        step.Status = TaskItemStatus.InProgress;
+        step.ClaudeResult = "success";
+        step.LinkedSessionId = "exec-S3";
+        step.UpdatedAt = T0.AddMinutes(-60);
+        _kit.Sessions.Add("exec-S3", SessionStatus.Working); // чат занят — находки reported_open нет
+        var git = new FakeCommitReader();
+        var sut = Sut();
+        sut.Git = git;
+
+        await sut.TickAsync(T0);
+
+        git.Requests.Should().BeEmpty("без находки reported_open шов не зовётся");
+        step.Status.Should().Be(TaskItemStatus.InProgress, "сторож статусы не меняет");
+    }
+
+    // S3 (конкурентность): шов бросил (git недоступен) — подсказки нет, тик не падает,
+    // карточка уходит прежней.
+    [Fact]
+    public async Task ReportedOpenШовБросает_ТикНеПадает()
+    {
+        var epic = Arrange();
+        var step = ReportedOpenStep(epic, "S3", order: 3);
+        step.WorktreePath = "/wt/S3";
+        var git = new FakeCommitReader { Throw = new IOException("git недоступен") };
+        var sut = Sut();
+        sut.Git = git;
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle("сбой шва не валит тик").Subject;
+        card.Text.Should().Contain("reported_open");
+        card.Text.Should().NotContain("есть коммит");
+    }
+
+    // S3: без находки reported_open шов не зовётся вовсе (вызов git — только для reported_open).
+    [Fact]
+    public async Task БезReportedOpen_GitНеЗовётся()
+    {
+        Arrange(); // только todo-шаги, находок нет
+        var git = new FakeCommitReader();
+        var sut = Sut();
+        sut.Git = git;
+
+        await sut.TickAsync(T0);
+
+        _kit.Sender.Sent.Should().ContainSingle();
+        git.Requests.Should().BeEmpty("git зовётся только при находке reported_open");
+    }
+
+    // Заготовка reported_open: ход завершён, чат свободен, тишина больше порога.
+    private TaskItem ReportedOpenStep(TaskItem epic, string stepRef, int order)
+    {
+        var step = _kit.NewStep(epic, stepRef, order: order);
+        step.Status = TaskItemStatus.InProgress;
+        step.ClaudeResult = "success";
+        step.LinkedSessionId = "exec-" + stepRef;
+        step.UpdatedAt = T0.AddMinutes(-60);
+        _kit.Sessions.Add("exec-" + stepRef, SessionStatus.Active);
+        return step;
+    }
+
     [Fact]
     public async Task ЖивойInProgress_НеПинаем()
     {
@@ -947,6 +1074,92 @@ public class FeatureWatchServiceTests : IDisposable
             .WakesUsed.GetValueOrDefault(epic.Id).Should().Be(0, "доставленных будильников не было");
     }
 
+    // S2: сдачи, ждавшие решения человека (пометка awaiting_human — поставлена сверкой
+    // карточек сдачи), шаг 0 называет ОТДЕЛЬНОЙ строкой; текст про паузу («Доклады за
+    // паузу без реакции») остаётся только для feature_paused.
+    [Fact]
+    public async Task СнятиеОжидания_Шаг0НазываетСдачиЖдавшиеРешенияЧеловека()
+    {
+        var epic = Arrange();
+        var step = _kit.NewStep(epic, "S3", order: 3);
+        step.ReportReactionPendingAt = T0.AddMinutes(-30);
+        step.ReportReactionPendingReason = "awaiting_human";
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().Contain("Сдачи, ждавшие решения человека: «Шаг S3» (id: " + step.Id + ")");
+        card.Text.Should().NotContain("Доклады за паузу без реакции",
+            "текст про паузу — только для feature_paused");
+        step.ReportReactionPendingAt.Should().BeNull("пометка забрана карточкой");
+    }
+
+    // S2: сбой карточки шага 0 — пометка возвращается С ИСХОДНОЙ ПРИЧИНОЙ (возврат по
+    // группам, а не FirstOrDefault): иначе awaiting_human превратится в feature_paused.
+    [Fact]
+    public async Task СбойКарточкиШага0AwaitingHuman_ПометкаВозвращенаСПричиной()
+    {
+        var epic = Arrange();
+        var step = _kit.NewStep(epic, "S3", order: 3);
+        step.ReportReactionPendingAt = T0.AddMinutes(-30);
+        step.ReportReactionPendingReason = "awaiting_human";
+        _kit.Sender.Succeed = false;
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        _kit.Sender.Sent.Should().BeEmpty();
+        step.ReportReactionPendingAt.Should().NotBeNull("карточка не ушла — пометка возвращена");
+        step.ReportReactionPendingReason.Should().Be("awaiting_human",
+            "возврат по группам исходной причины");
+    }
+
+    // S2: сбой карточки шага 0 при ДВУХ причинах пометок — возврат по группам исходной
+    // причины: мутация «Restore одной причиной (FirstOrDefault)» краснит этот тест
+    // (awaiting_human превратился бы в feature_paused).
+    [Fact]
+    public async Task СбойКарточкиШага0_ДвеПричины_ВозвратПоГруппам()
+    {
+        var epic = Arrange();
+        var paused = _kit.NewStep(epic, "S3", order: 3);
+        paused.ReportReactionPendingAt = T0.AddMinutes(-30);
+        paused.ReportReactionPendingReason = "feature_paused";
+        var human = _kit.NewStep(epic, "S4", order: 4);
+        human.ReportReactionPendingAt = T0.AddMinutes(-30);
+        human.ReportReactionPendingReason = "awaiting_human";
+        _kit.Sender.Succeed = false;
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        _kit.Sender.Sent.Should().BeEmpty();
+        paused.ReportReactionPendingReason.Should().Be("feature_paused");
+        human.ReportReactionPendingReason.Should().Be("awaiting_human",
+            "возврат по группам исходной причины, а не FirstOrDefault");
+    }
+
+    // S2: две причины пометок в одной фиче — обе строки в ОДНОЙ карточке шага 0
+    // (пауза и ожидание человека названы раздельно).
+    [Fact]
+    public async Task ДвеПричиныПометки_ДвеСтрокиОднойКарточки()
+    {
+        var epic = Arrange();
+        var paused = _kit.NewStep(epic, "S3", order: 3);
+        paused.ReportReactionPendingAt = T0.AddMinutes(-30);
+        paused.ReportReactionPendingReason = "feature_paused";
+        var human = _kit.NewStep(epic, "S4", order: 4);
+        human.ReportReactionPendingAt = T0.AddMinutes(-30);
+        human.ReportReactionPendingReason = "awaiting_human";
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().Contain("Доклады за паузу без реакции: «Шаг S3»");
+        card.Text.Should().Contain("Сдачи, ждавшие решения человека: «Шаг S4»");
+    }
+
     // c3: бюджет исчерпан → карточка FeatureStalled человеку (одна — Escalated глушит повтор),
     // WakesUsed у потолка не растёт, пробуждений нет.
     [Fact]
@@ -994,6 +1207,199 @@ public class FeatureWatchServiceTests : IDisposable
         new FeatureWatchStateStore(_kit.StateDir).Load(LocalExecutorFlowKit.Owner)
             .WakesUsed[epic.Id].Should().Be(0, "сброс только кнопкой «Продолжить»");
         _kit.Sender.Sent.Should().ContainSingle("пинок оркестратору уходит сразу");
+    }
+
+    // Доработка B2 (ревью 0c86cb0d, пункт 1): сброс бюджета при переключении режима штаба.
+    // Накопительный счётчик, накопленный за штабную жизнь (продвижением не сбрасывался),
+    // не должен становиться порогом бывшей штабной фичи: выключение режима (TeamEnableService
+    // зовёт IFeatureWakeBudget.ResetAsync) обнуляет счётчик и серию — немедленной карточки
+    // «исчерпано» нет, пробуждение доставляется.
+    // Мутация «не обнулять WakesUsed в ResetAsync» → тест красный на карточке
+    // «Бюджет пробуждений исчерпан» после тика.
+    [Fact]
+    public async Task СбросБюджетаПриСменеРежима_БывшаяШтабнаяФичаБезКарточкиИсчерпано()
+    {
+        var epic = Arrange();
+        _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "2";
+        // Состояние как после штабной жизни: накопительный счётчик за потолком, серия ненулевая.
+        new FeatureWatchStateStore(_kit.StateDir).Save(LocalExecutorFlowKit.Owner,
+            new FeatureWatchOwnerState
+            {
+                WakesUsed = { [epic.Id] = 5 },
+                WakesSinceProgress = { [epic.Id] = 2 },
+            });
+        var sut = Sut();
+
+        // Тело сброса при выключении режима (TeamEnableService → ResetAsync).
+        await sut.ResetAsync(LocalExecutorFlowKit.Owner, epic.Id);
+
+        var store = new FeatureWatchStateStore(_kit.StateDir);
+        store.Load(LocalExecutorFlowKit.Owner).WakesUsed[epic.Id]
+            .Should().Be(0, "переключение режима — действие человека, сбрасывает бюджет");
+        store.Load(LocalExecutorFlowKit.Owner).WakesSinceProgress[epic.Id]
+            .Should().Be(0, "серию без продвижения — той же семантикой, что у «Продолжить»");
+
+        // Тик по бывшей штабной фиче: карточки «исчерпано» нет — пробуждение доставляется.
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().NotContain("Бюджет пробуждений");
+        _kit.Channel.Published.Should().BeEmpty("карточка эскалации не появлялась");
+        store.Load(LocalExecutorFlowKit.Owner).WakesUsed[epic.Id]
+            .Should().Be(1, "доставленное пробуждение растит свежий счётчик");
+    }
+
+    // === ADR-043 §4 (поправка 2026-12-12, решение 12.12): штабная фича — серия без
+    // продвижения вместо накопительного предела ===
+
+    // Штаб-фича по контракту шага: штаб определяется по TeamImplement.FeatureId чата
+    // (не по стадии волны). Ключевой чат — KeyChat из Arrange.
+    private TaskItem ArrangeHQ()
+    {
+        var epic = Arrange();
+        var hq = _kit.Sessions.Add("hq-" + epic.Id, SessionStatus.Active);
+        hq.TeamImplement = new SessionTeamImplement { FeatureId = epic.Id };
+        return epic;
+    }
+
+    private int штабСерия(TaskItem epic) => new FeatureWatchStateStore(_kit.StateDir)
+        .Load(LocalExecutorFlowKit.Owner).WakesSinceProgress.GetValueOrDefault(epic.Id);
+
+    // c1: при MaxWakesPerIteration=2 будильник штаба проводит 5 доставок с продвижением
+    // без бюджетной паузы: смена статуса шага, принятие (verdict accepted) и возврат
+    // (verdict returned) по отдельности сбрасывают серию; смена заметки эпика
+    // (estimate_set — не вид активности, правил Ф1) серию НЕ сбрасывает.
+    // Мутация «отключить сброс серии перед порогом» → на тике 3 (принятие) серия не
+    // сбрасывается, гейт даёт эскалацию: тест красный («принятие сбрасывает серию»,
+    // found 2) — проверено в копии.
+    [Fact]
+    public async Task ШтабнаяФича_ПродвижениеСбрасываетСериюБезБюджетнойПаузы()
+    {
+        var epic = ArrangeHQ();
+        _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "2";
+        var step = _kit.Tasks.GetAll().Single(t => t.StepRef == "S1");
+        var sut = Sut();
+
+        // Тик 1: смена статуса шага (Todo→InProgress) — доставка, серия = 1.
+        _kit.Journal.Append(LocalExecutorFlowKit.Owner, epic.Id, new FeatureJournalEntry
+        {
+            At = T0.AddMinutes(-45), Kind = "status", TaskId = step.Id,
+            From = "Todo", To = "InProgress",
+        });
+        await sut.TickAsync(T0);
+        штабСерия(epic).Should().Be(1);
+
+        // Тик 2: только смена заметки эпика — серия НЕ сброшена (предел 2, доставка ещё проходит).
+        _kit.Journal.Append(LocalExecutorFlowKit.Owner, epic.Id, new FeatureJournalEntry
+        { At = T0.AddMinutes(15), Kind = "estimate_set", TaskId = epic.Id });
+        await sut.TickAsync(T0.AddMinutes(60));
+        штабСерия(epic).Should().Be(2, "смена заметки эпика серию не сбрасывает");
+
+        // Тик 3: принятие (verdict accepted) — серия сброшена, доставка продолжается.
+        _kit.Journal.Append(LocalExecutorFlowKit.Owner, epic.Id, new FeatureJournalEntry
+        { At = T0.AddMinutes(75), Kind = "verdict", TaskId = step.Id, Verdict = "accepted" });
+        await sut.TickAsync(T0.AddMinutes(120));
+        штабСерия(epic).Should().Be(1, "принятие сбрасывает серию");
+
+        // Тик 4: возврат (verdict returned) — сбрасывает так же.
+        _kit.Journal.Append(LocalExecutorFlowKit.Owner, epic.Id, new FeatureJournalEntry
+        { At = T0.AddMinutes(135), Kind = "verdict", TaskId = step.Id, Verdict = "returned" });
+        await sut.TickAsync(T0.AddMinutes(180));
+        штабСерия(epic).Should().Be(1, "возврат тоже сбрасывает серию");
+
+        // Тик 5: смена статуса — сбрасывает так же.
+        _kit.Journal.Append(LocalExecutorFlowKit.Owner, epic.Id, new FeatureJournalEntry
+        {
+            At = T0.AddMinutes(195), Kind = "status", TaskId = step.Id,
+            From = "InProgress", To = "Done",
+        });
+        await sut.TickAsync(T0.AddMinutes(240));
+        штабСерия(epic).Should().Be(1);
+
+        _kit.Sender.Sent.Should().HaveCount(5,
+            "продвижение задач держит серию короткой — бюджетной паузы нет");
+        _kit.Channel.Published.Should().BeEmpty("карточка эскалации не появлялась");
+        new FeatureWatchStateStore(_kit.StateDir).Load(LocalExecutorFlowKit.Owner)
+            .WakesUsed[epic.Id].Should().Be(5, "накопительный учёт пробуждений продолжил расти как раньше");
+    }
+
+    // c2: после 2 доставок без прогресса следующий тик даёт ОДНУ FeatureStalled с причиной
+    // «координатор крутится без прогресса» — без Stopped и без требования пополнения;
+    // повторный тик карточку не дублирует, «Продолжить» разрешает следующую доставку.
+    // Отказ доставки серию не расходует (не роняет цикл).
+    [Fact]
+    public async Task ШтабнаяФича_СерияБезПрогресса_КарточкаИПродолжить()
+    {
+        var epic = ArrangeHQ();
+        _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "2";
+        var sut = Sut();
+
+        // Отказ доставки на первом тике: серия не растёт, цикл не падает.
+        _kit.Sender.Succeed = false;
+        await sut.TickAsync(T0);
+        _kit.Sender.Sent.Should().BeEmpty();
+        штабСерия(epic).Should().Be(0, "отказ доставки не расходует вызов");
+
+        // Две доставки без прогресса (журнал пуст — задач фичи не двигали).
+        _kit.Sender.Succeed = true;
+        await sut.TickAsync(T0.AddMinutes(60));
+        await sut.TickAsync(T0.AddMinutes(120));
+        _kit.Sender.Sent.Should().HaveCount(2);
+
+        // Третий тик: серия дошла до предела — одна FeatureStalled с причиной крутения.
+        await sut.TickAsync(T0.AddMinutes(180));
+        var published = _kit.Channel.Published.Should().ContainSingle().Subject;
+        published.Card.Kind.Should().Be(TeamEscalationKind.FeatureStalled);
+        // Причина в карточке — предложение с заглавной: «Координатор крутится без прогресса».
+        published.Card.Details.Should().Contain("Координатор крутится без прогресса");
+        published.Card.Details.Should().NotContain("Бюджет пробуждений",
+            "требования пополнения нет");
+        published.Card.Actions.Select(a => a.Id).Should().NotContain("stop",
+            "действия Stopped в карточке нет");
+        _kit.Sender.Sent.Should().HaveCount(2, "эскалация — не пробуждение, доставку не трогала");
+
+        // Повторный тик: карточка висит (Escalated) — дублей нет.
+        _kit.Channel.Published.Clear();
+        await sut.TickAsync(T0.AddMinutes(185));
+        _kit.Channel.Published.Should().BeEmpty();
+
+        // «Продолжить»: серия сброшена, следующая доставка разрешена.
+        await sut.HandleAsync(LocalExecutorFlowKit.Owner, epic.Id, published.Card.Id, "continue");
+        _kit.Sender.Sent.Should().HaveCount(3, "пинок оркестратору уходит сразу");
+        await sut.TickAsync(DateTime.UtcNow.AddMinutes(61));
+        _kit.Sender.Sent.Should().HaveCount(4, "«Продолжить» разрешает следующую доставку");
+    }
+
+    // c3: старое состояние не блокирует старт новой серии штаба: файл без wakesUsed
+    // и без серии читается пустым; исчерпанный накопительный счётчик (WakesUsed)
+    // штабной фиче не мешает — серия у неё отдельная; сохранённая серия переживает
+    // рестарт (свежий экземпляр хранилища читает её обратно).
+    [Fact]
+    public async Task ШтабнаяФича_СтароеСостояниеНеБлокируетНовуюСерию()
+    {
+        var epic = ArrangeHQ();
+        _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "2";
+
+        // а) Файл без wakesUsed и без серии — серия стартует с нуля, доставка идёт.
+        Directory.CreateDirectory(_kit.StateDir);
+        await File.WriteAllTextAsync(Path.Combine(_kit.StateDir, "u.json"),
+            """{"lastNudged":{},"unproductive":{},"escalated":{},"sentAt":[]}""");
+        var sut = Sut();
+        await sut.TickAsync(T0);
+        _kit.Sender.Sent.Should().ContainSingle("старый файл не блокирует старт серии");
+        штабСерия(epic).Should().Be(1);
+
+        // б) Исчерпанный накопительный счётчик: штабная фича просыпается как раньше —
+        // накопительный потолок её с поправкой 12.12 больше не гейтит.
+        new FeatureWatchStateStore(_kit.StateDir).Save(LocalExecutorFlowKit.Owner,
+            new FeatureWatchOwnerState { WakesUsed = { [epic.Id] = 7 } });
+        _kit.Sender.Sent.Clear();
+        await sut.TickAsync(T0.AddMinutes(60));
+        _kit.Sender.Sent.Should().ContainSingle("накопительный счётчик не блокирует серию штаба");
+        штабСерия(epic).Should().Be(1);
+
+        // в) Рестарт: свежий экземпляр хранилища читает сохранённую серию как есть.
+        штабСерия(epic).Should().Be(1, "сохранённая серия переживает рестарт");
     }
 
     // Шаг 2 тика: движок Mine — напоминание молчит, бюджет растёт (MarkWoken).
@@ -1097,6 +1503,58 @@ public class FeatureWatchServiceTests : IDisposable
         _cfg["Orchestration:FeatureWatch:MaxWakesPerIteration"] = "0";
         Sut().MaxWakesPerIteration.Should().Be(1, "Math.Max(1, …) — потолок не меньше единицы");
     }
+
+    // ─── Фича 446f75cc: шаг 0 с включённым тумблером — групповые строки ─────────
+
+    // Тот же единственный сборщик, что и у карточки снятия паузы
+    // (OrchestratorReportHint.BuildGroupLines): id+факты+правило, потолок строк,
+    // текст этапа в группу не попадает (c4). При выключенном тумблере — прежний ReportLines
+    // (покрыт тестами выше: ПаузаСнята_ДоставкаПотеряна_ОднаКарточкаСДокладами и др.).
+    [Fact]
+    public async Task ПаузаСнята_ТумблерВкл_КарточкаСГрупповымиСтроками()
+    {
+        _cfg[OrchestratorReportHint.EnabledConfigKey] = "true";
+        var epic = Arrange();
+        var step = _kit.NewStep(epic, "S1", order: 1);
+        step.ReportReactionPendingAt = T0.AddMinutes(-30);
+        step.ReportReactionPendingReason = "feature_paused";
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        card.Text.Should().Contain("Доклады за паузу без реакции (на момент доклада");
+        card.Text.Should().Contain("• «Шаг S1» (id: " + step.Id + ")");
+        card.Text.Should().Contain("назови существующую карточку");
+    }
+
+    [Fact]
+    public async Task ПаузаСнята_ТумблерВкл_СемьДокладовПятьСтрокIOстальное()
+    {
+        _cfg[OrchestratorReportHint.EnabledConfigKey] = "true";
+        var epic = Arrange();
+        var ids = new List<string>();
+        for (var i = 1; i <= 7; i++)
+        {
+            var s = _kit.NewStep(epic, "T" + i, order: i + 10);
+            ids.Add(s.Id);
+            s.ReportReactionPendingAt = T0.AddMinutes(-30);
+            s.ReportReactionPendingReason = "feature_paused";
+        }
+        var sut = Sut();
+
+        await sut.TickAsync(T0);
+
+        // Порядок takes при равном времени не детерминирован — проверяем свойства строк,
+        // а не конкретных задач: ровно 5 построчно, id — подмножество созданных, без дублей.
+        var card = _kit.Sender.Sent.Should().ContainSingle().Subject;
+        var bullets = card.Text.Split('\n').Where(l => l.StartsWith('•')).ToList();
+        bullets.Should().HaveCount(OrchestratorReportHint.MaxGroupLines, "не больше 5 докладов на группу");
+        var bulletIds = bullets.Select(l => l.Split("(id: ")[1].Split(')')[0]).ToList();
+        bulletIds.Should().OnlyContain(id => ids.Contains(id), "в строках — только id созданных докладов");
+        bulletIds.Distinct().Count().Should().Be(bullets.Count, "каждый доклад — одна строка, без дублей");
+        card.Text.Should().Contain("И ещё 2 — все в карточке эпика.");
+    }
 }
 
 // Подставной шов движка (шаг 2 тика): вердикт задаёт тест, Throw имитирует сбой шва.
@@ -1112,6 +1570,27 @@ internal sealed class FakeWake(FeatureWakeVerdict verdict) : IFeatureEngineWake
         if (Throw is not null) throw Throw;
         return Task.FromResult(verdict);
     }
+}
+
+// S3: подставной шов «коммиты с трейлером CCS-Task» — тест задаёт ответ, Throw имитирует
+// сбой шва (git недоступен), Requests фиксирует вызовы (путь, id задачи, limit).
+internal sealed class FakeCommitReader : IWorktreeCommitReader
+{
+    public List<WorktreeCommit> Commits { get; } = [];
+    public List<(string Path, string TaskId, int Limit)> Requests { get; } = [];
+    public Exception? Throw;
+    public bool Null; // шов не смог прочитать — null
+
+    public IReadOnlyList<WorktreeCommit>? CommitsWithTaskTrailer(string worktreePath, string taskId, int limit)
+    {
+        Requests.Add((worktreePath, taskId, limit));
+        if (Throw is not null) throw Throw;
+        return Null ? null : Commits;
+    }
+
+    public WorktreeDiff? CommitDiff(string worktreePath, string fullSha, int maxChars) => null;
+
+    public WorktreeDiff? FileDiff(string worktreePath, string fromRef, string toRef, string file, int maxChars) => null;
 }
 
 // Обвязка тестов сторожа фичи: TaskManager на временном каталоге, справочник сессий

@@ -277,6 +277,26 @@ public class RootSubsystemBoundaryTests
         // static-метод из тела метода — аналогично задокументированному шву
         // `Tasks → TaskHubExtensions` (см. комментарий у Tasks allow-list).
         "ClaudeHomeServer.Services.Tasks.TaskSchedulerService",
+        // Фича 446f75cc (подсказки оркестратору после доклада): `TaskExecutionService`
+        // строит блок подсказки и читает тумблер A/B через `Tasks.OrchestratorReportHint`
+        // (статика доставки в хвосте реакции: Build/IsDeliveryEnabled/BuildGroupLines-хелперы).
+        // Тот же паттерн, что у TaskDueCalculator/TaskSchedulerService: статический шов
+        // root→Tasks точечно, префикс `Services.Tasks` не открываем.
+        "ClaudeHomeServer.Services.Tasks.OrchestratorReportHint",
+        // Nested record `+ReportHint` — возвращаемый тип `BuildWithSource` (текст + источник
+        // журнала), часть того же шва root→Tasks: `TaskExecutionService` принимает его через
+        // `var hint = BuildWithSource(...)` и читает `hint.Source`/`hint.Text`. Сравнение по
+        // FullName в IsRootAllowedExactType точное — nested-типы не покрыты строкой внешнего
+        // типа, запись нужна отдельная. Образец — DocsIndexService+ScopeFileResult/
+        // ScopeFileWriteStatus, TtsVoiceCatalog+VoiceInfo.
+        "ClaudeHomeServer.Services.Tasks.OrchestratorReportHint+ReportHint",
+        // Врезка предиката 61b051c8 (шаг перестановки фичи 446f75cc на 13c07ef2a):
+        // `TaskExecutionService` определяет признак поиска доклада статикой
+        // `Tasks.SearchReviewPair.IsSearchStage(task)` — единственный предикат «это поиск»
+        // (роль review + флаг NoVerdict слепка), имя и цепочки этапов не читаются. Тот же
+        // паттерн, что у TaskDueCalculator/TaskSchedulerService: точечно, префикс
+        // `Services.Tasks` не открываем.
+        "ClaudeHomeServer.Services.Tasks.SearchReviewPair",
         // Regression-канарейка B3: `TaskExecutionService` создаёт `TaskPromptMetricsEntry`
         // (Core, top-level), а не nested `Spend.TaskPromptMetricsStore+Entry`.
         // ДОЛЖНА ОСТАВАТЬСЯ НЕИСПОЛЬЗУЕМОЙ; если Entry снова станет nested, допуск
@@ -506,6 +526,9 @@ public class RootSubsystemBoundaryTests
                 "ClaudeHomeServer.Services.Docs.DocsIndexService+ScopeFileResult",
                 "ClaudeHomeServer.Services.Docs.DocsIndexService+ScopeFileWriteStatus",
                 "ClaudeHomeServer.Services.Tasks.TaskSchedulerService",
+                "ClaudeHomeServer.Services.Tasks.OrchestratorReportHint",
+                "ClaudeHomeServer.Services.Tasks.OrchestratorReportHint+ReportHint",
+                "ClaudeHomeServer.Services.Tasks.SearchReviewPair",
                 "ClaudeHomeServer.Services.Spend.TaskPromptMetricsStore+Entry",
                 "ClaudeHomeServer.Telemetry.ServerMetrics",
                 "ClaudeHomeServer.Services.Git.GitService",

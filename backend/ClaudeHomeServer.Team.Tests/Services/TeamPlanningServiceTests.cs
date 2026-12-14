@@ -319,37 +319,11 @@ public class TeamPlanningServiceTests : IDisposable
             "без предыдущего плана пересобирать нечего — правка не имеет смысла");
     }
 
-    // Волна 4 team-blocker-honest: остаток бюджета итерации идёт в промпт, иначе
-    // планировщик режет работу на 9 волн при потолке 4 (прод 2026-09-09). С budget
-    // промпт содержит блок «ОСТАТОК БЮДЖЕТА ИТЕРАЦИИ» со всеми пятью потолками и
-    // текущим расходом, плюс запрет «план НЕ ДОЛЖЕН превышать потолки задач и волн».
+    // Бюджет итерации снят (фича «Снять бюджетные лимиты», 12.12.2026): в промпт
+    // планировщика не идёт ни остаток, ни запрет превышения потолков — критерий c1
+    // приёмки («в собранных промптах нет остатка»).
     [Fact]
-    public void BuildPlannerPrompt_СBudget_НесётБлокОстаткаИЗапретПревышения()
-    {
-        var dev = TeamPlanningService.BuildCard(MakePersona("Денис", "Backend-разработчик"));
-        var budget = new TeamImplementBudget
-        {
-            MaxTasks = 12, MaxWaves = 4, MaxRuns = 20, MaxRetries = 3, MaxWakeups = 10,
-            TasksUsed = 0, WavesUsed = 0, RunsUsed = 0, RetriesUsed = 0, WakeupsUsed = 0,
-        };
-
-        var prompt = TeamPlanningService.BuildPlannerPrompt("Добавить экспорт в CSV",
-            [dev], "ClaudeCodeServer", budget: budget);
-
-        prompt.Should().Contain("ОСТАТОК БЮДЖЕТА ИТЕРАЦИИ");
-        prompt.Should().Contain("задачи: 0/12");
-        prompt.Should().Contain("волны: 0/4");
-        prompt.Should().Contain("запуски исполнителей: 0/20");
-        prompt.Should().Contain("перевыдачи: 0/3");
-        prompt.Should().Contain("срочные вызовы координатора: 0/10");
-        prompt.Should().Contain("План НЕ ДОЛЖЕН превышать потолки задач и волн");
-        prompt.Should().Contain("12 / 4", "явные числа потолков — чтобы планировщик не резал на 9 волн при потолке 4");
-    }
-
-    // budget == null (глобальный чат, штаб вне режима, read-only контекст) —
-    // блок «ОСТАТОК БЮДЖЕТА» НЕ рисуется, остальной промпт без изменений.
-    [Fact]
-    public void BuildPlannerPrompt_БезBudget_НетБлокаОстатка()
+    public void BuildPlannerPrompt_НетБлокаОстаткаБюджета()
     {
         var dev = TeamPlanningService.BuildCard(MakePersona("Денис", "Backend-разработчик"));
 
@@ -358,6 +332,7 @@ public class TeamPlanningServiceTests : IDisposable
 
         prompt.Should().NotContain("ОСТАТОК БЮДЖЕТА");
         prompt.Should().NotContain("План НЕ ДОЛЖЕН превышать потолки");
+        prompt.Should().NotContain("срочные вызовы координатора");
     }
 
     // Прод 2026-08-02 (находка Веры): планировщик выдал под-задачу с буквальным
@@ -483,6 +458,97 @@ public class TeamPlanningServiceTests : IDisposable
 
         plan.Subtasks[0].Wave.Should().Be(1);
         plan.Subtasks[1].Wave.Should().Be(2, "номер волны строкой тоже принимается");
+    }
+
+    // --- Трассировка «требование → под-задача» (разрез §1, шаг 2B) ---
+
+    [Fact]
+    public void ParsePlan_ТрассировкаAcceptance_СвязиЕдутЗаПодзадачейНеПозицией()
+    {
+        var dev = MakePersona("Денис", "Бэкенд");
+        var front = MakePersona("Кира", "Frontend-разработчик");
+        // Две под-задачи с РАЗНЫМИ требованиями, в обратном порядке (фронт первой):
+        // связь acceptance привязана к элементу JSON, а не к позиции в списке.
+        var raw = $$"""
+            {"summary":"s","subtasks":[
+              {"title":"Кнопка","executorPersonaId":"{{front.Id}}","executorRationale":"UI",
+               "wave":1,"acceptance":["R2"]},
+              {"title":"Эндпоинт","executorPersonaId":"{{dev.Id}}","executorRationale":"бэк",
+               "wave":1,"acceptance":["R1","R3"]}]}
+            """;
+
+        var plan = TeamPlanningService.ParsePlan(raw, "req", [dev, front], out _)!;
+
+        plan.Subtasks[0].Title.Should().Be("Кнопка");
+        plan.Subtasks[0].Acceptance.Should().Equal(new[] { "R2" }, "перестановка не меняет соответствие");
+        plan.Subtasks[1].Title.Should().Be("Эндпоинт");
+        plan.Subtasks[1].Acceptance.Should().Equal("R1", "R3");
+    }
+
+    [Fact]
+    public void ParsePlan_БезAcceptance_СсылкиНеИзвлекаютсяИзТекста()
+    {
+        var dev = MakePersona("Денис", "Бэкенд");
+        // R упоминается в свободном тексте (doneCriteria/goal) — но не в поле acceptance:
+        // связи не извлекаются из текста, под-задача остаётся без трассировки.
+        var raw = $$"""
+            {"summary":"s","subtasks":[
+              {"title":"t","executorPersonaId":"{{dev.Id}}","executorRationale":"r","wave":1,
+               "goal":"покрой R1","doneCriteria":"R2 закрыт"}]}
+            """;
+
+        var subtask = TeamPlanningService.ParsePlan(raw, "req", [dev], out _)!.Subtasks[0];
+
+        subtask.Acceptance.Should().BeNull("связи берутся только из структурированного поля acceptance");
+    }
+
+    [Fact]
+    public void ParsePlan_AcceptanceПустымСписком_Null()
+    {
+        var dev = MakePersona("Денис", "Бэкенд");
+        var raw = $$"""
+            {"summary":"s","subtasks":[
+              {"title":"t","executorPersonaId":"{{dev.Id}}","executorRationale":"r","wave":1,"acceptance":[]}]}
+            """;
+
+        TeamPlanningService.ParsePlan(raw, "req", [dev], out _)!.Subtasks[0].Acceptance
+            .Should().BeNull("пустой список — связей нет (null), а не пустая коллекция (сверка 2B)");
+    }
+
+    [Fact]
+    public void BuildPlannerPrompt_СТребованиямиФичи_НесётСписокRИПравилоAcceptance()
+    {
+        var dev = TeamPlanningService.BuildCard(MakePersona("Денис", "Бэкенд"));
+        List<(string Id, string Text)> requirements =
+        [
+            ("R1", "первое требование"),
+            ("R2", "второе требование"),
+        ];
+
+        var prompt = TeamPlanningService.BuildPlannerPrompt("Сделай экспорт", [dev],
+            requirements: requirements);
+
+        prompt.Should().Contain("ТРЕБОВАНИЯ ФИЧИ", "планировщик видит доступные R дословно");
+        prompt.Should().Contain("- R1: первое требование");
+        prompt.Should().Contain("- R2: второе требование");
+        prompt.Should().Contain("5a.", "правило заполнения acceptance — в нумерации правил");
+        prompt.Should().Contain("\"acceptance\":[\"R1\"]", "форма ответа содержит поле связи");
+    }
+
+    [Fact]
+    public void BuildPlannerPrompt_БезТребований_ПромптПрежний()
+    {
+        var dev = TeamPlanningService.BuildCard(MakePersona("Денис", "Бэкенд"));
+
+        // Фичи без требований: ни блок R, ни правило 5a, ни поле в форме ответа —
+        // контракт ответа прежний («без ссылок прежний результат»)
+        var withoutArg = TeamPlanningService.BuildPlannerPrompt("Сделай экспорт", [dev]);
+        var withEmpty = TeamPlanningService.BuildPlannerPrompt("Сделай экспорт", [dev],
+            requirements: []);
+
+        withoutArg.Should().NotContain("ТРЕБОВАНИЯ ФИЧИ");
+        withoutArg.Should().NotContain("acceptance");
+        withEmpty.Should().Be(withoutArg, "пустой список требований эквивалентен отсутствию");
     }
 
     [Fact]

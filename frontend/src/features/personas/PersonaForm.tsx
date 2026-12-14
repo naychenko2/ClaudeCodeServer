@@ -3,7 +3,7 @@ import { Info, Pencil, Trash2, SignalHigh, SignalMedium, SignalLow, CornerDownRi
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import type { Persona, PersonaAccess, PersonaContract, PersonaGender, PersonaMemoryEntry, PersonaMemoryType, PersonaScope, PersonaSpecialty, PersonaWorkingFocus, Project, UpdatePersonaDto } from '../../types';
 import { api } from '../../lib/api';
-import { specialtyLabel, useSpecialtyCatalog } from '../../lib/specialties';
+import { specialtyLabel, specialtyOf, useSpecialtyCatalog } from '../../lib/specialties';
 import { PersonaVoicePicker } from './PersonaVoicePicker';
 import { ReturnInheritDialog, SwitchSpecialtyInheritDialog, SwitchSpecialtyOwnDialog } from './PersonaInheritDialogs';
 import { PersonaAccessGroup } from './PersonaAccessGroup';
@@ -11,8 +11,9 @@ import { PersonaModelsGroup } from './PersonaModelsGroup';
 import { accessDiff, accessMode as readAccessMode, describeAccessDiff, describeAccessGroup, claimTierReset, clearedTiers, effortCellView, ownTierCount, settleTierReset, takeReturn, tiersModeAction, tierCellView, toInherited, toOwn, type AccessGroup, type TierKey, type TierResetOutcome } from './personaInheritModel';
 import { createVoicePayload } from './voicePayload';
 import { PersonaPromptTab, SECTIONS_RESET_TEXT, SECTIONS_RESET_TITLE, sectionsResetNeedsConfirm } from './PersonaPromptTab';
+import { ContractSlotsEditor, type ContractSlotsValue } from './ContractSlotsEditor';
 import { applySections, emptyState, hasOverLimit, toOverrides, type PromptSectionsState } from './promptSectionsModel';
- import { Field, FieldLabel, TextField, TextArea, Toggle, Button, SegmentedControl, Select, Menu, MenuItem, Notice, WaitingIndicator, ConfirmDialog, EffortPicker } from '../../components/ui';
+ import { Field, FieldLabel, TextField, Toggle, Button, SegmentedControl, Select, Menu, MenuItem, Notice, WaitingIndicator, ConfirmDialog, EffortPicker } from '../../components/ui';
 import { useAiJob, runAiJob, resetAiJob } from '../../lib/aiJobStore';
 import { ImageGenNote, isImageGenQueued } from '../../components/ImageGenNote';
 import { PillSwitch } from '../../components/Toolbar';
@@ -42,6 +43,10 @@ import { isProjectPersona, isSpherePersona } from '../../lib/personaZone';
 import { canPersona, personaProject, personaRole, type PersonaAction } from './personaRights';
 import { useSpheres } from '../../lib/useSpheres';
 import { useFeature, FLAGS } from '../../lib/featureFlags';
+
+// Плейсхолдер пустого слота контракта, когда его значение приходит от специальности
+// (запись реестра задаёт слот — персона наследует его в промпте).
+const INHERITED_HINT = 'Наследуется от специальности';
 
 // Императивный API формы для тулбара-родителя: сохранить / удалить.
 export interface PersonaFormHandle {
@@ -218,8 +223,6 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   // Полный регламент роли (длинный markdown) — для «тяжёлых» ролей вроде пантеона OmO
   const [instructions, setInstructions] = useState(
     persona ? (persona.contract?.instructions ?? '') : (initial?.contract?.instructions ?? ''));
-  // Пустая инструкция свёрнута в кнопку «+ инструкция» — раскрытие по клику
-  const [instructionsOpen, setInstructionsOpen] = useState(false);
   // Явная модель персоны: поля в форме больше нет (модель задаётся ячейками уровней),
   // но значение по-прежнему возит форма — сохраняется как есть, а старые значения
   // переносит в ячейки уровней миграция стора персон
@@ -252,14 +255,15 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   }) > 0);
   const [pendingTiersInherit, setPendingTiersInherit] = useState(false);
   const [effort, setEffort] = useState(persona?.effort ?? initial?.effort ?? '');
-  // Специальность (функциональная роль) для оркестрации — конвейер/брифинг/статус/память
-  const [specialty, setSpecialty] = useState<PersonaSpecialty>(
-    persona?.specialty ?? initial?.specialty ?? 'none');
+  // Специальность (функциональная роль) для оркестрации — конвейер/брифинг/статус/память.
+  // Ключ строкой: встроенный из каталога или запись реестра (specialtyKey сильнее).
+  const [specialty, setSpecialty] = useState<string>(
+    persona ? specialtyOf(persona) : (initial?.specialty ?? 'none'));
   // Каталог специальностей: null — ещё грузится или сервер недоступен
   const specialtyCatalog = useSpecialtyCatalog();
   // Отложенная смена специальности: ждёт подтверждения перезаписи прав шаблоном
-  const [pendingSpecialty, setPendingSpecialty] = useState<PersonaSpecialty | null>(null);
-  const [pendingSpecialtyInherit, setPendingSpecialtyInherit] = useState<PersonaSpecialty | null>(null);
+  const [pendingSpecialty, setPendingSpecialty] = useState<string | null>(null);
+  const [pendingSpecialtyInherit, setPendingSpecialtyInherit] = useState<string | null>(null);
   // Вкладки формы: «Основное» / «Промпт» (P2b)
   const [tab, setTab] = useState<'main' | 'prompt'>('main');
   // Секции промпта «от специальности»: состояние привязано к personaId (смена персоны сбрасывает
@@ -269,7 +273,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   // Счётчик перечитывания: растёт после успешного сохранения
   const [sectionsReload, setSectionsReload] = useState(0);
   // Смена специальности со своими секциями ждёт подтверждения
-  const [pendingSectionsReset, setPendingSectionsReset] = useState<PersonaSpecialty | null>(null);
+  const [pendingSectionsReset, setPendingSectionsReset] = useState<string | null>(null);
   // Плашка «права подставлены из шаблона» после подстановки
   const [templateNote, setTemplateNote] = useState<string | null>(null);
   const [scope, setScope] = useState<PersonaScope>(persona?.scope ?? defaultScope ?? 'global');
@@ -314,6 +318,14 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   // Эффективная группа прав для показа в режиме «как у специальности»: шаблон выбранной сейчас
   // специальности; без каталога/шаблона — поля персоны (сервер подставил их при выдаче)
   const specialtyTemplate = specialtyCatalog?.find(e => e.key === specialty)?.template ?? null;
+  // Контракт выбранной специальности (только у записей реестра): пустой слот контракта
+  // персоны наследуется от него (PersonaContractInheritance на бэке) — форма показывает
+  // это плейсхолдером, а не навязывает значение в поля.
+  const specialtyContract = specialtyCatalog?.find(e => e.key === specialty)?.contract ?? null;
+  const contractSlotInherited = (slot: keyof PersonaContract): boolean => {
+    const v = specialtyContract?.[slot];
+    return Array.isArray(v) ? v.length > 0 : !!(v ?? '').trim();
+  };
   const effectiveGroup: AccessGroup = specialtyTemplate
     ? { access: specialtyTemplate.access, tools: specialtyTemplate.tools, disallowedTools: specialtyTemplate.disallowedTools }
     : { access, tools, disallowedTools: parseDisallowed(disallowedText) };
@@ -357,7 +369,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
     }
   };
 
-  const applySpecialtyTemplate = (next: PersonaSpecialty) => {
+  const applySpecialtyTemplate = (next: string) => {
     const template = specialtyCatalog?.find(e => e.key === next)?.template ?? null;
     if (template) {
       setAccess(template.access);
@@ -371,9 +383,9 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   };
 
   // Специальность в форме уже отличается от сохранённой: свои секции сервер сбросит при сохранении
-  const specialtyChanged = !!persona && specialty !== (persona.specialty ?? 'none');
+  const specialtyChanged = !!persona && specialty !== specialtyOf(persona);
 
-  const changeSpecialty = (next: PersonaSpecialty) => {
+  const changeSpecialty = (next: string) => {
     if (next === specialty) return;
     // Свои секции промпта пропадут при смене роли — сначала подтверждение (временное решение
     // разреза: слой сбрасывается целиком)
@@ -384,7 +396,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
     proceedSpecialtyChange(next);
   };
 
-  const proceedSpecialtyChange = (next: PersonaSpecialty) => {
+  const proceedSpecialtyChange = (next: string) => {
     // Права «как у специальности» не копируются: смена роли меняет только саму роль
     if (inheritsAccess) {
       // Права и модели наследуются — человеку показываем, какими они станут
@@ -793,7 +805,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
       inheritsAccess: persona ? readAccessMode(persona) === 'inherited' : true,
       access: persona && readAccessMode(persona) === 'inherited' ? null
         : persona ? (persona.access ?? 'full') : (initial?.access ?? 'full'),
-      specialty: persona ? (persona.specialty ?? 'none') : (initial?.specialty ?? 'none'),
+      specialty: persona ? specialtyOf(persona) : (initial?.specialty ?? 'none'),
       disallowed: persona && readAccessMode(persona) !== 'inherited' && (persona.access ?? 'full') === 'custom'
         ? (persona.disallowedTools ?? []) : [],
     });
@@ -1255,6 +1267,18 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   );
 
   // === Секция 2 — Характер: контракт по слотам (P1) ===
+  // Правка общего редактора слотов → состояния формы (слоты держатся раздельно:
+  // так живёт черновик и так же его читает сохранение).
+  const patchContract = (patch: Partial<ContractSlotsValue>) => {
+    if (patch.character !== undefined) setCharacter(patch.character);
+    if (patch.tone !== undefined) setTone(patch.tone);
+    if (patch.mustDo !== undefined) setMustDo(patch.mustDo);
+    if (patch.mustNot !== undefined) setMustNot(patch.mustNot);
+    if (patch.outputFormat !== undefined) setOutputFormat(patch.outputFormat);
+    if (patch.speechExamples !== undefined) setSpeechExamples(patch.speechExamples);
+    if (patch.instructions !== undefined) setInstructions(patch.instructions);
+  };
+
   const characterSection = (
     <div style={section}>
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, marginBottom: 4 }}>
@@ -1326,136 +1350,20 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
         )}
       </div>
 
-      {/* Слот «Характер»: манера общения свободным текстом + плейсхолдер-скелет при пустом */}
-      <div style={{ position: 'relative' }}>
-        <TextArea value={character} onChange={setCharacter}
-          autoGrow
-          minHeight={isMobile ? 160 : 200}
-          voice
-          disabled={readOnlyForm}
-          style={{ fontSize: 14.5, lineHeight: 1.6 }} />
-        {!character && (
-          <div style={{
-            position: 'absolute', top: 10, left: 13, right: 13, pointerEvents: 'none',
-            fontSize: 14.5, lineHeight: 1.6, color: C.textMuted, fontFamily: FONT.sans,
-            display: 'flex', flexDirection: 'column', gap: 10,
-          }}>
-            <span>Ты — …</span>
-            <span style={{ opacity: 0.75 }}>Общаешься …</span>
-          </div>
-        )}
-      </div>
-      {aiError && (
-        <span style={{ display: 'block', marginTop: 8, fontSize: 12, color: C.dangerText, fontFamily: FONT.sans }}>{aiError}</span>
-      )}
-
-      {/* Слот «Тон»: пресеты как single-select — выбор пишет текст в редактируемое поле */}
-      <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <FieldLabel>Тон</FieldLabel>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-          {TONE_PRESETS.map(p => {
-            const active = tone === p.text;
-            return (
-              <button
-                key={p.label}
-                type="button"
-                onClick={() => setTone(active ? '' : p.text)}
-                title={p.text}
-                disabled={readOnlyForm}
-                style={{
-                  ...presetChip,
-                  background: active ? C.accentLight : C.bgWhite,
-                  borderColor: active ? C.accent : C.border,
-                  color: active ? C.accent : C.textSecondary,
-                }}
-                onMouseEnter={e => { e.currentTarget.style.background = C.accentLight; e.currentTarget.style.borderColor = C.accent; }}
-                onMouseLeave={e => {
-                  e.currentTarget.style.background = active ? C.accentLight : C.bgWhite;
-                  e.currentTarget.style.borderColor = active ? C.accent : C.border;
-                }}
-              >
-                {p.label}
-              </button>
-            );
-          })}
-        </div>
-        <TextField value={tone} onChange={setTone} placeholder="Например: тепло и на равных" disabled={readOnlyForm} voice />
-      </div>
-
-      {/* Слоты «Всегда»/«Никогда»: textarea «строка = пункт» */}
-      <div style={{ marginTop: 18, display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 18 }}>
-        <Field label="Всегда" hint="Каждая строка — отдельное правило">
-          <TextArea value={mustDo} onChange={setMustDo} autoGrow minHeight={88} voice disabled={readOnlyForm}
-            placeholder={'Выноси вывод первым\nУточняй при неясности'} />
-        </Field>
-        <Field label="Никогда" hint="Каждая строка — отдельное правило">
-          <TextArea value={mustNot} onChange={setMustNot} autoGrow minHeight={88} voice disabled={readOnlyForm}
-            placeholder={'Не отвечай наугад\nНе хвали из вежливости'} />
-        </Field>
-      </div>
-
-      {/* Слот «Формат ответов» */}
-      <div style={{ marginTop: 18 }}>
-        <Field label="Формат ответов" hint="Структура и объём типового ответа">
-          <TextArea value={outputFormat} onChange={setOutputFormat} autoGrow minHeight={56} voice disabled={readOnlyForm}
-            placeholder="Краткий вывод, затем аргументы; списки — только где они уместны" />
-        </Field>
-      </div>
-
-      {/* Слот «Примеры реплик»: до 3 образцов стиля */}
-      <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <FieldLabel>Примеры реплик</FieldLabel>
-        {speechExamples.map((example, i) => (
-          <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <TextField
-                value={example}
-                onChange={v => setSpeechExamples(prev => prev.map((p, j) => (j === i ? v : p)))}
-                placeholder="Реплика от лица персоны"
-                voice
-                disabled={readOnlyForm}
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setSpeechExamples(prev => prev.filter((_, j) => j !== i))}
-              aria-label="Убрать пример"
-              title="Убрать пример"
-              disabled={readOnlyForm}
-              style={exampleRemoveBtn}
-            >
-              ×
-            </button>
-          </div>
-        ))}
-        {speechExamples.length < 3 && (
-          <div>
-            <button
-              type="button"
-              onClick={() => setSpeechExamples(prev => [...prev, ''])}
-              style={addExampleBtn}
-              disabled={readOnlyForm}
-            >
-              + пример
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Слот «Инструкция»: полный регламент роли. Показываем свёрнуто, если пусто —
-          обычным персонам он не нужен, а у «тяжёлых» ролей (пантеон) приходит из шаблона */}
-      <div style={{ marginTop: 18 }}>
-        {instructions.trim() || instructionsOpen ? (
-          <Field label="Инструкция" hint="Полный регламент роли (markdown) — попадает в системный промпт после остальных уровней">
-            <TextArea value={instructions} onChange={setInstructions} autoGrow minHeight={120} maxHeight={360} voice disabled={readOnlyForm}
-              placeholder="Развёрнутый регламент: протоколы работы, критерии готовности, примеры…" />
-          </Field>
-        ) : (
-          <button type="button" onClick={() => setInstructionsOpen(true)} style={addExampleBtn} disabled={readOnlyForm}>
-            + инструкция (полный регламент роли)
-          </button>
-        )}
-      </div>
+      {/* Слоты контракта — общий редактор с админ-формой специальности-данных
+          (F2b): второй копии разметки нет. */}
+      <ContractSlotsEditor
+        value={{ character, tone, mustDo, mustNot, outputFormat, speechExamples, instructions }}
+        onChange={patchContract}
+        disabled={readOnlyForm}
+        isMobile={isMobile}
+        voice
+        inherited={contractSlotInherited}
+        inheritedHint={INHERITED_HINT}
+        characterFooter={aiError ? (
+          <span style={{ display: 'block', marginTop: 8, fontSize: 12, color: C.dangerText, fontFamily: FONT.sans }}>{aiError}</span>
+        ) : undefined}
+      />
     </div>
   );
 
@@ -1707,7 +1615,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
         >
           <select
             value={specialty}
-            onChange={e => changeSpecialty(e.target.value as PersonaSpecialty)}
+            onChange={e => changeSpecialty(e.target.value)}
             style={selectStyle}
             aria-label="Специальность"
             disabled={zoneFieldsLocked}
@@ -1980,15 +1888,6 @@ const ALL_TOOL_KEYS = ['tasks', 'notes', 'web'];
 
 const TIER_KEY: Record<ModelTierKey, TierKey> = { strong: 'tierStrong', medium: 'tierMedium', weak: 'tierWeak' };
 
-// Пресеты тона — single-select: выбор записывает текст в редактируемый слот «Тон»
-const TONE_PRESETS: { label: string; text: string }[] = [
-  { label: 'Дружелюбный', text: 'Общайся тепло и дружелюбно, на равных.' },
-  { label: 'Деловой', text: 'Держи деловой, профессиональный тон. Формулируй чётко и по существу.' },
-  { label: 'Краткий', text: 'Отвечай кратко и по делу, без воды.' },
-  { label: 'Ментор', text: 'Выступай как наставник: объясняй причины, задавай наводящие вопросы, помогай разобраться.' },
-  { label: 'С юмором', text: 'Добавляй лёгкий уместный юмор, но не в ущерб пользе ответа.' },
-];
-
 // Типы памяти для summary-счётчиков
 const MEMORY_TYPES: { type: PersonaMemoryType; title: string; color: string }[] = [
   { type: 'semantic', title: 'Факты', color: C.accent },
@@ -2008,26 +1907,6 @@ const legacyBadge: React.CSSProperties = {
   fontSize: 11, color: C.textMuted, fontFamily: FONT.sans,
   background: C.bgPanel, border: `1px solid ${C.borderLight}`, borderRadius: R.pill,
   padding: '2px 8px', whiteSpace: 'nowrap',
-};
-
-// «×» у примера реплики
-const exampleRemoveBtn: React.CSSProperties = {
-  flexShrink: 0, width: 28, height: 28, borderRadius: R.full,
-  background: 'transparent', border: `1px solid ${C.border}`, color: C.textMuted,
-  cursor: 'pointer', fontSize: 15, lineHeight: 1, fontFamily: FONT.sans,
-  display: 'flex', alignItems: 'center', justifyContent: 'center',
-};
-
-// «+ пример» под списком реплик
-const addExampleBtn: React.CSSProperties = {
-  background: 'transparent', border: 'none', color: C.accent, cursor: 'pointer',
-  fontSize: 13, fontWeight: 600, fontFamily: FONT.sans, padding: 0,
-};
-
-const presetChip: React.CSSProperties = {
-  background: C.bgWhite, border: `1px solid ${C.border}`, borderRadius: R.pill,
-  padding: '4px 11px', fontSize: 12, cursor: 'pointer', fontFamily: FONT.sans,
-  color: C.textSecondary, whiteSpace: 'nowrap', transition: 'background 0.12s, border-color 0.12s',
 };
 
 const memoryStat: React.CSSProperties = {

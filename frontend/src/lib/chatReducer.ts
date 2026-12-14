@@ -5,6 +5,7 @@
 
 import type { ChatItem, ServerMessage, RateLimitInfo, WorkLoopState, TeamImplementState, TeamWavePulse, SessionTeamImplement } from '../types';
 import type { StartPhase } from '../features/chat/types';
+import { canApplyStageState, STAGE_SUPERSEDED } from './stageDecision';
 import { handsStatusFeedLine } from './localHands';
 import { isBgLaunchResult } from './agentTail';
 import { RUN_TESTS_TOOL, testRunKindLabel } from './toolLabels';
@@ -26,11 +27,6 @@ export function teamImplementSnapshot(ti: SessionTeamImplement | null): TeamImpl
     coordinatorPersonaId: ti?.coordinatorPersonaId ?? null,
     plannerPersonaId: ti?.plannerPersonaId ?? null,
     executorPersonaIds: ti?.executorPersonaIds ?? [],
-    budget: ti?.budget ?? {
-      tasksUsed: 0, wavesUsed: 0, runsUsed: 0, retriesUsed: 0, wakeupsUsed: 0,
-      maxTasks: 0, maxWaves: 0, maxRuns: 0, maxRetries: 0, maxWakeups: 0,
-      maxWavesAfter: 0, maxTasksAfter: 0,
-    },
     coordinatorNoCode: ti?.coordinatorNoCode ?? true,
     stopped: ti?.stopped ?? false,
     planCardId: ti?.planCardId ?? null,
@@ -108,6 +104,10 @@ export interface PendingChatMessage {
   // Ждёт устройство локального проекта (ADR-016): лежит отдельно от обычной очереди и уйдёт
   // в работу, когда устройство выйдет на связь, а не по концу текущего хода
   waitingForDevice?: boolean;
+  // Допуск записи к перебою по id («Прервать и отправить»): приходит с сервера (B3) —
+  // кнопку клиент не вычисляет сам, чтобы она не появлялась там, где сервер откажет
+  // (служебное восстановление steer, скрытые записи, ожидание устройства)
+  preemptable?: boolean;
   // Кто поставил сообщение человека в очередь общего проекта; нет у агентских и старых
   senderUserId?: string;
 }
@@ -281,6 +281,25 @@ export function createHistoryNormalizer(opts?: { deriveSpeakers?: boolean }): {
         const { timestamp, ...rest } = m as unknown as Record<string, unknown> & { timestamp?: number };
         items.push({ ...rest, ...(timestamp !== undefined ? { ts: timestamp } : {}) } as unknown as ChatItem);
       }
+      else if (m.kind === 'stage_result') {
+        // Карточка результата этапа (S-DL): upsert по id — та же запись не дублирует карточку
+        // (сверка история+live); версии задачи старше текущей помечаются superseded — бэк
+        // старую карточку не переиздаёт, пометка клиентская (то же правило, что в редьюсере)
+        const sr = m as unknown as Extract<ChatItem, { kind: 'stage_result' }>;
+        const idx = items.findIndex(it => it.kind === 'stage_result' && it.id === sr.id);
+        for (let i = items.length - 1; i >= 0; i--) {
+          const it = items[i];
+          if (it.kind === 'stage_result' && it.taskId === sr.taskId && it.version < sr.version && it.state !== STAGE_SUPERSEDED)
+            items[i] = { ...it, state: STAGE_SUPERSEDED, supersededBy: sr.version };
+        }
+        if (idx >= 0) { items[idx] = sr; return; }
+        // Запоздалая запись (в ленте уже есть версия новее) — карточка сразу superseded
+        let newer = 0;
+        for (const it of items)
+          if (it.kind === 'stage_result' && it.taskId === sr.taskId && it.version > sr.version && it.version > newer)
+            newer = it.version;
+        items.push(newer > 0 ? { ...sr, state: STAGE_SUPERSEDED, supersededBy: newer } : sr);
+      }
       else items.push(m as unknown as ChatItem);
     },
 
@@ -329,6 +348,7 @@ export const PERSISTED_KINDS = new Set<ChatItem['kind']>([
   'file_changed', 'result', 'fal_cost', 'glif_cost', 'compact_boundary', 'context_pruned', 'error',
   'work_loop_stopped', 'model_switched', 'branched_from', 'interrupted',
   'image_launch', 'image_file_moved', 'module_record', 'feature_workflow_confirmed',
+  'stage_result',
 ]);
 
 // Стоит ли заменить живую ленту историей с сервера: сравнение длин БЕЗ live-only
@@ -1205,10 +1225,6 @@ export function applyServerMessage<S extends ChatState>(prev: S, msg: ServerMess
           coordinatorPersonaId: msg.coordinatorPersonaId,
           plannerPersonaId: msg.plannerPersonaId,
           executorPersonaIds: msg.executorPersonaIds ?? [],
-          budget: msg.budget ?? {
-            tasksUsed: 0, wavesUsed: 0, runsUsed: 0, retriesUsed: 0, wakeupsUsed: 0,
-            maxTasks: 0, maxWaves: 0, maxRuns: 0, maxRetries: 0, maxWakeups: 0,
-          },
           coordinatorNoCode: msg.coordinatorNoCode ?? true,
           stopped: msg.stopped ?? false,
           planCardId: msg.planCardId,
@@ -1230,6 +1246,42 @@ export function applyServerMessage<S extends ChatState>(prev: S, msg: ServerMess
       const items = prev.items.slice();
       items[idx] = card;
       return withItems(items);
+    }
+
+    case 'stage_result': {
+      // Карточка результата этапа (S-DL): upsert по id (stage-result:{taskId}:v{N}) — две
+      // доставки одного Done (событие + тик будильника фичи, история + live) дают одну
+      // карточку. Гард: карточка той же версии обновляется, только пока она pending —
+      // запоздалое событие не откатывает решение, принятое другой поверхностью.
+      const idx = prev.items.findIndex(it => it.kind === 'stage_result' && it.id === msg.id);
+      if (idx >= 0) {
+        const ex = prev.items[idx] as Extract<ChatItem, { kind: 'stage_result' }>;
+        if (!canApplyStageState(ex.version, ex.state, msg.version)) return prev;
+        if (ex.state === msg.state && (ex.decidedBy ?? null) === msg.decidedBy && (ex.comment ?? null) === msg.comment)
+          return prev;
+        const items = prev.items.slice();
+        items[idx] = { ...ex, state: msg.state, decidedBy: msg.decidedBy, comment: msg.comment };
+        return withItems(items);
+      }
+      // Новая карточка: если в ленте уже есть версия задачи новее — карточка сразу
+      // superseded (запоздалое событие vN после vN+1); карточки старее помечаются
+      // superseded (бэк старую карточку не переиздаёт — пометка клиентская).
+      let newer = 0;
+      for (const it of prev.items)
+        if (it.kind === 'stage_result' && it.taskId === msg.taskId && it.version > msg.version && it.version > newer)
+          newer = it.version;
+      const card: ChatItem = {
+        kind: 'stage_result', id: msg.id, taskId: msg.taskId, stageId: msg.stageId, role: msg.role,
+        version: msg.version, state: newer > 0 ? STAGE_SUPERSEDED : msg.state,
+        summary: msg.summary, mockupPaths: msg.mockupPaths,
+        decidedBy: msg.decidedBy, comment: msg.comment,
+        ...(newer > 0 ? { supersededBy: newer } : {}),
+      };
+      const items = prev.items.map(it =>
+        it.kind === 'stage_result' && it.taskId === msg.taskId && it.version < msg.version && it.state !== STAGE_SUPERSEDED
+          ? { ...it, state: STAGE_SUPERSEDED, supersededBy: msg.version }
+          : it);
+      return withItems([...items, card]);
     }
 
     case 'team_escalation': {
@@ -1343,14 +1395,43 @@ export function applyServerMessage<S extends ChatState>(prev: S, msg: ServerMess
     }
 
     case 'turn_start_phase': {
-      // Статус старта хода: живёт, пока от хода нет событий ответа. «done» (первое событие)
-      // снимает строку; смена фазы обновляет стоящую, а не плодит новую. Конец хода снимает
-      // её failsafe-ом (dropLocalTurnQueue).
+      // Статус старта хода: живёт, пока от хода нет событий ответа. Смена фазы обновляет
+      // стоящую ЖИВУЮ строку, а не плодит новую. «done» (первое событие ответа) НЕ снимает
+      // строку, а превращает её в невидимую заглушку (retired, visibility:hidden): место в
+      // ленте зарезервировано, высота на переходе «статус → текст» не меняется — лента не
+      // дёргается (дефект 6bf8053c). Настоящее удаление — конец хода (dropLocalTurnQueue)
+      // или смена чата.
+      //
+      // Заглушка — НЕ объект оживления: фаза после done принадлежит СЛЕДУЮЩЕМУ ходу
+      // (порядок context → done → queued легитимен: пока A стримит, B уже запаркован,
+      // а первое событие A послало done и вернуло «очередь» B — ClaudeSession.cs:7448-7450),
+      // поэтому новая фаза получает строку в хвосте. Иначе «В очереди…» хода B вставала
+      // бы посреди ответа A (вердикт 54525802, блокер 1).
+      //
+      // done по ещё не начатому (queued) ходу снимает строку ЦЕЛИКОМ, а не прячет: ход,
+      // отменённый до старта, получает прямой done мимо гейта — ни result, ни exited, ни
+      // error за ним не придёт (ClaudeSession.cs:3166-3168), и спрятанная заглушка висела
+      // бы невидимым пиксельным хвостом до смены чата (вердикт 54525802, блокер 2).
       const at = prev.items.findLastIndex(it => it.kind === 'turn_start_phase');
-      if (msg.phase === 'done') return at >= 0 ? withItems(prev.items.filter(it => it.kind !== 'turn_start_phase')) : prev;
+      if (msg.phase === 'done') {
+        const it = at >= 0 ? prev.items[at] : null;
+        if (!it || it.kind !== 'turn_start_phase') return prev;
+        // Заглушка уже стоит: повторный done не будит подписчиков и ничего не меняет
+        if (it.retired === true) return prev;
+        const items = prev.items.slice();
+        if (it.phase === 'queued') {
+          // Ход отменён до старта: строка уходит из ленты вовсе — конца хода у него не будет
+          items.splice(at, 1);
+          return withItems(items);
+        }
+        items[at] = { ...it, retired: true };
+        return withItems(items);
+      }
       if (!KNOWN_START_PHASES.has(msg.phase)) return prev; // неизвестная фаза — лента остаётся как есть
       const phase = msg.phase as StartPhase;
-      if (at >= 0) {
+      // Стоящая живая строка обновляется на месте (queued → context и т.п.); чужую
+      // заглушку не оживляем — новая фаза получает строку в хвосте (см. комментарий выше)
+      if (at >= 0 && prev.items[at].kind === 'turn_start_phase' && prev.items[at].retired !== true) {
         const items = prev.items.slice();
         items[at] = { kind: 'turn_start_phase', phase };
         return withItems(items);

@@ -1,12 +1,11 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Clock, Gauge, ListChecks, Milestone, Pause, Power, RotateCw, Users, Zap } from 'lucide-react';
+import { AlertTriangle, Clock, ListChecks, Milestone, Pause, Power, RotateCw, Users, Zap } from 'lucide-react';
 import type { Persona, SessionTeamImplement, TeamWaveLiveness, TeamWavePulse, TeamWaveSnapshot } from '../../types';
 import { C, FS, FONT, R, MODAL_W, SHADOW } from '../../lib/design';
 import { Button, ConfirmDialog, Menu, Modal } from '../../components/ui';
 import { ICON_STROKE } from '../../components/ui/icons';
 import { api } from '../../lib/api';
 import {
-  teamBudgetLine, teamBudgetTight,
   teamImplementBadgeAt, teamImplementModeHeld,
   TEAM_IMPLEMENT_DESCRIPTION, TEAM_IMPLEMENT_AUTO_TITLE,
   TEAM_IMPLEMENT_DISABLE_TITLE, TEAM_IMPLEMENT_DISABLE_TEXT,
@@ -259,9 +258,6 @@ export function TeamImplementBadge({ state, chatMode, isMobile, pulse, sessionId
         : null)
     : null;
 
-  const budgetLine = teamBudgetLine(state.budget);
-  const budgetTight = teamBudgetTight(state.budget);
-
   const disableBody = (
     <>
       <p style={{ fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.45, margin: 0 }}>
@@ -386,19 +382,6 @@ export function TeamImplementBadge({ state, chatMode, isMobile, pulse, sessionId
         }}>
           <ListChecks size={12} strokeWidth={ICON_STROKE} style={{ flexShrink: 0, marginTop: 1 }} />
           {TEAM_IMPLEMENT_MODE_HELD}
-        </div>
-      )}
-      {/* Расход бюджета итерации: человек должен видеть, что остановка близко, ДО того
-          как она случится (иначе исчерпание бюджета выглядит внезапным) */}
-      {budgetLine && (
-        <div style={{
-          display: 'flex', alignItems: 'flex-start', gap: 6, marginTop: 6,
-          fontSize: FS.xs, lineHeight: 1.4,
-          color: budgetTight ? C.warningText : C.textMuted,
-          fontWeight: budgetTight ? 600 : 400,
-        }}>
-          <Gauge size={12} strokeWidth={ICON_STROKE} style={{ flexShrink: 0, marginTop: 1 }} />
-          {budgetLine}
         </div>
       )}
       {/* Остановка прогона: режим остаётся включённым, поэтому она отдельно от «Выключить» */}

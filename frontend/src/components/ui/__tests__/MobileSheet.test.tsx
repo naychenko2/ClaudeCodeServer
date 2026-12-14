@@ -125,9 +125,10 @@ describe('MobileSheet: две высоты и ручка', () => {
 
 // Р-2а (карточка задачи 9740183f): режим заполнения — лист имеет ВЫСОТУ потолка
 // детента, а не только потолок: короткая панель рельса («Файлы» с тремя строками)
-// занимает почти весь экран. Верх компактный: ручка 24 + строка закрытия/шапка 32
-// (суммарно ≤56 без рельсы); рельса остаётся 40 и высоту не меняет. Без fillHeight
-// height нет — низкие шторки (выбор модели, «Вид», «Переместить в…», меню) не меняются.
+// занимает почти весь экран. Q0д (порог задачи M2): верх — тач-цели ≥40 в обоих
+// режимах (ручка 40, строка закрытия/шапка 40); рельса остаётся 40 и высоту не
+// меняет. Без fillHeight height нет — низкие шторки (выбор модели, «Вид»,
+// «Переместить в…», меню) не меняются.
 describe('MobileSheet: режим заполнения (Р-2а)', () => {
   it('fillHeight full: height = 100dvh - 32px - вырез, maxHeight сохранён', async () => {
     await renderSheet({ fillHeight: true });
@@ -161,33 +162,33 @@ describe('MobileSheet: режим заполнения (Р-2а)', () => {
     expect((800 - Number(m![1]) - 0) / 800).toBeGreaterThanOrEqual(0.85);
   });
 
-  it('fillHeight: компактный верх — ручка 24 + шапка 32 = 56, крестик 32 (мутация «верх без заполнения» → красный)', async () => {
+  // Q0д (дефект 4, порог задачи M2): цели верха в режиме заполнения ≥40 — ручка
+  // и крестик раньше были 24/32 («компактный верх» Р-2а). Мутация «вернуть 24/32»
+  // красит оба кейса
+  it('fillHeight: верх с тач-целями ≥40 — ручка 40, шапка 40, крестик 40×40', async () => {
     await renderSheet({ fillHeight: true, title: 'Файлы' });
     const g = grip()!;
-    expect(num(styleOf(g), 'height'), `ручка: style="${styleOf(g)}"`).toBe(24);
-    // Шапка с заголовком: minHeight 32
+    expect(num(styleOf(g), 'height'), `ручка: style="${styleOf(g)}"`).toBeGreaterThanOrEqual(40);
+    // Шапка с заголовком: minHeight 40 (цель крестика входит целиком)
     const h2 = sheet()!.querySelector('h2')!;
     const headerRow = h2.parentElement!.parentElement as HTMLElement;
-    expect(num(styleOf(headerRow), 'min-height'), `шапка: style="${styleOf(headerRow)}"`).toBe(32);
+    expect(num(styleOf(headerRow), 'min-height'), `шапка: style="${styleOf(headerRow)}"`).toBeGreaterThanOrEqual(40);
     const x = doc.querySelector('button[aria-label="Закрыть"]')!;
-    // Крестик — десктоп-бокс 32 (isMobile=false), а не мобильный 40
-    expect(num(styleOf(x), 'width'), `крестик: style="${styleOf(x)}"`).toBe(32);
-    expect(num(styleOf(x), 'height')).toBe(32);
-    // Сумма ≤ 56 (Р-2а c2)
-    expect(num(styleOf(g), 'height') + num(styleOf(headerRow), 'min-height')).toBeLessThanOrEqual(56);
+    // Крестик — мобильный бокс 40 (isMobile), как в обычном режиме шторки
+    expect(num(styleOf(x), 'width'), `крестик: style="${styleOf(x)}"`).toBeGreaterThanOrEqual(40);
+    expect(num(styleOf(x), 'height')).toBeGreaterThanOrEqual(40);
   });
 
-  it('fillHeight без заголовка: строка закрытия 32, крестик 32 — сумма ≤56 (панель рельса без title)', async () => {
+  it('fillHeight без заголовка: строка закрытия 40, крестик 40×40, ручка 40', async () => {
     await renderSheet({ fillHeight: true });
     // Ряд закрытия без заголовка — div после ручки/рельсы с крестиком
     const x = doc.querySelector('button[aria-label="Закрыть"]')!;
     const row = x.parentElement as HTMLElement;
-    expect(num(styleOf(row), 'height'), `ряд закрытия: style="${styleOf(row)}"`).toBe(32);
-    expect(num(styleOf(x), 'width')).toBe(32);
-    expect(num(styleOf(x), 'height')).toBe(32);
+    expect(num(styleOf(row), 'height'), `ряд закрытия: style="${styleOf(row)}"`).toBeGreaterThanOrEqual(40);
+    expect(num(styleOf(x), 'width')).toBeGreaterThanOrEqual(40);
+    expect(num(styleOf(x), 'height')).toBeGreaterThanOrEqual(40);
     const g = grip()!;
-    expect(num(styleOf(g), 'height')).toBe(24);
-    expect(num(styleOf(g), 'height') + num(styleOf(row), 'height')).toBeLessThanOrEqual(56);
+    expect(num(styleOf(g), 'height')).toBeGreaterThanOrEqual(40);
   });
 
   it('fillHeight: тело в скролл-контейнере — длинный список прокручивается, не обрезается (Р-2а c3)', async () => {
@@ -326,9 +327,9 @@ describe('MobileSheet: одна шапка панели (63a7f85b)', () => {
     // «Назад» зовёт onBack, шторку не закрывает; крестик закрывает
     await act(async () => { back!.click(); });
     expect(onBack).toHaveBeenCalledTimes(1);
-    // Кнопки — мобильные цели 32 в компактном верхе (fillHeight)
-    expect(num(styleOf(back), 'width')).toBe(32);
-    expect(num(styleOf(close), 'width')).toBe(32);
+    // Кнопки — мобильные цели 40 в верхе fillHeight (Q0д: порог тач-цели ≥40)
+    expect(num(styleOf(back), 'width')).toBeGreaterThanOrEqual(40);
+    expect(num(styleOf(close), 'width')).toBeGreaterThanOrEqual(40);
   });
 });
 

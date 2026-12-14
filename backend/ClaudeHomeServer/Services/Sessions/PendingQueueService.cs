@@ -258,7 +258,9 @@ public sealed class PendingQueueService
         _store.BroadcastSessionMessageAsync(sessionId, new PendingMessagesMessage(VisiblePending(entry)));
 
     // Ждущие устройство идут впереди обычной очереди: они пришли раньше и уйдут в работу
-    // первыми (ReleaseDeviceWaitAsync ставит их в голову Pending).
+    // первыми (ReleaseDeviceWaitAsync ставит их в голову Pending). Preemptable у них не
+    // вычисляется: запись лежит вне Pending, перебой по id её не найдёт (already_delivered),
+    // поэтому в DTO остаётся false.
     internal static IReadOnlyList<PendingMessageDto> VisiblePending(SessionEntry entry)
     {
         lock (entry.PendingLock)
@@ -273,12 +275,14 @@ public sealed class PendingQueueService
                 // AgentSteerRestore (AG-4) — реплика агента: обычная агентская карточка
                 // (имена отправителя через те же поля); SteerId/HistoryRecorded/LivePublished/
                 // SenderConnectionId наружу не едут — это серверные ключи идемпотентности и
-                // флаги replay.
+                // флаги replay. Preemptable — допуск к перебою по id: читается с записи
+                // (QueuedMessage.Preemptable), той же точки правды, что и PreemptForPending.
                 .. entry.Pending.Where(p => !p.Silent).Select(p => new PendingMessageDto(
                     p.Id, p.Text, p.SenderPersonaId, p.SenderOrigin, p.EnqueuedAt, p.SenderChatName,
                     p.Kind is PendingKind.User or PendingKind.SteerRestore ? "user" : "agent",
                     p.AttachedPaths, p.Kind is PendingKind.User or PendingKind.SteerRestore ? p.Mode : null,
-                    SenderUserId: p.Kind is PendingKind.User or PendingKind.SteerRestore ? p.SenderUserId : null)),
+                    SenderUserId: p.Kind is PendingKind.User or PendingKind.SteerRestore ? p.SenderUserId : null,
+                    Preemptable: p.Preemptable)),
             ];
     }
 

@@ -1,11 +1,11 @@
 // Редактирование задачи — инлайн-экран вместо деталей (как в макете):
 // шапка «Редактирование задачи» с Отмена / ✓ Готово / корзина, ниже поля формы.
 
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, FilePlus2, Plus, SquarePen, Trash2, X } from 'lucide-react';
 import type {
-  DefectRepro, Project, Task, TaskAssignee, TaskKind, TaskPriority, TaskRecurrence,
-  TaskRecurrenceType, TaskSubtask, TaskVerification, UpdateTaskDto,
+  AcceptanceCriterion, DefectRepro, Project, Task, TaskAssignee, TaskKind, TaskPriority,
+  TaskRecurrence, TaskRecurrenceType, TaskSubtask, TaskVerification, UpdateTaskDto,
 } from '../../types';
 import { C, FONT, FS, R } from '../../lib/design';
 import { IconButton } from '../../components/ui';
@@ -13,7 +13,7 @@ import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { Toolbar } from '../../components/Toolbar';
 import { MarkdownViewer } from '../../components/MarkdownViewer';
 import { api } from '../../lib/api';
-import { NO_PROJECT_COLOR, NO_PROJECT_LABEL, PRIORITY_LABEL, PRIORITY_ORDER, RECURRENCE_TYPE_LABEL, REMINDER_PRESETS, markEditing, projectColor, reminderLabel, unmarkEditing } from '../../lib/tasks';
+import { NO_PROJECT_COLOR, NO_PROJECT_LABEL, PRIORITY_LABEL, PRIORITY_ORDER, RECURRENCE_TYPE_LABEL, REMINDER_PRESETS, markEditing, projectColor, reminderLabel, unmarkEditing, useTasks } from '../../lib/tasks';
 import { ExtBadge, PriorityFlag, SubtaskCheck } from './bits';
 import { DueDatePicker } from './DueDatePicker';
 import { ExecutorPicker, type ExecutorMemberOption } from './ExecutorPicker';
@@ -25,9 +25,9 @@ import { useTaskPreview } from './useTaskPreview';
 import { formatEffectiveLine } from '../../lib/presets';
 import { USAGE } from '../../lib/models';
 import type { Persona, SpecialtyCatalogEntry } from '../../types';
-import { personaLabel } from '../../lib/personas';
+import { personaLabel } from '../../lib/personaDisplay';
 import { AttachPicker } from '../../components/chat/AttachPicker';
-import { Toggle, SegmentedControl, TextArea, WaitingIndicator } from '../../components/ui';
+import { Toggle, SegmentedControl, TextArea, WaitingIndicator, Chip } from '../../components/ui';
 import { EXPIRY_PRESETS, DEFAULT_EXPIRY } from '../../lib/expiry';
 import { useAiJob, runAiJob, resetAiJob } from '../../lib/aiJobStore';
 import { useSlotItem } from '../../lib/subsystems/registry';
@@ -57,6 +57,18 @@ function fieldLabelStyle(): React.CSSProperties {
     fontFamily: FONT.sans, fontSize: FS.xs, fontWeight: 700, color: C.textMuted,
     textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 9,
   };
+}
+
+// Начальное состояние выбора «Покрывает»: из acceptance задачи (covers необязателен)
+function initCoversSel(acceptance?: AcceptanceCriterion[]): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const c of acceptance ?? []) out[c.id] = [...(c.covers ?? [])];
+  return out;
+}
+
+// Равенство как множеств: порядок ссылок не значителен (бэк нормализует его сам)
+function sameIds(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every(x => b.includes(x));
 }
 
 // Чипы напоминания — визуально как быстрые чипы срока (DueDatePicker)
@@ -156,6 +168,20 @@ export function TaskEditForm({ task, isMobile, onSave, onCancel, onDelete, pendi
   const [labels, setLabels] = useState<string[]>(task.labels);
   const [newLabel, setNewLabel] = useState('');
   const [saving, setSaving] = useState(false);
+  // «Покрывает» (трассировка «требование → критерий»): для каждого критерия — id
+  // требований эпика, которые он закрывает. Список R — Acceptance эпика, поиск в сторе
+  // задач тем же способом, что и у строки «Фича» в TaskDetailsPane. Нет эпика или у него
+  // нет требований — выбор недоступен: acceptance в запрос не уходит, скрытые связи
+  // не очищаются
+  const allTasks = useTasks();
+  const requirements = task.featureId
+    ? allTasks.find(t => t.id === task.featureId)?.acceptance ?? []
+    : [];
+  const [coversSel, setCoversSel] = useState<Record<string, string[]>>(() => initCoversSel(task.acceptance));
+  // Токен инвалидации сохранения: растёт на каждом старте сохранения и при смене
+  // задачи/размонтировании (cleanup эффекта ниже). Устаревший ответ прошлой задачи (A)
+  // не трогает состояние новой (B): не снимает с неё замок и не показывает её ошибку
+  const saveSeqRef = useRef(0);
   // Статус/результат AI-генерации — в aiJobStore по ключу задачи (переживает закрытие
   // модалки правки до ответа: вернувшись к этой же задаче, увидите прогресс/результат).
   const descKey = `tasks:${task.id}:ai-description`;
@@ -172,6 +198,19 @@ export function TaskEditForm({ task, isMobile, onSave, onCancel, onDelete, pendi
   useEffect(() => {
     markEditing(task.id);
     return () => unmarkEditing(task.id);
+  }, [task.id]);
+
+  // Переход к другой задаче (или размонтирование): состояние не переносим с прошлой —
+  // выбор «Покрывает», ошибки и замок сохранения сбрасываются под новую задачу, а её
+  // идущее сохранение инвалидируется (cleanup): устаревший ответ A не закрывает B и
+  // не переносит её связи. Панель-потребитель монтирует форму по key={task.id}
+  // (TaskDetailsPane), но защита живёт в самой форме — смена пропа без ремоунта её не обходит
+  useEffect(() => {
+    setSaving(false);
+    setAiError(null);
+    setCoversSel(initCoversSel(task.acceptance));
+    return () => { saveSeqRef.current++; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task.id]);
 
   // Описание от Claude: по названию + контекст проекта (личная — только название)
@@ -239,8 +278,37 @@ export function TaskEditForm({ task, isMobile, onSave, onCancel, onDelete, pendi
     setNewLabel('');
   };
 
+  // Выбор требования к критерию: мультивыбор, порядок ссылок нормализуется в порядок эпика при отправке
+  const toggleCover = (critId: string, reqId: string) => {
+    setCoversSel(prev => {
+      const cur = prev[critId] ?? [];
+      return { ...prev, [critId]: cur.includes(reqId) ? cur.filter(x => x !== reqId) : [...cur, reqId] };
+    });
+  };
+
+  // Acceptance для DTO: список ЦЕЛИКОМ (остальные критерии едут как есть), covers
+  // изменённых критериев — в порядке эпика. Без изменений или без видимых требований
+  // (нет эпика) — undefined: поле не шлём, бэк хранит прежние связи
+  const buildAcceptanceDto = (): AcceptanceCriterion[] | undefined => {
+    const criteria = task.acceptance ?? [];
+    if (criteria.length === 0 || requirements.length === 0) return undefined;
+    const changed = criteria.some(c => !sameIds(coversSel[c.id] ?? [], c.covers ?? []));
+    if (!changed) return undefined;
+    return criteria.map(c => {
+      const sel = coversSel[c.id] ?? [];
+      if (sameIds(sel, c.covers ?? [])) {
+        return { id: c.id, text: c.text, ...(c.covers ? { covers: c.covers } : {}) };
+      }
+      const ordered = requirements.filter(r => sel.includes(r.id)).map(r => r.id);
+      return ordered.length > 0 ? { id: c.id, text: c.text, covers: ordered } : { id: c.id, text: c.text };
+    });
+  };
+
   const handleSave = async () => {
     if (saving || !title.trim()) return;
+    // Повторную отправку во время сохранения ограничивает замок saving; токен — от
+    // устаревшего ответа (см. эффект смены задачи и finally ниже)
+    const saveSeq = ++saveSeqRef.current;
     setSaving(true);
     setAiError(null);
     try {
@@ -256,6 +324,7 @@ export function TaskEditForm({ task, isMobile, onSave, onCancel, onDelete, pendi
       const verification: TaskVerification | null = kind === 'defect' && verificationNotes
         ? { verifiedAt: new Date().toISOString(), notes: verificationNotes }
         : null;
+      const acceptanceOut = buildAcceptanceDto();
       await onSave({
         title: title.trim(),
         priority,
@@ -289,14 +358,21 @@ export function TaskEditForm({ task, isMobile, onSave, onCancel, onDelete, pendi
         // «очистить», но переключение дефекта в обычную задачу оставляет данные
         // на бэке (см. CreateTaskDto/UpdateTaskDto — не шлём эти поля вообще при task)
         ...(kind === 'defect' ? { repro, verification } : {}),
+        // «Покрывает»: acceptance заменяется целиком, поэтому шлём его только когда
+        // список изменился и у эпика есть требования (иначе невидимые связи стёрлись бы)
+        ...(acceptanceOut ? { acceptance: acceptanceOut } : {}),
       });
     } catch (e) {
+      // Устаревший ответ: форма уже перешла к другой задаче — ошибка A на экран B не кладём
+      if (saveSeq !== saveSeqRef.current) return;
       // Сообщение пробрасывается наверх — TaskDetailsPane показывает тост с серверным
       // текстом и НЕ закрывает форму. Здесь оставляем короткую плашку-ошибку у самой
       // формы на случай если родитель молча проглотит ошибку
       setAiError(e instanceof Error ? e.message : 'Не удалось сохранить задачу');
     } finally {
-      setSaving(false);
+      // Замок сохранения снимаем только если это ещё наша сохранка: устаревший ответ
+      // прошлой задачи не разблокирует кнопку новой
+      if (saveSeq === saveSeqRef.current) setSaving(false);
     }
   };
 
@@ -312,10 +388,11 @@ export function TaskEditForm({ task, isMobile, onSave, onCancel, onDelete, pendi
             {task.title}
           </div>
         </div>
+        {/* M2-W2T: на мобиле кнопки тулбара — цель ≥40×40 (на десктопе 32, как были) */}
         <button
           onClick={onCancel}
           style={{
-            padding: '0 14px', height: 32, cursor: 'pointer',
+            padding: '0 14px', height: isMobile ? 40 : 32, cursor: 'pointer',
             border: 'none', borderRadius: R.md,
             background: C.bgSelected, color: C.textSecondary,
             fontFamily: FONT.sans, fontSize: 13, fontWeight: 600,
@@ -328,7 +405,7 @@ export function TaskEditForm({ task, isMobile, onSave, onCancel, onDelete, pendi
           disabled={saving || !title.trim()}
           style={{
             display: 'flex', alignItems: 'center', gap: 6,
-            padding: '0 14px', height: 32, cursor: saving ? 'default' : 'pointer',
+            padding: '0 14px', height: isMobile ? 40 : 32, cursor: saving ? 'default' : 'pointer',
             border: 'none', borderRadius: R.md,
             background: C.accent, color: C.onAccent,
             fontFamily: FONT.sans, fontSize: 13, fontWeight: 600,
@@ -968,6 +1045,71 @@ export function TaskEditForm({ task, isMobile, onSave, onCancel, onDelete, pendi
               </button>
             </div>
           </div>
+
+          {/* Критерии приёмки → «Покрывает»: какие требования фичи закрывает каждый
+              критерий (трассировка R → критерий, бэк AcceptanceCriterion.Covers).
+              Список R — Acceptance эпика, порядок как в эпике. Нет эпика или у него
+              нет требований — выбора нет, существующие covers показаны как есть и
+              в запрос не уходят (скрытые связи не очищаются) */}
+          {(task.acceptance?.length ?? 0) > 0 && (
+            <div style={{ marginBottom: 22 }}>
+              <div style={fieldLabelStyle()}>Критерии приёмки</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 8 }}>
+                {task.acceptance!.map(c => (
+                  <div
+                    key={c.id}
+                    data-testid="covers-criterion"
+                    style={{
+                      background: C.bgWhite, border: `1px solid ${C.borderLight}`,
+                      borderRadius: R.xl, padding: '12px 14px',
+                    }}
+                  >
+                    <div style={{
+                      fontFamily: FONT.sans, fontSize: FS.sm, color: C.textPrimary,
+                      lineHeight: 1.45, overflowWrap: 'anywhere',
+                    }}>
+                      {c.text}
+                    </div>
+                    {requirements.length > 0 ? (
+                      <div data-testid="covers-picker" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+                        {requirements.map(r => {
+                          const sel = (coversSel[c.id] ?? []).includes(r.id);
+                          return (
+                            <Chip
+                              key={r.id}
+                              variant="toggle"
+                              selected={sel}
+                              ariaPressed={sel}
+                              title={`${r.id} — ${r.text}`}
+                              onClick={() => toggleCover(c.id, r.id)}
+                            >
+                              {r.id}
+                            </Chip>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div data-testid="covers-static" style={{
+                        fontFamily: FONT.sans, fontSize: FS.xs, color: C.textMuted, marginTop: 6,
+                        lineHeight: 1.4, overflowWrap: 'anywhere',
+                      }}>
+                        {c.covers?.length
+                          ? `Покрывает: ${c.covers.join(', ')}`
+                          : 'Требований у фичи нет — покрытие не задаётся'}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {requirements.length > 0 && (
+                <div style={{
+                  fontFamily: FONT.sans, fontSize: FS.xs, color: C.textMuted, lineHeight: 1.4,
+                }}>
+                  Выберите требования фичи (R1…Rn), которые закрывает каждый критерий. Выбор сохраняется по кнопке «Готово».
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Метки */}
           <div style={fieldLabelStyle()}>Метки</div>

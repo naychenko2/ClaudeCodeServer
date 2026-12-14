@@ -155,6 +155,9 @@ public class ParticipantTurnFrameGuardTests : IClassFixture<ParticipantFrameFixt
         new("tasks", "tasks_start_feature", P, "чужой projectId — отказ (NarrowDenied); свой проект — работает, гейты сервиса (допуск персоны и руководитель проекта) в тестовом хосте отказывают до эффекта; в вызове личный проект", "{{sc}}", "{\"projectId\":\"{{pp}}\",\"title\":\"PERSONAL-фича-{{tag}}\",\"briefText\":\"x\"}"),
         new("tasks", "tasks_find_duplicate", X, "не проверяется поведенчески: предотбор кандидатов идёт через дешёвую AI-модель (FindDuplicateAsync), в тестовом хосте модели нет — отказ до работы", "{{sc}}", "{\"title\":\"задача {{tag}}\"}"),
         new("tasks", "tasks_board_columns", P, "доска своего проекта — дефолтные колонки, данных владельца нет (:186-198)", "{{sc}}", "{}"),
+        // M4 (tasks_change_route): в узкой рамке НЕ закрыт NarrowDenied — эпик берётся GetAccessible,
+        // личная задача чужого проекта отрезается до записи (:1373) → «Фича не найдена»
+        new("tasks", "tasks_change_route", P, "личная задача чужого проекта — «Фича не найдена» (GetAccessible :1373 до FeatureOwnerGate и записи); в вызове личная задача (тот же приём, что tasks_get/tasks_update)", "{{sc}}", "{\"featureId\":\"{{pt}}\",\"reason\":\"рамка {{tag}}\"}"),
 
         // --- notes (S2a-3a; NotesToolset :380-399) ---
         new("notes", "notes_graph", D, "граф по всем источникам, включая личный vault (:384)", "{{sc}}", "{}"),

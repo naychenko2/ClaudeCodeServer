@@ -79,6 +79,7 @@ import { FormatKitSection } from './FormatKitSection';
 import { ComposerActionRowKitSection } from './ComposerActionRowKitSection';
 import { LocalGpuQueueKitSection } from './LocalGpuQueueKitSection';
 import { PluginKitSection } from './PluginKitSection';
+import { PersonaDisplayKitSection } from './PersonaDisplayKitSection';
 
 // Опции переключателя темы: ключи — значения ThemeMode, лейблы на русском.
 const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
@@ -295,6 +296,11 @@ export function UiKitPage() {
             {/* Примитивы — поля (TextField / TextArea / IconField / Field) */}
             <div id="sec-fields" style={{ scrollMarginTop: STICKY_OFFSET }}>
               <FieldsSection />
+            </div>
+
+            {/* Секция «Персоны» — подпись, номер и аватар из общих примитивов */}
+            <div id="sec-persona-display" style={{ scrollMarginTop: STICKY_OFFSET }}>
+              <PersonaDisplayKitSection />
             </div>
 
             {/* Секция «Типографика» — FS × FONT */}
@@ -1263,9 +1269,10 @@ function FieldsSection() {
 // === Секция «Замер экрана» ========================================
 // Служебная плашка: снимает РЕАЛЬНЫЕ CSS-размеры устройства, на котором открыта
 // витрина. Нужна потому, что справочники устройств считают CSS как «физика ÷ 3»
-// и промахиваются (у Fold 7 расчёт давал 728 CSS, живой замер — 673, отсюда и
-// MOBILE_MAX = 600), а консоли и `javascript:`-строк в адресной строке на
-// телефоне нет. Снятые цифры переносятся в docs/design/target-devices.md.
+// и промахиваются (у Fold 7 расчёт давал 728 CSS, живой замер — 673 — складные
+// сидят у самой границы порога, отсюда единый MOBILE_MAX), а консоли и
+// `javascript:`-строк в адресной строке на телефоне нет. Снятые цифры переносятся
+// в docs/design/target-devices.md.
 
 type ViewportMetrics = {
   w: number; h: number; dpr: number;

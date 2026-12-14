@@ -9,6 +9,7 @@ import { Button, IconButton, Modal, ModalActions, TextField, Field, SegmentedCon
 import { useIsMobileModal } from '../../../components/ui/useIsMobileModal';
 import { ICON_SIZE, ICON_STROKE } from '../../../components/ui/icons';
 import { NEW_PROJECT_HASH } from '../../../lib/tabStack';
+import { beginSelfNav } from '../../../lib/selfNav';
 import { FolderPickSheet, normPath } from './FolderPickSheet';
 import { GroupSelect } from '../GroupSelect';
 import { SyncToggleRow } from '../components/SyncToggleRow';
@@ -71,6 +72,7 @@ function MobileAddProjectScreen({ defaultGroupId, onSuccess, onClose }: {
       window.removeEventListener('hashchange', onHash);
       if (window.location.hash === NEW_PROJECT_HASH) {
         selfNavRef.current = true;
+        beginSelfNav(window.location.hash); // M2-E2д-3: собственный обход — popstate не отменяет незавершённый вход
         window.history.back();
       }
     };

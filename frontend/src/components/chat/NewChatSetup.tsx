@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, Lock, Plus } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Lock, Plus, Users } from 'lucide-react';
 import type { Session, Project, ProjectTag, Persona } from '../../types';
 import { api } from '../../lib/api';
 import { chatFieldsErrorText } from '../../features/chat/api';
@@ -13,8 +13,8 @@ import { DossierOptOutRow } from './DossierOptOutRow';
 import { TagPickerBody } from '../TagChip';
 import { PersonaPickSheet } from './PersonaPickSheet';
 import { COMPANION_LOCKED_HINT } from '../CompanionSelector';
-import { personaLabel, personaTitleLines } from '../../lib/personas';
-import { PersonaAvatar } from '../../features/personas/PersonaAvatar';
+import { buildPersonaNumbers, personaLabel, personaTitleLines } from '../../lib/personaDisplay';
+import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
 import { C, R, SP, FS, FONT, SHADOW, GROUP_COLORS } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 
@@ -202,8 +202,10 @@ export function NewChatSetup({ session, project, onSessionUpdated, isMobile }: {
 // Новый примитив: над пустой лентой, вплотную к полю — на телефоне с клавиатурой он
 // остаётся на виду (заставка уходит под неё). Порядок: руководитель (project.defaultPersonaId)
 // первым, дальше последние 4 персоны по updatedAt; выбранная всегда в ряду — не вошла,
-// встанет последним слотом. Не больше ПЯТИ лиц + ячейка «Ещё» → шторка PersonaPickSheet.
-// Ряд живёт до первого сообщения: EmptyState размонтируется, когда лента непуста.
+// встанет последним слотом. Не больше ПЯТИ лиц + ячейка «Ещё»: на мобиле она разворачивает
+// весь список лиц прямо на месте (R-МОБ-1 — шторка поверх экрана там не нужна), на десктопе
+// открывает шторку PersonaPickSheet. Ряд живёт до первого сообщения: EmptyState
+// размонтируется, когда лента непуста.
 //
 // Гонка (конкурентность В5, доработка В5д):
 // • два быстрых выбора — запросы сериализованы (chainRef): следующий тап уходит только
@@ -224,7 +226,7 @@ const FACE_MAX = 5;
 // блокировать очередь выбора дольше нескольких секунд — следующий тап уходит по таймауту
 export const CHAIN_TIMEOUT_MS = 5000;
 
-export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPersona, onCreateGroup, turnStarted, locked }: {
+export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPersona, onCreateGroup, turnStarted, locked, isMobile }: {
   personas: Persona[];
   // Руководитель проекта (project.defaultPersonaId) — первое лицо ряда
   leaderId?: string | null;
@@ -240,8 +242,12 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
   turnStarted?: boolean;
   // Смена собеседника закрыта по праву (W3-F1i): ряд выключен с видимой причиной
   locked?: boolean;
+  // Мобильная раскладка: «Ещё» разворачивает ряд на месте, а не шторку поверх экрана
+  isMobile?: boolean;
 }) {
   const [sheetOpen, setSheetOpen] = useState(false);
+  // Раскрытый ряд на мобиле (R-МОБ-1): те же лица ряда, но все сразу — в потоке экрана
+  const [expanded, setExpanded] = useState(false);
   // Отметка — только по пропсу selectedPersonaId (источник истины session.personaId):
   // при отказе сервера проп не меняется, ряд показывает прежнего. Локальной копии нет —
   // «оптимистичная» отметка по резолву уезжала на непринятую персону (вызывающий глотает
@@ -266,11 +272,11 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
   // жить дальше, иначе следующий тап зависнет навсегда
   const chainRef = useRef<Promise<void>>(Promise.resolve());
 
-  // Порядок лиц: руководитель первым, дальше последние по updatedAt; выбранная — всегда в ряду.
-  // Пантеонные персоны (каталог OmO, templateKey) в ряд не входят — как у селектора
-  // композера (CompanionSelector.tsx:169): собеседником их не выбирают. Полный список
-  // шторки («Ещё») не фильтруется — это новое «+N» прежнего пустого состояния
-  const faces = useMemo(() => {
+  // Полный порядок лиц: руководитель первым, дальше последние по updatedAt. Пантеонные
+  // персоны (каталог OmO, templateKey) в ряд не входят — как у селектора композера
+  // (CompanionSelector.tsx:169): собеседником их не выбирают. Это же основа раскрытого
+  // на мобиле ряда («Ещё»): там показываются ВСЕ лица, а не первые пять
+  const ordered = useMemo(() => {
     const pickable = personas.filter(p => !p.templateKey);
     // Лидер ищется в ПОЛНОМ списке, а не в pickable: пантеонный руководитель
     // (project.defaultPersonaId — материализованный Ом) существует, но собеседником
@@ -285,19 +291,32 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
     }
     const recent = pickable
       .filter(p => p.id !== leader?.id)
-      .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
-      .slice(0, FACE_MAX - (leader ? 1 : 0));
-    let list = [...(leader ? [leader] : []), ...recent];
+      .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+    return [...(leader ? [leader] : []), ...recent];
+  }, [personas, leaderId]);
+
+  // В ряду — первые пять лиц; выбранная попадает в ряд всегда. Раскрытие на мобиле
+  // («Ещё») показывает весь список в потоке экрана — без шторки поверх
+  const faces = useMemo(() => {
+    if (isMobile && expanded) return ordered;
+    const pickable = personas.filter(p => !p.templateKey);
+    let list = ordered.slice(0, FACE_MAX);
     const selected = selectedPersonaId ? pickable.find(p => p.id === selectedPersonaId) : undefined;
     if (selected && !list.some(p => p.id === selected.id)) {
       list = [...list.slice(0, FACE_MAX - 1), selected];
     }
     return list;
-  }, [personas, leaderId, selectedPersonaId]);
+  }, [ordered, personas, isMobile, expanded, selectedPersonaId]);
+
+  // Номер внутри группы одинаковых ролей — по полному ряду, а не по срезу «первых пяти»
+  const personaNumbers = useMemo(() => buildPersonaNumbers(ordered), [ordered]);
 
   const pick = (p: Persona) => {
     // Первый ход стартовал — выбор устарел: сервер бы отказал, запрос не уходит
     if (turnRef.current) return;
+    // Выбор из раскрытого на мобиле ряда закрывает раскрытие (R-МОБ-1): человек уже
+    // определился, список всех лиц больше не нужен
+    if (isMobile && expanded) setExpanded(false);
     setPickingId(p.id);
     chainRef.current = chainRef.current.then(async () => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -355,6 +374,8 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center', maxWidth: 480 }}>
         {faces.map(p => {
           const marked = p.id === selectedPersonaId;
+          const number = personaNumbers.get(p.id);
+          const lines = personaTitleLines(p, number);
           return (
             <button
               key={p.id}
@@ -364,7 +385,7 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
               data-persona-id={p.id}
               aria-pressed={marked}
               aria-busy={pickingId === p.id || undefined}
-              title={locked ? COMPANION_LOCKED_HINT : `Поговорить с «${personaLabel(p)}»`}
+              title={locked ? COMPANION_LOCKED_HINT : `Поговорить с «${personaLabel(p, number)}»`}
               onClick={() => pick(p)}
               style={{
                 display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4,
@@ -404,20 +425,21 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
                   </span>
                 )}
               </span>
-              <span style={faceNameStyle}>{personaTitleLines(p).primary}</span>
-              {personaTitleLines(p).secondary && (
-                <span style={faceNameStyle}>{personaTitleLines(p).secondary}</span>
+              <span style={faceNameStyle}>{lines.primary}</span>
+              {lines.secondary && (
+                <span style={faceNameStyle}>{lines.secondary}</span>
               )}
             </button>
           );
         })}
-        {/* «Ещё» — весь список и групповой чат: шторка в рост */}
+        {/* «Ещё»: на мобиле — разворот ряда на месте (R-МОБ-1), на десктопе — шторка в рост */}
         <button
           type="button"
           disabled={locked}
           data-testid="who-more"
-          title="Все персоны и групповой чат"
-          onClick={() => setSheetOpen(true)}
+          aria-expanded={isMobile ? expanded : undefined}
+          title={isMobile && expanded ? 'Свернуть список' : 'Все персоны и групповой чат'}
+          onClick={() => (isMobile ? setExpanded(e => !e) : setSheetOpen(true))}
           style={{
             display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4,
             border: 'none', background: 'none', padding: 2, width: 64,
@@ -430,11 +452,27 @@ export function WhoToTalkRow({ personas, leaderId, selectedPersonaId, onPickPers
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             background: C.bgWhite, border: `1px dashed ${C.border}`, color: C.textMuted,
           }}>
-            <Plus size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+            {isMobile && expanded
+              ? <ChevronUp size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
+              : <Plus size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
           </span>
-          <span style={{ fontFamily: FONT.sans, fontSize: FS.xs, color: C.textMuted }}>Ещё</span>
+          <span style={{ fontFamily: FONT.sans, fontSize: FS.xs, color: C.textMuted }}>
+            {isMobile && expanded ? 'Свернуть' : 'Ещё'}
+          </span>
         </button>
       </div>
+      {/* Групповой чат на мобиле: лица развёрнуты в ряд, а мультивыбор живёт в шторке —
+          вход к нему отдельной строкой, чтобы раскрытие списка не теряло эту возможность */}
+      {isMobile && expanded && onCreateGroup && personas.length >= 2 && (
+        <Button
+          variant="secondary" size="sm"
+          leftIcon={<Users size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+          onClick={() => setSheetOpen(true)}
+          dataTestId="who-group"
+        >
+          Групповой чат
+        </Button>
+      )}
       {sheetOpen && (
         <PersonaPickSheet
           personas={personas}

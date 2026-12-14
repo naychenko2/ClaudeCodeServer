@@ -1,5 +1,6 @@
 ﻿using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
+using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Tasks;
 
 namespace ClaudeHomeServer.Services.Team;
@@ -36,7 +37,7 @@ namespace ClaudeHomeServer.Services.Team;
 // с долгим следом (карточка-след в ленту + рассылка + персист), но без транзакций: write-
 // then-publish допустим, потому что это единичная кнопка человека, не цикл.
 //
-// Owning-паттерн (как TeamCoordinator/TeamStateService/TeamBudgetService): экземпляр
+// Owning-паттерн (как TeamCoordinator/TeamStateService/TeamWakeupService): экземпляр
 // создаётся в конструкторе SessionManager, а не через DI. Так разорван цикл
 // «SessionManager хочет TeamEnableService, TeamEnableService хочет SessionManager» без
 // Lazy<T> и без новых Func-каналов. Когда придёт шаг 2г-4, регистрация переедет в
@@ -57,10 +58,14 @@ internal sealed class TeamEnableService
     private readonly TeamStateService _state;
     // C1c (I5): стор задач — для вычисленного снимка волны (TeamStageReader.ReadWave).
     private readonly TaskManager? _tasks;
+    // S-IVS: старт interview-этапа — единое тело с обработчиком сигнала маршрута
+    // (FeatureInterviewStarter.TryStart). null — подсистема задач выключена.
+    private readonly FeatureInterviewStarter? _interviewStarter;
 
     internal TeamEnableService(SessionManager sessions, ITeamSessionDirectory dir,
         ITeamHistoryStore history, ITeamRunState run, TeamStateService state,
-        ILogger<TeamEnableService> log, TaskManager? tasks = null)
+        ILogger<TeamEnableService> log, TaskManager? tasks = null,
+        FeatureInterviewStarter? interviewStarter = null)
     {
         _sessions = sessions;
         _dir = dir;
@@ -69,15 +74,16 @@ internal sealed class TeamEnableService
         _state = state;
         _log = log;
         _tasks = tasks;
+        _interviewStarter = interviewStarter;
     }
 
     // Режим «Командная реализация»: вкл/выкл режима чата-штаба. При включении задаётся
-    // начальный состав (пустой список исполнителей = вся команда проекта) и стартовый
-    // бюджет итерации из дефолтов/конфига. Выкл обнуляет поле — как work-loop.
+    // начальный состав (пустой список исполнителей = вся команда проекта) и потолок серии
+    // пробуждений без прогресса из дефолтов/конфига. Выкл обнуляет поле — как work-loop.
     public async Task<Session?> SetTeamImplementAsync(string sessionId, bool enabled,
         bool autoWaves = true, string? coordinatorPersonaId = null, string? plannerPersonaId = null,
         IReadOnlyCollection<string>? executorPersonaIds = null, string? userId = null,
-        bool coordinatorNoCode = true)
+        bool coordinatorNoCode = true, WorkflowTemplate? routeTemplate = null)
     {
         var session = _sessions.GetById(sessionId);
         if (session is null) return null;
@@ -130,6 +136,40 @@ internal sealed class TeamEnableService
             featureId = start.EpicId;
         }
 
+        // P2-2 (пункт 5): маршрут штаб-фичи подтверждается штатным путём — ConfirmWorkflow
+        // (единственный писатель epic.Workflow) с onlyIfUnconfirmed: маршрут, подтверждённый
+        // человеком или прежним авто-выбором, не затирается (проверка «маршрута ещё нет»
+        // внутри замка ConfirmWorkflow). Источник — "default" (авто-выбор канонического
+        // пресета; образец — TeamWaveService.ConfirmTeamRouteIfNeeded). Начальная фаза
+        // интервью зависит от Presence этапа interview в маршруте: Resolve убирает off-этапы,
+        // поэтому «этапа нет в маршруте» и есть off — Phase=None, первая вводная сразу в
+        // планирование; этап есть (on/optional) — Phase=Interview и этап входит в работу
+        // (interview-задача создаётся ниже, TryStart-блоком).
+        var interviewPhase = true; // легаси-штаб (фичи нет) — прежняя фаза (спека Э8)
+        if (featureId is not null && _tasks is not null)
+        {
+            var preset = routeTemplate ?? WorkflowTemplateStore.BuiltInPreset(WorkflowTemplateStore.TeamKey);
+            _tasks.ConfirmWorkflow(featureId, new FeatureWorkflow
+            {
+                TemplateId = preset.Id,
+                Scope = "global",
+                Stages = WorkflowGraph.Resolve(preset, []),
+                Skipped = [],
+                ConfirmedVersion = preset.Version,
+                ConfirmedAt = DateTime.UtcNow,
+            }, onlyIfUnconfirmed: true, source: WorkflowConfirmationSources.Default);
+            if (_tasks.GetById(featureId) is { Workflow: { } route })
+            {
+                var stage = route.Stages.FirstOrDefault(s => s.Role == TaskRoles.Interview);
+                if (stage is not null)
+                {
+                    interviewPhase = StageGates.For(route, stage.Id, staff: true)?.Presence
+                        != WorkflowStagePresence.Off;
+                }
+                else interviewPhase = false; // interview-этапа нет в маршруте — фаст-трек
+            }
+        }
+
         // S2d-7b-3: включение режима — проверка приватности и запись TeamImplement под замком
         // видимости (через шов ядра); выключение разрешено всегда.
         void ApplyMode()
@@ -137,7 +177,7 @@ internal sealed class TeamEnableService
             if (enabled && session.TeamImplement is { } active)
             {
                 // M4: повторное включение поверх активного режима — правка настроек, а не рестарт.
-                // Пересоздание объекта стирало SavedMode, бюджет, стадию, PlanCardId и счёт волн:
+                // Пересоздание объекта стирало SavedMode, стадию, PlanCardId и счёт волн:
                 // волна сиротела — задачи доисполнялись, а закрытия, сводки и проверки не было
                 // никогда (план по пустому PlanCardId не находился). Меняем только настраиваемое.
                 active.AutoWaves = autoWaves;
@@ -159,12 +199,17 @@ internal sealed class TeamEnableService
                         // C1c (I5): включение режима открывает разговорную фазу Interview —
                         // единственное хранимое поле фазы; читатель стадии (правило 2) берёт
                         // фазу отсюда, стадия вычисляется.
-                        Phase = TeamImplementPhase.Interview,
+                        // P2-2 (пункт 5): фаза Interview — только если interview-этап есть в
+                        // маршруте (Presence != off; off-этапы Resolve убирает, поэтому «этапа
+                        // нет» = off). При off — Phase=None: первая вводная сразу в планирование.
+                        Phase = interviewPhase
+                            ? TeamImplementPhase.Interview
+                            : TeamImplementPhase.None,
                         AutoWaves = autoWaves,
                         CoordinatorPersonaId = coordinatorPersonaId,
                         PlannerPersonaId = plannerPersonaId,
                         ExecutorPersonaIds = executorPersonaIds?.ToList() ?? [],
-                        Budget = _state.NewTeamImplementBudget(),
+                        MaxWakeups = _state.NewMaxWakeups(),
                         CoordinatorNoCode = coordinatorNoCode,
                         // B1 (ADR-043 §3): штаб привязан к фиче — эпик, стартованный в этом чате
                         // (null — подсистема задач выключена или старт не требовался: легаси).
@@ -173,8 +218,47 @@ internal sealed class TeamEnableService
                     : null;
             }
         }
+        // Снимок ДО ApplyMode: переключение режима — true→false или false→true (не M4:
+        // повторное включение поверх активного режима — правка настроек, бюджет не сбрасывает).
+        var wasTeamImplement = session.TeamImplement;
         if (enabled) _dir.WriteUnlessPrivate(sessionId, ApplyMode);
         else ApplyMode();
+
+        // Доработка B2 (ревью 0c86cb0d, пункт 1): переключение режима — явное действие
+        // человека, сбрасывающее бюджет пробуждений фичи (IFeatureWakeBudget →
+        // FeatureWatchService.ResetAsync). Накопительный счётчик всю штабную жизнь копился
+        // скрыто (продвижением не сбрасывался): выключение режима (true→false) возвращало
+        // гейт сторожа к WakesUsed — у бывшей штабной фичи немедленная карточка «исчерпано»
+        // и остановка пробуждений до «Продолжить»; false→true унаследовала бы старую серию.
+        // Шов null (Tasks не прогрета) — сброса нет, поведение прежнее; сбой сброса не фатален
+        // для переключения: лог и дальше. Легаси-штаб без фичи (FeatureId=null) не сбрасываем:
+        // счётчика у такой фичи в стороже нет.
+        var budgetFeatureId = wasTeamImplement?.FeatureId ?? featureId;
+        if (enabled != (wasTeamImplement is not null) && budgetFeatureId is not null)
+        {
+            var wakeBudget = _sessions.TeamHandlers.WakeBudget;
+            if (wakeBudget is not null)
+            {
+                try
+                {
+                    await wakeBudget.ResetAsync(_sessions.ResolveOwnerId(session) ?? "", budgetFeatureId);
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning(ex, "Сброс бюджета пробуждений фичи {Feature} при переключении режима не удался",
+                        budgetFeatureId);
+                }
+            }
+        }
+        // P2-2 (пункт 1): этап интервью входит в работу — создаётся interview-задача
+        // (идемпотентна по маркеру эпика+этапа: повторное включение режима её не дублирует).
+        // S-IVS: старт — единым телом FeatureInterviewStarter.TryStart (то же тело зовёт
+        // обработчик сигнала маршрута): ключ считается живым справочником сессий
+        // (FeatureKeyChain.FirstLive), нет живого ключевого чата — задача не создаётся
+        // (null-ключ → бесхозная задача), исход и ошибки — внутри стартера. Отказ не фатален
+        // для включения режима: фича работает, артефакта нет — говорит лог стартера.
+        if (enabled && featureId is not null && _interviewStarter is not null)
+            _interviewStarter.TryStart(featureId);
         // Гард «координатор не пишет код» (CoordinatorWriteGuard) проверяет команду Bash/
         // PowerShell в момент permission-запроса — а CLI спрашивает разрешение не в любом
         // --permission-mode: в acceptEdits/bypassPermissions запись через shell проходит мимо

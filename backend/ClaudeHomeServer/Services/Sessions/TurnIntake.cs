@@ -473,7 +473,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     private ILlmSessionAdapter? SteeringAdapterFor(SessionEntry entry, SteerSource source,
         bool auto, bool systemDirective, string? senderPersonaId, int agentDepth,
         IReadOnlyList<string> attachedPaths, SessionStatus statusSnapshot, bool loopActive,
-        ILlmSessionAdapter? process, bool fencedAutoTurn = false)
+        ILlmSessionAdapter? process, bool fencedSteer = false, string? senderUserId = null)
     {
         if (auto || systemDirective) return null;
         if (attachedPaths.Count != 0) return null;
@@ -493,16 +493,22 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // SessionMessagingService: живой callerSessionId этого владельца + флаг цели, или
             // явный deliver=steer). Здесь — только форма подачи: доверенное агентское сообщение
             // несёт имена отправителя (personaId или глубину); подача без них (директива,
-            // будильник) — не доверенный агент, она не стирит. Живой ожидатель обязателен:
-            // результат держит ЕГО result, нового ожидателя стир не создаёт. Без ожидателя
-            // (Working-ход человека) агентское уточнение в его stdin не идёт — прежняя очередь.
+            // будильник) — не доверенный агент, она не стирит. Живой ожидатель не обязателен:
+            // у awaited-хода привязку держит ЕГО result, у хода без ожидателя — fence по номеру
+            // хода (ниже); нового ожидателя стир не создаёт.
             if (senderPersonaId is null && agentDepth == 0) return null;
-            // R1-3: исключение ровно одно — доказанный auto-ход исполнителя: ожидателя у него
-            // нет по построению, а привязку к нужному ходу даёт fenced-шов (номер хода) вместо
-            // ожидателя. Допуск открывает только fenced-адаптер: нет его — прежняя очередь.
-            if (entry.TurnWaiter is null
-                && !(fencedAutoTurn && process is ITurnFencedSteeringAdapter))
-                return null;
+            // R1-3 + B2: у хода БЕЗ ожидателя привязку к ходу даёт только fenced-шов (номер
+            // хода), и он же — единственный допуск. Открыты три пути без ожидателя: первый
+            // auto-ход исполнителя (R1-3), ход исполнителя после доставки из очереди и обычный
+            // интерактивный ход человека (B2). Нет fenced-адаптера — прежняя очередь.
+            if (entry.TurnWaiter is null)
+            {
+                if (!(fencedSteer && process is ITurnFencedSteeringAdapter)) return null;
+                // B2: ожидателя, который сам по себе исключал бы чужой ход, нет — право писать
+                // в идущий ход проверяет гейт актора. Ход с человеческим актором дополняет
+                // только его автор или владелец чата, auto/drained-ход — любой доверенный агент.
+                if (!TurnActorAllowsSteer(entry, senderUserId)) return null;
+            }
         }
         if (loopActive) return null;
         if (HasPending(entry)) return null;
@@ -515,6 +521,23 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         if (entry.Info.Participants is { Count: > 1 }) return null;
         if (_voice.ShouldRunLocalVoice(entry, auto: false, systemDirective: false, attachedPaths)) return null;
         return process;
+    }
+
+    // B2: гейт актора для уточнения хода БЕЗ ожидателя. Ожидатель awaited-хода был сам по
+    // себе привязкой «чья это реплика»; у auto/drained-хода и интерактивного хода человека
+    // ожидателя нет, и без этой проверки агент участника B вписался бы в ход участника A.
+    // Допуск: актор хода не записан вовсе (auto-ход исполнителя, ход после доставки из очереди),
+    // ИЛИ отправитель — автор идущего хода либо владелец чата (тот же IsOwnerOrTurnAuthor, что у
+    // DenyTurnAuthor: неизвестный актор автором не считается, fail-closed). Владельца не резолвим —
+    // отказ: проверить право нечем.
+    // Р3: записанный UnknownActor — это не «актора нет»: сентинел rank 0 задуман fail-closed, а
+    // GetTurnActor схлопывает его в null. Поэтому различаем по признаку записи (GetTurnActorState):
+    // запись есть при пустом акторе — права даёт только ветка владельца/автора.
+    private bool TurnActorAllowsSteer(SessionEntry entry, string? senderUserId)
+    {
+        var tenant = _store.ResolveOwnerId(entry.Info);
+        if (tenant is not null && !_store.GetTurnActorState(entry.Info.Id, tenant).Recorded) return true;
+        return senderUserId is not null && _store.IsOwnerOrTurnAuthor(entry.Info.Id, senderUserId);
     }
 
     // W2-INTAKE: полный child-route вердикт, который SendDirectAsync применяет перед стартом
@@ -741,14 +764,6 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // Общая точка доставки хода: сюда идут и три входа с отметкой, и разбор очереди отложенных
         // после рестарта (DrainRestoredPendingAsync → DeliverPendingAsync), которая отметки не ставила
         _store.ClaimFirstMessage(entry);
-        // R1-2: единая семантика маркера — он означает ИДУЩИЙ auto-ход исполнителя. Сюда
-        // (SendDirectAsync) попадает только свободный чат: гейты очереди пройдены выше, поэтому
-        // идущего хода нет и маркер снимается сразу, ДО ранних отказов ниже (сфера, детский чат,
-        // парковка устройства, маршрут) — отказ новый ход не начинает, а маркер прошлого (уже
-        // завершённого) хода не должен его пережить. Ту же семантику держит awaited-ветка
-        // (SendMessageAndWaitAsync): снимает маркер на свободном чате до своих ранних отказов.
-        // Взвод по условию стоит перед установкой Working — точка, после которой ход начат.
-        entry.ActiveTaskExecutorAutoTurn = false;
         // Проект вышел из сферы персоны чата: ход не стартует, персону молча не подменяем
         // (S3-7: проверка опущена к владельцу зоны — ChatSettings.ZoneRefusalForTurn).
         if (_settings.ZoneRefusalForTurn(entry) is { } refusal)
@@ -1004,18 +1019,6 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             }
         }
 
-        // R1-2: per-turn признак обычного auto-хода исполнителя. Взводится ДО Working — это
-        // точка, после которой ход считается начатым; любое другое значение (ручной ход,
-        // очередной replay, директивы, WorkLoop, добивания) остаётся false. Причина —
-        // явная: Direct специально не считается доказательством исполнителя, а устаревший
-        // auto-resume без своей причины допуск не открывает. Неперсистентный маркер:
-        // после рестарта его нет, и это честный fail-closed.
-        entry.ActiveTaskExecutorAutoTurn =
-            auto && !systemDirective && agentDepth == 0 && !suppressTasksExecute
-            && entry.Info.TaskExecution && entry.Info.TaskId is not null
-            && effectiveCause is DeliveryCause.TaskExecutor
-                or DeliveryCause.HoldResume or DeliveryCause.ServerRestartResume;
-
         await _store.ApplyStatusAsync(sessionId, entry, SessionStatus.Working);
 
         // Реплика записана выше, до live-рассылки и до любой точки отказа (RecordAcceptedUserMessageAsync).
@@ -1209,8 +1212,11 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // C1c (I5): стадия/волна — из единого читателя через шов ITeamNotifier
             // (швы читателя принадлежат ядру сессий; здесь их нет). Шов всегда
             // сконструирован (Lazy от SessionManager), но на всякий случай — фолбэк.
+            // requireRequirements (шаг 2A): флаг этапа интервью — список R1…Rn в протоколе.
             var (stage, wave, plannedWaves) = _teamNotifier.Value.ReadTeamPromptState(entry.Info.Id);
-            result += "\n\n" + Team.TeamImplementPrompts.CoordinatorTurn(team, stage, wave, plannedWaves);
+            var requireRequirements = _teamNotifier.Value.InterviewRequiresRequirements(entry.Info.Id);
+            result += "\n\n" + Team.TeamImplementPrompts.CoordinatorTurn(team, stage, wave, plannedWaves,
+                requireRequirements);
         }
 
         // Магслова oh-my-claudecode (ultrawork, ralph, autopilot…): хук keyword-detector
@@ -1252,29 +1258,19 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // конца ВСЕГО цикла (гейт разбора очереди по WorkLoop), в штабе — штатного конца хода
     // координатора. Таймаут НЕ отменяет ход: вызывающий получает Running и позже читает
     // результат через историю (chats_history).
-    // allowTaskExecutorAutoSteer (R1-2): вердикт флага цели по mid-turn-steering, посчитанный
-    // единственным резолвером (SessionMessagingService) и переданный заранее. В этом шаге ядро
-    // его ещё не читает — auto-допуск исполнителя появится с fenced-адаптером R1-3, поведение
-    // не меняется. Параметр доезжает сейчас, чтобы R1-3 не менял сигнатуру всей цепочки
-    // (тот же приём, что у allowMidTurnSteering в хабе, W1-FLAG).
+    // allowFencedSteer (R1-2): вердикт флага цели по mid-turn-steering, посчитанный единственным
+    // резолвером (SessionMessagingService) и переданный заранее. Разрешает fenced-допуск в ход
+    // без ожидателя (auto-ход исполнителя, ход после доставки из очереди, интерактивный ход
+    // человека); сама привязка к ходу — по номеру SubmittedTurnSeq, право — по гейту актора.
     public async Task<SendAndWaitResult> SendMessageAndWaitAsync(string sessionId, string text,
         TimeSpan timeout, int agentDepth = 0, string? senderPersonaId = null,
         string? senderOrigin = null, string? senderChatName = null,
         DeliveryMode mode = DeliveryMode.Preempt,
         bool systemDirective = false, string? senderUserId = null,
-        bool allowTaskExecutorAutoSteer = false)
+        bool allowFencedSteer = false)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry))
             throw new InvalidOperationException("Сессия не найдена");
-
-        // R1-2: единая семантика маркера с SendDirectAsync — маркер означает ИДУЩИЙ auto-ход
-        // исполнителя. Свободный чат: идущего хода нет, поэтому маркер снимается в самом начале
-        // приёма, ДО ранних отказов (детский чат, парковка, маршрут): отказ новый ход не начинает,
-        // и устаревший маркер прошлого (уже завершённого) хода не должен его пережить. Занятый
-        // чат (Working/Waiting) — ход идёт: сообщение уйдёт в очередь/steer, а не начнёт новый
-        // ход, поэтому маркер не трогаем (иначе идущий ход исполнителя потеряет признак).
-        if (entry.Info.Status is not (SessionStatus.Working or SessionStatus.Waiting))
-            entry.ActiveTaskExecutorAutoTurn = false;
 
         // Х-W4-73 (дефект 358bfe10): тот же запрет хода в детском чате, что у хаб-пути
         // (тот же ChildTurnRefusal, что вызывает SendDirectAsync), действует и здесь —
@@ -1319,33 +1315,35 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // права начинать. Отказ здесь — прежняя очередь ниже (mode==Steer не рвёт,
             // см. блок Interrupt): тот же смысл, что у человеческой ветки, где свой отказ
             // доезает до штатного RefuseTurnAsync в drain.
-            // R1-3: fenced-допуск — только доказанный auto-ход исполнителя. Признаки обязательны
-            // все одновременно: Working, per-turn маркер auto-хода (R1-2), разрешение флага цели
-            // и fenced-адаптер. Ожидателя у такого хода нет, поэтому старый предикат его не
-            // пускает: расслабление действует ровно на этот случай и ровно через fence, где
-            // номер хода — единственная привязка вместо ожидателя.
-            // R1-3 (доработка ревью 76bf9684): снимок адаптера и его номера хода — ДО проверки
-            // маркера, которую номер страхует, и до всякого await. Позднее чтение
-            // entry.Process.SubmittedTurnSeq после SteeringRefusalAsync могло увидеть уже
-            // СЛЕДУЮЩИЙ ход B на том же адаптере: маркер A ещё пропускал допуск, а fence получал
-            // номер B и принимал запись в B (человеческий ход) — привязки к A не оставалось.
-            // Поэтому номер снимается первым, а тот же экземпляр адаптера уходит и в fence, и в
-            // запись (SteeringAdapterFor получает его снимком, а не перечитывает entry.Process).
+            // R1-3 + B2: fenced-допуск — ход БЕЗ ожидателя. Признаки обязательны все
+            // одновременно: Working, отсутствие ожидателя, разрешение флага цели и fenced-адаптер.
+            // Ожидателя у такого хода нет, поэтому старый предикат его не пускает: расслабление
+            // действует ровно на эти пути и ровно через fence, где номер хода — единственная
+            // привязка вместо ожидателя, а право писать в ход проверяет гейт актора
+            // (TurnActorAllowsSteer). Awaited-ход (ожидатель есть) идёт прежним путём без fence.
+            // R1-3 (доработка ревью 76bf9684): снимок адаптера и его номера хода — ДО всякого
+            // await. Позднее чтение entry.Process.SubmittedTurnSeq после SteeringRefusalAsync
+            // могло увидеть уже СЛЕДУЮЩИЙ ход B на том же адаптере: проверка A ещё пропускала
+            // допуск, а fence получал номер B и принимал запись в B (человеческий ход) —
+            // привязки к A не оставалось. Поэтому номер снимается первым, а тот же экземпляр
+            // адаптера уходит и в fence, и в запись (SteeringAdapterFor получает его снимком,
+            // а не перечитывает entry.Process).
             var processSnapshot = entry.Process;
             var fencedTurnSeq = processSnapshot?.SubmittedTurnSeq;
-            var fencedAutoTurn = mode == DeliveryMode.Steer && allowTaskExecutorAutoSteer
-                && entry.ActiveTaskExecutorAutoTurn && status is SessionStatus.Working
+            var fencedSteer = mode == DeliveryMode.Steer && allowFencedSteer
+                && status is SessionStatus.Working && entry.TurnWaiter is null
                 && processSnapshot is ITurnFencedSteeringAdapter;
             if (mode == DeliveryMode.Steer
                 && SteeringAdapterFor(entry, SteerSource.Agent, auto: false, systemDirective,
                     senderPersonaId, agentDepth, [], status,
                     loopActive: entry.Info.WorkLoop is not null,
-                    process: processSnapshot, fencedAutoTurn: fencedAutoTurn) is { } steerAdapter
+                    process: processSnapshot, fencedSteer: fencedSteer,
+                    senderUserId: senderUserId) is { } steerAdapter
                 && await SteeringRefusalAsync(sessionId, entry, senderUserId) is null
                 && await TrySteerIntakeAsync(sessionId, entry, SteerSource.Agent, steerAdapter, text,
                     [], senderPersonaId, senderOrigin, senderChatName, staffNote: null, senderUserId,
                     agentDepth, senderConnectionId: null,
-                    fencedExpectedTurnSeq: fencedAutoTurn ? fencedTurnSeq : null))
+                    fencedExpectedTurnSeq: fencedSteer ? fencedTurnSeq : null))
             {
                 // Блок явный: у if с многострочным условием одно предложение тела — любая
                 // вставленная позже строка сделала бы return безусловным (проверено на
@@ -1586,8 +1584,39 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // byUser — перебой затеял человек (кнопка на карточке очереди, его сообщение в ход, ждавший
     // его ответа): живая лента ставит на нём отметку «Ход остановлен пользователем», история
     // обязана её повторить, иначе после F5 разъедется с ней (и со сверкой длин на фронте).
-    private void PreemptTurnForQueue(string sessionId, SessionEntry entry, string callsite, bool byUser)
+    // expectedRunId/expectedTurnSeq — снимок прогона, снятый вызывающим под PendingLock: если
+    // прогон успел смениться, прерывать нельзя (убили бы уже следующий ход), исход Promoted —
+    // запись осталась в голове очереди и уйдёт штатным разбором. null — вызова «без снимка»
+    // (прежние пути: сообщение человека и голова очереди без id), поведение как раньше.
+    private PendingPreemptOutcome PreemptTurnForQueue(string sessionId, SessionEntry entry, string callsite,
+        bool byUser, long? expectedRunId = null, long? expectedTurnSeq = null)
     {
+        ILlmSessionAdapter? process;
+        // Сверка снимка с текущим прогоном — ДО побочных эффектов (отметка истории, чистка
+        // буфера маркеров убитого хода): устаревший снимок не должен трогать уже следующий ход.
+        // Под тем же PendingLock, под которым снимок снят и под которым читают гейты разбора.
+        lock (entry.PendingLock)
+        {
+            // Двойной клик по одной записи: взведение и проверка «уже взведено» — в ОДНОМ
+            // замке с установкой метки, иначе два одновременных вызова оба прошли бы проверку
+            // до того, как первый выставит DrainOnExitedRun, и убили бы ход дважды.
+            // Только для перебоя по id (со снимком): путь «голова очереди» сохраняет прежнее
+            // поведение, где повторный Interrupt никого не удивлял.
+            if (expectedRunId is not null
+                && entry.DrainOnExitedRun != 0 && entry.DrainOnExitedRun == entry.RunId)
+                return PendingPreemptOutcome.AlreadyArmed;
+            if (expectedRunId is { } run && entry.RunId != run)
+                return PendingPreemptOutcome.Promoted;
+            if (expectedTurnSeq is { } seq && (entry.Process?.SubmittedTurnSeq ?? 0) != seq)
+                return PendingPreemptOutcome.Promoted;
+            // Прерванный ход result не пришлёт — погасим маркер итерации цикла, иначе он
+            // заблокирует разбор очереди (drain уступает, пока LoopTurnInFlight).
+            // (S3-7d) Под PendingLock — тем же замком, что гейт drain'а: снятие атомарно
+            // относительно последующего разбора, цель которого и есть доставить ждущее сейчас.
+            entry.LoopTurnInFlight = false;
+            entry.DrainOnExitedRun = entry.RunId;
+            process = entry.Process;
+        }
         if (byUser) _process.RecordUserInterrupt(sessionId, entry);
         // Ход убит — result по нему не придёт, а с ним не придёт и потребление буфера маркеров
         // (конец хода в OnMessageAsync, у штаба ещё и HandleTeamTurnEndAsync). Чистим синхронно:
@@ -1601,43 +1630,121 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             entry.TurnSawAngleBracket = false;
             entry.TeamTurnAsked = false;
         }
-        // Прерванный ход result не пришлёт — погасим маркер итерации цикла, иначе он
-        // заблокирует разбор очереди (drain уступает, пока LoopTurnInFlight).
-        // (S3-7d) Под PendingLock — тем же замком, что гейт drain'а: снятие атомарно относительно
-        // последующего разбора, цель которого и есть доставить ждущее сообщение сейчас.
-        lock (entry.PendingLock) entry.LoopTurnInFlight = false;
-        entry.DrainOnExitedRun = entry.RunId;
         _log.LogInformation("Interrupt адаптера {Session}: callsite={Callsite}", sessionId, callsite);
-        entry.Process?.Interrupt();
+        // Прерываем ТОТ прогон, чей снимок сверяли: поле Process могли подменить пересозданием
+        // адаптера между замком и этим вызовом.
+        process?.Interrupt();
+        return PendingPreemptOutcome.Preempted;
     }
 
     // Явное «прервать ход и доставить ждущее сейчас» (кнопка на карточке очереди). Отдельно
     // от «Стоп»: тот морозит очередь и возвращает сообщение в композер, а здесь наоборот —
     // очередь разбирается сразу по exited. Без живого хода и без очереди делать нечего:
-    // холостой kill убил бы чужой только что стартовавший ход. false — прерывать было нечего.
-    public bool PreemptForPending(string sessionId)
+    // холостой kill убил бы чужой только что стартовавший ход. Исход — enum: клиенту нужно
+    // отличить «прервали», «уже взведено» и причину отказа (каждой свой машинный код).
+    // messageId — перебой ради КОНКРЕТНОЙ записи (в т.ч. агентской и не первой): она
+    // переставляется в голову, чтобы штатный разбор доставил именно её; без id — прежнее
+    // поведение «голова очереди».
+    public PendingPreemptOutcome PreemptForPending(string sessionId, string? messageId = null)
     {
-        if (!_sessions.TryGetValue(sessionId, out var entry)) return false;
-        if (entry.Info.Status is not (SessionStatus.Working or SessionStatus.Waiting)) return false;
-        // Живого прогона нет — убивать нечего, exited не придёт, а взведённая метка разбора
-        // осталась бы висеть. Два случая, и оба должны получить честный отказ:
-        //  • чат залип в Working/Waiting (ход убил ватчдог/сбой либо статус выставил протухший
-        //    ответ на карточку) — реанимирует его «Стоп», клиенту подскажет 409;
-        //  • окно ротации фолбэка (OrchestrationActive без прогона): Interrupt внутреннего
-        //    адаптера там no-op, придержанного терминала у попытки нет (Held очищен при
-        //    SwallowCleanup), и SettleAsync вынесет наружу пустоту — ни exited, ни доставки.
-        if (entry.Process is null or { HasLiveTurn: false }) return false;
-        // Идёт сворачивание контекста: это тоже ход (CompactAsync → QueueTurnAsync), но обёртка
-        // фолбэка его не оркеструет (_turn == null), и exited убитой компакции она ГЛОТАЕТ —
-        // до SessionManager не дойдёт ничего. Перебой оставил бы чат в вечном Working с
-        // застрявшей очередью, поэтому отказываем: компакция короткая, её стоит дождаться.
-        if (entry.CompactRun != 0 && entry.CompactRun == entry.RunId) return false;
-        if (entry.QueueFrozen) return false;
+        if (!_sessions.TryGetValue(sessionId, out var entry)) return PendingPreemptOutcome.NothingToPreempt;
+
+        if (messageId is null)
+        {
+            if (entry.Info.Status is not (SessionStatus.Working or SessionStatus.Waiting))
+                return PendingPreemptOutcome.NothingToPreempt;
+            // Живого прогона нет — убивать нечего, exited не придёт, а взведённая метка разбора
+            // осталась бы висеть. Два случая, и оба должны получить честный отказ:
+            //  • чат залип в Working/Waiting (ход убил ватчдог/сбой либо статус выставил протухший
+            //    ответ на карточку) — реанимирует его «Стоп», клиенту подскажет 409;
+            //  • окно ротации фолбэка (OrchestrationActive без прогона): Interrupt внутреннего
+            //    адаптера там no-op, придержанного терминала у попытки нет (Held очищен при
+            //    SwallowCleanup), и SettleAsync вынесет наружу пустоту — ни exited, ни доставки.
+            if (entry.Process is null or { HasLiveTurn: false }) return PendingPreemptOutcome.NothingToPreempt;
+            // Идёт сворачивание контекста: это тоже ход (CompactAsync → QueueTurnAsync), но обёртка
+            // фолбэка его не оркеструет (_turn == null), и exited убитой компакции она ГЛОТАЕТ —
+            // до SessionManager не дойдёт ничего. Перебой оставил бы чат в вечном Working с
+            // застрявшей очередью, поэтому отказываем: компакция короткая, её стоит дождаться.
+            if (entry.CompactRun != 0 && entry.CompactRun == entry.RunId) return PendingPreemptOutcome.NothingToPreempt;
+            if (entry.QueueFrozen) return PendingPreemptOutcome.NothingToPreempt;
+            lock (entry.PendingLock)
+                if (entry.Pending.Count == 0) return PendingPreemptOutcome.NothingToPreempt;
+            return PreemptTurnForQueue(sessionId, entry,
+                "pending-preempt (кнопка «прервать и отправить»)", byUser: true);
+        }
+
+        long runId;
+        long turnSeq;
+        var reordered = false;
+        // Вся работа с записью и снимок прогона — под одним PendingLock: перестановка атомарна
+        // относительно отмены (CancelPendingAsync) и изъятия штатным разбором, а снимок прогона
+        // не разъезжается с очередью.
         lock (entry.PendingLock)
-            if (entry.Pending.Count == 0) return false;
-        PreemptTurnForQueue(sessionId, entry, "pending-preempt (кнопка «прервать и отправить»)", byUser: true);
-        return true;
+        {
+            // Поиск записи — ДО отказа цикла: устаревшая карточка (запись уже доставлена,
+            // снята крестиком или ждёт устройство) должна получить already_delivered, а не
+            // loop_active. Отказ цикла описывает судьбу ЖИВОЙ записи, а её здесь уже нет;
+            // клиенту по коду важно отличить «эту запись уже доставили» от «идёт цикл».
+            var index = entry.Pending.FindIndex(p => p.Id == messageId);
+            // Записи уже нет: доставлена штатным разбором, снята крестиком или ждёт устройство
+            // (DeviceWaitQueue — перенос, а не копия). Прерывать актуальный ход нельзя.
+            if (index < 0) return PendingPreemptOutcome.AlreadyDelivered;
+
+            // Активный цикл «до готово»: разбор при цикле подхватывает User/Report как следующие
+            // итерации, а агентскую запись пропускает до конца ВСЕГО цикла — отдельным ходом
+            // «сейчас» перебой не доставил бы запись ни в одном случае, лишь убил бы итерацию.
+            // Решение Софьи: честный отказ, пусть запись доедет штатно.
+            if (entry.Info.WorkLoop is not null) return PendingPreemptOutcome.LoopActive;
+
+            var record = entry.Pending[index];
+            // Допуск — признак самой записи (QueuedMessage.Preemptable): та же функция кормит
+            // и карточку очереди в DTO, поэтому кнопка «Прервать и отправить» появляется ровно
+            // там, где перебой пройдёт. Восстановление уточнения — не самостоятельный ход
+            // очереди (свои признаки приёма), скрытая запись — служебная подача без карточки:
+            // кнопки на них нет.
+            if (!record.Preemptable) return PendingPreemptOutcome.NotPreemptable;
+
+            // Двойной клик: запись уже в голове и разбор уже взведён на этот прогон — второй
+            // Interrupt убил бы уже следующий ход, а доставка и так произойдёт по exited.
+            if (index == 0 && entry.DrainOnExitedRun != 0 && entry.DrainOnExitedRun == entry.RunId)
+                return PendingPreemptOutcome.AlreadyArmed;
+
+            // Прежние отказы — те же, что у перебоя головы очереди.
+            if (entry.Info.Status is not (SessionStatus.Working or SessionStatus.Waiting))
+                return PendingPreemptOutcome.NothingToPreempt;
+            if (entry.Process is null or { HasLiveTurn: false }) return PendingPreemptOutcome.NothingToPreempt;
+            if (entry.CompactRun != 0 && entry.CompactRun == entry.RunId) return PendingPreemptOutcome.NothingToPreempt;
+            if (entry.QueueFrozen) return PendingPreemptOutcome.NothingToPreempt;
+
+            // В голову — именно эта запись; порядок остальных сохраняется (Remove + Insert(0)).
+            if (index != 0)
+            {
+                entry.Pending.RemoveAt(index);
+                entry.Pending.Insert(0, record);
+                reordered = true;
+            }
+
+            runId = entry.RunId;
+            turnSeq = entry.Process?.SubmittedTurnSeq ?? 0;
+        }
+        // Клиент обязан увидеть серверный порядок ДО перебивания: рассылка стартует здесь, а не
+        // по exited убитого хода — иначе лента успела бы показать очередь в прежнем порядке
+        // (переставленная запись висела бы ниже, чем её пошлёт сервер). Без перестановки
+        // (index == 0 или отказ) рассылать нечего — порядок не изменился.
+        if (reordered) BroadcastPendingInBackground(sessionId, entry);
+        return PreemptTurnForQueue(sessionId, entry,
+            "pending-preempt (кнопка «прервать и отправить»)", byUser: true,
+            expectedRunId: runId, expectedTurnSeq: turnSeq);
     }
+
+    // Рассылка очереди из СИНХРОННОГО перебоя: ошибка транспорта не должна ронять вызывающего
+    // (тот же контракт, что у рассылок вне хода). Вызов стартует синхронно — в тестах и на
+    // боевом пути порядок «сначала pending_messages, затем Interrupt» сохраняется.
+    private void BroadcastPendingInBackground(string sessionId, SessionEntry entry) =>
+        _ = _pending.BroadcastPendingAsync(sessionId, entry).ContinueWith(
+            t => Console.Error.WriteLine(
+                $"[SessionManager] Рассылка очереди ({sessionId}): {t.Exception?.GetBaseException().Message}"),
+            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
 
     // Отменить ожидающее сообщение (крестик на карточке-призраке). false — уже доставлено.
     public async Task<bool> CancelPendingAsync(string sessionId, string messageId)

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, lazy, Suspense, createElement } from 'react'
-import type { Project, AuthState, ChildSurface } from './types'
+import type { Project, ProjectSubject, AuthState, ChildSurface } from './types'
 import { C } from './lib/design'
+import { mergeSubjectRegistry } from './lib/chatSubjects'
 import { ChildSubjectPicker } from './features/childMode/ChildSubjectPicker'
 import { LoginPage } from './pages/LoginPage'
 import { ProjectListPage } from './pages/ProjectListPage'
@@ -43,8 +44,9 @@ import { resetTerminalConnection } from './lib/terminalSignalr'
 import { resetAgentHubs } from './lib/agentHub'
 import { dropProjectFromCache, onProjectIconBackfilled } from './features/projects/useAllProjects'
 import { loadWorkspaceState } from './lib/workspaceState'
-import { navPush, navReplace, parseHash, getNav, NAV_CHANGE_EVENT, type NavSnapshot } from './lib/nav'
+import { navPush, navReplace, parseHash, getNav, nextNavIdx, NAV_CHANGE_EVENT, type NavSnapshot } from './lib/nav'
 import { pendingChatOnPop, encodePendingChat } from './lib/pendingProjectChat'
+import { beginSelfNav, consumeSelfNav } from './lib/selfNav'
 import { requestOpenModelsSpend } from './lib/modelProvidersNav'
 import { api } from './lib/api'
 import { notificationTargetUrl } from './swPush'
@@ -70,10 +72,10 @@ import { CalendarPage } from './features/tasks/CalendarPage'
 // Раздел «Заметки» приходит из реестра подсистем (manifest.tab, ленивый компонент):
 // прямой импорт страницы здесь больше не нужен — каркас резолвит его по ключу
 // раздела. См. lib/subsystems/registry.
-import { PersonasPage } from './features/personas/PersonasPage'
+import { PersonasStudioScreen } from './pages/personas/PersonasStudioScreen'
 import { ensureNotificationsSubscribed } from './lib/notifications'
 import { KnowledgePage } from './features/knowledge/KnowledgePage'
-import { SpecialtiesPage } from './features/personas/SpecialtiesPage'
+import { SpecialtiesStudioScreen } from './pages/specialties/SpecialtiesStudioScreen'
 import { NotificationsPage } from './features/notifications/NotificationsPage'
 import { HomePage } from './pages/HomePage'
 import { WallPage } from './pages/WallPage'
@@ -115,6 +117,47 @@ function isDevUiKitHash(): boolean {
 
 function isDevTeamPlanSimHash(): boolean {
   return window.location.hash === '#/team-plan-sim';
+}
+
+// Ревью ee2959e0 (возврат QA-2): соответствует ли снимок текущему адресу. Внешняя
+// смена hash (вставка адреса в строку, кликовая ссылка) в браузере порождает
+// popstate РАНЬШЕ hashchange (порядок ["popstate","hashchange"]), но запись
+// истории при этом НЕ новая: браузер переиспользует текущую, и её снимок
+// принадлежит СТАРОМУ адресу. Настоящий обход истории («назад/вперёд») —
+// обратный случай: снимок записан в ту же запись, что и её hash (navPush/
+// navReplace пишут их вместе через toHash), поэтому поля совпадают.
+// Без этой сверки гейт обхода глушил ВНЕШНИЙ hashchange целиком: ветки
+// глубоких адресов (чат, фича, специальности) видели маркер и выходили —
+// раздел не открывался вовсе.
+function snapshotMatchesHash(s: NavSnapshot | null, hash: string): boolean {
+  const t = parseHash(hash);
+  if (!s || !t || s.screen !== t.screen) return false;
+  if (s.screen === 'project') {
+    // Адрес несёт только id проекта: полное совпадение снимка невозможно,
+    // сверяем глубокие поля, которые toHash кладёт сегментами. Приоритет
+    // сегментов у toHash: task > file > board > feature > chatId — chatId
+    // попадает в адрес, только когда ни одно из полей выше не задано.
+    // Страница фичи из чата несёт в снимке {feature, chatId} (navPush
+    // WorkspacePage), а в адресе — лишь /feature/{fid}: сверять chatId,
+    // которого в адресе нет, значит НИКОГДА не совпадать со своей же
+    // записью — настоящий обход истории к такой записи не ставил бы маркер
+    // обхода, гейт пропускал бы cc-open-url, и страница повторо-открывалась
+    // бы (дубль записи, стёртый указатель «← К чату»). Поэтому chatId
+    // сверяем только когда toHash его действительно кладёт в адрес.
+    const chatIdInHash = !s.task && !s.file && !s.board && !s.feature;
+    return (chatIdInHash ? (s.chatId ?? null) === (t.chatId ?? null) : true)
+      && (s.task ?? null) === (t.taskId ?? null)
+      && (s.file ?? null) === (t.file ?? null)
+      && (s.board ?? false) === (t.board ?? false)
+      && (s.feature ?? null) === (t.featureId ?? null)
+      && (s.persona ?? null) === (t.personaId ?? null);
+  }
+  if (s.screen === 'specialties') {
+    return (s.specialty ?? null) === (t.specialtyKey ?? null)
+      && !!s.specialtyEdit === !!t.specialtyEdit
+      && !!s.specialtyCreate === !!t.specialtyCreate;
+  }
+  return true;
 }
 
 // Dev-only витрины служебных экранов, которые иначе видно лишь при стечении
@@ -284,13 +327,22 @@ export default function App() {
   // «Что нового» — продуктовая история по всем проектам. Overlay на верхнем уровне,
   // открывается из HubHeader (событие) из любого раздела.
   const [historyOpen, setHistoryOpen] = useState(false)
+  // Защита от повторного клика «✕»: history.back() асинхронен — до прихода popstate второй
+  // клик видит тот же снимок с historyOverlay и уводит историю ещё на шаг назад (двойной
+  // клик обязан давать ровно ОДИН шаг). Тот же страж, что у знакомства (introClosingRef).
+  // Флаг ставится на первый back(), сбрасывается по popstate (обход завершён — своего
+  // back() «в пути» больше нет) и при новом открытии overlay.
+  const historyClosingRef = useRef(false)
   useEffect(() => {
     const open = () => {
       setHistoryOpen(true)
+      historyClosingRef.current = false
       // Вписываем открытие в browser history (#/history поверх текущего снимка с флагом):
-      // Back закрывает overlay и возвращает на исходную страницу, «вперёд» — открывает снова
+      // Back закрывает overlay и возвращает на исходную страницу, «вперёд» — открывает снова.
+      // Индекс записи (Z-1д) штампует nextNavIdx: запись — новая позиция, а не унаследованный
+      // индекс позиции под ней, иначе «назад» с overlay читался бы как «тот же индекс»
       if (!(window.history.state as { historyOverlay?: boolean } | null)?.historyOverlay) {
-        window.history.pushState({ ...(window.history.state ?? {}), historyOverlay: true }, '', '#/history')
+        window.history.pushState({ ...(window.history.state ?? {}), navIdx: nextNavIdx(), historyOverlay: true }, '', '#/history')
       }
       // Фиксируем момент просмотра — от него отсчитывается бейдж новых изменений.
       // Ключ per-user (актуальный id на момент открытия), чтобы на одном устройстве
@@ -309,8 +361,12 @@ export default function App() {
   // Синхронизация overlay «Что нового» с кнопками «назад/вперёд»: состояние открытости
   // повторяет флаг historyOverlay в снимке истории (Back — закрыть, Forward — открыть)
   useEffect(() => {
-    const onPop = (e: PopStateEvent) =>
+    const onPop = (e: PopStateEvent) => {
       setHistoryOpen(!!(e.state as { historyOverlay?: boolean } | null)?.historyOverlay)
+      // Обход завершён — своего back() «в пути» больше нет: флаг сбрасываем, чтобы
+      // overlay закрывался снова (в т.ч. если «вперёд» открыл его заново)
+      historyClosingRef.current = false
+    }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])
@@ -319,13 +375,20 @@ export default function App() {
   // личное, с { projectId } в detail — проектное (в паре с 4.3 это единственный способ
   // показать интервью: гейта, который его открывал бы автоматически, больше нет —
   // только приглашение, волна 5).
+  // Защита от повторного клика «Позже»: history.back() асинхронен — до прихода popstate
+  // второй клик видит тот же снимок с introOverlay и уводит историю ещё на шаг назад
+  // (двойной клик обязан давать ровно ОДИН шаг). Флаг «уходим» ставится на первый back(),
+  // сбрасывается, когда popstate действительно закрыл overlay, и при новом открытии.
+  const introClosingRef = useRef(false)
   const [introCtx, setIntroCtx] = useState<{ projectId?: string } | null>(null)
   useEffect(() => {
     const open = (e: Event) => {
       const detail = (e as CustomEvent<{ projectId?: string }>).detail ?? {}
       setIntroCtx(detail)
+      introClosingRef.current = false
       if (!(window.history.state as { introOverlay?: boolean } | null)?.introOverlay) {
-        window.history.pushState({ ...(window.history.state ?? {}), introOverlay: true }, '', '#/intro')
+        // Индекс записи штампует nextNavIdx — тот же принцип, что у «Что нового» (Z-1д)
+        window.history.pushState({ ...(window.history.state ?? {}), navIdx: nextNavIdx(), introOverlay: true }, '', '#/intro')
       }
     }
     window.addEventListener(OPEN_INTRO_EVENT, open)
@@ -336,14 +399,25 @@ export default function App() {
   // Синхронизация overlay знакомства с кнопками «назад/вперёд» — тот же приём, что у «Что нового»
   useEffect(() => {
     const onPop = (e: PopStateEvent) => {
-      if (!(e.state as { introOverlay?: boolean } | null)?.introOverlay) setIntroCtx(null)
+      if (!(e.state as { introOverlay?: boolean } | null)?.introOverlay) {
+        setIntroCtx(null)
+        introClosingRef.current = false
+      }
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
   }, [])
   const closeIntro = () => {
-    if ((window.history.state as { introOverlay?: boolean } | null)?.introOverlay) window.history.back()
-    else setIntroCtx(null)
+    // M2-E2д-3: собственный обход — маркер: popstate не должен отменять незавершённый вход
+    if ((window.history.state as { introOverlay?: boolean } | null)?.introOverlay) {
+      // back() уже в пути (повторный клик до popstate) — второго шага не даём
+      if (introClosingRef.current) return
+      introClosingRef.current = true
+      beginSelfNav(window.location.hash)
+      window.history.back()
+    } else {
+      setIntroCtx(null)
+    }
   }
 
   // Уход в раздел из «глубокого» места (открытый проект, заметка, файл, задача, персона,
@@ -428,7 +502,7 @@ export default function App() {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Переход к чату проектной персоны из раздела «Персоны»: открываем её проект.
-  // Стартовую сессию PersonasPage кладёт в sessionStorage (cc_pending_session) — её
+  // Стартовую сессию студия персон кладёт в sessionStorage (cc_pending_session) — её
   // подхватывает WorkspacePage при монтировании.
   useEffect(() => {
     const open = (e: Event) => {
@@ -518,6 +592,24 @@ export default function App() {
     if (fresh.id !== projectIdRef.current) return
     localStorage.setItem(OPEN_PROJECT_KEY, JSON.stringify(fresh))
     setProject(fresh)
+  }, [])
+
+  // M2-B3д-5 (блокер 2): ответ replace реестра тем (блокер 1 — проводка у всех
+  // трёх входов: список, шапка, сегмент) — слияние ТОЛЬКО реестра и с ТЕКУЩИМ
+  // состоянием (функциональный setProject): DTO момента клика к приходу ответа мог
+  // быть заменён владельцем (догоняющая иконка, personas_changed/default), и
+  // размазывание его полей откатило бы имя/иконку/персону в UI
+  const handleSubjectsChanged = useCallback((pid: string, fresh: ProjectSubject[]) => {
+    setProject(prev => (prev && prev.id === pid ? mergeSubjectRegistry(prev, fresh) : prev))
+    // Снапшот офлайн-возобновления: все владельцы DTO пишут его синхронно, поэтому
+    // текущее содержимое — свежая копия; сливаем реестр и в ней. До чужого проекта
+    // (или без снапшота) — не трогаем
+    const raw = localStorage.getItem(OPEN_PROJECT_KEY)
+    if (!raw) return
+    try {
+      const cur = JSON.parse(raw) as Project
+      if (cur.id === pid) localStorage.setItem(OPEN_PROJECT_KEY, JSON.stringify(mergeSubjectRegistry(cur, fresh)))
+    } catch { /* снапшот не разбирается — не обновляем */ }
   }, [])
 
   // Связь: возврат offline → online теперь тихий. Маркер у аватарки
@@ -678,6 +770,9 @@ export default function App() {
     if (seed.screen === 'specialties' && initialHash?.screen === 'specialties') {
       seed.specialty = initialHash.specialtyKey ?? null
       seed.specialtyEdit = !!initialHash.specialtyEdit
+      // #/specialties/new — создание записи реестра (F2b): без переноса в снимок
+      // сид схлопнул бы адрес до #/specialties и форма не открылась бы по ссылке
+      seed.specialtyCreate = !!initialHash.specialtyCreate
     }
     // Диплинк #/calendar/board: сохраняем доску, чтобы URL пережил перезагрузку
     if (seed.screen === 'calendar' && initialHash?.screen === 'calendar' && initialHash.board) seed.board = true
@@ -724,10 +819,49 @@ export default function App() {
   // Вложенную навигацию (sidebar/chat/file) обрабатывает WorkspacePage из того же popstate.
   useEffect(() => {
     const onPop = (e: PopStateEvent) => {
-      // QA-D2b: наш обход истории — hashchange того же цикла событий относится к нему
-      historyTraversalRef.current = true
-      setTimeout(() => { historyTraversalRef.current = false }, 0)
+      // QA-D2b: наш обход истории — hashchange того же цикла событий относится к нему.
+      // Ревью ee2959e0: маркер ставится, ТОЛЬКО когда снимок в записи соответствует
+      // текущему адресу (snapshotMatchesHash): внешний hashchange тоже приносит
+      // popstate, но снимок в переиспользованной записи — от старого адреса, и без
+      // сверки гейт глушил внешнюю смену целиком
       const s = e.state as NavSnapshot | null
+      historyTraversalRef.current = snapshotMatchesHash(s, window.location.hash)
+      setTimeout(() => { historyTraversalRef.current = false }, 0)
+      // R-M2-BASE: обход истории в окне полёта списка проектов отменяет незавершённый
+      // вход (projectEntryRace): «назад» побеждает запоздалый ответ. Без отмены .then
+      // применил бы setHubTab+openProject+navPush поверх обхода — уводил пользователя
+      // в отменённый чат и оставлял лишнюю запись истории. Указатель пары снимается
+      // (повторный тап той же пары возможен); снимается и её билет pending — иначе
+      // он был бы потребован при следующем монтаже воркспейса проекта и воскресил
+      // отменённый переход. Билет чужой пары (перезаписанный другим писателем) не
+      // трогаем: это более свежее намерение.
+      // M2-E2д-3 (R-M2-E2д): отмена срабатывает только на обход ПОЛЬЗОВАТЕЛЯ.
+      // Собственный history.back() приложения (закрытие страницы фичи, размонтирование
+      // DocsPanel/GitCommitView/диалога, overlay «Что нового»/знакомства) тоже
+      // приносит popstate — отменять на них вход значило бы молча проглатывать клик,
+      // начавший вход (контракт lib/openChat.ts:9-11). Собственный обход помечен до
+      // вызова (beginSelfNav с адресом, который покидает), popstate потребляется
+      // сверкой текущего адреса (consumeSelfNav): пришедший на том же адресе —
+      // не свой обход (M2-E2д-5, см. lib/selfNav.ts) — остальная часть onPop
+      // (восстановление снимка) не тронута, пользовательский «назад» и дальше
+      // побеждает.
+      const selfNav = consumeSelfNav(window.location.hash)
+      const entry = projectChatEntryRef.current
+      if (entry && !selfNav) {
+        projectChatEntryRef.current = null
+        if (sessionStorage.getItem('cc_pending_project_chat') === `${entry.pid}|${entry.chatId}`) {
+          sessionStorage.removeItem('cc_pending_project_chat')
+        }
+      }
+      // M2-E2д-2: тот же класс дефекта в соседнем канале — обход истории отменяет
+      // и полёт асинхронной ссылки #/chats/{id} (chatLinkIntentRef): запоздалый
+      // ответ chats.get не пройдёт сверку актуальности в openNotificationUrl и не
+      // применит routeProjectChat/cc_open_chat/switchHubTab поверх обхода. От
+      // канала пары сюда не требуется снимать билет: cc_open_chat и pending-запись
+      // пишутся в .then УЖЕ после сверки, снятия указателя достаточно. Каналы не
+      // мешают друг другу — каждый снимает только свой указатель; повтор того же
+      // id после отмены возможен (намерение очищено, дедуп полёта не блокирует).
+      chatLinkIntentRef.current = null
       // Уход из зоны проектов кнопкой «назад» — та же память режима, что при клике
       // по пилюле (switchHubTab): клик «Проекты» из другого раздела вернёт туда,
       // где были до ухода. Внутренняя навигация зоны ('project'/'projects') не считается
@@ -1006,6 +1140,25 @@ export default function App() {
         if (hubTab !== 'projects' || project) switchHubTabRef.current?.('projects')
         return
       }
+      if (target.screen === 'specialties') {
+        // Диплинк раздела «Специальности» с под-адресом: #/specialties/{key} — профиль роли,
+        // .../{key}/edit — форма настройки, /new — создание (ee2959e0). Под-адрес обязан
+        // ехать в снимке: switchHubTab пишет голый {screen:'specialties'} и схлопывает
+        // адрес до #/specialties ЕЩЁ до монтирования студии — экран читал бы уже обрезанный
+        // hash, и /edit с /new не открывались бы. Смена таба — switchHubTab (он же пишет
+        // свой снимок), поверх него перетираем запись полным под-адресом; navReplace,
+        // потому что запись создал сам браузер (внешняя смена hash), а не наш navPush.
+        // Обход истории пропускаем: снимок с под-адресом восстановил popstate.
+        if (historyTraversalRef.current) return
+        if (hubTab !== 'specialties') switchHubTabRef.current?.('specialties')
+        navReplace({
+          screen: 'specialties',
+          specialty: target.specialtyKey ?? null,
+          specialtyEdit: !!target.specialtyEdit,
+          specialtyCreate: !!target.specialtyCreate,
+        })
+        return
+      }
       // Маппинг экранов хаба → HubTabValue.
       let next: HubTabValue | null = null
       switch (target.screen) {
@@ -1016,7 +1169,6 @@ export default function App() {
         case 'calendar': next = 'calendar'; break
         case 'notes': next = notesOn ? NOTES_TAB : 'chats'; break
         case 'personas': next = 'personas'; break
-        case 'specialties': next = 'specialties'; break
         case 'knowledge': next = 'knowledge'; break
         case 'spend': next = SPEND_TAB; break
         case 'telemetry': next = 'telemetry'; break
@@ -1048,6 +1200,80 @@ export default function App() {
       : { screen: 'project', project: p, view: 'sidebar', file: null, ...(featureId ? { feature: featureId } : {}) })
     setProject(p)
   }
+
+  // ===== M2-E2 (№7/№15, единственный владелец): вход в проектный чат =====
+  // Общая точка всех каналов на #/project/{pid}/chat/{chatId} и #/chats/{id}
+  // с проектным чатом: тап из списка хаба, внешний cc-open-url, холодный
+  // диплинк, повтор адреса. Гонка projectEntryRace:
+  // — два тапа и одновременный приход адреса для ОДНОЙ пары «проект/чат» дают
+  //   ОДИН переход: пока пара в работе, повторный запрос по ней — no-op;
+  //   повторный тап после применения тоже no-op (сверка состояния ниже);
+  // — запоздалый ответ СТАРОЙ пары не меняет НОВУЮ: перед применением маршрута
+  //   сверяется актуальность пары (projectChatEntryRef);
+  // — отказ (офлайн, проекта нет в списке — отзыв прав) ссылку не сжигает:
+  //   указатель снимается, повтор возможен; ввод (черновики) не очищается;
+  // — «назад/вперёд» в окне полёта списка отменяет вход: popstate снимает
+  //   указатель и билет пары, запоздалый ответ отбрасывается (R-M2-BASE).
+  const projectChatEntryRef = useRef<{ pid: string; chatId: string } | null>(null)
+  // Намерение асинхронной ссылки #/chats/{id} — тот же приём projectEntryRace,
+  // другой канал: до прихода api.chats.get пара «проект/чат» ещё неизвестна,
+  // поэтому хранится последний ЗАПРОШЕННЫЙ id. Клик по другому уведомлению
+  // заменяет намерение; запоздалый ответ старого id перед применением
+  // отбрасывается (побеждает последний клик); повтор того же id в полёте — no-op;
+  // popstate в окне полёта снимает намерение — «назад» отменяет запоздалый
+  // ответ (та же механика, что у пары R-M2-BASE; M2-E2д-2, см. onPop)
+  const chatLinkIntentRef = useRef<string | null>(null)
+  // Счётчик поколений полётов (M2-E2д-4): один и тот же id порождает новый
+  // полёт после отмены (повторный тап), а сверки id намерения мало — она не
+  // различает старый и новый полёт: запоздалый ответ СТАРОГО полёта (особенно
+  // REJECT) проходил сверку «X === X», гасил свежее намерение и уводил в раздел.
+  // Каждый полёт берёт своё поколение при старте и сверяет его в .then и .catch
+  const chatLinkFlightRef = useRef(0)
+  const routeProjectChat = (pid: string, chatId: string) => {
+    // Чат уже открыт этим владельцем (повтор адреса / «вперёд»): второй переход
+    // не кладётся — история не растёт, чат не переоткрывается
+    if (effectiveHubTab === 'projects' && project?.id === pid && getNav()?.chatId === chatId) return
+    // Та же пара в работе (двойной тап, адрес одновременно с тапом) — один переход
+    const cur = projectChatEntryRef.current
+    if (cur && cur.pid === pid && cur.chatId === chatId) return
+    projectChatEntryRef.current = { pid, chatId }
+    // Канал разрешения — штатный pending: единственный потребитель WorkspacePage
+    // проверяет, что чат ЕСТЬ в списке чатов проекта (несовпадение id — отказ,
+    // чужую историю не занимаем), и гасит запись однократно
+    sessionStorage.setItem('cc_pending_project_chat', `${pid}|${chatId}`)
+    if (effectiveHubTab === 'projects' && project?.id === pid) {
+      window.dispatchEvent(new Event('cc-pending-project-chat'))
+      projectChatEntryRef.current = null
+      return
+    }
+    if (project?.id === pid) {
+      // Проект «спит» в другой вкладке — возврат в «Проекты» смонтирует воркспейс
+      localStorage.setItem(HUB_TAB_KEY, 'projects')
+      setHubTab('projects')
+      projectChatEntryRef.current = null
+      return
+    }
+    api.projects.list()
+      .then(list => {
+        // Актуальность ПЕРЕД применением (projectEntryRace): пока список летел,
+        // пришла новая пара — запоздалый ответ старой пары молча отбрасывается
+        if (projectChatEntryRef.current?.pid !== pid || projectChatEntryRef.current?.chatId !== chatId) return
+        const p = list.find(x => x.id === pid)
+        // Подтверждённого проекта нет (удалён, отзыв прав, чужой id) — безопасный
+        // список: без личной подмены, без записи истории и чужой плашки. Повтор возможен
+        if (!p) { projectChatEntryRef.current = null; return }
+        localStorage.setItem(HUB_TAB_KEY, 'projects')
+        setHubTab('projects')
+        // chatId — в ту же запись: иначе «назад» из чата проходит лишний шаг через сайдбар
+        openProject(p, chatId)
+        projectChatEntryRef.current = null
+      })
+      .catch(() => {
+        // Офлайн/сбой списка — указатель пары снят: повтор возможен, ввод не тронут
+        projectChatEntryRef.current = null
+      })
+  }
+
   // Открыть проект с дашборда «Домой»: переключаем раздел на «Проекты» + открываем проект.
   // Снимок дашборда в истории не подменяем — Back с проекта вернёт на дашборд.
   const openProjectFromHome = (p: Project) => {
@@ -1294,14 +1520,51 @@ export default function App() {
       return
     }
     // Диплинк на конкретный чат (#/chats/{id}) — уведомления проактивных персон.
-    // Тот же канал, что и форк чата: событие cc-open-chat + localStorage для монтирования.
+    // E2 (№15): адрес не различает личный и проектный чат — область берётся из
+    // СЕССИИ (chat.projectId), не из адреса. Проектный чат направляется
+    // единственному владельцу; личному прежний канал (cc-open-chat +
+    // localStorage для монтирования). Чата нет или список упал — безопасный
+    // список без личной подмены: без cc_open_chat и без записей обещленного чата
     if (target?.screen === 'chats' && target.chatId) {
-      localStorage.setItem('cc_open_chat', target.chatId)
-      if (effectiveHubTab === 'chats') {
-        window.dispatchEvent(new CustomEvent('cc-open-chat', { detail: { chatId: target.chatId } }))
-      } else {
-        switchHubTab('chats')
-      }
+      const chatId = target.chatId
+      // Повтор того же id в полёте — no-op: один полёт, один переход
+      if (chatLinkIntentRef.current === chatId) return
+      // Намерение = последний запрошенный id (projectEntryRace): клик по другому
+      // уведомлению заменяет его, пока первый запрос ещё летит
+      chatLinkIntentRef.current = chatId
+      // Поколение этого полёта: повторный тап того же id (после отмены) заводит
+      // НОВЫЙ полёт — старый больше не применяет ни ответ, ни отказ (M2-E2д-4)
+      const flight = ++chatLinkFlightRef.current
+      api.chats.get(chatId)
+        .then(chat => {
+          // Сначала поколение (M2-E2д-4): ответ СТАРОГО полёта того же id
+          // (отмена → повтор) не гасит свежее намерение нового полёта
+          if (chatLinkFlightRef.current !== flight) return
+          // Актуальность ПЕРЕД применением (projectEntryRace): пока chats.get летел,
+          // пришёл клик по другому чату — запоздалый ответ отбрасывается,
+          // побеждает последнее намерение
+          if (chatLinkIntentRef.current !== chatId) return
+          chatLinkIntentRef.current = null
+          if (chat?.projectId) { routeProjectChat(chat.projectId, chat.id); return }
+          localStorage.setItem('cc_open_chat', chatId)
+          if (effectiveHubTab === 'chats') {
+            window.dispatchEvent(new CustomEvent('cc-open-chat', { detail: { chatId } }))
+          } else {
+            switchHubTab('chats')
+          }
+        })
+        .catch(() => {
+          // Отказ тоже сверяется по поколению (M2-E2д-4): запоздалый REJECT
+          // СТАРОГО полёта (отмена → повторный тап того же id) не гасит свежее
+          // намерение и не уводит человека в раздел «Чаты»
+          if (chatLinkFlightRef.current !== flight) return
+          // Провал запроса СТАРОГО id не тревожит новое намерение
+          if (chatLinkIntentRef.current !== chatId) return
+          chatLinkIntentRef.current = null
+          // Чат не найден (удалён) или запрос упал — переход в безопасный список
+          // раздела: чат не обещаем, личную подмену не делаем
+          switchHubTab('chats')
+        })
       return
     }
     if (target?.screen === 'project' && target.projectId && target.taskId) {
@@ -1329,27 +1592,12 @@ export default function App() {
       return
     }
     // Диплинк на конкретный чат внутри проекта (#/project/{id}/chat/{chatId}) —
-    // уведомления проактивных персон в проектных чатах.
+    // уведомления проактивных персон в проектных чатах. E2 (№7/№15): тот же
+    // вход единственного владельца, что и у тапа из списка — с гонкой
+    // projectEntryRace; несовпадение чата с проектом и отзыв прав отсекает
+    // потребитель pending-канала (WorkspacePage), чужую историю не занимаем
     if (target?.screen === 'project' && target.projectId && target.chatId) {
-      const pid = target.projectId
-      sessionStorage.setItem('cc_pending_project_chat', `${pid}|${target.chatId}`)
-      if (effectiveHubTab === 'projects' && project?.id === pid) {
-        window.dispatchEvent(new Event('cc-pending-project-chat'))
-      } else if (project?.id === pid) {
-        localStorage.setItem(HUB_TAB_KEY, 'projects')
-        setHubTab('projects')
-      } else {
-        api.projects.list()
-          .then(list => {
-            const p = list.find(x => x.id === pid)
-            if (p) {
-              localStorage.setItem(HUB_TAB_KEY, 'projects')
-              setHubTab('projects')
-              openProject(p, target.chatId)
-            }
-          })
-          .catch(() => {})
-      }
+      routeProjectChat(target.projectId, target.chatId)
       return
     }
     // Диплинк на страницу фичи (#/project/{id}/feature/{fid}) — внешняя ссылка на фичу,
@@ -1608,7 +1856,7 @@ export default function App() {
       <>
         <UpdatePrompt />
         {project ? (
-          <WorkspacePage key={project.id} project={project} onProjectUpdated={handleOpenProjectUpdated} onGoToProjects={goToProjects} onSwitchHub={switchHubTab} auth={auth} onLogout={logout} childSurface={childSurface} onOpenSubjectProject={openSubjectProject} />
+          <WorkspacePage key={project.id} project={project} onProjectUpdated={handleOpenProjectUpdated} onSubjectsChanged={handleSubjectsChanged} onGoToProjects={goToProjects} onSwitchHub={switchHubTab} auth={auth} onLogout={logout} childSurface={childSurface} onOpenSubjectProject={openSubjectProject} />
         ) : (
           <ChildSubjectPicker onPick={openSubjectProject} missSubjectId={subjectMiss} />
         )}
@@ -1668,9 +1916,9 @@ export default function App() {
                     : <SubsystemDisabledState title={getSubsystem(activeSubsystemKey)?.title} />}
                 </Suspense>
             : effectiveHubTab === 'personas'
-              ? <PersonasPage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
+              ? <PersonasStudioScreen auth={auth} onLogout={logout} onHubTab={switchHubTab} project={project} />
             : effectiveHubTab === 'specialties'
-              ? <SpecialtiesPage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
+              ? <SpecialtiesStudioScreen auth={auth} onLogout={logout} onHubTab={switchHubTab} />
             : effectiveHubTab === 'knowledge'
               ? <KnowledgePage auth={auth} onLogout={logout} onHubTab={switchHubTab} />
             : effectiveHubTab === 'telemetry'
@@ -1684,7 +1932,7 @@ export default function App() {
                 // key: прямой переход проект→проект (back/forward) обязан перемонтировать
                 // WorkspacePage — иначе useState-инициализаторы не перечитают состояние
                 // нового проекта и на экране остаётся чат/файл/вкладка старого
-                ? <WorkspacePage key={project.id} project={project} onProjectUpdated={handleOpenProjectUpdated} onGoToProjects={goToProjects} onSwitchHub={switchHubTab} auth={auth} onLogout={logout} />
+                ? <WorkspacePage key={project.id} project={project} onProjectUpdated={handleOpenProjectUpdated} onSubjectsChanged={handleSubjectsChanged} onGoToProjects={goToProjects} onSwitchHub={switchHubTab} auth={auth} onLogout={logout} />
                 : <ProjectListPage onOpen={openProject} onLogout={logout} auth={auth} onHubTab={switchHubTab} accessNotice={accessNotice} />
           }
       </div>
@@ -1702,8 +1950,14 @@ export default function App() {
           // Overlay вписан в history — закрытие крестиком идёт через Back, чтобы не копить
           // запись #/history (иначе следующий Back открыл бы overlay заново)
           onClose={() => {
-            if ((window.history.state as { historyOverlay?: boolean } | null)?.historyOverlay) window.history.back()
-            else setHistoryOpen(false)
+            // M2-E2д-3: собственный обход — маркер: popstate не должен отменять незавершённый вход
+            if ((window.history.state as { historyOverlay?: boolean } | null)?.historyOverlay) {
+              // back() уже в пути (повторный клик до popstate) — второго шага не даём
+              if (historyClosingRef.current) return
+              historyClosingRef.current = true
+              beginSelfNav(window.location.hash)
+              window.history.back()
+            } else setHistoryOpen(false)
           }}
         />
       )}

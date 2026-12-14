@@ -143,6 +143,33 @@ public class McpToolsetStabilityTests
     }
 
     /// <summary>
+    /// И7 (B1b): specialty у personas_create/update — string БЕЗ enum. Записи реестра
+    /// специальностей-данных меняются в рантайме, а схема входит в сигнатуру запуска CLI:
+    /// динамический enum перезапускал бы процесс со всеми MCP-серверами на каждую правку
+    /// реестра. Ключи инстанса модель узнаёт из описания (GET /api/specialties), разбор —
+    /// на бэкенде единым SpecialtyRefParser, неизвестный — отказ со списком.
+    /// </summary>
+    [Fact]
+    public void Персоны_Специальность_ВСхемеСтрокойБезEnum()
+    {
+        var tools = ClaudeHomeServer.Services.Mcp.Http.PersonasToolset.ManageHeadTools(true)
+            .Where(t => t.Name is "personas_create" or "personas_update")
+            .ToList();
+
+        tools.Should().HaveCount(2, "create и update — единственные носители параметра specialty");
+        foreach (var tool in tools)
+        {
+            var specialty = tool.InputSchema["properties"]!["specialty"]!.AsObject();
+            specialty["type"]!.GetValue<string>().Should().Be("string");
+            specialty.ContainsKey("enum").Should().BeFalse(
+                "enum разъехался бы с реестром и зависел бы от данных, а не от кода");
+            specialty["description"]!.GetValue<string>()
+                .Should().Contain("GET /api/specialties", "ключи инстанса модель берёт из описания")
+                .And.Contain("reviewer", "встроенные ключи перечислены");
+        }
+    }
+
+    /// <summary>
     /// Per-persona рубильники серверов (ключи personas/consultants/codegraph/notifications/
     /// widgets): гейт обязан жить в одной точке роли контекста запуска (S3-4) и решаться
     /// ТОЛЬКО по персоне — иначе состав tools/list начнёт зависеть от хода со всеми
@@ -1321,10 +1348,11 @@ public class McpToolsetStabilityTests
         var project = ClaudeHomeServer.Services.Mcp.Http.TasksToolset.ProjectChatTools;
         var personal = ClaudeHomeServer.Services.Mcp.Http.TasksToolset.PersonalTools;
 
-        // 14 инструментов, те же имена в проектном и личном контексте — новых нет
-        // (tasks_start_feature, B1 разреза «Персоны заводят фичи сами»)
-        project.Should().HaveCount(14, "состав tools/list tasks стабилен: 14 инструментов");
-        personal.Should().HaveCount(14);
+        // 15 инструментов, те же имена в проектном и личном контексте — новых нет
+        // (tasks_start_feature — B1 разреза «Персоны заводят фичи сами»;
+        // tasks_change_route — M4 разреза 6fa30f10, агентская смена маршрута по мандату)
+        project.Should().HaveCount(15, "состав tools/list tasks стабилен: 15 инструментов");
+        personal.Should().HaveCount(15);
         // Минор 4: порядок инструментов — часть отпечатка tools/list. BeEquivalentTo без
         // WithStrictOrdering прощал бы перестановку, и регресс порядка прошёл бы мимо.
         project.Select(t => t.Name).Should().BeEquivalentTo(personal.Select(t => t.Name),

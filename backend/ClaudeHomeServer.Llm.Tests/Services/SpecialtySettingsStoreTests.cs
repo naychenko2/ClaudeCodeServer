@@ -1061,4 +1061,41 @@ public class SpecialtySettingsStoreTests : IDisposable
             "резолвер — чистые словари/списки в памяти без I/O; превышение порога — сигнал " +
             "завести кэш per-specialty (см. комментарий у константы), а не молчаливая деградация хода");
     }
+
+    // --- И8: ключ реестра специальностей-данных — известный ---
+
+    [Fact]
+    public void И8_КлючРеестраПереживаетLoadSave_ОстальныеКлючиНеТронуты()
+    {
+        // Реестр данных и стор настроек делят один DataPath (как в LlmSubsystem).
+        var registry = new SpecialtyRegistryStore(Config(), NullLogger<SpecialtyRegistryStore>.Instance);
+        registry.Upsert("teamReviewer", new SpecialtyDefinition
+        {
+            Key = "teamReviewer",
+            Label = "Тим-ревьюер",
+            Base = PersonaSpecialty.Reviewer,
+            Icon = "shield",
+            Color = "red",
+        }, "test").Should().BeNull();
+
+        var store = new SpecialtySettingsStore(Config(), TestSpecialtyStore.Users(Config()),
+            NullLogger<SpecialtySettingsStore>.Instance, registry: registry);
+        store.SetGlobal(Layer(new Dictionary<string, SpecialtyTemplateSettings>
+        {
+            ["teamReviewer"] = Tmpl(strong: "key-model", defaultTier: ModelTier.Strong),
+            ["analyst"] = Tmpl(strong: "analyst-model"),
+        })).Should().BeNull("ключ реестра не должен получать 400 как неизвестная специальность");
+
+        // Load→Save: новый экземпляр читает файл, который записал первый.
+        var reloaded = new SpecialtySettingsStore(Config(), TestSpecialtyStore.Users(Config()),
+            NullLogger<SpecialtySettingsStore>.Instance, registry: registry);
+
+        reloaded.Snapshot.Global.Specialties.Should().ContainKeys("teamReviewer", "analyst");
+        reloaded.Snapshot.Global.Specialties["teamReviewer"].TierStrong.Should().Be("key-model");
+        reloaded.Snapshot.Global.Specialties["analyst"].TierStrong.Should().Be("analyst-model",
+            "соседние ключи не тронуты");
+
+        // Резолв по ключу-строке видит запись реестра (наследования матриц от базы нет).
+        reloaded.SpecialtyMatrices(Owner, "teamReviewer")[0].Strong.Should().Be("key-model");
+    }
 }

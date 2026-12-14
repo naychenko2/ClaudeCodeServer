@@ -6,6 +6,7 @@ import { requestWakeLock, releaseWakeLock } from '../lib/wakeLock';
 import { api } from '../lib/api';
 import { applyHistoryReply, applyRenormalize, cursorQuery, earlierQuery, type HistoryCursor } from '../lib/historyTail';
 import { denialCodeOf, denialTextOf } from '../features/projects/members/participantGate';
+import { showToast } from '../lib/toast';
 import { getMeSnapshot } from '../lib/defaultPersona';
 import { applyServerMessage, serverHistoryNewer, resolveCardsFromHistory, adoptServerHistory, historyTurnFinished, initialChatState, consumeComposerRestore, teamImplementSnapshot, turnAlreadyEnded, type ChatState, type PendingChatMessage, type ComposerRestore } from '../lib/chatReducer';
 
@@ -488,6 +489,11 @@ const _sending = new Set<string>();
 // до ближайшего конца хода — дальше он неактуален и следующую настоящую аварию не заглушит.
 const _preempted = new Set<string>();
 
+// Замок от двойного клика «Прервать и отправить»: sid здесь от начала preemptForPending
+// до ответа сервера. Модульный, а не на экземпляр компонента: хук делят несколько
+// зрителей одного чата, и повторный вызов в полёте первого запроса — лишний.
+const _preempting = new Set<string>();
+
 let _pollTimer: ReturnType<typeof setInterval> | null = null;
 
 // Тик poll: переспрашиваем статус у занятых открытых сессий
@@ -800,6 +806,26 @@ export function useHoverWarm(enabled = true) {
   }, [enabled]);
 }
 
+// Локальный разделитель «Теперь отвечает: …» при смене собеседника по ходу разговора
+// (M2-W3д, пункт 3): модульная версия — хук noteCompanionSwitch обёртывает её, а хосты
+// мобильных тел (WorkspacePage/ChatsPage) зовут напрямую через ctx.onCompanionSwitch
+// сессионных панелей: выбор собеседника из панели ставит разделитель и «замораживает»
+// автора прежних live-реплик, как ChatPanel.handleCompanionChange.
+// Пустая лента — no-op: тот же страж, что у ChatPanel (items.length > 0) — смена
+// собеседника в пустом чате невидима, разделителя в ней быть не должно.
+export function noteCompanionSwitchIn(sessionId: string, label: string, prevPersonaId?: string | null): void {
+  const st = _store.get(sessionId);
+  if (!st || st.items.length === 0) return;
+  setState(sessionId, prev => ({
+    ...prev,
+    items: [
+      ...prev.items.map(it =>
+        prevPersonaId && it.kind === 'text' && !it.personaId ? { ...it, personaId: prevPersonaId } : it),
+      { kind: 'companion_switched', label },
+    ],
+  }));
+}
+
 // --- React-хук ---
 
 export function useSession(sessionId: string | null, projectId?: string, isGroup?: boolean) {
@@ -897,8 +923,13 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
   // 'interrupted' ставим оптимистично, как по «Стоп»: убитый ход пришлёт голый exited, и без
   // этой отметки редьюсер счёл бы его аварией и нарисовал «AI завершился неожиданно».
   // isWaiting не гасим — ждущее сообщение сейчас уйдёт в работу, ход продолжается.
-  const preemptForPending = useCallback(async () => {
+  // messageId — перебой ради конкретной записи; без id — прежняя голова очереди.
+  const preemptForPending = useCallback(async (messageId?: string) => {
     if (!sessionId) return;
+    // Двойной клик: пока первый запрос в полёте, второй не отправляем — повторный перебой
+    // серверу незачем, да и оптимистичная отметка удвоилась бы
+    if (_preempting.has(sessionId)) return;
+    _preempting.add(sessionId);
     let added = false;
     _preempted.add(sessionId);
     setState(sessionId, prev => {
@@ -906,22 +937,32 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
       added = true;
       return { ...prev, items: [...prev.items, { kind: 'interrupted', ts: Date.now() }] };
     });
-    try { await api.sessions.preemptForPending(sessionId); }
+    try { await api.sessions.preemptForPending(sessionId, messageId); }
     catch (e) {
-      // Запрос не удался. 409 — сервер точно НИЧЕГО не прерывал (ход кончился сам либо
-      // очередь пуста): снимаем и отметку, и флаг. Держать флаг тут нельзя — живого хода
-      // нет, погаснуть ему не на чем до конца СЛЕДУЮЩЕГО хода, и его голый exited (реальная
-      // авария) нарисовался бы как «Прервано». Прочие ошибки (сеть, потерянный ответ при
-      // состоявшемся перебое) неотличимы от живого прерывания — там флаг оставляем, иначе
-      // exited убитого хода дал бы ложную аварию; он погаснет на ближайшем конце хода.
+      // Запрос не удался. 409 (любой машинный код: already_delivered, loop_active,
+      // not_preemptable, nothing_to_preempt) — сервер точно НИЧЕГО не прерывал (ход
+      // кончился сам, идёт цикл либо очередь пуста): снимаем и отметку, и флаг.
+      // 403 (редактор — не автор идущего хода: DenyTurnAuthor режет по автору хода,
+      // а не по роли в проекте) и 404 (сессия не найдена) — сервер здесь тоже ничего
+      // не прерывал, флаг снимаем так же. Держать флаг при отказе нельзя: живого
+      // хода нет, погаснуть ему не на чем до конца СЛЕДУЮЩЕГО хода, и его голый
+      // exited (реальная авария) нарисовался бы как «Прервано». Прочие
+      // ошибки (сеть, потерянный ответ при состоявшемся перебое) неотличимы от живого
+      // прерывания — там флаг оставляем, иначе exited убитого хода дал бы ложную аварию;
+      // он погаснет на ближайшем конце хода.
       // Отметку в ленте снимаем в обоих случаях и только если хвост всё ещё наш — за время
-      // запроса лента могла уехать вперёд.
-      if ((e as { status?: number } | null)?.status === 409) _preempted.delete(sessionId);
+      // запроса лента могла уехать вперёд (устаревший 409 already_delivered: ленту не трогаем).
+      const status = (e as { status?: number } | null)?.status;
+      if (status === 409 || status === 403 || status === 404) _preempted.delete(sessionId);
+      // 403 из ленты не виден — отметка мигнёт и исчезнет, отказ прошёл бы молча:
+      // называем причину тостом (текст сервера уже человеческий — «Только автор чата»).
+      if (status === 403) showToast('Прервать и отправить', (e as Error).message || 'Сервер отказал в перебое', 'error');
       if (added) setState(sessionId, prev =>
         prev.items[prev.items.length - 1]?.kind === 'interrupted'
           ? { ...prev, items: prev.items.slice(0, -1) }
           : prev);
     }
+    finally { _preempting.delete(sessionId); }
   }, [sessionId]);
 
   // Команда composer_restore отработана (текст и вложения поставил Composer, режим — ChatPanel):
@@ -1012,16 +1053,10 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
   // Client-side сахар: не с сервера, не переживает перезагрузку (после неё авторство
   // реплик приходит из истории — personaId в text-сообщениях). prevPersonaId «замораживает»
   // прежнего автора у live-реплик без personaId, чтобы их аватар не сменился на нового.
+  // Тело хук обёртывает в модульную версию — тот же вызов у мобильных тел через хозяина
   const noteCompanionSwitch = useCallback((label: string, prevPersonaId?: string | null) => {
     if (!sessionId) return;
-    setState(sessionId, prev => ({
-      ...prev,
-      items: [
-        ...prev.items.map(it =>
-          prevPersonaId && it.kind === 'text' && !it.personaId ? { ...it, personaId: prevPersonaId } : it),
-        { kind: 'companion_switched', label },
-      ],
-    }));
+    noteCompanionSwitchIn(sessionId, label, prevPersonaId);
   }, [sessionId]);
 
   const allowPermission = useCallback(async (requestId: string) => {

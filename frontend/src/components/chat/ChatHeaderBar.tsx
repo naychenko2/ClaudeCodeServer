@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo, Fragment, type ReactNode } from 'react';
 import { Plus, Menu as MenuIcon, Tags, Layers, Bell, BellOff, History, Hourglass, ListChecks, Pencil, Pin, Columns3, Trash2, Eye, EyeOff, MoreHorizontal, Archive, ArchiveRestore, HardDrive, ChevronLeft, ChevronRight, ChevronDown, Sparkles, SlidersHorizontal, BookOpen, GitBranch, LayoutGrid, Lock, Unlock } from 'lucide-react';
 import { OPEN_AI_EVENT } from '../../lib/ai/openAiEvent';
-import type { Project, Session, Persona, ProjectTag, ChatItem } from '../../types';
+import type { Project, Session, Persona, ProjectTag, ProjectSubject, ChatItem } from '../../types';
 import { api } from '../../lib/api';
 import { chatFieldsErrorText } from '../../features/chat/api';
 import { togglePinned } from '../../features/chat/pinToggle';
@@ -21,7 +21,7 @@ import { remapSessionAttachedPaths } from '../../hooks/useSession';
 import { ChatVisibilityError } from '../../features/chat/api';
 import { canShowPrivateChatToggle, isPrivateChatTo, PRIVATE_CHAT_NEEDS_EMPTY } from './PrivateChatToggle';
 import { expiresAt, formatTimeLeft, formatExpiryDate } from '../../lib/expiry';
-import { PersonaAvatar } from '../../features/personas/PersonaAvatar';
+import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
 import { PersonaFace } from '../../features/personas/PersonaFace';
 import { GroupParticipantsPopover } from '../../features/personas/GroupParticipantsPopover';
 import { useTitleTone } from '../../lib/projectTone';
@@ -42,7 +42,8 @@ import { C, FONT, FS, R, SP, SHADOW, TB, CHAT_MAX_W, MODAL_W, GROUP_COLORS } fro
 import { useWindowWidth, MOBILE_MAX, TABLET_WIDE_MIN } from '../../lib/breakpoints';
 import { Toolbar, ToolbarIconButton } from '../Toolbar';
 import { ToolbarOverflowMenu, type OverflowItem } from '../ToolbarOverflowMenu';
-import { Badge, Button, CountBadge, Dot, IconButton, ChatTopicIcon, Modal, ModalActions, ConfirmDialog, TextField, Menu, MenuItem, MenuSep, Tooltip } from '../ui';
+import { MenuModeContext } from '../ui/Menu';
+import { Badge, Button, CountBadge, Dot, IconButton, ChatTopicIcon, Modal, ModalActions, TextField, Menu, MenuItem, MenuSep, Tooltip } from '../ui';
 import { PressableArea } from '../ui/PressableArea';
 import { ChatPocket } from '../ChatPocket';
 import { ChatUsageSheet } from './ChatUsageSheet';
@@ -76,15 +77,18 @@ import { liveState, type PromptCacheState } from '../../lib/promptCache';
 import { useCacheWarnThresholds } from '../../lib/cacheWarnPrefs';
 import { CacheWarnDialog } from './CacheWarnDialog';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
-import { CHAT_ACTION_ORDER, CHAT_BADGE_ORDER, CHAT_BADGE_LABELS, HEADER_ACTIONS_HIDDEN_BY_DEFAULT, HEADER_COMPACT_HIDDEN_BY_DEFAULT, WALL_ACTIONS_HIDDEN_BY_DEFAULT, type ChatActionKey, type ChatBadgeKey } from '../../lib/chatActions';
+import { CHAT_ACTION_ORDER, CHAT_BADGE_ORDER, CHAT_BADGE_LABELS, HEADER_ACTIONS_HIDDEN_BY_DEFAULT, HEADER_COMPACT_HIDDEN_BY_DEFAULT, WALL_ACTIONS_HIDDEN_BY_DEFAULT, allowedChatActionKeys, createSubjectMoveGuard, type ChatActionKey, type ChatBadgeKey, type SubjectMoveBody } from '../../lib/chatActions';
+import { SubjectPickMenu, subjectHint } from '../ChatSubjects';
+import { ChatDeleteDialog } from './ChatDeleteDialog';
+import { addEdits, createdSubjectOrThrow, replaceSubjectsSerial } from '../../lib/chatSubjects';
 import { turnAlreadyEnded } from '../../lib/chatReducer';
 import { plural } from '../../lib/plural';
 import { chatFilterScope, leaveChatArchiveView } from '../../lib/chatFilters';
 
 // Узкая шапка: < 340 CSS px «срок» уходит из ряда в меню «⋯», освобождая ~40 px
 // контейнеру бейджей — пилюля Ctx на 320 встаёт целиком, а не срезается. Порог —
-// matchMedia по ширине ОКНА, а не useIsMobile: мобильная раскладка начинается на 600,
-// а срез пилюли — уже на 340.
+// matchMedia по ширине ОКНА, а не useIsMobile: мобильная раскладка начинается
+// на MOBILE_MAX, а срез пилюли — уже на 340.
 const NARROW_QUERY = '(max-width: 339px)';
 // Меньше часа до конца срока — тревога: «срок» в «⋯» получает warning-цвет и точку
 const ONE_HOUR_MS = 3600_000;
@@ -125,10 +129,11 @@ const GROUP_AVATAR_COMPACT = 24;
 // шире не бывает ни при каком составе шапки. Поэтому её состав там собирается по
 // этому бюджету, а не по ширине окна: иначе несжимаемые подписи съедают всё и
 // индикатор хода сжимается в нуль (дефект 7921835b).
-// На узком планшете (601–999) тач-зоны имени нет: там нет и «назад», поэтому имя —
-// обычный flex:1 блок без ChatSwitcherTrigger (titleEl ниже), и строка получает
-// фактическую ширину шапки. Бюджет тач-зоны её лишь ложно ограничивал: мета активного
-// чата резалась на 800 при пустой половине экрана (возврат e9bfbccd).
+// На узком планшете (MOBILE_MAX+1 – TABLET_WIDE_MIN−1) тач-зоны имени нет: там нет
+// и «назад», поэтому имя — обычный flex:1 блок без ChatSwitcherTrigger (titleEl
+// ниже), и строка получает фактическую ширину шапки. Бюджет тач-зоны её лишь ложно
+// ограничивал: мета активного чата резалась на 800 при пустой половине экрана
+// (возврат e9bfbccd).
 export const META_COMPACT_W = CHAT_SWITCHER_MIN_W - SP.xs - ICON_SIZE.sm;
 // Слот идентичности на мобиле (V5+, Д5; возврат R-Ф1):
 //  • персона — визуальный аватар 28 + зазор: 40-px тач-цель — вне ширины ряда
@@ -1261,6 +1266,11 @@ interface ChatHeaderBarProps {
   // Чат удалён из шапки: уйти из него и обновить список должен владелец экрана.
   // Не задан — действия «Удалить» в шапке нет вовсе
   onChatDeleted?: (sessionId: string) => void;
+  // Ответ replace реестра тем (M2-B3д-4, блокер К3): владелец (ChatPanel) вносит его
+  // в prop проекта, чтобы реестр у других входов (список, сегмент) не отстаёт и
+  // следующий PUT не перестраивал серверный реестр без ранее созданных тем.
+  // Не задан — prop остаётся как есть; базой PUT всё равно служит локальный реестр
+  onSubjectsChanged?: (fresh: ProjectSubject[]) => void;
   // Шапка живёт в собственном острове (Islands): фон и нижнюю границу даёт
   // карточка-остров, тулбар рисуется прозрачным и без borderBottom
   island?: boolean;
@@ -1628,7 +1638,25 @@ function ChatTurnStatus({ turn, isCompact, budgetW }: {
   );
 }
 
-export function ChatHeaderBar({ session, project, hasMessages, online, cost, falCost, glifCost, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, island, compact, contextBar, feature, hideFeatureMeta, featureBarFeatureIds, scrolled, pocket, onOpenPanels, panelsBadge, onBranchChat }: ChatHeaderBarProps) {
+// Порог мобильности шапки: телефон либо узкий планшет. Один источник и для самой шапки,
+// и для провайдера режима меню (MenuModeContext) — расхождения порогов быть не может.
+function useHeaderIsCompact(isMobile: boolean | undefined): boolean {
+  const ww = useWindowWidth();
+  return !!isMobile || (ww > MOBILE_MAX && ww < TABLET_WIDE_MIN);
+}
+
+// Все Menu шапки (теги, срок, приватность, контекстное, вики…) рисуются одной веткой по
+// порогу шапки: провайдер задаёт режим тем Menu, где проп isMobile не передан.
+export function ChatHeaderBar(props: ChatHeaderBarProps) {
+  const isCompact = useHeaderIsCompact(!!props.isMobile);
+  return (
+    <MenuModeContext.Provider value={isCompact}>
+      <ChatHeaderBarInner {...props} />
+    </MenuModeContext.Provider>
+  );
+}
+
+function ChatHeaderBarInner({ session, project, hasMessages, online, cost, falCost, glifCost, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, onSubjectsChanged, island, compact, contextBar, feature, hideFeatureMeta, featureBarFeatureIds, scrolled, pocket, onOpenPanels, panelsBadge, onBranchChat }: ChatHeaderBarProps) {
   // Вклады слота chat-header-action: невидимый слушатель «Итог сессии в заметку»
   // и его пункт в правом клик-меню. Нет подсистемы — нет и вкладов, остальные
   // AI-действия чата к заметкам не относятся и остаются.
@@ -1638,7 +1666,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // useWikiChatAvailable; сам вклад — ОДИН экземпляр на шапку (в ряду либо headless у «⋯»)
   const wikiMenu = useSlotItem<ChatWikiMenuCtx>('chat-header-action', 'wiki-chat-menu');
   const spendBadgeSlot = useSlotItem<ChatHeaderBadgeCtx>('chat-header-badge', 'spend-badge');
-  // УЗКИЙ планшет (601 – TABLET_WIDE_MIN): мобильная механика — объединённый чип,
+  // УЗКИЙ планшет (MOBILE_MAX+1 – TABLET_WIDE_MIN): мобильная механика — объединённый чип,
   // wide-поповер, плотная группа кнопок, заголовок с многоточием. Объединяем с mobile
   // через `isCompact`, чтобы не дублировать ветки внутри costBadges / rightCluster /
   // actionBtns.
@@ -1649,9 +1677,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // шире — шапка вылезала за колонку сообщений на 37px с каждой стороны, и контролы
   // висели левее и правее всего остального. Hero-ветка такой ширины не имеет:
   // maxWidth: CHAT_MAX_W ставит её ровно над лентой.
-  const ww = useWindowWidth();
-  const isTablet = !isMobile && ww > MOBILE_MAX && ww < TABLET_WIDE_MIN;
-  const isCompact = isMobile || isTablet;
+  const isCompact = useHeaderIsCompact(isMobile);
   // Узкая шапка (< 340): «срок» уходит в «⋯», освобождая место пилюле Ctx
   const isNarrow = useNarrowHeader();
 
@@ -1711,7 +1737,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // При смене чата попапы тулбара закрываются: данные привязаны к сессии, и
   // показывать стейт предыдущего чата в новом — дефект UX
   // eslint-disable-next-line react-hooks/set-state-in-effect -- сброс стейтов попапов тулбара при смене чата
-  useEffect(() => { setTagMenu(null); setParticipantsOpen(false); setCtxMenu(null); setExpiryMenu(null); }, [session.id]);
+  useEffect(() => { setTagMenu(null); setParticipantsOpen(false); setCtxMenu(null); setExpiryMenu(null); setSubjectMenu(null); }, [session.id]);
   // Клик по аватару — карточка персоны: в проектном чате открывается в контентной зоне
   // проекта (вкладка «Команда», #/project/{id}/persona/{pid}), в глобальном — раздел «Персоны».
   // Имя, роль и зона читаются там, а не в строке шапки (V5+, Д5).
@@ -1973,9 +1999,9 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     // Вне живого хода и вне мобили ограничение не действует: состав прежний.
     // Полоса действия — ровно мобил (isMobile, ≤ MOBILE_MAX): тач-зона имени
     // существует только там (titleEl с ChatSwitcherTrigger рисуется при
-    // isMobile && onBack); на планшете 601–999 строка получает фактическую ширину
-    // шапки, и фиксированный бюджет резал бы мету активного чата при пустом
-    // месте (возврат e9bfbccd)
+    // isMobile && onBack); на узком планшете (MOBILE_MAX+1 – TABLET_WIDE_MIN−1)
+    // строка получает фактическую ширину шапки, и фиксированный бюджет резал бы
+    // мету активного чата при пустом месте (возврат e9bfbccd)
     const room = isMobile && turnLive ? 0 : Number.POSITIVE_INFINITY;
     // Кандидаты строки — в её визуальном порядке; prio решает, кто берётся при
     // тесноте (меньше — раньше). Порядок Д5–Д6: проект → теги → служебные метки;
@@ -2104,12 +2130,36 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // Ч1: во время живого хода подзаголовок — статус «думает · 0:42»; в остальное время —
   // обычная мета. Полоса статуса — ровно мобил (isMobile), чат фичи не переключает
   // подзаголовок (ссылка фичи видна всегда — Ф2).
+  // M2-B3: короткий статус — вход в подробности. Тап по «думает · 0:42» открывает
+  // шторку «Контекст и расход»: детали расхода, очереди и сжатия — там же, где
+  // цифры чипа. Внутренний клик гасится: зона имени (карман) не должна открываться
+  // вместе с подробностями.
+  // M2-B3д (блокер 3): тач-цель ≥40×40 (TB.iconHitMobile, design.ts) — при padding 0
+  // высота клика была ~15–20 px (спиннер 10, текст 11.5). 40-я бокс достраивается
+  // minHeight, отрицательный маргин (с учётом исходного marginTop) возвращает строке
+  // фактическую высоту — приём чипа Ч1 и тач-зоны имени: видимый статус не двигается,
+  // высота шапки не растёт
   const subtitleRow = (hero: boolean): ReactNode => (isMobile && mobileTurn.active && !feature)
     ? (
-      <div data-testid="chat-mobile-turn" style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, marginTop: hero ? 3 : 1 }}>
+      <button
+        type="button"
+        data-testid="chat-mobile-turn"
+        onClick={e => { e.stopPropagation(); setUsageOpen(true); }}
+        title="Подробности статуса: расход, очередь, сжатие"
+        aria-label="Подробности статуса: расход, очередь, сжатие"
+        style={{
+          display: 'flex', alignItems: 'center', gap: 6, minWidth: 0,
+          border: 'none', background: 'none', cursor: 'pointer', textAlign: 'left',
+          padding: '10px 0',
+          marginTop: (hero ? 3 : 1) - 10,
+          marginBottom: -10,
+          boxSizing: 'border-box',
+          minHeight: TB.iconHitMobile,
+        }}
+      >
         <span className="tool-spinner" style={{ width: 10, height: 10, flexShrink: 0 }} />
         <span style={{ fontFamily: FONT.sans, fontSize: 11.5, color: C.textMuted, whiteSpace: 'nowrap' }}>{mobileTurn.text}</span>
-      </div>
+      </button>
     )
     : metaLine(hero, turnLive);
 
@@ -2398,23 +2448,33 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // выбирает пользователь глазиком (по умолчанию наружу выведен только срок),
   // а «⋯» на месте всегда — значит прятать сами действия незачем
   const wikiAvailable = useWikiChatAvailable(project?.id, !!actionDenied('wiki')) && online;
-  const headerActionAvailable: Record<ChatActionKey, boolean> = {
-    rename: online,
-    pin: online,
+  // Тема чата (M2-B3, «тема из строки и шапки»): у корневого чата проекта — те же
+  // правила, что у списка (ветки темы не имеют; спека «Темы» §4 про v1 закрыта
+  // задачей M2-B3). Реестр тем берётся из project.subjectRegistry; создание темы
+  // из выбора — тем же PUT реестра, что у списка
+  const subjectAvailable = !!project?.id && !session.parentSessionId;
+  // Разрешённые действия — ЕДИНЫЙ гейт (lib/chatActions): онлайн, права роли и
+  // авторства, колонка стены без удаления. Каналы — контекст ЭТОЙ шапки (какие
+  // колбэки/данные дал владелец). Те же правила у карточки и сегмента: при
+  // одинаковом контексте набор ключей у всех входов совпадает
+  const headerChannels: Partial<Record<ChatActionKey, boolean>> = {
     tags: canTag,
-    // Тема чата в v1 меняется только из списка проекта (спека «Темы», §4)
-    subject: false,
+    subject: subjectAvailable,
     wall: !!onAddToWall,
-    notify: online && isNotifySupported(),
-    dossier: !!project && online,
+    notify: isNotifySupported(),
+    dossier: !!project,
     wiki: wikiAvailable,
-    expiry: online,
     // Архив доступен и в узкой колонке «Стены»: сетевой клиент
     // PUT /api/chats/{id}/archived есть в любом онлайн-чате, а ряд от него не распухнет —
     // на стене действие по умолчанию лежит в «⋯» (WALL_ACTIONS_HIDDEN_BY_DEFAULT)
-    archive: online,
-    delete: !!onChatDeleted && online && !compact,
+    delete: !!onChatDeleted,
   };
+  const headerAllowed = new Set(allowedChatActionKeys({
+    entry: 'header', online, project, chat: session, myUserId, channels: headerChannels, compact,
+  }));
+  const headerActionAvailable = Object.fromEntries(
+    CHAT_ACTION_ORDER.map(k => [k, headerAllowed.has(k)]),
+  ) as Record<ChatActionKey, boolean>;
   const headerActions = CHAT_ACTION_ORDER.filter(k => headerActionAvailable[k]);
   // Порядок ряда — канонический: набор скрытых фильтрует ряд, сохраняя привычную
   // расстановку оставшихся действий относительно друг друга
@@ -2448,6 +2508,8 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   const [deleteAsk, setDeleteAsk] = useState(false);
   // Двойной тап «Удалить чат» — один запрос: замок держится до ответа
   const deleteBusyRef = useRef(false);
+  // Спиннер кнопки подтверждения живёт в state (ref перерисовку не поднимает)
+  const [deleteBusy, setDeleteBusy] = useState(false);
   // Сохранение имени — одна точка на кнопку «Сохранить» и на Enter в поле
   // Отказ бэка «только автор» (устаревшая роль на клиенте) показываем текстом ответа
   const failToast = (title: string, fallback: string) => (e: unknown) =>
@@ -2516,6 +2578,67 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       .then(s => onSessionUpdated?.(s))
       .catch(failToast('Чат', 'Не удалось переименовать чат'));
   };
+  // === Тема чата из шапки (M2-B3, «тема из строки и шапки») ===
+  // Реестр — локальная копия project.subjectRegistry (как tagRegistry): создание
+  // темы из выбора сразу видно в меню, без ожидания обновления проекта владельцем
+  const [subjectReg, setSubjectReg] = useState<ProjectSubject[]>(() => project?.subjectRegistry ?? []);
+  useEffect(() => { setSubjectReg(project?.subjectRegistry ?? []); }, [project?.id, project?.subjectRegistry]);
+  // Меню выбора темы: якорь — «⋯» (из него rect взять неоткуда после закрытия)
+  const [subjectMenu, setSubjectMenu] = useState<DOMRect | null>(null);
+  // Гонка переноса: замок по чату и действию на время запроса (двойной тап — одна
+  // запись), выбор другой темы замещает полёт, его поздний ответ строку не меняет
+  const subjectGuardRef = useRef(createSubjectMoveGuard());
+  const moveSubject = (body: SubjectMoveBody) => {
+    if (!project) return;
+    const token = subjectGuardRef.current.begin(session.id, body);
+    if (!token) return; // тот же выбор уже в полёте — второй тап запрос не дублирует
+    const before = session;
+    const patch = 'release' in body
+      ? { subjectId: null, subjectSource: null }
+      : { subjectId: body.subjectId, subjectSource: 'human' as const };
+    // Оптимистично: шапка — источник истины открытого чата, заголовок и меню
+    // увидели выбор сразу; ответ сервера сверяет и уточняет
+    onSessionUpdated?.({ ...before, ...patch });
+    api.projects.subjects.moveSession(project.id, before.id, body)
+      .then(updated => {
+        // Выбор замещён более поздним — ответ принадлежит ему, не этому заказу
+        if (!subjectGuardRef.current.isCurrent(before.id, token)) return;
+        subjectGuardRef.current.end(before.id, token);
+        onSessionUpdated?.(updated);
+      })
+      .catch(e => {
+        // Отказ замещённого выбора не откатывает: строку держит более поздний перенос
+        if (!subjectGuardRef.current.isCurrent(before.id, token)) return;
+        subjectGuardRef.current.end(before.id, token);
+        // Отказ: показать и вернуть исходную тему, без необработанного rejection
+        onSessionUpdated?.(before);
+        showToast('Тема чата', e instanceof Error ? e.message : 'Не удалось перенести чат', 'info');
+      });
+  };
+  // Новая тема из выбора: заводится (PUT реестра проекта) и сразу принимает чат.
+  // Отказ НЕ гасим (M2-B3д, блокер 2): промис уходит телу выбора — тост с серверным
+  // текстом и ввод в открытом меню; выбор закрывается только успехом.
+  // Соответствие созданной темы — по id из результата replace, не по дословному
+  // имени (M2-B3д-3, блокер К4): серверный санитайзер перерисовывает имя
+  // («Работа!» → «Работа»), find по имени не находил тему — чат оставался на
+  // месте, а меню закрывалось «успехом»; при отсутствии соответствия
+  // createdSubjectOrThrow бросает — меню не закрывается и ввод не теряется.
+  // База PUT (M2-B3д-5, блокер 3) — очередь реестра проекта: правки строятся
+  // в момент отправки по общему источнику (ответ предыдущей записи через
+  // очередь; локальный subjectReg — страховка первой операции, M2-B3д-4, блокер К3).
+  // Последовательное создание из ДРУГОГО входа до прихода ответа первого PUT
+  // не стирает первую тему: её база уже несёт ответ. Ответ уходит владельцу
+  // (onSubjectsChanged), чтобы prop не отставал от реестра, видимого человеку
+  const createSubjectFor = (name: string): Promise<unknown> => {
+    if (!project) return Promise.resolve();
+    let before = subjectReg;
+    return replaceSubjectsSerial(project.id, base => { before = base; return addEdits(base, name); }, subjectReg)
+      .then(fresh => {
+        setSubjectReg(fresh);
+        onSubjectsChanged?.(fresh);
+        moveSubject({ subjectId: createdSubjectOrThrow(fresh, before).id });
+      });
+  };
   const runAction = (key: ChatActionKey, anchor?: DOMRect) => {
     if (actionDenied(key)) return;
     switch (key) {
@@ -2527,6 +2650,9 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         void togglePinned(session).then(u => u && onSessionUpdated?.(u));
         break;
       case 'tags': if (anchor) setTagMenu(anchor); break;
+      // Тема: выбор открывается по якорю «⋯» (тот же приём, что у тегов и срока —
+      // кнопка исчезнет вместе с меню, и её rect брать было бы неоткуда)
+      case 'subject': if (anchor) setSubjectMenu(anchor); break;
       case 'wiki': requestWikiOpen(anchor ?? null); break;
       case 'wall': onAddToWall?.(); break;
       case 'notify':
@@ -2563,7 +2689,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   };
   // Подпись и иконка действия — с текущим состоянием (мьют, срок, закрепление):
   // одна точка на ряд, «⋯» и меню правого клика
-  const actionMeta = (key: ChatActionKey): { icon: ReactNode; label: string; active?: boolean; danger?: boolean } => {
+  const actionMeta = (key: ChatActionKey): { icon: ReactNode; label: string; sublabel?: string; active?: boolean; danger?: boolean } => {
     switch (key) {
       case 'rename': return { icon: <Pencil size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'Переименовать' };
       // Состояние тумблеров показываем САМОЙ иконкой (Pin с заливкой, Bell/BellOff),
@@ -2576,8 +2702,9 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         label: session.isPinned ? 'Открепить' : 'Закрепить',
       };
       case 'tags': return { icon: <Tags size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'Теги чата', active: !!tagMenu };
-      // В шапке действие недоступно (headerActionAvailable.subject = false) — ветка для полноты switch
-      case 'subject': return { icon: <Layers size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'Тема' };
+      // Тема (M2-B3): в «⋯» под подписью — текущее состояние выбора («без темы»
+      // или имя темы): путь «Тема → Без темы» виден, не открывая меню выбора
+      case 'subject': return { icon: <Layers size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'Тема', sublabel: subjectHint(session, subjectReg) };
       case 'wall': return { icon: <Columns3 size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />, label: 'На стену' };
       case 'notify': return {
         icon: notifyOn ? <Bell size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} /> : <BellOff size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />,
@@ -2718,7 +2845,8 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       label: m.label,
       danger: m.danger,
       disabled: !!denied,
-      sublabel: denied ?? undefined,
+      // Подпись состояния действия (тема: «без темы»/имя) уступает место причине отказа
+      sublabel: denied ?? m.sublabel ?? undefined,
       // Теги и срок открывают свои поповеры по якорю «⋯» — сама кнопка исчезнет
       // вместе с меню, и её rect брать было бы неоткуда
       onClick: () => runAction(k, overflowAnchorRef.current ?? undefined),
@@ -2907,6 +3035,17 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
           onClick={() => { const a = ctxMenu; setCtxMenu(null); setTagMenu(a); }}
         />
       )}
+      {/* Тема (M2-B3): путь «Тема → Без темы» и из правого клика — под подписью
+          текущее состояние выбора; якорь — у закрывающегося меню (приём тегов) */}
+      {subjectAvailable && (
+        <MenuItem
+          icon={<Layers size={15} strokeWidth={2} />}
+          label="Тема"
+          hint={subjectHint(session, subjectReg)}
+          action={visAction('subject')}
+          onClick={() => { const a = ctxMenu; setCtxMenu(null); setSubjectMenu(a); }}
+        />
+      )}
       {isNotifySupported() && (
         <MenuItem
           icon={notifyOn ? <Bell size={15} strokeWidth={2} /> : <BellOff size={15} strokeWidth={2} />}
@@ -3026,19 +3165,34 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
           )}
         </Modal>
       )}
+      {/* Выбор темы (M2-B3): десктоп — меню по якорю «⋯», мобила — шторка. Тот же
+          примитив, что у списка проекта: «Без темы» и создание одной действие — из тела */}
+      {subjectMenu && project && (
+        <SubjectPickMenu
+          anchor={subjectMenu}
+          isMobile={isCompact}
+          chat={session}
+          registry={subjectReg}
+          onClose={() => setSubjectMenu(null)}
+          onPick={id => { setSubjectMenu(null); moveSubject({ subjectId: id }); }}
+          // Закрытие — только успехом: на отказе выбор остаётся открытым с вводом
+          onCreate={name => createSubjectFor(name).then(() => { setSubjectMenu(null); })}
+          onRelease={() => { setSubjectMenu(null); moveSubject({ release: true }); }}
+        />
+      )}
       {deleteAsk && (
-        <ConfirmDialog
-          title="Удалить чат?"
-          subtitle={<>Чат «<strong style={{ color: C.textPrimary, fontWeight: 600 }}>{session.name ?? 'Новый чат'}</strong>» будет удалён без возможности восстановления.</>}
-          confirmLabel="Удалить"
-          confirmVariant="danger"
-          // Промис — чтобы кнопка показывала спиннер, пока идёт запрос: удаление
-          // чата с транскриптом не мгновенное, а гасить диалог раньше ответа значит
-          // врать про результат. Двойной тап «Удалить» — один запрос: замок держится
-          // до ответа (deleteBusyRef), второй тап в окно замка уходит впустую.
+        // M2-B3: удаление — подтверждение вводом имени (ChatDeleteDialog, одно на
+        // все входы). Промис — кнопка показывает спиннер, пока идёт запрос: удалить
+        // чат с транскриптом не мгновенно, гасить диалог раньше ответа — врать про
+        // результат. Двойной тап «Удалить» — один запрос: замок до ответа
+        // (deleteBusyRef), второй тап в окно замка уходит впустую
+        <ChatDeleteDialog
+          displayName={session.name ?? 'Новый чат'}
+          busy={deleteBusy}
           onConfirm={() => {
             if (deleteBusyRef.current) return Promise.resolve();
             deleteBusyRef.current = true;
+            setDeleteBusy(true);
             const del = session.projectId
               ? api.sessions.delete(session.projectId, session.id)
               : api.chats.delete(session.id);
@@ -3046,7 +3200,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
             return del
               .then(() => { setDeleteAsk(false); onChatDeleted?.(session.id); })
               .catch(e => { setDeleteAsk(false); failToast('Чат', 'Не удалось удалить чат')(e); })
-              .finally(() => { deleteBusyRef.current = false; });
+              .finally(() => { deleteBusyRef.current = false; setDeleteBusy(false); });
           }}
           onCancel={() => setDeleteAsk(false)}
         />
@@ -3074,6 +3228,9 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
           estimate={ctxEstimate}
           cost={cost}
           model={session.model}
+          // Очередь локальной модели (M2-B3): шторка сама подписывается на живое
+          // состояние чата — строка появляется только у чатов на локальной модели
+          sessionId={session.id}
           isWaiting={isWaiting}
           isCompacting={isCompacting}
           canCompact={canCompact}
@@ -3095,8 +3252,14 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       )}
     </>
   );
-  const ctxExpiryMenuEl = expiryMenu && !isCompact ? (
-    <Menu anchor={expiryMenu} onClose={() => setExpiryMenu(null)} minWidth={300} maxHeight={190}>
+  // Меню срока: на мобиле <Menu> сам рендерит боттом-шторку (useIsMobile внутри,
+  // Menu.tsx), поэтому гард !isCompact запрещал открытие на телефоне вовсе —
+  // тап по «Срок хранения» из шторки «⋯» не открывал ничего (дефект 926cfaf9).
+  // Мобильность — та же, что у шторки «⋯» (isCompact, ≤ TABLET_WIDE_MIN−1): иначе
+  // на узком планшете (MOBILE_MAX+1 – TABLET_WIDE_MIN−1) «⋯» открывалась шторкой,
+  // а срок — карточкой (порог Menu ≤ MOBILE_MAX). R-МОБ-6.
+  const ctxExpiryMenuEl = expiryMenu ? (
+    <Menu anchor={expiryMenu} onClose={() => setExpiryMenu(null)} minWidth={300} maxHeight={190} isMobile={isCompact}>
       <div style={{ padding: '6px 8px 8px' }}>
         <ExpiryPicker
           value={session.expiresAfterMinutes}

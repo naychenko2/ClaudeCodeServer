@@ -5,6 +5,7 @@ import { C, FONT, R, SHADOW, SP } from '../../lib/design';
 import { getEffectiveTheme } from '../../lib/themeMode';
 import { useIsMobile } from '../../lib/breakpoints';
 import { IMAGE_HASH_PREFIX } from '../../lib/tabStack';
+import { beginSelfNav } from '../../lib/selfNav';
 import { Download, Eye, Save } from 'lucide-react';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { ImageLightbox, Modal, ModalActions } from '../ui';
@@ -453,7 +454,10 @@ export function MediaBlock({
   };
   const closeImageScreen = () => {
     setLightbox(false);
-    if (mobile && window.location.hash.startsWith(IMAGE_HASH_PREFIX)) window.history.back();
+    if (mobile && window.location.hash.startsWith(IMAGE_HASH_PREFIX)) {
+      beginSelfNav(window.location.hash); // M2-E2д-5: собственный обход — popstate не отменяет незавершённый вход
+      window.history.back();
+    }
   };
 
   // Ч6д: внешняя смена hash (системный back) закрывает экран — тот же рецепт, что у

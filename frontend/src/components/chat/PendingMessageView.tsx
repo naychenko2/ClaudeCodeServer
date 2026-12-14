@@ -14,13 +14,14 @@ import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { IconButton } from '../ui/IconButton';
 import { Button } from '../ui/Button';
 import { Badge } from '../ui/Badge';
-import { PersonaAvatar } from '../../features/personas/PersonaAvatar';
+import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
 import { UserAvatar } from '../ui/UserAvatar';
 import { useMessageAuthor } from '../../features/projects/members/MessageAuthorLine';
 import { AUTHOR_GONE_LABEL } from '../../features/projects/members/messageAuthor';
 import { MarkdownContent } from './MarkdownContent';
 import { MessageOriginChip } from '../MessageOriginChip';
-import { getPersonaById, ensurePersonasLoaded, personaLabel } from '../../lib/personas';
+import { getPersonaById, ensurePersonasLoaded } from '../../lib/personas';
+import { personaLabel } from '../../lib/personaDisplay';
 import { useAgentsRunning } from '../../lib/agentsPresence';
 import { showToast } from '../../lib/toast';
 import { denialTextOf } from '../../features/projects/members/participantGate';
@@ -63,8 +64,9 @@ interface RowProps {
   onCancel?: (id: string) => void | Promise<unknown>;
   // false — отменять нельзя по роли (чужое в общем проекте): кнопки нет вовсе, а не «нет связи»
   cancelAllowed?: boolean;
-  // Прервать идущий ход и доставить это сейчас; undefined — нет связи или ход уже кончился
-  onPreempt?: () => void;
+  // Прервать идущий ход и доставить ЭТУ запись сейчас; undefined — нет связи, нет права
+  // или активен цикл «до готово» (сервер ответил бы 409 loop_active)
+  onPreempt?: (messageId: string) => void;
   isMobile?: boolean;
   // Строка уходит (доставлена или отменена) — гасим её перед снятием с DOM
   leaving?: boolean;
@@ -233,10 +235,15 @@ function PendingMessageRow({ item, onCancel, cancelAllowed = true, onPreempt, is
           Устройство проекта не в сети — уйдёт в работу, когда оно выйдет на связь
         </div>
       )}
-      {open && isUser && !deviceWait && (
-        // Свой ход в очереди: объясняем, почему карточка стоит, а не ушла в работу, и даём
-        // явный перебой. Отправка сама ход не прерывает (иначе сделанная им работа и токены
-        // выбрасываются) — «не жди, начинай сейчас» это отдельное осознанное действие.
+      {open && !deviceWait && (
+        // Ход в очереди — свой или агентский: объясняем, почему карточка стоит, а не ушла
+        // в работу, и даём явный перебой. Отправка сама ход не прерывает (иначе сделанная
+        // им работа и токены выбрасываются) — «не жди, начинай сейчас» это отдельное
+        // осознанное действие. На wire kind только 'user'|'agent': сервер мапит сюда и
+        // Report, и агентские записи (PendingQueueService.VisiblePending), поэтому блок
+        // открыт для всех, кроме ждущих устройство. Служебные записи восстановления
+        // (SteerRestore/AgentSteerRestore) на wire неотличимы — их перебой сервер
+        // отклоняет 409 not_preemptable, откат делает useSession.
         <>
           {/* Предупреждение о цене перебоя: при Interrupt гибнет процесс CLI вместе с
               живущими ВНУТРИ него inline-агентами. Workflow-агенты — отдельные процессы,
@@ -266,12 +273,14 @@ function PendingMessageRow({ item, onCancel, cancelAllowed = true, onPreempt, is
             display: 'flex', alignItems: 'center', gap: SP.sm, flexWrap: 'wrap',
             fontSize: FS.xs, color: C.textMuted,
           }}>
-            <span>{author ? `Уйдёт, когда агент ответит ${author.name}` : 'Уйдёт в работу, когда Claude закончит текущий шаг'}</span>
+            <span>{isUser
+              ? (author ? `Уйдёт, когда агент ответит ${author.name}` : 'Уйдёт в работу, когда Claude закончит текущий шаг')
+              : 'Уйдёт после текущего хода'}</span>
             {onPreempt && (
               <Button
                 variant="ghost"
                 size="xs"
-                onClick={e => { e.stopPropagation(); onPreempt(); }}
+                onClick={e => { e.stopPropagation(); onPreempt(item.id); }}
                 title="Оборвать текущий ход, не дожидаясь его конца, и отправить это сообщение сейчас"
               >
                 Прервать и отправить
@@ -303,8 +312,9 @@ interface Props {
   onCancel?: (id: string) => void | Promise<unknown>;
   // Можно ли отменять именно это сообщение (отправитель или владелец проекта); не задано — можно
   canCancelItem?: (item: PendingChatMessage) => boolean;
-  // Прервать ход ради очереди; undefined — нет связи или ход уже не идёт
-  onPreempt?: () => void;
+  // Прервать ход ради конкретной записи (её id приходит в вызове); undefined — нет связи,
+  // нет права или активен цикл «до готово»
+  onPreempt?: (messageId: string) => void;
   isMobile?: boolean;
   // ID чата — чтобы рядок мог спросить «есть ли тут живые агенты» у agentsPresence
   sessionId: string;
@@ -345,7 +355,7 @@ export function PendingMessageList({ items, onCancel, canCancelItem, onPreempt, 
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs, marginTop: SP.sm }}>
-      {shown.map((p, i) => (
+      {shown.map(p => (
         <PendingMessageRow
           key={p.id}
           item={p}
@@ -354,11 +364,13 @@ export function PendingMessageList({ items, onCancel, canCancelItem, onPreempt, 
           sessionId={sessionId}
           onCancel={onCancel}
           cancelAllowed={canCancelItem ? canCancelItem(p) : true}
-          // Перебой доставляет ГОЛОВУ очереди (DrainNextPendingAsync), а не ту строку, что
-          // раскрыл пользователь — поэтому кнопка только у первой. Иначе «отправить это
-          // сейчас» на второй реплике отправляло бы первую.
-          // Ждущие устройство стоят в хвосте снимка и перебоем не доставляются
-          onPreempt={i === 0 && !p.waitingForDevice ? onPreempt : undefined}
+          // Перебой адресный: preemptForPending(id) переставляет ЭТУ запись в голову с
+          // сохранением порядка остальных, поэтому кнопка у каждой строки, а не только
+          // у первой. Ждущие устройство стоят в хвосте снимка и перебоем не доставляются.
+          // preemptable приходит с сервера (B3): false — служебная запись (восстановление
+          // steer), сервер ответит 409 not_preemptable, кнопку не показываем. Нет поля
+          // (старый сервер) — кнопка как раньше.
+          onPreempt={!p.waitingForDevice && p.preemptable !== false ? onPreempt : undefined}
         />
       ))}
     </div>

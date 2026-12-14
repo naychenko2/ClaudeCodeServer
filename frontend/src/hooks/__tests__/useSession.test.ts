@@ -59,7 +59,7 @@ const m = vi.hoisted(() => ({
   joinSession: vi.fn<(sid: string) => Promise<void>>(async () => { }),
   leaveSession: vi.fn<(sid: string) => Promise<void>>(async () => { }),
   sendMessage: vi.fn<() => Promise<'started' | 'queued' | 'queued-preempted' | 'refused'>>(async () => 'started'),
-  preemptForPending: vi.fn<(sid: string) => Promise<void>>(async () => { }),
+  preemptForPending: vi.fn<(sid: string, messageId?: string) => Promise<void>>(async () => { }),
   // Обработчики сообщений хаба — через них тест играет роль сервера
   messageHandlers: [] as Array<(msg: unknown) => void>,
   // Обработчики восстановления соединения — тест играет реконнект хаба
@@ -86,10 +86,33 @@ vi.mock('../../lib/api', () => ({
       getHistory: (_projectId: string, sid: string) => m.getHistory(sid),
       getHistoryTail: m.sessionsTail,
       cancelPending: vi.fn(async () => { }),
-      preemptForPending: (sid: string) => m.preemptForPending(sid),
+      preemptForPending: (sid: string, messageId?: string) => m.preemptForPending(sid, messageId),
     },
   },
 }));
+
+// URL-тесты перебоя (F1a): настоящий sessionsApi строит путь сам, а request из
+// lib/offline за stub'ан — путь ловится как есть. importOriginal сохраняет OfflineError
+// и readStoredUserId для остальной обвязки (defaultPersona); сам request в этих тестах
+// не зовётся: api-слой хука замоканный выше.
+const { preemptUrlCalls } = vi.hoisted(() => ({
+  preemptUrlCalls: [] as Array<{ url: string; options?: Record<string, unknown> }>,
+}));
+vi.mock('../../lib/offline', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/offline')>();
+  return {
+    ...actual,
+    request: (url: string, options?: Record<string, unknown>) => {
+      preemptUrlCalls.push({ url, options });
+      return Promise.resolve(undefined);
+    },
+  };
+});
+
+// Спай тостов (F1d): отказ 403 на «Прервать и отправить» обязан быть показан —
+// тест считает вызовы; в остальных ветках тост не зовётся
+const toastMock = vi.hoisted(() => vi.fn());
+vi.mock('../../lib/toast', () => ({ showToast: toastMock }));
 
 vi.mock('../../lib/signalr', () => ({
   joinSession: (sid: string) => m.joinSession(sid),
@@ -108,7 +131,10 @@ vi.mock('../../lib/signalr', () => ({
   setMode: vi.fn(async () => { }),
 }));
 
-const { useSession, waitDiag, warmSession, __test } = await import('../useSession');
+const { useSession, waitDiag, warmSession, noteCompanionSwitchIn, __test } = await import('../useSession');
+// Настоящий api-слой сессий — для URL-тестов перебоя (request у него stub'ан выше)
+// eslint-disable-next-line module/no-cross-feature-import -- у sessions нет публичного index.ts (баррел заведётся отдельно); тот же приём, что в lib/api.ts:37
+const { sessionsApi } = await import('../../features/sessions/api');
 const { toolLiveness } = await import('../../lib/toolTiming');
 const { normalizeHistory, initialChatState } = await import('../../lib/chatReducer');
 // Стор «я» (lib/defaultPersona) — настоящий: выбор ручки истории (К9a) читает getMeSnapshot
@@ -188,6 +214,9 @@ beforeEach(() => {
   m.leaveSession.mockClear();
   m.sendMessage.mockClear();
   m.sendMessage.mockResolvedValue('started');
+  // Счётчик вызовов перебоя — в глобальном сбросе: тесты двойного клика считают вызовы
+  m.preemptForPending.mockClear();
+  toastMock.mockClear();
 });
 
 describe('useSession: реконсиляция isWaiting с серверным статусом', () => {
@@ -678,6 +707,141 @@ describe('useSession: прерывание хода ради очереди', ()
     expect(chat.render().items.some(i => i.kind === 'interrupted')).toBe(false);
 
     chat.unmount();
+  });
+
+  it('устаревший 409 already_delivered: отметка снята, флаг преемпта погашен', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    await chat.first.send('обычное'); // 'started' по умолчанию — ход идёт
+    // 409 с машинным кодом (F1a): сервер при нём ничего не прерывал — снимаем и флаг,
+    // и отметку. Лента при этом не «откатывается» вслепую: хвост мог уехать вперёд
+    const conflict = Object.assign(new Error('уже доставлено'), { status: 409, body: { code: 'already_delivered' } });
+    m.preemptForPending.mockRejectedValueOnce(conflict);
+    await chat.first.preemptForPending('msg-1');
+
+    expect(chat.render().items.some(i => i.kind === 'interrupted')).toBe(false);
+    // Флаг погашен: голый exited больше не глушится и виден как авария
+    emitExited(sid);
+    expect(chat.render().items.some(i => i.kind === 'session_ended')).toBe(true);
+
+    chat.unmount();
+  });
+
+  // F1d (Р1 сверки швов 812ee4dc): 403 — редактор, не автор идущего хода
+  // (DenyTurnAuthor режет по автору хода, а не по роли в проекте): сервер ничего
+  // не прерывал. Флаг обязан сняться — иначе голый exited текущего хода (реальная
+  // авария) нарисовался бы как «Прервано»; отказ — показаться тостом, иначе он
+  // прошёл бы молча: отметка мигнёт и исчезнет.
+  it('403 перебоя: флаг снят, отказ показан тостом', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    await chat.first.send('обычное'); // 'started' по умолчанию — ход идёт
+    const forbidden = Object.assign(new Error('Только автор чата'), { status: 403 });
+    m.preemptForPending.mockRejectedValueOnce(forbidden);
+    await chat.first.preemptForPending('msg-1');
+
+    expect(chat.render().items.some(i => i.kind === 'interrupted')).toBe(false);
+    expect(toastMock).toHaveBeenCalledWith('Прервать и отправить', 'Только автор чата', 'error');
+    // Флаг погашен: голый exited больше не глушится и виден как авария
+    emitExited(sid);
+    expect(chat.render().items.some(i => i.kind === 'session_ended')).toBe(true);
+
+    chat.unmount();
+  });
+
+  // 404 (сессия не найдена) — сервер тоже ничего не прерывал: флаг снимаем, как 409
+  it('404 перебоя: флаг снят', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    await chat.first.send('обычное'); // 'started' по умолчанию — ход идёт
+    const notFound = Object.assign(new Error('Не найдено'), { status: 404 });
+    m.preemptForPending.mockRejectedValueOnce(notFound);
+    await chat.first.preemptForPending('msg-1');
+
+    expect(chat.render().items.some(i => i.kind === 'interrupted')).toBe(false);
+    emitExited(sid);
+    expect(chat.render().items.some(i => i.kind === 'session_ended')).toBe(true);
+
+    chat.unmount();
+  });
+
+  // Хвост Глеба по F1a: ветка отката «хвост не interrupted» (useSession.ts, catch
+  // preemptForPending) — устаревший 409, когда за время полёта запроса ход дошёл до
+  // конца сам и в хвост лёг result. Срезать нужно ТОЛЬКО свою отметку: чужой хвост
+  // (result) откат не трогает, оптимистичная отметка остаётся на месте.
+  it('устаревший 409 при уехавшем вперёд хвосте: чужую запись откат не срезает', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    await chat.first.send('обычное'); // 'started' по умолчанию — ход идёт
+    const gate = deferred<void>();
+    m.preemptForPending.mockImplementationOnce(() => gate.promise);
+    const inFlight = chat.first.preemptForPending('msg-1');
+    // За время полёта ход дошёл до конца сам: result лёг в хвост ленты поверх отметки
+    m.messageHandlers.forEach(h => h({ type: 'result', sessionId: sid, subtype: 'success', durationMs: 1, numTurns: 1 }));
+    const conflict = Object.assign(new Error('уже доставлено'), { status: 409, body: { code: 'already_delivered' } });
+    gate.reject(conflict);
+    await inFlight;
+
+    const items = chat.render().items;
+    // Хвост — result: откат вслепую срезал бы его, ветка «хвост не interrupted» не покрыта
+    expect(items[items.length - 1].kind).toBe('result');
+    // Оптимистичная отметка на месте — она не хвост, откат её не трогает
+    expect(items.filter(i => i.kind === 'interrupted')).toHaveLength(1);
+
+    chat.unmount();
+  });
+
+  it('двойной клик: пока первый запрос в полёте, второй не отправляется', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    const gate = deferred<void>();
+    m.preemptForPending.mockImplementationOnce(() => gate.promise);
+    const first = chat.first.preemptForPending();
+    // Второй вызов до ответа первого — замок по sessionId не пускает его дальше
+    await chat.first.preemptForPending('msg-1');
+    gate.resolve();
+    await first;
+
+    expect(m.preemptForPending).toHaveBeenCalledTimes(1);
+
+    chat.unmount();
+  });
+
+  it('messageId доходит до вызова api; без id — как раньше', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    await chat.first.preemptForPending('msg 1');
+    expect(m.preemptForPending).toHaveBeenCalledWith(sid, 'msg 1');
+
+    await chat.first.preemptForPending();
+    expect(m.preemptForPending).toHaveBeenLastCalledWith(sid, undefined);
+
+    chat.unmount();
+  });
+
+  // URL-тесты на настоящем api-слое (request stub'ан): путь строит сам sessionsApi
+  it('messageId доходит до URL; без messageId — URL прежний', async () => {
+    preemptUrlCalls.length = 0;
+    // request() получает путь без BASE ('/api' он дописывает сам) — id экранируется
+    await sessionsApi.sessions.preemptForPending('s 1');
+    expect(preemptUrlCalls[0].url).toBe('/sessions/s%201/pending/preempt');
+    expect(preemptUrlCalls[0].options).toMatchObject({ method: 'POST' });
+
+    await sessionsApi.sessions.preemptForPending('s1', 'msg/1');
+    expect(preemptUrlCalls[1].url).toBe('/sessions/s1/pending/preempt?messageId=msg%2F1');
+    expect(preemptUrlCalls[1].options).toMatchObject({ method: 'POST' });
   });
 });
 
@@ -2531,6 +2695,42 @@ describe('useSession: CP-P0 resync и fresh-снимки', () => {
     gate.resolve([...DONE_TURN]);
     await flush();
     expect(callsFor(sid)).toBe(before + 2); // после летящего — ровно один fresh-снимок
+    chat.unmount();
+  });
+});
+
+// ── M2-W3д (пункт 3, вердикт 91157dee): модульная noteCompanionSwitchIn ──
+// Хосты мобильных тел (WorkspacePage/ChatsPage) зовут её через ctx.onCompanionSwitch
+// сессионных панелей: выбор собеседника из панели ставит разделитель смены и
+// «замораживает» автора прежних live-реплик — тот же вызов, что у
+// ChatPanel.handleCompanionChange. Хук noteCompanionSwitch обёртывает эту же функцию.
+describe('noteCompanionSwitchIn: разделитель и заморозка автора', () => {
+  it('разделитель в хвосте, live-текст без personaId заморожен прежним автором', async () => {
+    const { _store } = __test;
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+    // Live-реплика прежнего собеседника: personaId нет (сервер её ещё не прислал)
+    _store.set(sid, {
+      ..._store.get(sid)!,
+      items: [{ kind: 'text', text: 'реплика прежнего', ts: 1 } as ChatItem],
+    });
+    noteCompanionSwitchIn(sid, 'Новая', 'per-old');
+    const items = chat.render().items;
+    expect(items.at(-1)).toMatchObject({ kind: 'companion_switched', label: 'Новая' });
+    // Заморозка автора: live-текст сохраняет прежний personaId — ChatItemView
+    // не перерисует его аватаром новой персоны
+    expect(items[0]).toMatchObject({ kind: 'text', personaId: 'per-old' });
+    chat.unmount();
+  });
+
+  it('пустая лента — без разделителя (тот же страж, что у ChatPanel)', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+    noteCompanionSwitchIn(sid, 'Новая', null);
+    // Смена в пустом чате невидима: разделитель не ставится, лента пуста
+    expect(chat.render().items).toHaveLength(0);
     chat.unmount();
   });
 });

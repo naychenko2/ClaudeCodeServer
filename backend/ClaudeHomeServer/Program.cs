@@ -179,6 +179,8 @@ ClaudeHomeServer.Services.Execution.IsolationOptions.Instance =
 // число одновременных scope не ограничивало ничто — инцидент oomd 2026-09-21, 18,1 GB в
 // четырёх параллельных прогонах. Ключ Execution:Isolation:MaxConcurrentBuilds, дефолт 2,
 // явный 0 — без ограничения (откат без пересборки).
+// Приёмник учёта BuildQueue ставится после builder.Build() (см. M10: на этом этапе
+// builder.Logging — ILoggingBuilder, фабрикой хоста логгер не достать) — рядом с Configure
 ClaudeHomeServer.Services.Execution.BuildConcurrencyGate.Configure(
     ClaudeHomeServer.Services.Execution.BuildConcurrencyGate.LimitFromConfig(builder.Configuration));
 
@@ -1215,6 +1217,13 @@ if (builder.Configuration.GetValue<bool>("InspectionMode"))
 
 var app = builder.Build();
 if (subsystemsFiles is not null) app.Lifetime.ApplicationStopped.Register(subsystemsFiles.Dispose);
+
+// Приёмник учёта BuildQueue (рядом с Configure выше, как только есть фабрика хоста — см. M10):
+// гейт сам пишет занятие слота (ожидание, занятие, исход) — учёт один на всех держателей
+// слота: конвейер прогонов/сборок, прогрев worktree, сборка фильмов. Отдельная категория —
+// весь лог очереди снимается одним фильтром.
+ClaudeHomeServer.Services.Execution.BuildConcurrencyGate.SetObserver(
+    app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("BuildQueue"));
 
 // Пост-билд шаг подсистем: для каждой подсистемы, реализующей IAppPhaseSubsystem,
 // зовём ConfigureApp(app) в порядке регистрации. Вызываем ДО любых других

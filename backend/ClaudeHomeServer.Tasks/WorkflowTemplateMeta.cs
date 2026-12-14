@@ -35,14 +35,52 @@ public static class WorkflowTemplateMeta
     }
 
     // Этап как строка с подставленными по умолчанию Id и After — запись «id = роль» и явный id равны.
+    // Поля Show/Approval/Executor (разрез d605d245 §2.1) и RequireRequirements (шаг 2A) входят
+    // в сравнение: правка их админом — отличие от пресета («Доступно обновление»), а не
+    // «как исходный».
     private static List<string> Canonical(WorkflowTemplate t)
     {
         var nodes = WorkflowGraph.Normalize(t.Stages.Cast<WorkflowStage?>().ToList());
         return t.Stages.Select((s, i) => JsonSerializer.Serialize(new
         {
             s.Role, nodes[i].Id, nodes[i].After, s.Lane, s.Title, s.Presence, s.Specialty, s.PersonaId,
-            s.Prompt, s.TierStrong, s.TierMedium, s.TierWeak, s.DefaultTier, s.DisallowedTools,
-            s.McpAllow, s.StallMinutes, s.StallPolicy,
+            s.Prompt, s.OnReportPrompt, s.TierStrong, s.TierMedium, s.TierWeak, s.DefaultTier,
+            s.DisallowedTools, s.McpAllow, s.StallMinutes, s.StallPolicy, s.Show, s.Approval, s.Executor,
+            s.EffortStrong, s.EffortMedium, s.EffortWeak, s.RequireRequirements,
         }, Cmp)).ToList();
+    }
+
+    // Совпадают ли наборы этапов двух шаблонов (канонические записи: Id/After подставлены,
+    // все поля этапа сравнены). Строительный блок SameContent; самостоятельно стором не
+    // используется — сравнение копии при обновлении v1→v2 ведётся по всему содержимому.
+    internal static bool SameStages(WorkflowTemplate a, WorkflowTemplate b) =>
+        Canonical(a).SequenceEqual(Canonical(b));
+
+    // Совпадает ли СОДЕРЖИМОЕ двух шаблонов: этапы (SameStages) + имя + описание. Используется
+    // стором при обновлении нетронутой копии v1 до v2 (WorkflowTemplateStore.EnsureBuiltIns):
+    // «админ не правил» = всё содержимое совпадает с кодовой v1. Сравнения одних этапов
+    // недостаточно (доработка P2-1, пункт 3): имя и описание встроенного шаблона правит админ
+    // (WorkflowTemplatesEditor сохраняет их вместе с BuiltInKey) — копия, у которой поменяно
+    // только имя или описание, при обновлении НЕ заменяется, иначе правка молча откатывается.
+    internal static bool SameContent(WorkflowTemplate a, WorkflowTemplate b) =>
+        (a.Name ?? "").Trim() == (b.Name ?? "").Trim()
+        && (a.Description ?? "") == (b.Description ?? "")
+        && SameStages(a, b);
+
+    // Подавление B03 «шаблон изменился» (разрез d605d245 §1.7): между подтверждённым маршрутом
+    // и текущей версией шаблона добавлен ТОЛЬКО interview-этап — состав остальных этапов не
+    // менялся, предупреждение на живых фичах с v1 не показывается. Условие: все id маршрута
+    // присутствуют в текущем Resolve, а добавившиеся id — этапы роли interview. Любое другое
+    // расхождение (пропал, переименован, добавлен не-interview) — false: B03 работает как прежде.
+    public static bool OnlyInterviewAdded(IReadOnlyList<RouteStage> frozen, WorkflowTemplate current,
+        IReadOnlyList<string>? skipped)
+    {
+        var frozenIds = frozen.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        var currentRoute = WorkflowGraph.Resolve(current, skipped);
+        var currentIds = currentRoute.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        if (!frozenIds.IsSubsetOf(currentIds)) return false;
+        var added = currentIds.Except(frozenIds).ToList();
+        return added.Count > 0
+            && added.All(id => currentRoute.First(s => s.Id == id).Role == TaskRoles.Interview);
     }
 }

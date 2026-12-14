@@ -135,12 +135,25 @@ public class Persona
     // Специальность (функциональная роль) для оркестрации — брифинг, статус команды,
     // память команды. None — не задана. См. PersonaSpecialty.
     public PersonaSpecialty Specialty { get; set; } = PersonaSpecialty.None;
+    // Ключ специальности-данных из реестра (ISpecialtyRegistry): своя специальность поверх
+    // встроенного каталога. null — ключ выводится из Specialty (SpecialtyCatalog.KeyOf).
+    // Аддитивное nullable-поле: старый personas.json читается без миграции, BackupSchema
+    // не растёт. Поведение (секции промпта, права) при этом берётся от Base записи реестра.
+    public string? SpecialtyKey { get; set; }
     public PersonaScope Scope { get; set; } = PersonaScope.Global;
     // Для Scope == Project — id проекта, к которому привязана персона
     public string? ProjectId { get; set; }
     // Для Scope == Sphere — id сферы (Project.GroupId), к которой привязана персона
     public string? SphereId { get; set; }
     public PersonaAvatar Avatar { get; set; } = new();
+    // Два независимых источника наследования (эпик 95956633): название роли и
+    // картинка аватара — каждое либо «как у специальности», либо своё. null —
+    // признак никогда не выставлялся: запись читается как собственные значения
+    // (миграция не делается). Аддитивное nullable-поле с WhenWritingNull:
+    // старый personas.json читается без правок, форма его записей не меняется,
+    // BackupSchema.Version не растёт (прецедент: Notice/AccessDiffCount)
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PersonaInheritance? Inheritance { get; set; }
     // Явный пол (дефолт Unspecified — род в промпт не подставляется). Заданный Gender
     // добавляет сигнал рода в системный промпт, чтобы малые модели не ошибались в роде.
     public PersonaGender Gender { get; set; }

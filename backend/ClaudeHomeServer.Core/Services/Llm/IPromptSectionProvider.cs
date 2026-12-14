@@ -53,4 +53,10 @@ public interface IPromptSectionProvider
 {
     IReadOnlyList<EffectivePromptSection> EffectivePromptSectionStates(
         string ownerId, PersonaSpecialty specialty);
+
+    // Строковая перегрузка (B1a): специальность-данные реестра опознаётся ключом, а не
+    // значением enum. Enum-метод оставлен для прежних потребителей и делегирует сюда
+    // через SpecialtyCatalog.KeyOf в реализации стора.
+    IReadOnlyList<EffectivePromptSection> EffectivePromptSectionStates(
+        string ownerId, string specialtyKey);
 }

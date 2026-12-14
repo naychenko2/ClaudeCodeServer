@@ -16,7 +16,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // как у соседних тестов (ComposerMobile, Composer.history): overflowY visible — прокрутки нет
 vi.stubGlobal('getComputedStyle', () => ({ overflowY: 'visible', lineHeight: '', font: '', paddingLeft: '0px', paddingRight: '0px', getPropertyValue: () => '' }));
 
-const h = vi.hoisted(() => ({ deleteChat: vi.fn(() => Promise.resolve(null)) }));
+const h = vi.hoisted(() => ({
+  deleteChat: vi.fn(() => Promise.resolve(null)),
+  updateChat: vi.fn(() => Promise.resolve(null)),
+}));
 vi.mock('../../../lib/api', () => {
   const deep = (): any => {
     const fn: any = () => Promise.resolve(null);
@@ -45,6 +48,8 @@ vi.mock('../../../lib/api', () => {
           get: (_t, prop) => {
             if (prop === 'then' || prop === Symbol.toPrimitive) return undefined;
             if (prop === 'delete') return h.deleteChat;
+            // update перехвачен spy'ом (к7: выбор срока из меню «Срок хранения»)
+            if (prop === 'update') return h.updateChat;
             const impl = deep();
             return (..._a: unknown[]) => impl(..._a);
           },
@@ -216,6 +221,8 @@ afterEach(() => {
   sig.listeners = [];
   h.deleteChat.mockReset();
   h.deleteChat.mockImplementation(() => Promise.resolve(null));
+  h.updateChat.mockReset();
+  h.updateChat.mockImplementation(() => Promise.resolve(null));
   uninstallFakeDom();
 });
 
@@ -369,6 +376,80 @@ describe('Ч1: мобильная шапка чата', () => {
     expect(bodyText(), 'срок в шторке «Контекст и расход»').toContain('Срок чата');
     act(() => { m2.root.unmount(); });
   });
+  // 926cfaf9: «Срок хранения» из шторки «⋯» на телефоне. Меню срока рисовалось
+  // только под !isCompact — на 360 тап по строке не открывал ничего. <Menu> на
+  // мобиле сам рендерит шторку (useIsMobile внутри), гард снят. Мутация (вывод —
+  // в отчёте задачи): вернуть !isCompact в гард ctxExpiryMenuEl → «меню срока
+  // открыто» краснеет.
+  it('к7 · «Срок хранения» из шторки «⋯»: открывает меню срока и применяет выбор', async () => {
+    const { root, container } = mountHeader({ isMobile: true, project, persona: null, pocket: pocketData });
+    const menu = findNodeByAttr(container, 'aria-label', 'Ещё действия');
+    expect(menu, 'кнопка «⋯»').toBeTruthy();
+    clickOn(menu);
+    const row = findByText((globalThis as any).document.body, 'Срок хранения');
+    expect(row, 'строка «Срок хранения» в шторке «⋯»').toBeTruthy();
+    clickOn(row);
+    // Меню срока открыто шторкой: пресеты на месте
+    const text = bodyText();
+    expect(text, 'меню срока открыто').toContain('Бессрочно');
+    expect(text, 'пресет «1 час»').toContain('1 час');
+    // Выбор «1 час» — уходит как expiresAfterMinutes (тот же путь, что на десктопе)
+    const preset = findByText((globalThis as any).document.body, '1 час', true);
+    expect(preset, 'сегмент «1 час»').toBeTruthy();
+    clickOn(preset);
+    await act(async () => { await flush(); });
+    expect(h.updateChat, 'выбор срока применён').toHaveBeenCalledWith('s-mob', { expiresAfterMinutes: 60 });
+    act(() => { root.unmount(); });
+  });
+  // R-МОБ-6: планшет 768 (isMobile=false, isCompact=true). «⋯» открывается шторкой
+  // (isMobile={isCompact}), и меню срока обязано быть шторкой по тому же правилу, а не
+  // карточкой по порогу Menu ≤600. Мутация: убрать isMobile={isCompact} у Menu срока →
+  // «меню срока — шторка» краснеет.
+  it('к8 · планшет 768: «Срок хранения» из шторки «⋯» открывается шторкой, как и сама «⋯»', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 768;
+    const { root, container } = mountHeader({ isMobile: false, project, persona: null, pocket: pocketData });
+    clickOn(findNodeByAttr(container, 'aria-label', 'Ещё действия'));
+    expect(bodyText(), '«⋯» на планшете открыта').toContain('Срок хранения');
+    const dialogs = (): number => { let n = 0; const w = (x: any): void => { if (x.nodeType === 1 && x.attributes?.role === 'dialog') n++; for (const c of x.childNodes) w(c); }; w((globalThis as any).document.body); return n; };
+    const before = dialogs();
+    clickOn(findByText((globalThis as any).document.body, 'Срок хранения'));
+    expect(bodyText(), 'меню срока открыто').toContain('Бессрочно');
+    expect(before, '«⋯» — шторка').toBeGreaterThan(0);
+    expect(dialogs(), 'меню срока — шторка (role=dialog), а не карточка у строки').toBeGreaterThan(0);
+    act(() => { root.unmount(); });
+  });
+  // R-МОБ-6-д: «Приватный чат» на планшете — третий Menu того же шаблона; без isMobile
+  // он рисовался карточкой по порогу Menu ≤600, рядом со шторками «⋯» и срока.
+  // Мутация: убрать isMobile={isMobile} у Menu в PrivateChatToggle → тест краснеет.
+  it('к9 · планшет 768: «Приватный чат» открывается шторкой (role=dialog)', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 768;
+    const sharedProject = { id: 'p-turn', name: 'Проект-Тест', myRole: 'owner' } as Project;
+    const { root, container } = mountHeader({ isMobile: false, project: sharedProject, persona: null, pocket: pocketData });
+    const btn = findNodeByAttr(container, 'title', 'Сделать этот чат видимым только вам');
+    expect(btn, 'кнопка «Приватный чат» в ряду планшета').toBeTruthy();
+    clickOn(btn, { currentTarget: { getBoundingClientRect: () => ({ left: 600, right: 640, top: 10, bottom: 50, width: 40, height: 40, x: 600, y: 10 }) } });
+    let n = 0; const w = (x: any): void => { if (x.nodeType === 1 && x.attributes?.role === 'dialog') n++; for (const c of x.childNodes) w(c); }; w((globalThis as any).document.body);
+    expect(n, 'шторка (role=dialog), а не карточка у кнопки').toBeGreaterThan(0);
+    act(() => { root.unmount(); });
+  });
+  it('к10 · планшет 768: «Теги чата» из шторки «⋯» открываются шторкой (role=dialog) с содержимым меню тегов', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 768;
+    const { root, container } = mountHeader({ isMobile: false, project, persona: null, pocket: pocketData });
+    clickOn(findNodeByAttr(container, 'aria-label', 'Ещё действия'));
+    expect(bodyText(), '«⋯» на планшете открыта').toContain('Теги чата');
+    const body = (globalThis as any).document.body;
+    clickOn(findByText(body, 'Теги чата'));
+    const tagDialog = (x: any): boolean => {
+      if (x.nodeType === 1 && x.attributes?.role === 'dialog') {
+        let hit = false; const f = (y: any): void => { if (y.nodeType === 3 && String(y.textContent).includes('Тегов пока нет')) hit = true; for (const c of y.childNodes ?? []) f(c); }; f(x);
+        if (hit) return true;
+      }
+      return Array.from(x.childNodes ?? []).some((c: any) => tagDialog(c));
+    };
+    expect(bodyText(), 'меню тегов открыто').toContain('Тегов пока нет');
+    expect(tagDialog(body), 'меню тегов — шторка (role=dialog) с содержимым тегов, а не карточка у строки').toBe(true);
+    act(() => { root.unmount(); });
+  });
   it('к5 · «Удалить чат» из шторки «⋯»: двойной тап «Удалить» в диалоге — один запрос', async () => {
     // onChatDeleted обязателен: без него гейт headerActionAvailable.delete
     // выкидывает действие из шторки ещё до рендера
@@ -383,6 +464,17 @@ describe('Ч1: мобильная шапка чата', () => {
     clickOn(del);
     // Диалог подтверждения открыт
     expect(bodyText(), 'диалог «Удалить чат?» открыт').toContain('Удалить чат?');
+    // M2-B3: подтверждение — вводом имени. У чата без имени набравшее имя — «Новый чат»
+    // (заглушка displayName); без ввода кнопка «Удалить» заблокирована
+    let inp: any = null;
+    const findInput = (x: any): void => {
+      if (inp) return;
+      if (x.nodeType === 1 && x.nodeName === 'INPUT') { inp = x; return; }
+      for (const c of x.childNodes ?? []) findInput(c);
+    };
+    findInput((globalThis as any).document.body);
+    expect(inp, 'поле ввода имени в диалоге удаления').toBeTruthy();
+    act(() => { (reactProps(inp) as Record<string, (e: unknown) => void>).onChange({ target: { value: 'Новый чат' } }); });
     // Двойной тап «Удалить» — один DELETE (замок шапки держится до ответа)
     const confirm = findByText((globalThis as any).document.body, 'Удалить', true);
     expect(confirm, 'кнопка «Удалить» в диалоге').toBeTruthy();

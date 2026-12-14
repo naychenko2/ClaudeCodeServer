@@ -8,7 +8,9 @@ namespace ClaudeHomeServer.Services.Tasks;
 public static class AcceptanceRules
 {
     // Приводит список критериев к хранимому виду: обрезает текст, пустой текст — отказ,
-    // пустой Id получает «c{n}» (первый свободный), повтор Id — отказ.
+    // пустой Id получает «c{n}» (первый свободный), повтор Id — отказ. Covers приводятся
+    // той же NormalizeCovers (трим, отсечение пустых, дедупликация с сохранением порядка);
+    // сверка самих ссылок с эпиком — забота TaskManager (он знает эпик).
     public static List<AcceptanceCriterion> Normalize(IEnumerable<AcceptanceCriterion>? criteria)
     {
         var result = new List<AcceptanceCriterion>();
@@ -31,9 +33,80 @@ public static class AcceptanceRules
             }
             if (result.Any(r => r.Id == id))
                 throw new InvalidOperationException($"Повтор id критерия приёмки: «{id}».");
-            result.Add(new AcceptanceCriterion(id, text));
+            result.Add(new AcceptanceCriterion(id, text, NormalizeCovers(c.Covers)));
         }
         return result;
+    }
+
+    // Нормализация ссылок covers: трим, отсечение пустых, дедупликация с сохранением порядка
+    // первого вхождения. Пустой список (= все ссылки пустые) — null: критерий без трассировки.
+    private static List<string>? NormalizeCovers(List<string>? covers)
+    {
+        if (covers is null) return null;
+        var cleaned = covers.Select(x => x?.Trim() ?? "")
+            .Where(x => x.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        return cleaned.Count == 0 ? null : cleaned;
+    }
+
+    // Автокритерии финала (разрез §1): критерии финала = копия требований эпика (id совпадают,
+    // Covers=[свой id]) + ручной список, который ДОПОЛНЯЕТ, а не заменяет. Ручные критерии
+    // с id требований эпика отбрасываются: R-набор — проекция эпика, его текст и свидетельство
+    // живут в эпике (подмена R-копии здесь не меняет требование). Повторный id ручного
+    // критерия с R отсевается отсечением; остальные повторы отбракует Normalize.
+    public static List<AcceptanceCriterion> AssembleFinal(
+        IReadOnlyList<AcceptanceCriterion> epicCriteria, IReadOnlyList<AcceptanceCriterion>? manual)
+    {
+        var auto = epicCriteria.Select(r => new AcceptanceCriterion(r.Id, r.Text, [r.Id])).ToList();
+        var rest = (manual ?? []).Where(c => !IsEpicCopy(c)
+            && !epicCriteria.Any(r => r.Id == (c.Id?.Trim() ?? ""))).ToList();
+        return Normalize([.. auto, .. rest]);
+    }
+
+    // Делегат признака «Covers содержит свой Id»: единственный источник признака — модель
+    // (AcceptanceCriterion.IsEpicCopy, спина; root-сервисы читают его без ссылки на эту
+    // вертикаль, дефект 8fab024d), здесь он только чтобы вызовы внутри Tasks не менялись.
+    // Признак ставят два места, оба с Covers=[свой id]: AssembleFinal — автокопия требования
+    // эпика у финала (id совпадают); TeamWaveService — критерий шага штаба (id = id
+    // требования, Covers=[r], раздача волны). Маркер переживает удаление R из эпика:
+    // устаревшая копия узнаётся и после того, как id пропал из списка требований.
+    public static bool IsEpicCopy(AcceptanceCriterion c) => c.IsEpicCopy;
+
+    // Отсечение R-копий финала из входящего/хранящегося списка: и текущие (id ∈ требования
+    // эпика — клиент переслал эхо), и устаревшие (маркер IsEpicCopy). Остаток — ручная
+    // часть: её постановщик и человек меняют свободно, исполнитель — нет (см. SameCriteria).
+    public static List<AcceptanceCriterion> StripEpicCopies(
+        List<AcceptanceCriterion> incoming, IReadOnlyList<AcceptanceCriterion> epicCriteria)
+    {
+        var rIds = epicCriteria.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        return incoming.Where(c => !rIds.Contains(c.Id) && !IsEpicCopy(c)).ToList();
+    }
+
+    // Чистка висящих Covers при правке требований эпика (доработка 87442d59, вердикт R-1):
+    // ссылка на исчезнувшее требование снимается, критерий остаётся (покрытие просто снято),
+    // ссылки на существующие R не трогаются. Возвращает ТОТ ЖЕ список, если чистить нечего:
+    // вызывающий по ссылочному равенству решает, двигать ли UpdatedAt. Валидатор при этом
+    // не ослабляется: новая висячая ссылка во входящем Update по-прежнему отклоняется
+    // (TaskManager.ValidateCovers) — чистка относится только к ХРАНИМОМУ списку.
+    public static List<AcceptanceCriterion> StripDanglingCovers(
+        List<AcceptanceCriterion> criteria, IReadOnlyList<AcceptanceCriterion> epicCriteria)
+    {
+        var known = epicCriteria.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        var changed = false;
+        var result = new List<AcceptanceCriterion>(criteria.Count);
+        foreach (var c in criteria)
+        {
+            if (c.Covers is null || c.Covers.All(r => known.Contains(r)))
+            {
+                result.Add(c);
+                continue;
+            }
+            changed = true;
+            var cleaned = c.Covers.Where(r => known.Contains(r)).ToList();
+            result.Add(new AcceptanceCriterion(c.Id, c.Text, cleaned.Count == 0 ? null : cleaned));
+        }
+        return changed ? result : criteria;
     }
 
     // Добавляет свидетельства к существующим: по одному на критерий, повторное свидетельство
@@ -90,7 +163,36 @@ public static class AcceptanceRules
     }
 
     // Исполнитель не меняет критерии: совпадающий список допустим (клиенты шлют поля целиком).
-    // Сравнение по множеству пар (Id, Text), порядок не важен: иное порядок давал бы ложный отказ.
-    public static bool SameCriteria(IReadOnlyList<AcceptanceCriterion> a, IReadOnlyList<AcceptanceCriterion> b) =>
-        a.Count == b.Count && a.ToHashSet().SetEquals(b);
+    // Сравнение по множеству троек (Id, Text, Covers), порядок не важен: иное порядок давал бы
+    // ложный отказ. Covers — КАК МНОЖЕСТВА СТРОК: нормализация допускает разделитель внутри
+    // id (только трим), поэтому склейка списка с фиксированным разделителем объявляла РАЗНЫЕ
+    // множества равными — ссылка с разделителем внутри id и две отдельные ссылки склеивались
+    // в одну строку (доработка, ревью c7fe451e; разрез §1, инвариант И1: подмена ссылок
+    // исполнителем должна быть видна). Структурное сравнение по-прежнему игнорирует
+    // порядок и дубли.
+    public static bool SameCriteria(IReadOnlyList<AcceptanceCriterion> a, IReadOnlyList<AcceptanceCriterion> b)
+    {
+        if (a.Count != b.Count) return false;
+        // Точное сопоставление без переиспользования: каждый элемент `a` сопоставляется с
+        // уникальным элементом `b`; совпадение — эквивалентность, поэтому жадное выборочное
+        // сопоставление эквивалентно сравнению мультимножеств троек.
+        var pool = b.ToList();
+        foreach (var c in a)
+        {
+            var i = pool.FindIndex(d => d.Id == c.Id && d.Text == c.Text && SameCovers(c.Covers, d.Covers));
+            if (i < 0) return false;
+            pool.RemoveAt(i);
+        }
+        return true;
+    }
+
+    // Covers — множество строк: порядок и дубли внутри критерия не важны; null ≡ пустой
+    // список (NormalizeCovers пустой список в null превращает).
+    private static bool SameCovers(List<string>? a, List<string>? b) =>
+        CoverSet(a).SetEquals(CoverSet(b));
+
+    private static HashSet<string> CoverSet(List<string>? covers) =>
+        covers is null
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : covers.Distinct(StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
 }

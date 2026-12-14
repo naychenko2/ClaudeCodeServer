@@ -6,6 +6,7 @@
 // сперва снимает эту запись и только потом открывает чат — иначе в истории между
 // прошлым и новым чатом остался бы дубль, и «назад» из нового чата тратил бы лишнее
 // нажатие.
+import { beginSelfNav } from '../../lib/selfNav';
 
 /** Та часть window, которой пользуется шторка */
 export interface SwitcherWindow {
@@ -36,6 +37,10 @@ function popSheetRecord(win: SwitcherWindow, then?: () => void) {
   if (popping) return;
   popping = true;
   win.addEventListener('popstate', () => { popping = false; }, { once: true });
+  // M2-E2д-5: собственный обход — popstate не отменяет незавершённый вход.
+  // Запись шторки кладётся pushState с ТЕКУЩИМ href: адрес не меняется,
+  // маркер — без адреса сверки (см. lib/selfNav.ts).
+  beginSelfNav();
   win.history.back();
 }
 

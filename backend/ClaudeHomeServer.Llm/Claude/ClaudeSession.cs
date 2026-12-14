@@ -1015,6 +1015,10 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
     private int _turnMcpServerCount = -1;
     private long _turnPrevRunStopMs = -1;
     private long _turnRecallMemoryMs = -1;
+    // Пара усилия хода: сырое Session.Effort и значение после EffortFor, ушедшее в --effort.
+    // null — не запрашивалось/флаг не ставился; сброс — BeginStartTimings, пишет BuildArgs.
+    private string? _turnEffortRequested;
+    private string? _turnEffortApplied;
     private volatile IReadOnlyDictionary<string, long>? _turnSlowSections;
 
     private static long ElapsedMs(long fromTs) => (long)System.Diagnostics.Stopwatch.GetElapsedTime(fromTs).TotalMilliseconds;
@@ -1034,6 +1038,8 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         Volatile.Write(ref _turnMcpServerCount, -1);
         Volatile.Write(ref _turnPrevRunStopMs, -1);
         Volatile.Write(ref _turnRecallMemoryMs, -1);
+        Volatile.Write(ref _turnEffortRequested, null);
+        Volatile.Write(ref _turnEffortApplied, null);
         _turnSlowSections = null;
     }
 
@@ -1053,6 +1059,10 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
             // CP-M1: замер подбора личной памяти (пишется при сборке промпта из снимка
             // ContributorTimingsMs); -1 — вклада не было, null в паспорте, а не 0.
             RecallMemoryMs = N(Volatile.Read(ref _turnRecallMemoryMs)),
+            // B2: сырое усилие хода и то, что после EffortFor ушло в --effort; null — не
+            // запрашивали / флаг не ставился. Процесса не было (same-process ход) — тоже null.
+            EffortRequested = Volatile.Read(ref _turnEffortRequested),
+            EffortApplied = Volatile.Read(ref _turnEffortApplied),
             // Явный факт спавна этого хода: _turnSpawnTs ставит только NoteSpawn (единственный путь
             // запуска процесса), BeginStartTimings обнуляет. Не путать с SpawnToInitMs == null —
             // там «не спавняли» и «init не дошёл» смешаны в одно.
@@ -4215,7 +4225,15 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         // флаг не ставится, CLI берёт свой дефолт, как было до подмены. Подменять
         // неподдерживаемый провайдером уровень (напр. qwen3.8-27b не принимает «high») —
         // тоже здесь, без своей логики в OneShotClaudeRunner.
-        var effort = _providers?.EffortFor(EffectiveModel, Info.Effort);
+        var effortRequested = Info.Effort;
+        var effort = _providers?.EffortFor(EffectiveModel, effortRequested);
+        // Пара «запрошено × применено» — в паспорт хода (B2): подмена EffortFor видна только по
+        // их расхождению, а сырое Session.Effort само по себе подмену не доказывает. Пустое
+        // запрошенное пишем как null («не запрашивали»), пустое применённое — null («флага нет»).
+        Volatile.Write(ref _turnEffortRequested,
+            string.IsNullOrWhiteSpace(effortRequested) ? null : effortRequested);
+        Volatile.Write(ref _turnEffortApplied,
+            string.IsNullOrWhiteSpace(effort) ? null : effort);
         if (!string.IsNullOrEmpty(effort))
             args.AddRange(["--effort", effort!]);
 
@@ -7368,6 +7386,34 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         return string.IsNullOrEmpty(parent) || string.IsNullOrEmpty(folder) ? null : SafePath.Join(parent, folder);
     }
 
+    // Ранний вердикт на primary result (инцидент 14.12.2026, чат c5b96e2a): уточнение,
+    // УЖЕ впитавшееся в идущий ход (remove absorbed_mid_turn или user-запись в транскрипте
+    // прогона), хвост-продолжение не получит — доставлять ему нечего. Но вердикт эпизода
+    // выносился только tail'ом, окном ContinuationStartGrace (2 минуты) или финализацией
+    // прогона: result удерживался фолбэком (FallbackLlmSessionAdapter: «Primary задержан под
+    // живым журналом»), stdin держался ниже, а чат до конца окна висел в Working уже после
+    // показанного ответа — композер заблокирован. Поэтому сразу на result пробуем транскрипт
+    // и закрываем эпизод, но ТОЛЬКО когда все id доказаны «потреблёнными» формами
+    // (FindSteerConsumedIds): уточнение, стоящее в очереди CLI (queued_command), ещё ждёт
+    // ход-продолжение — его окно должно дожить. Вердикт внутри
+    // TryCompleteSteerDeliveryAsync атомарен: если эпизод закрыл параллельный tail, no-op.
+    // Вызывается из разбора result ДО решения об удержании stdin.
+    private async Task TryCloseConsumedSteerEpisodeAsync(CliRun run)
+    {
+        string[] ids;
+        lock (_steerEpisodeLock)
+        {
+            if (_acceptedSteers.IsEmpty) return;
+            ids = [.. _acceptedSteers.Keys];
+        }
+        var transcriptPath = TranscriptProbe.FindMainTranscriptExact(
+            HostProfileRootOfRun(), _runCwd ?? _rootPath, Info.ClaudeSessionId ?? "");
+        var consumed = TranscriptProbe.FindSteerConsumedIds(transcriptPath, ids);
+        // Часть id только в очереди (или не доказана вовсе) — эпизод не закрываем: окно живёт.
+        if (consumed.Count < ids.Length) return;
+        await TryCompleteSteerDeliveryAsync(run, tailRoot: null);
+    }
+
     // Ожидание хвоста после первичного result: окно старта продолжения (тот же
     // ContinuationStartGrace, что у ватчдога) — потом оставшиеся id закрываются Unproven ОДИН
     // раз. Ждём БЕЗ лока и БЕЗ права на исход: кто раньше — tail или таймер — решает атомарный
@@ -7869,25 +7915,35 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                             $"[ClaudeSession] Ход завершён, прогон доживает: фоновых задач {pendingCount}"
                             + (doneRun.PendingBgUnknown ? " (+неучтённые)" : ""));
                     }
-                    else if (HasUnprovenSteers())
+                    else
                     {
-                        // Неподтверждённые уточнения этого хода (W2-STDIN): их доставит
-                        // ход-продолжение сразу после этого result — ему нужен живой
-                        // permission-канал. Финализацию ХОДА это не держит: TurnTcs резолвится
-                        // ниже, как обычно (держать финализацию над вердиктом — владение
-                        // W3-JOURNAL); держится только прогон и его окно продолжения.
-                        doneRun.HeldForQueuedDelivery = true;
-                        Console.WriteLine(
-                            "[ClaudeSession] Ход завершён, stdin держим: уточнения хода ещё не доказаны");
+                        // Впитавшееся уточнение хвост-продолжение не получит — вердикт
+                        // выносится сразу на result (инцидент 14.12.2026, чат c5b96e2a), иначе
+                        // окно ContinuationStartGrace держало бы чат в Working после
+                        // показанного ответа. Недоставленные уведомления CLI раннему закрытию
+                        // мешают: их реестр снимает вердикт, а окно продолжения должно дожить.
+                        if (HasUnprovenSteers() && _transcriptTailer?.HasQueuedDeliveries() != true)
+                            await TryCloseConsumedSteerEpisodeAsync(run);
+                        if (HasUnprovenSteers())
+                        {
+                            // Неподтверждённые уточнения этого хода (W2-STDIN): их доставит
+                            // ход-продолжение сразу после этого result — ему нужен живой
+                            // permission-канал. Финализацию ХОДА это не держит: TurnTcs резолвится
+                            // ниже, как обычно (держать финализацию над вердиктом — владение
+                            // W3-JOURNAL); держится только прогон и его окно продолжения.
+                            doneRun.HeldForQueuedDelivery = true;
+                            Console.WriteLine(
+                                "[ClaudeSession] Ход завершён, stdin держим: уточнения хода ещё не доказаны");
+                        }
+                        else if (_transcriptTailer?.HasQueuedDeliveries() == true)
+                        {
+                            // Окно старта продолжения — ContinuationStartGrace (stdin открыт); не
+                            // начнётся — ватчдог погасит процесс молча
+                            doneRun.HeldForQueuedDelivery = true;
+                            Console.WriteLine("[ClaudeSession] Ход завершён, stdin держим: в очереди CLI недоставленное уведомление");
+                        }
+                        else CloseStdin(doneRun);
                     }
-                    else if (_transcriptTailer?.HasQueuedDeliveries() == true)
-                    {
-                        // Окно старта продолжения — ContinuationStartGrace (stdin открыт); не
-                        // начнётся — ватчдог погасит процесс молча
-                        doneRun.HeldForQueuedDelivery = true;
-                        Console.WriteLine("[ClaudeSession] Ход завершён, stdin держим: в очереди CLI недоставленное уведомление");
-                    }
-                    else CloseStdin(doneRun);
                     doneRun.TurnTcs.TrySetResult();
                 }
                 // Окно конца эпизода уточнения — после любой ветви, оставившей непрощённые id

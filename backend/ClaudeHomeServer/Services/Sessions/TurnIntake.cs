@@ -4,6 +4,7 @@ using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Prompts;
+using Microsoft.AspNetCore.SignalR;
 
 namespace ClaudeHomeServer.Services.Sessions;
 
@@ -263,10 +264,16 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                 // нарушенном состоянии. Проверка предварительная — точная (под PendingLock)
                 // остаётся в EnqueuePendingAsync, конкурентная постановка между ними лишь
                 // вернёт тот же отказ на шаг позже.
+                // Отказ — HubException, а не InvalidOperationException: SignalR доносит до
+                // клиента текстом только HubException, да ещё и с маркером «HubException: »
+                // (SessionHub.cs:115-121). Обычное исключение доезжает общей ошибкой invoke
+                // без причины, и фронт классифицирует такой отказ как «исход неизвестен»
+                // (карточка «не подтверждено» вместо текстового возврата реплики) —
+                // дефект fc21270f.
                 lock (entry.PendingLock)
                 {
                     if (entry.Pending.Count >= PendingQueueService.MaxPendingPerSession)
-                        throw new InvalidOperationException(
+                        throw new HubException(
                             $"В очереди чата уже {PendingQueueService.MaxPendingPerSession} сообщений — дождитесь, пока она разберётся");
                 }
 
@@ -277,7 +284,9 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                     agentDepth: 0, kind: PendingKind.User, attachedPaths: attachedPaths, mode: mode,
                     senderUserId: senderUserId);
                 if (enqueued is SendAndWaitResult.QueueFull f)
-                    throw new InvalidOperationException(
+                    // Тот же отказ, что в предварительной проверке, — тот же тип и текст
+                    // (см. комментарий к HubException выше): гонка не меняет контракт клиенту.
+                    throw new HubException(
                         $"В очереди чата уже {f.Limit} сообщений — дождитесь, пока она разберётся");
                 // Ход прерываем ТОЛЬКО там, где ожидание его конца бессмысленно:
                 //  • Waiting — ход стоит на запросе разрешения/вопросе к человеку и сам не

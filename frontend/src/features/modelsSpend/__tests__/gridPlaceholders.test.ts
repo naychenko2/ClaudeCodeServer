@@ -63,15 +63,14 @@ const subCand = (over: Partial<PlanCandidateDto> = {}): PlanCandidateDto => ({
   kind: 'subscription', key: 'work', displayName: 'Рабочая', ...over,
 });
 
-// Карточка есть у deepseek; у glm и work — нет. Провайдеры deepseek и glm каталогу
-// известны, kimi — выбыл
+// Карточка есть у deepseek; у glm и work — нет. Живой источник (каталог + настроен):
+// deepseek и glm; kimi — выключен (на проде пустой ApiKey, хотфикс SUB-2KEY §2)
 const opts = (over: Partial<Parameters<typeof gridPlaceholders>[0]> = {}) => ({
   plansKnown: true,
   providerPlans: [] as PlanForecastDto[],
-  subscriptionPlans: [] as PlanForecastDto[],
   candidates: [] as PlanCandidateDto[],
   hasProviderCard: (p: PlanForecastDto) => p.key === 'deepseek',
-  hasProvider: (providerKey: string) => providerKey === 'deepseek' || providerKey === 'glm' || providerKey === 'claude',
+  isProviderLive: (providerKey: string) => providerKey === 'deepseek' || providerKey === 'glm',
   hasSubCard: (k: string) => k === 'max5x',
   ...over,
 });
@@ -81,14 +80,13 @@ describe('gridPlaceholders — список заглушек сетки (Ф2)', 
     const list = gridPlaceholders(opts({
       plansKnown: false,
       providerPlans: [provPlan()],
-      subscriptionPlans: [subPlan({ key: 'ghost' })],
       candidates: [subCand()],
     }));
     expect(list).toEqual([]);
   });
 
   it('планы ответили пустым списком — осиротевших заглушек нет', () => {
-    const list = gridPlaceholders(opts({ providerPlans: [], subscriptionPlans: [], candidates: [] }));
+    const list = gridPlaceholders(opts({ providerPlans: [], candidates: [] }));
     expect(list).toEqual([]);
   });
 
@@ -105,20 +103,25 @@ describe('gridPlaceholders — список заглушек сетки (Ф2)', 
     expect(list).toEqual([]);
   });
 
-  it('план аккаунта без карточки при известном провайдере — «Нет карточки аккаунта…»', () => {
+  it('план аккаунта живого провайдера без карточки — «Нет карточки аккаунта…»', () => {
     const list = gridPlaceholders(opts({ providerPlans: [provPlan({ key: 'glm#2', providerKey: 'glm' })] }));
     expect(list).toHaveLength(1);
-    expect(list[0].providerGone).toBe(false);
     expect(placeholderHint(list[0])).toBe(
       'Нет карточки аккаунта — по нему не пришли окна и баланс. План сохранён: дату и сумму оплаты показываем.',
     );
   });
 
-  it('план выбывшего провайдера — «Провайдер недоступен.»', () => {
-    const list = gridPlaceholders(opts({ providerPlans: [provPlan({ key: 'kimi#2', providerKey: 'kimi' })] }));
-    expect(list).toHaveLength(1);
-    expect(list[0].providerGone).toBe(true);
-    expect(placeholderHint(list[0])).toBe('Провайдер недоступен.');
+  // Хотфикс SUB-2KEY §2: провайдер без живого источника (выключен — kimi на проде,
+  // или выбыл из каталога) — плана в полосе квот нет: аккаунтов у него нет,
+  // карточка была бы пустой. План остаётся данными оплаты, не карточкой квоты
+  it('план провайдера без живого источника — заглушки нет', () => {
+    const list = gridPlaceholders(opts({
+      providerPlans: [
+        provPlan({ key: 'kimi', providerKey: 'kimi' }),
+        provPlan({ key: 'gone#2', providerKey: 'gone' }),
+      ],
+    }));
+    expect(list).toEqual([]);
   });
 
   it('карточка одного аккаунта не закрывает заглушку другого: соединение по точному ключу', () => {
@@ -126,13 +129,6 @@ describe('gridPlaceholders — список заглушек сетки (Ф2)', 
     expect(list).toHaveLength(1);
     expect(list[0].kind).toBe('orphanPlan');
     expect(list[0].key).toBe('deepseek#2');
-  });
-
-  it('план подписки без снимков → noSnapshots; план с карточкой — без заглушки', () => {
-    const list = gridPlaceholders(opts({ subscriptionPlans: [subPlan({ key: 'ghost' }), subPlan()] }));
-    expect(list).toHaveLength(1);
-    expect(list[0].kind).toBe('noSnapshots');
-    expect(list[0].key).toBe('ghost');
   });
 
   it('кандидат подписки без карточки → candidate; кандидат-провайдер игнорируется', () => {
@@ -297,18 +293,24 @@ describe('QuotasTab · денежный провайдер — карточка 
     expect(joined(c)).not.toContain('Провайдер недоступен');
   });
 
-  it('план провайдера без карточки — пунктирная заглушка «Провайдер недоступен» с «Удалить план»', async () => {
+  // Хотфикс SUB-2KEY §2: план выключенного провайдера (kimi — в конфиге пустой ApiKey)
+  // и план выбывшей подписки пула (claude-api) карточки в полосе квот не получают
+  it('планы без живого источника — карточек в полосе нет', async () => {
     const c = await renderTab();
     await settle();
     plansGates[0].resolve({
       analyticsAvailable: true,
-      plans: [provPlan({ key: 'kimi', displayName: 'Kimi', reason: 'billing_key_gone', requiresConfirmation: true })],
+      plans: [
+        provPlan({ key: 'kimi', displayName: 'Kimi' }),
+        subPlan({ key: 'claude-api', displayName: 'Claude API' }),
+      ],
       candidates: [],
     } satisfies PlansResponse);
     await settle();
     const text = joined(c);
-    expect(text).toContain('Kimi');
-    expect(text).toContain('Провайдер недоступен');
-    expect(text).toContain('Удалить план');
+    expect(text).not.toContain('Kimi');
+    expect(text).not.toContain('Claude API');
+    expect(text).not.toContain('Провайдер недоступен');
+    expect(text).not.toContain('Нет снимков квоты');
   });
 });

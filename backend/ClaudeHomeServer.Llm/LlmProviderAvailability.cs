@@ -78,9 +78,18 @@ public class LlmProviderAvailability(LlmProviderRegistry providers, ClaudeSubscr
     // ход провести есть куда, серой строку делать нечего. Выключенный провайдер и провайдер
     // без аккаунтов не исчерпаны — им нечем ходить, в каталоге моделей их нет.
     //
-    // claude исчерпан, только если исчерпаны ВСЕ включённые подписки пула (All содержит лишь
-    // включённые); пустой пул — локальный вход, тогда решает пометка IsExhausted("claude").
-    // Auth-dead не учитываем: это не лимит, и человеку это другая подсказка.
+    // claude исчерпан, только когда НИ ОДНА запись пула не обслужит ход НИ ОДНИМ маршрутом
+    // (All содержит лишь включённые). У записи с резервным API-ключом (HasFallbackApiKey)
+    // это ResolveRoute(key) is null — мертвы ОБА маршрута: OAuth-окно/токен и резервный
+    // ключ; живой резерв — НЕ исчерпание (инцидент прод-14.12: OAuth-окно claude-1
+    // исчерпано, ходы реально идут по FallbackApiKey, а providerLimits красил все модели
+    // Claude серыми в композере). Записи БЕЗ резервного ключа ведут себя ровно как прежде —
+    // по пометке исчерпания (IsExhausted). Пустой пул — локальный вход, тогда решает
+    // пометка IsExhausted("claude"). Auth-dead не учитываем: это не лимит, и человеку
+    // это другая подсказка.
+    //
+    // Срок сброса — самый ранний из сроков, когда какой-то маршрут оживёт сам: сброс
+    // OAuth-окна (легаси-пометка) либо сброс API-маршрута (TTL MarkApiExhausted).
     //
     // Чтение без блокировок: реестр пауз и пул — ConcurrentDictionary, блок собирается ОДНИМ
     // снимком на запрос (и хеш отпечатка, и тело ответа берут этот же словарь).
@@ -95,10 +104,10 @@ public class LlmProviderAvailability(LlmProviderRegistry providers, ClaudeSubscr
                 result[LlmCapabilitiesCatalog.Claude.Provider] =
                     AsOffset(pool.ExhaustedUntilUtc(ClaudeSubscriptionPool.PrimaryKey));
         }
-        else if (subs.All(s => pool.IsExhausted(s.Key)))
+        else if (subs.All(s => ClaudeSubDead(s.Key)))
         {
             result[LlmCapabilitiesCatalog.Claude.Provider] =
-                Earliest(subs.Select(s => AsOffset(pool.ExhaustedUntilUtc(s.Key))));
+                Earliest(subs.Select(s => AsOffset(SubRouteRevivalUntil(s.Key))));
         }
 
         if (health is not null)
@@ -114,6 +123,29 @@ public class LlmProviderAvailability(LlmProviderRegistry providers, ClaudeSubscr
         }
 
         return result;
+    }
+
+    // Запись мертва прямо сейчас: с резервным API-ключом — ход не обслужит НИ ОДНИМ
+    // маршрутом (ResolveRoute null: OAuth-окно/токен и резервный ключ мертвы); без
+    // резервного — пометка исчерпания, как прежде (хотфикс SUB-2KEY: живой резервный
+    // API-маршрут — не исчерпание, ход по нему реально идёт).
+    private bool ClaudeSubDead(string key)
+        => pool.HasFallbackApiKey(key)
+            ? pool.ResolveRoute(key) is null
+            : pool.IsExhausted(key);
+
+    // Самый ранний срок, когда какой-то маршрут записи оживёт сам: сброс OAuth-окна
+    // (легаси-пометка) либо сброс API-маршрута (TTL). auth-dead срока не имеет и не
+    // считается — маршрут сам не воскреснет. У записи без резервного срок — прежний:
+    // ExhaustedUntilUtc.
+    private DateTime? SubRouteRevivalUntil(string key)
+    {
+        if (!pool.HasFallbackApiKey(key)) return pool.ExhaustedUntilUtc(key);
+        var oauth = pool.ExhaustedUntilUtc(key);
+        var api = pool.ApiExhaustedUntilUtc(key);
+        if (oauth is null) return api;
+        if (api is null) return oauth;
+        return oauth.Value < api.Value ? oauth : api;
     }
 
     private static DateTimeOffset? AsOffset(DateTime? utc)

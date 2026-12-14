@@ -123,25 +123,35 @@ test('диплинк: #/specialties открывает каталог, стро�
   await page.locator('[data-testid="studio-area-chip"]').hover();
   await page.getByRole('button', { name: 'Поиск по специальностям' }).click();
   await expect(page.getByPlaceholder('Найти специальность')).toBeVisible();
-  // Окно рельса — 8 строк (М1): «Показать ещё» раскрывает полный каталог,
-  // строки и аватарки ниже считаются по раскрытому окну (ожидание > 9)
-  const more = page.getByRole('button', { name: /Показать ещё/ });
-  await expect(more, '«Показать ещё» не появилось — окно строк не собрано').toBeVisible({ timeout: 10_000 });
-  await more.click();
+  // Окно рельса — 8 строк (М1): «Показать ещё» рисуется, только если в
+  // каталоге БОЛЬШЕ 8 строк, а после раскрытия окно показывает весь каталог.
+  // Тест независим от объёма данных стенда (хвост D вердикта 1e3aeb02): при
+  // ≤ 8 специальностях кнопки нет, нижние границы строк и аватарок берутся
+  // по отрисованному.
   const rows = page.getByTestId('specialty-row');
-  await expect.poll(async () => rows.count(), { message: 'каталог ролей отрисован' }).toBeGreaterThan(9);
+  await expect(rows.first(), 'каталог ролей отрисован').toBeVisible();
+  const more = page.getByRole('button', { name: /Показать ещё/ });
+  if (await more.isVisible().catch(() => false)) {
+    await more.click();
+    await expect.poll(async () => rows.count(), { message: 'после «Показать ещё» каталог раскрыт' }).toBeGreaterThan(8);
+  }
 
-  // Аватарки специальностей: у строк — <img> из assets/specialties, все реально загрузились
-  await expect.poll(async () => page.evaluate(() =>
-    Array.from(document.images).filter(i => /\/assets\/[^/]+\.jpg/.test(i.currentSrc) && i.naturalWidth > 0).length,
-  ), { message: 'картинки ролей загружены' }).toBeGreaterThan(9);
+  // Аватарки специальностей: ВСЕ <img> из assets/specialties в DOM загружены
+  // (naturalWidth > 0) — и битых нет, и число не зависит от объёма стенда
+  // (встроенные специальности идут с jpg из комплекта продукта)
+  await expect.poll(async () => page.evaluate(() => {
+    const jpgs = Array.from(document.images).filter(i => /\/assets\/[^/]+\.jpg/.test(i.currentSrc));
+    return jpgs.length > 0 && jpgs.every(i => i.naturalWidth > 0);
+  }), { message: 'все аватарки ролей загружены' }).toBe(true);
 
   const broken = await page.evaluate(() =>
     Array.from(document.images)
       .filter(i => /\/assets\/[^/]+\.jpg/.test(i.currentSrc) && i.complete && i.naturalWidth === 0)
       .map(i => i.currentSrc));
   expect(broken, 'битых картинок ролей нет').toEqual([]);
-  expect(jpg.length, 'запросы картинок ролей ушли').toBeGreaterThan(9);
+  // Журнал живой: хотя бы один запрос картинки ушёл — порог без привязки
+  // к числу строк стенда (сильную проверку держат «все загружены» и 200)
+  expect(jpg.length, 'запросы картинок ролей ушли').toBeGreaterThanOrEqual(1);
   expect(jpg.filter(j => j.status !== 200), 'все картинки ролей отданы 200').toEqual([]);
   assertNoConsoleErrors(errors);
 });

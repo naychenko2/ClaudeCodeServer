@@ -367,7 +367,14 @@ export function PanelShell({
         // Левая зона — две ячейки в одной обёртке (обёртка ОДНА: gap шапки не
         // удваивается, пустые ячейки шириной 0): статическая (restVisible — чип
         // панели, виден в покое, М1/дефект 61dc32b2) и гаснущая (переключатели
-        // вида — проявляются по наведению, как и раньше)
+        // вида — проявляются по наведению, как и раньше).
+        // Зазор между ячейками НУЛЕВОЙ и это осознанно (хвост B вердикта
+        // 1e3aeb02): обе зоны одновременно не заселены — единственные
+        // restVisible-потребители (PersonasRail, SpecialtiesStudioPage) имеют
+        // по одному слоту, side="left" без restVisible — в других панелях.
+        // Если потребитель когда-нибудь заселит обе ячейки, обёртке нужен
+        // gap: 4 — gap сейчас расширил бы leading на 4 px у ВСЕХ панелей,
+        // включая те, что обе ячейки держат пустыми.
         leading={<div style={{ flex: '0 1 auto', minWidth: 0, display: 'flex', alignItems: 'center' }}>
           <div ref={setSlotLeftStaticEl} draggable={false} onDragStart={e => e.preventDefault()}
             style={{ flex: '0 1 auto', minWidth: 0, display: 'flex', alignItems: 'center', gap: 4 }} />

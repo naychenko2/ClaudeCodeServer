@@ -1,4 +1,4 @@
-import { useContext, type ReactNode } from 'react';
+import { useContext, useEffect, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { PanelHeaderSlotContext } from './panelHeaderSlotContext';
 
@@ -35,7 +35,12 @@ import { PanelHeaderSlotContext } from './panelHeaderSlotContext';
 //   но во вложенных списках-виджетах слот использовать не стоит;
 // - шапки может не быть (мобильный стек, сайдбар без PanelShell). Тогда слот
 //   молча ничего не рендерит — проверяй useHasPanelHeader() и рисуй вариант
-//   контролов в теле панели.
+//   контролов в теле панели;
+// - restVisible достанется только оболочке PanelShell: ручные провайдеры шапки
+//   (MobilePluginScreen, VideoCenter) статической зоны не имеют (elLeftStatic:
+//   null) — портал там молча рендерит null, и предохранитель useHasPanelHeader()
+//   этот случай НЕ покрывает (hasHeader там true). В dev-режиме на этом месте
+//   срабатывает предупреждение в консоль (эффект в конце компонента).
 
 export function PanelHeaderSlot({ children, side = 'right', pinned = false, restVisible = false }: {
   children: ReactNode;
@@ -47,7 +52,9 @@ export function PanelHeaderSlot({ children, side = 'right', pinned = false, rest
   // за названием панели), controlsFade PanelShell её не гаснет. Для чипа панели
   // (М1 docs/mockups/personas-rail: чип области виден всегда, скрыты только
   // поиск/фильтр — дефект 61dc32b2). Ряд нейтральных иконок так закреплять не
-  // надо — шапка в покое должна оставаться чистой.
+  // надо — шапка в покое должна оставаться чистой. Только оболочка PanelShell:
+  // у ручного провайдера без elLeftStatic портал молча рендерит null (в dev
+  // скажет предупреждение — см. эффект внизу).
   restVisible?: boolean;
   // true — контролы закреплены: видны всегда, а не только пока курсор на карточке.
   // Только для ГЛАВНОГО действия панели (одна залитая кнопка «+ …»); ряд
@@ -55,7 +62,24 @@ export function PanelHeaderSlot({ children, side = 'right', pinned = false, rest
   // чистой. Сильнее side и restVisible: закреплённая зона всегда справа.
   pinned?: boolean;
 }) {
-  const { el, elLeft, elLeftStatic, elPinned } = useContext(PanelHeaderSlotContext);
+  const { hasHeader, el, elLeft, elLeftStatic, elPinned } = useContext(PanelHeaderSlotContext);
   const target = pinned ? elPinned : restVisible ? elLeftStatic : side === 'left' ? elLeft : el;
+  // Dev-предохранитель (хвост A вердикта 1e3aeb02): restVisible без статической
+  // зоны — API-ловушка для будущих потребителей. useHasPanelHeader() её не
+  // ловит: у ручных провайдеров (MobilePluginScreen, VideoCenter) hasHeader
+  // true, а elLeftStatic null, и портал молча рендерит null. Предупреждение
+  // отложено таском и снимается cleanup'ом на следующем рендере: в настоящем
+  // PanelShell зона приезжает через ref на кадр позже, и null при первом
+  // рендере — норма (сигнал — только если зона так и не появилась).
+  useEffect(() => {
+    if (!import.meta.env.DEV || !restVisible || !hasHeader || elLeftStatic) return;
+    const id = setTimeout(() => {
+      console.warn('[panel-header-slot] restVisible без статической левой зоны '
+        + '(elLeftStatic: null) — контролы не отрендерятся. restVisible работает '
+        + 'только в оболочке PanelShell; у ручного провайдера шапки рисуй '
+        + 'контролы в теле панели.');
+    }, 0);
+    return () => clearTimeout(id);
+  }, [restVisible, hasHeader, elLeftStatic]);
   return target ? createPortal(children, target) : null;
 }

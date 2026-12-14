@@ -13,7 +13,9 @@
 // — снять setLoadError(null) при успешной загрузке → падает кейс ретрая
 //   (вердикт 9847e6d0, кандидат 1);
 // — сохранять устаревший selectedKey после исчезновения строки → падает
-//   кейс отката выбора.
+//   кейс отката выбора;
+// — всегда сбрасывать выбор на первую строку (return first) → падает кейс
+//   «строка есть — выбор пережил перезагрузку» (ревью f8fa8ffc, хвост).
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
 import type { Project } from '../../types';
@@ -178,6 +180,32 @@ describe('секция «Процессы» карточки проекта: в�
     expect(fresh[0].getAttribute('data-scope')).toBe('global');
     expect(fresh[0].getAttribute('data-selected')).toBe('true');
     expect(allText(container)).toContain('Своих процессов в проекте пока нет');
+  });
+
+  // Ревью f8fa8ffc (minor, хвост): противоположный кейсу отката — строка НЕ
+  // исчезла, и выбор обязан пережить перечитывание. Мутация `return first`
+  // (всегда сбрасывать) краснит именно этот кейс.
+  it('строка всё ещё в списке: выбор пережил перезагрузку', async () => {
+    vi.mocked(workflowTemplatesApi.listTemplates).mockResolvedValue([globalFull, projectOwn]);
+    const container = mountSection();
+    await flush();
+    const rows = collect('project-template-row', container);
+    expect(rows).toHaveLength(2);
+    await click(rows[1]);
+    expect(rows[1].getAttribute('data-selected')).toBe('true');
+
+    // Закрытие окна тихо перечитывает список (load(true)); строка никуда
+    // не делась — подсветка остаётся на второй
+    const open = findNodeByAttr(container, 'data-testid', 'open-templates-window');
+    expect(open, 'нет кнопки «Открыть в окне»').toBeTruthy();
+    await click(open!);
+    const close = findNodeByAttr(bodyRoot(), 'aria-label', 'Закрыть');
+    expect(close, 'нет крестика окна').toBeTruthy();
+    await click(close!);
+    const fresh = collect('project-template-row', container);
+    expect(fresh).toHaveLength(2);
+    expect(fresh[1].getAttribute('data-selected'), 'выбор пережил перезагрузку').toBe('true');
+    expect(fresh[0].getAttribute('data-selected'), 'первая строка не подсвечена').toBe(null);
   });
 
   it('сводка аккордеона: «N шаблон/шаблона/шаблонов» по числу шаблонов области', async () => {

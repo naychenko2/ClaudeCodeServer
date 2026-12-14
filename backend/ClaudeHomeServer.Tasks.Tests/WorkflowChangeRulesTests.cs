@@ -67,6 +67,56 @@ public class WorkflowChangeRulesTests
         WorkflowChangeRules.Fingerprint(gatesA).Should().Be(WorkflowChangeRules.Fingerprint(gatesB));
     }
 
+    // ─── B1b (фича 446f75cc): отпечаток не сдвинулся после правок шага ────────────────
+
+    // Контрольная строка: вычислена ДО правок B1b (NoVerdict в CloneRoute, словарь
+    // исходов в снимке) по коду до правок. Отпечаток маршрута обязан равняться ей:
+    // правки шага не трогают WorkflowChangeRules.Fingerprint.
+    private const string KontrolFingerprint = "b9990b24dec8f4e91089a4b7d9ce4aed1c847f75d1256713f494e2a1f6b3c0d2";
+
+    private static FeatureWorkflow Kontrol() => new()
+    {
+        TemplateId = "fp-kontrol",
+        Scope = "global",
+        ConfirmedVersion = 3,
+        Stages =
+        [
+            new RouteStage { Id = "plan", Role = TaskRoles.Plan, After = [],
+                Show = true, Approval = true, Executor = WorkflowStageExecutors.Staff },
+            new RouteStage { Id = "search", Role = TaskRoles.Review, After = ["plan"],
+                NoVerdict = true, Title = "поиск" },
+        ],
+        Skipped = ["qa"],
+    };
+
+    [Fact]
+    public void Fingerprint_КонтрольнаяСтрока_ПравкиB1bNeIzmenili()
+    {
+        WorkflowChangeRules.Fingerprint(Kontrol()).Should().Be(KontrolFingerprint,
+            "контрольная строка вычислена до правок B1b: NoVerdict в CloneRoute и словарь исходов в снимке не должны сдвигать отпечаток маршрута");
+        // NoVerdict и Title в состав отпечатка не входят: их изменение не двигает отпечаток.
+        var noFlag = Kontrol();
+        noFlag.Stages[1].NoVerdict = null;
+        noFlag.Stages[1].Title = null;
+        WorkflowChangeRules.Fingerprint(noFlag).Should().Be(KontrolFingerprint);
+    }
+
+    // Правка текстов и словаря шаблона не меняет отпечаток маршрута: словарь в RouteStage
+    // не переносится вовсе (контракт v1 §1), а имя этапа (Title) в отпечаток не входит.
+    // Мандат с тем же BaseFingerprint остаётся действующим.
+    [Fact]
+    public void Covers_ПравкаТекстовШаблона_НеСдвигаетМандат()
+    {
+        var before = Kontrol();
+        var after = Kontrol();
+        after.Stages[1].Title = "поиск (уточнённый)";
+
+        WorkflowChangeRules.Fingerprint(after).Should().Be(WorkflowChangeRules.Fingerprint(before),
+            "имя не входит в отпечаток: правка текстов шаблона не меняет маршрут");
+        WorkflowChangeRules.Covers(Mandate(before), before, after, delegated: false, DateTime.UtcNow)
+            .Should().BeTrue("мандат с тем же BaseFingerprint покрывает: маршрут не сдвинулся");
+    }
+
     // ─── Check: запреты §4 ──────────────────────────────────────────────────────────
 
     [Fact]

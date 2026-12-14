@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.Json;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Tasks;
@@ -1199,5 +1200,180 @@ public class TaskManagerWorkflowTests : IDisposable
 
         _tasks.GetById(step.Id)!.Stage!.OnReportPrompt.Should().Be("старый текст",
             "источник текста — слепок задачи на момент создания, не текущий шаблон");
+    }
+
+    // ─── Словарь вариантов в снимке (фича 446f75cc, контракт v1 §1/§3, B1b) ─────────────
+
+    // Шаблон с текстами исходов: step (без линии — накрывает обе), поиск (NoVerdict=true)
+    // и обычный ревью. Два review одной группы (Role, Lane) — у каждого свой Title
+    // (WorkflowRules.ValidateTitleGroups).
+    private WorkflowTemplate TemplateWithOutcomes() => new()
+    {
+        Name = "исходы",
+        Stages =
+        [
+            new() { Role = TaskRoles.Plan },
+            new() { Role = TaskRoles.Step, OnReportPrompt = "общий шаг",
+                OnReportPromptsByOutcome = new()
+                {
+                    [WorkflowRules.OutcomeDone] = "шаг сдан",
+                    [WorkflowRules.OutcomeReworkDone] = "доработка сдана",
+                } },
+            new() { Id = "search", Role = TaskRoles.Review, Title = "Поиск", NoVerdict = true,
+                OnReportPrompt = "общий поиск",
+                OnReportPromptsByOutcome = new() { [WorkflowRules.OutcomeSearch] = "поиск завершён" } },
+            new() { Id = "review", Role = TaskRoles.Review, Title = "Проверка",
+                OnReportPrompt = "общий ревью",
+                OnReportPromptsByOutcome = new()
+                {
+                    [WorkflowRules.OutcomeAccepted] = "принято",
+                    [WorkflowRules.OutcomeReturned] = "возвращено",
+                } },
+        ],
+    };
+
+    // Маршрут шаблона выше: у этапа поиска заморожен флаг, id равны id шаблона.
+    private FeatureWorkflow OutcomeRoute(WorkflowTemplate saved) => new()
+    {
+        TemplateId = saved.Id, Scope = "global",
+        Stages =
+        [
+            new RouteStage { Id = "plan", Role = TaskRoles.Plan },
+            new RouteStage { Id = "step", Role = TaskRoles.Step, After = ["plan"] },
+            new RouteStage { Id = "search", Role = TaskRoles.Review, After = ["step"], NoVerdict = true },
+            new RouteStage { Id = "review", Role = TaskRoles.Review, After = ["step"] },
+        ],
+        ConfirmedVersion = saved.Version, ConfirmedAt = DateTime.UtcNow,
+    };
+
+    // c1: снимок несёт словарь — отдельный экземпляр, а не ссылку на шаблон: обе линии step,
+    // поиск и ревью; правка словаря шаблона в том же экземпляре снимок не меняет; старый
+    // снимок без поля читается как «не задан» и в JSON не сериализуется.
+    [Fact]
+    public void Create_СнимокВарианты_НезависимаяКопия()
+    {
+        var saved = _store.Save(TemplateWithOutcomes(), WorkflowTemplateScope.Global);
+        var epic = _tasks.Create(null, Owner, new CreateTaskRequest("фича", Role: TaskRoles.Feature));
+        _tasks.ConfirmWorkflow(epic.Id, OutcomeRoute(saved), source: WorkflowConfirmationSources.Human)
+            .Should().NotBeNull();
+
+        TaskItem NewTask(string title, string role, string? lane = null, string? stageId = null,
+            string? stepRef = null) =>
+            _tasks.Create(null, Owner, new CreateTaskRequest(title,
+                FeatureId: epic.Id, Role: role, Lane: lane, StageId: stageId, StepRef: stepRef));
+
+        var stepBack = NewTask("шаг бэк", TaskRoles.Step, lane: "back", stepRef: "S1");
+        var stepFront = NewTask("шаг фронт", TaskRoles.Step, lane: "front", stepRef: "S2");
+        var search = NewTask("поиск", TaskRoles.Review, stageId: "search");
+        var review = NewTask("ревью", TaskRoles.Review, stageId: "review");
+
+        // Снимок несёт словарь — обе линии step, поиск и ревью.
+        stepBack.Stage!.OnReportPromptsByOutcome!["done"].Should().Be("шаг сдан");
+        stepBack.Stage.OnReportPromptsByOutcome!["rework_done"].Should().Be("доработка сдана");
+        stepFront.Stage!.OnReportPromptsByOutcome!["done"].Should().Be("шаг сдан");
+        search.Stage!.OnReportPromptsByOutcome!["search"].Should().Be("поиск завершён");
+        review.Stage!.OnReportPromptsByOutcome!["accepted"].Should().Be("принято");
+        review.Stage.OnReportPromptsByOutcome!["returned"].Should().Be("возвращено");
+
+        // Отдельный экземпляр, не тот же объект, что у шаблона (каст к object —
+        // словарное утверждение FluentAssertions не несёт проверки идентичности ссылки).
+        var fresh = _store.Get(saved.Id, WorkflowTemplateScope.Global)!;
+        ((object)stepBack.Stage.OnReportPromptsByOutcome!).Should().NotBeSameAs(
+            (object)fresh.Stages.Single(s => s.Role == TaskRoles.Step).OnReportPromptsByOutcome!);
+        ((object)search.Stage.OnReportPromptsByOutcome!).Should().NotBeSameAs(
+            (object)fresh.Stages.Single(s => s.Id == "search").OnReportPromptsByOutcome!);
+        ((object)review.Stage.OnReportPromptsByOutcome!).Should().NotBeSameAs(
+            (object)fresh.Stages.Single(s => s.Id == "review").OnReportPromptsByOutcome!);
+
+        // «Тот же самый экземпляр»: стор при каждом чтении отдаёт глубокую копию
+        // (WorkflowTemplateStore.Get), поэтому алиасинг виден только через шов — снимку
+        // передаётся свой экземпляр шаблона и правит его словарь на месте. Снимок
+        // обязан остаться нетронутым (контракт v1 §1: глубокая копия, не ссылка).
+        var held = _store.Get(saved.Id, WorkflowTemplateScope.Global)!;
+        _tasks.SnapshotTemplateOverride = held;
+        try
+        {
+            var step2 = NewTask("шаг через шов", TaskRoles.Step, stepRef: "S3");
+            var heldStep = held.Stages.Single(s => s.Role == TaskRoles.Step);
+            ((object)step2.Stage!.OnReportPromptsByOutcome!).Should().NotBeSameAs(
+                (object)heldStep.OnReportPromptsByOutcome!, "снимок несёт копию, а не ссылку на экземпляр шаблона");
+            heldStep.OnReportPromptsByOutcome!["done"] = "изменён в том же экземпляре";
+            step2.Stage.OnReportPromptsByOutcome!["done"].Should().Be("шаг сдан",
+                "правка словаря шаблона в том же экземпляре не трогает снимок (контракт v1 §1)");
+        }
+        finally
+        {
+            _tasks.SnapshotTemplateOverride = null;
+        }
+
+        // Старый снимок без поля: читается как «не задан»; null-поле не сериализуется
+        // (WhenWritingNull — формат старых записей и бэкапа не меняется).
+        var old = JsonSerializer.Deserialize<StageSnapshot>(
+            """{"TemplateId":"t","TemplateVersion":1,"Role":"step","StageId":"step"}""");
+        old!.OnReportPromptsByOutcome.Should().BeNull();
+        JsonSerializer.Serialize(new StageSnapshot { Role = TaskRoles.Step }).Should()
+            .NotContain("OnReportPromptsByOutcome");
+    }
+
+    // c2: этап шаблона с тем же id разошёлся с маршрутом (роль или режим поиска) — в снимке
+    // нет ни словаря, ни общего текста; при совпадении роли и режима оба есть; переименование
+    // этапа тексты не снимает.
+    [Fact]
+    public void Create_СнимокРасхождениеРолиИлиРежима_БезТекстовЭтапа()
+    {
+        var saved = _store.Save(TemplateWithOutcomes(), WorkflowTemplateScope.Global);
+        var epic = _tasks.Create(null, Owner, new CreateTaskRequest("фича", Role: TaskRoles.Feature));
+        _tasks.ConfirmWorkflow(epic.Id, OutcomeRoute(saved), source: WorkflowConfirmationSources.Human)
+            .Should().NotBeNull();
+
+        TaskItem NewSearch() => _tasks.Create(null, Owner, new CreateTaskRequest("поиск",
+            FeatureId: epic.Id, Role: TaskRoles.Review, StageId: "search"));
+
+        // Совпадают роль и режим — есть и словарь, и общий текст.
+        var match = NewSearch();
+        match.Stage!.OnReportPromptsByOutcome!["search"].Should().Be("поиск завершён");
+        match.Stage.OnReportPrompt.Should().Be("общий поиск");
+
+        // Переименование этапа (Title) — не расхождение: тексты остаются.
+        var v2 = _store.Get(saved.Id, WorkflowTemplateScope.Global)!;
+        v2.Stages.Single(s => s.Id == "search").Title = "Поиск (уточнён)";
+        _store.Save(v2, WorkflowTemplateScope.Global, expectedVersion: v2.Version);
+        var renamed = NewSearch();
+        renamed.Stage!.OnReportPromptsByOutcome!["search"].Should().Be("поиск завершён");
+        renamed.Stage.OnReportPrompt.Should().Be("общий поиск");
+
+        // Расхождение роли: этап с тем же id в шаблоне стал step (словарь новой роли
+        // валиден и сохранение не мешает) — снимок задачи поиска получает ни словаря,
+        // ни общего текста.
+        var v3 = _store.Get(saved.Id, WorkflowTemplateScope.Global)!;
+        v3.Stages.Single(s => s.Role == TaskRoles.Step).Title = "Обычный шаг";
+        var stage3 = v3.Stages.Single(s => s.Id == "search");
+        stage3.Role = TaskRoles.Step;
+        stage3.NoVerdict = null;
+        stage3.OnReportPromptsByOutcome = new() { [WorkflowRules.OutcomeDone] = "шаг сдан" };
+        _store.Save(v3, WorkflowTemplateScope.Global, expectedVersion: v3.Version);
+        var roleSplit = NewSearch();
+        roleSplit.Stage!.OnReportPromptsByOutcome.Should().BeNull(
+            "расхождение роли — словарь принадлежит другому этапу (контракт v1 §3)");
+        roleSplit.Stage.OnReportPrompt.Should().BeNull(
+            "расхождение роли — общий текст принадлежит другому этапу (контракт v1 §3)");
+        roleSplit.Stage.Role.Should().Be(TaskRoles.Review,
+            "роль в снимке — из маршрута, а не из шаблона");
+
+        // Расхождение режима поиска: этап остался review, но NoVerdict стал false, а в
+        // маршруте true. Словарь ключей вердикта для шаблона валиден, но поиск-режиму
+        // не принадлежит.
+        var v4 = _store.Get(saved.Id, WorkflowTemplateScope.Global)!;
+        var stage4 = v4.Stages.Single(s => s.Id == "search");
+        stage4.Role = TaskRoles.Review;
+        stage4.Title = "Проверка (бывший поиск)";
+        stage4.NoVerdict = false;
+        stage4.OnReportPromptsByOutcome = new() { [WorkflowRules.OutcomeAccepted] = "принято" };
+        _store.Save(v4, WorkflowTemplateScope.Global, expectedVersion: v4.Version);
+        var modeSplit = NewSearch();
+        modeSplit.Stage!.OnReportPromptsByOutcome.Should().BeNull(
+            "расхождение режима поиска — словарь ключей вердикта не принадлежит поиску");
+        modeSplit.Stage.OnReportPrompt.Should().BeNull(
+            "расхождение режима поиска — общий текст не принадлежит поиску");
     }
 }

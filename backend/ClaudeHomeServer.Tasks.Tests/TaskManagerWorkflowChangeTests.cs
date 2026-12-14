@@ -612,6 +612,61 @@ public class TaskManagerWorkflowChangeTests : IDisposable
         _ = route;
     }
 
+    // B1b (фича 446f75cc): CloneRoute терял NoVerdict — признак поиска пропадал в журнале
+    // (Previous) и при откате маршрута; новая задача поиска после отката уже не была
+    // поиском (в снимке не было флага). Откат восстанавливает маршрут как есть.
+    [Fact]
+    public void Откат_Маршрута_СохраняетNoVerdictПоиска()
+    {
+        var tplA = _store.Save(new WorkflowTemplate
+        {
+            Name = "Поиск и проверка",
+            Stages =
+            [
+                new() { Role = TaskRoles.Plan },
+                new() { Id = "search", Role = TaskRoles.Review, Title = "Поиск", NoVerdict = true,
+                    OnReportPrompt = "общий поиск",
+                    OnReportPromptsByOutcome = new() { [WorkflowRules.OutcomeSearch] = "поиск завершён" } },
+                new() { Id = "check", Role = TaskRoles.Review, Title = "Проверка" },
+            ],
+        }, WorkflowTemplateScope.Global);
+        var epic = _tasks.Create(null, Owner, new CreateTaskRequest("фича", Role: TaskRoles.Feature));
+        var routeA = BuildRoute(epic, tplA);
+        routeA.Stages.Single(s => s.Id == "search").NoVerdict.Should().BeTrue("флаг заморожен при подтверждении");
+        _tasks.ConfirmWorkflow(epic.Id, routeA, source: WorkflowConfirmationSources.Human).Should().NotBeNull();
+
+        // Смена маршрута с записью истории: переподтверждение без этапа поиска.
+        var routeB = new FeatureWorkflow
+        {
+            TemplateId = tplA.Id, Scope = "global",
+            Stages =
+            [
+                new RouteStage { Id = "plan", Role = TaskRoles.Plan },
+                new RouteStage { Id = "check", Role = TaskRoles.Review, After = ["plan"] },
+            ],
+            ConfirmedVersion = tplA.Version, ConfirmedAt = DateTime.UtcNow,
+        };
+        _tasks.ConfirmWorkflow(epic.Id, routeB, source: WorkflowConfirmationSources.Human).Should().NotBeNull();
+
+        // Журнал сохранил прежний маршрут с флагом.
+        var entry = _tasks.GetById(epic.Id)!.WorkflowHistory!.Single();
+        entry.Previous.Stages.Single(s => s.Id == "search").NoVerdict.Should().BeTrue(
+            "журнал (Previous) не теряет признак поиска — CloneRoute копирует NoVerdict");
+
+        var rollback = _tasks.Rollback(epic.Id, entry.Id);
+        rollback.Applied.Should().BeTrue(rollback.Error);
+        var after = _tasks.GetById(epic.Id)!;
+        after.Workflow!.Stages.Single(s => s.Id == "search").NoVerdict.Should().BeTrue(
+            "откат не потерял признак поиска");
+
+        // Новая задача поиска получает снимок с флагом и снова является поиском.
+        var search = _tasks.Create(null, Owner, new CreateTaskRequest("поиск",
+            FeatureId: epic.Id, Role: TaskRoles.Review, StageId: "search"));
+        search.Stage!.NoVerdict.Should().BeTrue();
+        search.Stage.OnReportPromptsByOutcome!["search"].Should().Be("поиск завершён");
+        SearchReviewPair.IsSearchStage(search).Should().BeTrue();
+    }
+
     // ─── Человеческий confirm: журнал и гашение заявки ───────────────────────────────
 
     [Fact]

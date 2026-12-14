@@ -497,6 +497,17 @@ public class StageSnapshot
     // старых записей не меняется.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? OnReportPrompt { get; set; }
+    // Варианты текста реакции по исходам доклада (фича 446f75cc, контракт v1 §1/§3, шаг B1b):
+    // ГЛУБОКАЯ копия словаря этапа шаблона при создании задачи (TaskManager.BuildStageSnapshot)
+    // — слепок неизменен: правка словаря шаблона после создания задачу не трогает снимок
+    // (копия, не ссылка). Текст привязан к роли и режиму поиска этапа: если этап шаблона
+    // с этим id расходится с замороженным маршрутом (Role или NoVerdict), снимок не получает
+    // ни словарь, ни общий текст (OnReportPrompt) — они принадлежат другому этапу;
+    // переименование (Title) расхождением не считается. Слепки до шага поля не содержат —
+    // читаются как «не задан» без миграции. Аддитивное nullable-поле: WhenWritingNull —
+    // формат старых записей и бэкапа не меняется, BackupSchema.Version не растёт.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? OnReportPromptsByOutcome { get; set; }
     public string? TierStrong { get; set; }
     public string? TierMedium { get; set; }
     public string? TierWeak { get; set; }

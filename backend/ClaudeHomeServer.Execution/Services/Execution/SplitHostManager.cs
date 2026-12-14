@@ -25,6 +25,11 @@ namespace ClaudeHomeServer.Services.Execution;
 // первого завершённого вызова пара погашена. У каждой сессии своё поколение: Stop устаревшим
 // поколением не трогает текущую пару (поздний кадр после закрытия не применяется). Отмена во время
 // StartAsync гасит поднятое и бросает OperationCanceledException.
+//
+// Старт и Stop по поколению идут под ОДНИМ ключевым замком (RP-2A0, блокер гонки): Stop mid-start
+// не может проскочить между инкрементом поколения и записью _sessions, поэтому погашенная сессия
+// в реестр не попадает, ключ освобождается, а уже записанная сессия гасится целиком. Пока идёт
+// гашение, замок держится — повторный старт того же ключа ждёт конца уборки, а не видит мёртвую пару.
 
 /// <summary>Итог одной docker-команды (двойник в тестах, docker CLI в бою).</summary>
 internal readonly record struct SplitDockerResult(int Code, string StdOut, string StdErr);
@@ -349,12 +354,26 @@ public sealed class SplitHostManager : ISplitHostLauncher, IAsyncDisposable
 
     /// <summary>
     /// Остановка по поколению (RP-1 п.11, У13): false — поколение устарело, текущая пара не тронута.
+    /// Берёт тот же ключевой замок, что и <see cref="StartAsync"/>, и держит его до конца гашения:
+    /// Stop mid-start либо дождётся записи сессии и погасит её целиком, либо (старт отказал или
+    /// отменён) не найдёт пары и ничего не оставит — поднятая «на половину» сессия в _sessions не
+    /// попадает, ключ не занимает.
     /// </summary>
-    internal bool TryStopGeneration(string sessionKey, long generation)
+    internal async Task<bool> TryStopGenerationAsync(string sessionKey, long generation, CancellationToken cancellationToken = default)
     {
-        if (!_generations.TryGetValue(sessionKey, out var current) || current != generation) return false;
-        if (_sessions.TryGetValue(sessionKey, out var session)) _ = session.StopAsync("stop-generation");
-        return true;
+        var gate = _keyLocks.GetOrAdd(sessionKey, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (!_generations.TryGetValue(sessionKey, out var current) || current != generation) return false;
+            if (_sessions.TryGetValue(sessionKey, out var session))
+                await session.StopAsync("stop-generation").ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     internal bool IsCurrentGeneration(string sessionKey, long generation) =>
@@ -388,8 +407,11 @@ public sealed class SplitHostManager : ISplitHostLauncher, IAsyncDisposable
 
     internal void ForgetSession(SplitHostSession session)
     {
-        if (_sessions.TryGetValue(session.SessionKey, out var current) && ReferenceEquals(current, session))
-            _sessions.TryRemove(session.SessionKey, out _);
+        // Снять ключ может только та сессия, что в нём записана: поздняя уборка старой пары не
+        // должна ни оставить в реестре чужую (новую) сессию, ни снять её nonce — иначе рукопожатие
+        // следующего поколения по этому ключу не пройдёт.
+        if (!_sessions.TryRemove(new KeyValuePair<string, SplitHostSession>(session.SessionKey, session)))
+            return;
         _unusedNonces.TryRemove(session.SessionKey, out _);
     }
 

@@ -333,6 +333,43 @@ public sealed class SplitHostManagerTests
     }
 
     [Fact]
+    public async Task ГонкаСтопаСоСтартом_НеОставляетПогашеннуюСессию()
+    {
+        // Блокер RP-2A0: Stop mid-start не должен проскочить до записи _sessions. Несколько
+        // итераций на барьере: Start входит в ключевой замок и инкрементирует поколение, затем
+        // висит на медленном docker run (RunDelay) — Stop приходит ровно в середине старта.
+        for (var iteration = 0; iteration < 3; iteration++)
+        {
+            using var stand = new SplitHostTestStand();
+            var docker = new FakeSplitDocker { RunDelay = TimeSpan.FromMilliseconds(150) };
+            var factory = new FakeSplitInnerFactory();
+            var manager = new SplitHostManager(Options(stand), docker, factory, new FakePeerReader(OwnerPeer()));
+            var key = Request().SessionKey;
+
+            var startTask = Task.Run(() => manager.StartAsync(Request()));
+            await WaitUntilAsync(() => manager.CurrentGeneration(key) == 1, TimeSpan.FromSeconds(2));
+            var stopTask = manager.TryStopGenerationAsync(key, 1);
+
+            await Task.WhenAll(startTask, stopTask);
+            var session = await startTask;
+            (await stopTask).Should().BeTrue("поколение текущее — Stop принят");
+
+            // Исход гонки: пара поднялась и погашена целиком, мёртвой сессии в реестре нет.
+            manager.ActivePlan(key).Should().BeNull("погашенная сессия не занимает ключ");
+            docker.Containers.Should().BeEmpty("Stop mid-start не оставляет контейнеров-сирот");
+            factory.AliveCount.Should().Be(0, "Stop mid-start не оставляет процессов пары");
+            await session.DisposeAsync();
+
+            // Повторный старт того же ключа проходит: ключ не занят «уже запущена».
+            await using var again = await manager.StartAsync(Request());
+            again.SessionKey.Should().Be(key);
+            await again.StopAsync("стоп");
+            docker.Containers.Should().BeEmpty();
+            factory.AliveCount.Should().Be(0);
+        }
+    }
+
+    [Fact]
     public async Task КлючСессии_ФорматПроверяетсяПриПолучении()
     {
         using var stand = new SplitHostTestStand();
@@ -370,7 +407,7 @@ public sealed class SplitHostManagerTests
         var generation2 = manager.CurrentGeneration(second.SessionKey);
         generation2.Should().BeGreaterThan(generation1);
 
-        manager.TryStopGeneration(second.SessionKey, generation1).Should().BeFalse("поколение устарело");
+        (await manager.TryStopGenerationAsync(second.SessionKey, generation1)).Should().BeFalse("поколение устарело");
         docker.Containers.Should().HaveCount(2, "текущая пара не тронута устаревшим Stop");
 
         await second.StopAsync("стоп");

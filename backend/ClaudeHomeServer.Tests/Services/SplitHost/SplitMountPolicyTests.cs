@@ -202,6 +202,8 @@ public sealed class SplitMountPolicyTests
     [Fact]
     public void OwnSubdir_Отказ()
     {
+        // РЕГРЕССИОННЫЙ сторж (RP-1t п.7): на дореформенной базе проходил и дифференциала
+        // RP-1r не даёт — оставлен как страж отката per-owner-границы.
         // Подкаталог СВОГО профиля (RP-1r): внутренней роли — точный каталог владельца,
         // без вложенных путей
         var args = new[] { "-v", $"{ProfilesRoot}/{Owner}/sub:/profile" };
@@ -212,6 +214,8 @@ public sealed class SplitMountPolicyTests
     [Fact]
     public void DotOwner_Отказ()
     {
+        // РЕГРЕССИОННЫЙ сторж (RP-1t п.7): на дореформенной базе проходил и дифференциала
+        // RP-1r не даёт — оставлен как страж отката per-owner-границы.
         // ownerId «.» не определяет владельца даже при валидном пути профиля (У13)
         SplitMountPolicy.CheckMount(new SplitMount($"{ProfilesRoot}/{Owner}", "/profile", false),
             SplitHostRole.Inner, Ctx, ".").Should().NotBeNull(
@@ -231,21 +235,47 @@ public sealed class SplitMountPolicyTests
     [Fact]
     public void СвойПрофильССуффиксомRw_Проходит()
     {
-        // Необязательный режим в спецификаторе тома: :rw — штатный вид наравне с :ro (RP-1r)
+        // Контракт (RP-1t п.2): необязательный режим «:rw» в спецификаторе тома не мешает
+        // разбору хостовой части и проходит наравне с «:ro» (RP-1r). Ветка снятия «:rw»
+        // удалена как мёртвая — питала только недостижимую проверку контейнерного пути;
+        // тест остаётся сторажом того, что суффикс по-прежнему не ломает разбор
         var args = new[] { "-v", $"{ProfilesRoot}/{Owner}:/profile:rw" };
         SplitMountPolicy.CheckDockerArgs(args, SplitHostRole.Inner, Ctx, Owner).Should().BeNull(
             "свой профиль с :rw — штатно (У13)");
     }
 
-    [Fact]
-    public void ДисковаяБукваВТома_ЯвныйОтказ()
+    [Theory]
+    [InlineData(" ")]
+    [InlineData("  \t ")]
+    [InlineData("")]
+    public void ПробельныйOwnerId_Отказ(string ownerId)
+    {
+        // RP-1t п.4: пустой и пробельный ownerId отвергается ОБЕИМИ точками — AllowedMounts
+        // бросает при сборке таблицы (fail-fast), CheckMount отказывает текстом у маунта
+        // под ProfilesRoot (граница per-owner не определима)
+        Action table = () => SplitMountPolicy.AllowedMounts(SplitHostRole.Inner, Ctx, ownerId);
+        table.Should().Throw<ArgumentException>(
+            $"ownerId «{ownerId}» — таблица внутренней роли не собирается (У13)");
+
+        SplitMountPolicy.CheckMount(new SplitMount($"{ProfilesRoot}/{ownerId}", "/profile", false),
+            SplitHostRole.Inner, Ctx, ownerId).Should().NotBeNull(
+            $"ownerId «{ownerId}» — пустой/пробельный, граница не определима (У13)");
+    }
+
+    [Theory]
+    [InlineData(@"C:\profiles\owner:/profile")]
+    [InlineData("a:/x")]
+    public void ДисковаяБукваВТома_ЯвныйОтказ(string spec)
     {
         // Windows-путь «C:\...» (RP-1r): раньше первое двоеточие отдавало хосту «C»
-        // и давало ложный отказ «путь не абсолютен»; теперь диск-префикс запрещён явно
+        // и давало ложный отказ «путь не абсолютен»; теперь форма запрещена явно.
+        // RP-1t п.8: «a:/x» диск-префиксом не называется — отказ говорит, что хост-часть
+        // не абсолютна, и называет обе формы
         var refusal = SplitMountPolicy.CheckDockerArgs(
-            ["-v", @"C:\profiles\owner:/profile"], SplitHostRole.Inner, Ctx, Owner);
-        refusal.Should().NotBeNull("диск-префикс в спецификаторе тома — отказ (У9)");
-        refusal.Should().Contain("диск-префикс", "отказ явный про диск-префикс, а не артефакт разбора");
+            ["-v", spec], SplitHostRole.Inner, Ctx, Owner);
+        refusal.Should().NotBeNull("неабсолютная хост-часть в спецификаторе тома — отказ (У9)");
+        refusal.Should().Contain("диск-префикс", "отказ явно называет форму, а не артефакт разбора");
+        refusal.Should().Contain(spec, "отказ повторяет полученный спецификатор");
     }
 
     [Fact]

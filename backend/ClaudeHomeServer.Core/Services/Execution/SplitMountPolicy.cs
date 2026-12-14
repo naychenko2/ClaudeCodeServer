@@ -63,6 +63,14 @@ public static class SplitMountPolicy
     /// только профиль владельца с его историей Claude (RW). Сокет моста, секреты, боевой
     /// <c>data/</c> и чужие профили не монтируются никому. Таблица — convenience-сборка
     /// менеджера; фильтрует всё равно <see cref="CheckMount"/>.
+    ///
+    /// Контракт отказа (RP-1t п.5, для OC-2A): режимы расходятся осознанно. Таблицу
+    /// собирает код — нестрогий ownerId здесь ошибка программиста на точке сборки,
+    /// <see cref="AllowedMounts"/> бросает <see cref="ArgumentException"/> ДО Path.Combine
+    /// (fail-fast). <see cref="CheckMount"/> — барьер над ДАННЫМИ (собранным набором
+    /// argv): отказ возвращается текстом (null — допустимо), а ownerId проверяется там,
+    /// где граница per-owner имеет смысл: у хостовых путей под ProfilesRoot. У путей ВНЕ
+    /// ProfilesRoot нестрогий ownerId на <see cref="CheckMount"/> не влияет.
     /// </summary>
     public static IReadOnlyList<SplitMount> AllowedMounts(SplitHostRole role, SplitMountContext ctx, string ownerId)
     {
@@ -70,10 +78,11 @@ public static class SplitMountPolicy
             return [new SplitMount(ctx.ProjectRoot, "/work", false)];
 
         // ownerId валидируется ДО Path.Combine: абсолютное значение отбрасывает ProfilesRoot,
-        // составное строит путь за границей — таблица внутренней роли не собирается (У13)
+        // составное строит путь за границей — таблица внутренней роли не собирается (У13).
+        // Пустой и пробельный ownerId тоже отвергается (RP-1t п.4)
         if (!IsStrictOwnerSegment(ownerId))
             throw new ArgumentException(
-                $"ownerId «{ownerId}» не строгий один сегмент пути — профиль внутренней роли не собирается (У13)",
+                $"ownerId «{ownerId}» пустой/пробельный или не строгий один сегмент пути — профиль внутренней роли не собирается (У13)",
                 nameof(ownerId));
 
         return [new SplitMount(Path.Combine(ctx.ProfilesRoot, ownerId), "/profile", false)];
@@ -123,7 +132,11 @@ public static class SplitMountPolicy
     }
 
     // Спецификатор тома «host:container[:ro]»: хостовая часть — теми же правилами, что
-    // у явного маунта; docker.sock в спецификаторе — отказ лексически, до всякого разбора
+    // у явного маунта; docker.sock в спецификаторе — отказ лексически, до всякого разбора.
+    // Разбирается ТОЛЬКО хостовая часть: контейнерный путь и режимы «:ro»/«:rw» политикой
+    // не проверяются (куда монтировать внутри контейнера — решение менеджера). Снятие «:rw»
+    // и проверка containerPath на сокет удалены как мёртвые (RP-1t п.1/п.2): containerPath —
+    // подстрока spec, проверка сырого spec выше — их суперсет, поэтому та ветка недостижима
     private static string? VolumeRefusalOf(string spec, SplitHostRole role, SplitMountContext ctx, string ownerId)
     {
         if (spec.Contains(DockerSocketPath, StringComparison.Ordinal))
@@ -133,28 +146,25 @@ public static class SplitMountPolicy
         if (colon <= 0)
             return $"Спецификатор тома «{spec}» неразбираем: нужен вид host:container[:ro]";
 
-        // Диск-префикс (вид «C:\...», RP-1r): первое двоеточие Windows-пути — часть диска,
-        // разбор отдал бы хосту «C» и выдал ложный отказ «путь не абсолютен» — форма явно
-        // запрещена: хостовые пути пары абсолютные и лежат внутри корня стенда
+        // Одна буква перед первым двоеточием — хост-часть не абсолютна: сюда входят и
+        // диск-префиксы Windows («C:\...», RP-1r: разбор отдал бы хосту «C» и выдал ложный
+        // отказ «путь не абсолютен»), и относительные виды вроде «a:/x» (RP-1t п.8: форма
+        // «a:/x» диск-префиксом не называется). Форма явно запрещена: хостовые пути пары
+        // абсолютные и лежат внутри корня стенда
         if (colon == 1 && char.IsAsciiLetter(spec[0]))
-            return $"Спецификатор тома «{spec}»: Windows-диск-префикс (вид «C:\\...») не поддерживается — хостовый путь пары абсолютный внутри корня стенда (У9)";
+            return $"Спецификатор тома «{spec}»: хост-часть «{spec[0]}» перед первым двоеточием не абсолютна — форма запрещена и для Windows-диск-префикса («C:\\...»), и для относительных путей («a:/x»): хостовый путь пары абсолютный внутри корня стенда (У9)";
 
         var host = spec[..colon];
-        var container = spec[(colon + 1)..];
-        // необязательные режимы :ro и :rw — оба по три символа, снимаются с контейнерного пути
-        var containerPath =
-            container.EndsWith(":ro", StringComparison.Ordinal) || container.EndsWith(":rw", StringComparison.Ordinal)
-                ? container[..^3]
-                : container;
-        if (containerPath.Contains(DockerSocketPath, StringComparison.Ordinal))
-            return $"Сокет движка контейнеров ({DockerSocketPath}) не монтируется ни одной роли (У9)";
-
         return CheckMountPath(host, role, ctx, ownerId);
     }
 
     /// <summary>
     /// Проверка явного маунта (хостовый и контейнерный пути). <paramref name="ownerId"/> —
     /// владелец профиля для роли Inner: граница per-owner (У13) сверяется по нему.
+    /// Контракт отказа (RP-1t п.5, для OC-2A): возврат текста (null — набор допустим),
+    /// не исключение — в отличие от <see cref="AllowedMounts"/>. ownerId проверяется
+    /// лениво и только у хостовых путей под ProfilesRoot: там он определяет границу;
+    /// для путей вне ProfilesRoot нестрогий ownerId на результат не влияет.
     /// </summary>
     public static string? CheckMount(SplitMount mount, SplitHostRole role, SplitMountContext ctx, string ownerId)
     {
@@ -215,7 +225,7 @@ public static class SplitMountPolicy
                 // Проверка по СЫРОЙ строке ownerId до Split (RP-1r): иначе «a/../b»
                 // схлопнулось бы в «b», а «owner/» в «owner» в обход границы
                 if (!IsStrictOwnerSegment(ownerId))
-                    return $"ownerId «{ownerId}» не строгий один сегмент пути (без разделителей, «.», «..») — per-owner-граница профиля не определима (У13)";
+                    return $"ownerId «{ownerId}» пустой/пробельный или не строгий один сегмент пути (без разделителей, «.», «..») — per-owner-граница профиля не определима (У13)";
                 var owner = ownerId;
 
                 if (segments.Count < profiles.Count + 1)
@@ -229,9 +239,13 @@ public static class SplitMountPolicy
     }
 
     // ownerId — строгий один сегмент пути: проверка по СЫРОЙ строке, а не после Split
-    // (RP-1r): нормализация схлопнула бы «a/../b» в один «b» и приняла его за владельца
+    // (RP-1r): нормализация схлопнула бы «a/../b» в один «b» и приняла его за владельца.
+    // Пустой и пробельный ownerId отвергается (RP-1t п.4): пробельное имя каталога
+    // профиля не определяет владельца, генераторы ключей сервера таких имён не порождают —
+    // fail-closed. Пробел ВНУТРИ сегмента («my owner») допущен: это законное имя каталога,
+    // IsNullOrWhiteSpace его не отвергает
     private static bool IsStrictOwnerSegment(string ownerId) =>
-        ownerId.Length > 0
+        !string.IsNullOrWhiteSpace(ownerId)
         && !ownerId.Contains('/', StringComparison.Ordinal)
         && !ownerId.Contains('\\', StringComparison.Ordinal)
         && ownerId != "."

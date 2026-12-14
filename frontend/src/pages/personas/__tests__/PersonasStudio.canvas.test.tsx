@@ -1,6 +1,7 @@
 // Студия на холсте с орнаментом (волна 3, п.1 и п.6): центральный остров
 // прозрачный — без заливки, рамки и тени, дудл-фон виден сквозь основную
-// область; список-рейл остаётся островом до шага F. Точка входа в реестр
+// область; список-рейл остаётся островом до шага F. Корень студии
+// специальностей — так же прозрачный. Точка входа в реестр
 // соседних подсистем убрана (п.6): кнопка в тулбаре (десктоп) и вход у
 // рейла (мобиле) — диалога больше нет.
 //
@@ -48,6 +49,7 @@ vi.mock('../../../features/workflowTemplates/WorkflowTemplatesEditor', () => ({ 
 vi.mock('../../../features/tasks/NewTaskDialog', () => ({ NewTaskDialog: () => null }));
 
 import { PersonasStudio } from '../index';
+import { SpecialtiesStudioPage } from '../../specialties/SpecialtiesStudioPage';
 
 const PROJECT = {
   id: 'p1', name: 'Мастерская', rootPath: '/p/m',
@@ -93,5 +95,16 @@ describe('студия на холсте', () => {
     // рейл отрисован (выбора нет): под ним раньше стоял вход в реестр
     expect(html).toContain('Мои персоны');
     expect(html).not.toContain('Связанные');
+  });
+});
+
+describe('корень студии специальностей', () => {
+  // useEffect в SSR не исполняется: каталог не запрашивается, рейл — скелетон.
+  it('корень прозрачный на холсте — своей заливки нет; рейл держит заливку', () => {
+    const html = renderToStaticMarkup(createElement(SpecialtiesStudioPage, {}));
+    // корневой div: flex:1;min-height:0;display:flex;background:transparent;font-family:…
+    expect(html).toMatch(/display:flex;background:transparent;font-family/);
+    // рейл списка остаётся островом (railStyle background: C.bgPanel)
+    expect(html).toContain('background:var(--c-bg-panel)');
   });
 });

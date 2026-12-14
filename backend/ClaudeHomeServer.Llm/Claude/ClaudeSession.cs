@@ -3122,6 +3122,18 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                         details = $"[Win32:{w32.NativeErrorCode}]{ex.Message}";
                         text = TurnFailureText.ForException(ex);
                     }
+                    else if (ex is SubscriptionRouteRefusedException)
+                    {
+                        // Мёртвый маршрут подписки (SUB-2KEY, находка 3 ревью 59eb0e06): маркер —
+                        // первым токеном Details, по образцу DeviceExecRefusedException. Адаптер
+                        // по нему даёт класс RouteDead, и ротация уровня 1 уводит ход на живую
+                        // соседнюю подписку пула (в master чат, закреплённый на исчерпанной
+                        // подписке, при живом соседе переезжал тихо). Соседей нет — в ленту
+                        // приходит тот же человеческий отказ (Text не меняется, маркер живёт
+                        // в Details — как у Device/SliceFrozen).
+                        details = TurnErrorClassifier.SubscriptionRouteDeadMarker + ex.Message;
+                        text = TurnFailureText.ForException(ex);
+                    }
                     else
                     {
                         details = ex.Message;

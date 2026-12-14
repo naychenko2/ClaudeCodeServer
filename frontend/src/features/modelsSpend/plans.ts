@@ -692,7 +692,11 @@ export function usageVerdict(row: PlanForecastDto, today: Date): PlanVerdictView
 // начала отсчёта — часть источника, не дата платежа
 export function usageRemainingText(row: PlanForecastDto, today: Date): string | null {
   if (row.remaining === null || row.remaining === undefined) return null;
-  const amount = formatAmount(row.remaining, { unit: 'money', currency: row.currency ?? 'USD' });
+  // Хвост ревью 59eb0e06 (находка 5): валюта не выдумывается — без валюты в записи
+  // остаток показывается «—», а не подставным «$» (formatAmount без валюты подставляет «$»).
+  const amount = row.currency
+    ? formatAmount(row.remaining, { unit: 'money', currency: row.currency })
+    : '—';
   if (row.remainingSource === 'manual' && row.remainingAsOf) {
     return `${amount} · ручной остаток на ${formatDate(row.remainingAsOf, today)}`;
   }

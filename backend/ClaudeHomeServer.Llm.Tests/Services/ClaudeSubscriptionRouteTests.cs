@@ -287,6 +287,36 @@ public class ClaudeSubscriptionRouteTests : IDisposable
     }
 
     [Fact]
+    public void Recorder_ДоказательствоЖивостиСнимаетAuthПометкуApiМаршрута()
+    {
+        // Находка 4 ревью 59eb0e06: снятие auth-пометки API-маршрута стояло ВНУТРИ гейта
+        // IsFallbackApiRoute, который с IsApiAuthDead несовместим — ветка была практически
+        // недостижима, и при гонке пометок (401 пометил ключ, пока идущий ход другого
+        // доказывал его живость) маршрут оставался помеченным негодным до ручного Reset.
+        // Теперь снятие — ПЕРЕД гейтом: любое доказательство живости снимает пометку.
+        var config = TwoKeyConfig();
+        var usage = new UsageService(config);
+        var pool = new ClaudeSubscriptionPool(config, usage);
+        var recorder = new SubscriptionLimitRecorder(usage, pool);
+        pool.MarkExhausted("claude-1", DateTime.UtcNow.AddHours(2));
+        pool.MarkApiAuthDead("claude-1");
+        pool.ResolveRoute("claude-1").Should().BeNull("предусловие: маршрут помечен негодным");
+
+        var allowed = new RateLimitMessage("five_hour", DateTime.UtcNow.AddHours(2).ToString("o"),
+            "allowed", 0.1);
+        var outcome = recorder.Record("claude-1", allowed, "turn", context: "тест");
+
+        outcome.Should().Be(LimitRecordOutcome.Recorded);
+        pool.IsApiAuthDead("claude-1").Should().BeFalse(
+            "доказательство живости сняло auth-пометку API-маршрута");
+        pool.IsExhausted("claude-1").Should().BeTrue("состояние OAuth-маршрута не тронуто");
+        pool.ResolveRoute("claude-1").Should().Be(ClaudeSubRoute.Api,
+            "после снятия пометки запись обслужит ход резервным ключом");
+        usage.GetAllBySubscription().Should().NotContainKey("claude-1",
+            "событие API-маршрута снимок окна подписки не пишет (как и прежде)");
+    }
+
+    [Fact]
     public void Recorder_RejectedОтApiМаршрутаНеБанитOAuth()
     {
         // Событие rejected от API-маршрута — про кредиты API, не про окно подписки:

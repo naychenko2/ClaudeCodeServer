@@ -150,6 +150,12 @@ public class ClaudeSessionSubscriptionDeadRouteRefusalTests : IDisposable
             "человеческая формулировка TurnFailureText.SubscriptionRouteDead");
         refusal.Text.Should().Contain(SubKey, "ключ записи в тексте отказа");
         refusal.Details.Should().NotBeNullOrWhiteSpace("сырая причина — под «Подробностями»");
+        // Маркер классу RouteDead (находка 3 ревью 59eb0e06): без него адаптер увидит
+        // неизвестный класс и не отправит ход на живую соседнюю подписку. Мутация «ветка
+        // SubscriptionRouteRefusedException в catch QueueTurnAsync убрана» краснит это
+        // утверждение: Details придёт без префикса.
+        refusal.Details.Should().StartWith(TurnErrorClassifier.SubscriptionRouteDeadMarker,
+            "маркер мёртвого маршрута — первым токеном Details для классификатора адаптера");
 
         // Клиент не стартовал: ни процесса, ни captured env. Даём 5 секунд — если мутация
         // вернула пропуск блока, процесс успел бы стартовать здесь.

@@ -332,11 +332,15 @@ export function ProviderPaymentSection({ spec }: {
   // «По расходу»: остаток и его источник, лимит с датой (usageLimit — не лимит периода!),
   // потрачено, полоса заполнения и рельс «сегодня ↔ ≈ исчерпание». Даты оплаты нет.
   const unit = 'money' as const;
-  const currency = plan.currency ?? 'USD';
+  // Хвост ревью 59eb0e06 (находка 5): валюта не выдумывается — без валюты в записи суммы
+  // показываются «—», а не подставным «$» (formatAmount без валюты подставляет «$»).
+  // Формат — по ветке «Остаток кредитов» выше в этом компоненте.
+  const currency = plan.currency;
+  const money = (n: number) => (currency ? formatAmount(n, { unit, currency }) : '—');
   const remainingNumber = plan.remaining
     ?? (plan.remainingSource === 'balance' && spec.wallet ? spec.wallet.amount : null);
   const remainingText = remainingNumber != null
-    ? formatAmount(remainingNumber, { unit, currency })
+    ? money(remainingNumber)
     : null;
   // Лимит режима расхода — usageLimit (лимит периода `limit` — условие подписки и к режиму
   // расхода не относится)
@@ -346,7 +350,7 @@ export function ProviderPaymentSection({ spec }: {
   // 'balance'). Раньше — от plan.remaining: при balance-источнике и remaining=null
   // «Потрачено» пропадало, хотя остаток и полоса на экране были
   const spent = usageLimit != null && remainingNumber != null
-    ? formatAmount(Math.max(0, usageLimit - remainingNumber), { unit, currency })
+    ? money(Math.max(0, usageLimit - remainingNumber))
     : null;
   const fillPct = usageLimit != null && usageLimit > 0 && remainingNumber != null
     ? ((usageLimit - remainingNumber) / usageLimit) * 100
@@ -368,7 +372,7 @@ export function ProviderPaymentSection({ spec }: {
         {usageLimit != null && (
           <Fact label="Лимит"
             note={plan.limitStartDate ? `с ${formatDate(plan.limitStartDate, today)}` : undefined}>
-            {formatAmount(usageLimit, { unit, currency })}
+            {money(usageLimit)}
           </Fact>
         )}
         {spent && <Fact label="Потрачено">{spent}</Fact>}

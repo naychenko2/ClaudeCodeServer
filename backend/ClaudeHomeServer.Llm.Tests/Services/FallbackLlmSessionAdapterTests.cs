@@ -1598,6 +1598,78 @@ public class FallbackLlmSessionAdapterTests
         finally { if (Directory.Exists(baseDir)) Directory.Delete(baseDir, recursive: true); }
     }
 
+    // Отказ хода на мёртвом маршруте записи (SUB-2KEY, находка 3 ревью 59eb0e06): раньше
+    // отказ уходил как неизвестный класс (None → fail-closed), и чат, закреплённый на
+    // исчерпанной подписке, вместо переезда на живую соседнюю получал отказ. Теперь —
+    // класс RouteDead (маркер в Details ставит ClaudeSession), ротация уровня 1 уводит
+    // ход на соседа тихо. Мутация «проверка маркера в классификаторе убрана» краснит
+    // этот тест: попытка одна, ход завершается честным отказом вместо ротации.
+    [Fact]
+    public async Task ОтказМёртвогоМаршрута_РотируетНаЖивуюСоседнююПодписку()
+    {
+        var pool = BuildPoolTwoKey("acc-a", "acc-b");
+        // Оба маршрута acc-a мертвы: OAuth-окно исчерпано и API-маршрут записи — на лимите.
+        // ResolveAuth(acc-a) == null — ClaudeSession отказал бы ход до запуска CLI.
+        pool.MarkExhausted("acc-a", DateTime.UtcNow.AddHours(2));
+        pool.MarkApiExhausted("acc-a", DateTime.UtcNow.AddHours(1));
+        pool.ResolveAuth("acc-a").Should().BeNull("предусловие: маршрут записи мёртв");
+
+        var (sut, inner) = BuildSut(pool);
+        // Отказ как его шлёт ClaudeSession: Text — человеческий, Details — с маркером.
+        var refusalText = TurnFailureText.SubscriptionRouteDead("acc-a");
+        inner.Scripts.Enqueue(() => inner.Emit(new ErrorMessage(refusalText,
+            Details: TurnErrorClassifier.SubscriptionRouteDeadMarker + refusalText)));
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал");
+
+        // Ротация уровня 1: ход ушёл на живую соседнюю подписку (в master тот же сценарий
+        // с 429 переезжал тихо — поведение восстановлено).
+        inner.Attempts.Should().HaveCount(2);
+        inner.Attempts[0].Should().Be(("acc-a", "sonnet"));
+        inner.Attempts[1].Should().Be(("acc-b", "sonnet"),
+            "класс RouteDead — фолбэковый: ротация на живую соседнюю подписку пула");
+        inner.Info.Provider.Should().Be("acc-b",
+            "чат остаётся на аккаунте, где ход реально прошёл (тихая ротация, как при 429)");
+        Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty(
+            "ротация подписок одного пула тиха — маркер не показывается");
+        Downstream().OfType<ErrorMessage>().Should().BeEmpty(
+            "погашенный отказ провальной попытки в ленту не уходит — ход состоялся на соседе");
+        var result = Downstream().OfType<ResultMessage>().Single();
+        result.Subtype.Should().Be("success");
+    }
+
+    // Единственная подписка пула с мёртвым маршрутом — соседа ротировать некуда: честный
+    // отказ в ленту (тот же текст SubscriptionRouteDead, с ключом записи) и error-финал,
+    // без маркера и без единой второй попытки.
+    [Fact]
+    public async Task ОтказМёртвогоМаршрута_ЕдинственнаяПодписка_ЧестныйОтказ()
+    {
+        var pool = BuildPoolTwoKey("acc-a");
+        pool.MarkExhausted("acc-a", DateTime.UtcNow.AddHours(2));
+        pool.MarkApiExhausted("acc-a", DateTime.UtcNow.AddHours(1));
+        pool.ResolveAuth("acc-a").Should().BeNull("предусловие: маршрут записи мёртв");
+
+        var (sut, inner) = BuildSut(pool);
+        var refusalText = TurnFailureText.SubscriptionRouteDead("acc-a");
+        inner.Scripts.Enqueue(() => inner.Emit(new ErrorMessage(refusalText,
+            Details: TurnErrorClassifier.SubscriptionRouteDeadMarker + refusalText)));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал");
+
+        // Тупик сразу (соседей нет): одна попытка, честный отказ.
+        inner.Attempts.Should().HaveCount(1, "ротировать некуда — второй попытки нет");
+        var refusal = Downstream().OfType<ErrorMessage>().Single();
+        refusal.Text.Should().Contain("не может его обслужить",
+            "человеческая формулировка отказа доходит до ленты");
+        refusal.Text.Should().Contain("acc-a", "ключ записи в тексте отказа");
+        var result = Downstream().OfType<ResultMessage>().Single();
+        result.Subtype.Should().Be("error", "ход не состоялся — финал error, не finished");
+        Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty();
+    }
+
     // M1: rate_limit_event приходит через SessionManager.OnMessageAsync, который
     // своим ходом ВЫЗЫВАЕТ _pool.MarkExhausted и TryPoolFailover. Под фолбэк-оркестрацией
     // ротацией владеет адаптер; если оба отреагируют — на одно событие уйдут ДВА

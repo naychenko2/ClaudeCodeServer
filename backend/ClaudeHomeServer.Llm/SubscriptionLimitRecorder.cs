@@ -40,17 +40,28 @@ public sealed class SubscriptionLimitRecorder(
         // Активность аккаунта (идл-таймер warmup) всё равно обновляем: ход был.
         //
         // Состояние OAuth-маршрута не трогаем — rejected API-окна ложно забанил бы подписку,
-        // а allowed самолечением снял бы ещё не истёкшее исчерпание окна. Доказательство
-        // живости ключа (запрос дошёл до эндпоинта и авторизовался) снимает auth-пометку
-        // API-маршрута.
+        // а allowed самолечением снял бы ещё не истёкшее исчерпание окна.
+        //
+        // P31 (API-маршрут, находка 4 ревью 59eb0e06): событие лимита по записи — доказательство,
+        // что аутентификация прошла (до лимитов запрос не дошёл бы). Если API-маршрут помечен
+        // auth-dead (MarkApiAuthDead — без TTL), это ЕДИНСТВЕННЫЙ путь восстановления: раньше
+        // снятие стояло ВНУТРИ гейта IsFallbackApiRoute ниже, но IsFallbackApiRoute ⇒
+        // !IsApiRouteDead ⇒ !IsApiAuthDead, и ветка была практически недостижима — при гонке
+        // пометок (состояний) 401 одного чата помечал ключ, пока идущий ход другого доказывал
+        // его живость, и доказательство пропадало: маршрут оставался помеченным негодным до
+        // ручного Reset. Теперь снятие стоит ПЕРЕД гейтом: любое доказательство живости
+        // снимает пометку. Событие по OAuth-маршруту (окно сбросилось, ход пошёл по OAuth при
+        // помеченном API-ключе) снятие считает безвредным: пока OAuth жив, API-пометка на
+        // резолв маршрута не влияет, а при новой смерти OAuth ключ проверится одной попыткой.
+        if (subscriptionKey is not null && pool.IsApiAuthDead(subscriptionKey))
+        {
+            pool.ClearApiAuthDead(subscriptionKey);
+            Console.WriteLine($"[SubscriptionLimits] Подписка «{subscriptionKey}» отвечает ({context}) — снята auth-пометка API-маршрута");
+        }
+
         if (subscriptionKey is not null && pool.IsFallbackApiRoute(subscriptionKey))
         {
             activity?.Touch(subscriptionKey);
-            if (pool.IsApiAuthDead(subscriptionKey))
-            {
-                pool.ClearApiAuthDead(subscriptionKey);
-                Console.WriteLine($"[SubscriptionLimits] API-ключ подписки «{subscriptionKey}» отвечает ({context}) — снята auth-пометка API-маршрута");
-            }
             return LimitRecordOutcome.Recorded;
         }
 

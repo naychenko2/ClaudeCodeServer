@@ -198,6 +198,17 @@ describe('режим «по расходу»: факты, лимит расхо�
     expect(h).toContain('8 $');
     expect(h).toContain('зафиксирован 28 нояб.');
   });
+
+  // Хвост ревью 59eb0e06 (находка 5): в ветке «по расходу» оставался `plan.currency ?? 'USD'` —
+  // выдуманная валюта. Мутация «вернуть ?? 'USD'» краснит этот тест.
+  it('по расходу: остаток известен, валюта не задана — «—», а не выдуманный «$»', () => {
+    const h = html(spec({ mode: 'usage', plan: usagePlan({ currency: null }) }));
+    expect(h).toContain('Остаток');
+    expect(h).toContain('—');
+    expect(h).not.toContain('$');
+    expect(h).not.toContain('14.2');
+    expect(h).not.toContain('35.8');
+  });
 });
 
 describe('Сумма оплаты — всегда деньги (дефект d0a7f6b5)', () => {

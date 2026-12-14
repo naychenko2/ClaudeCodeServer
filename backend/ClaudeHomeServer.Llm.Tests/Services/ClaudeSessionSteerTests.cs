@@ -420,6 +420,87 @@ public class ClaudeSessionSteerTests : IDisposable
         h.Verdicts.Should().BeEmpty("эпизод ещё открыт: вердикт выносит tail или окно");
     }
 
+    // ── Сценарий 4b. Впитавшееся уточнение закрывается СРАЗУ на primary result ──────────
+    // (инцидент 14.12.2026, чат c5b96e2a): уточнение, впитавшееся в идущий ход
+    // (remove absorbed_mid_turn в транскрипте прогона), хвост-продолжение не получит —
+    // вердикт выносился бы только по истечении окна ContinuationStartGrace (2 минуты),
+    // и чат висел бы в Working уже после показанного ответа. Ранняя проба закрывает
+    // эпизод на самом result: stdin не держится, прогон свободен.
+
+    [Fact]
+    public async Task PrimaryResult_AbsorbedSteerProof_ClosesEpisodeImmediately()
+    {
+        var h = NewHarness();
+        var id = NewSteerId();
+        (await h.Session.TrySteerAsync("уточнение, впитавшееся в ход", id)).Should().Be(SteerOutcome.Accepted);
+        // CLI зафиксировал впитывание в транскрипт ДО result — как в прода-инциденте:
+        // доказательство существовало с момента уточнения, но вердикт его не спрашивал.
+        WriteTranscriptLines(h, [
+            $$"""{"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn","commandUuid":"{{id}}","content":"уточнение"}""",
+        ]);
+
+        await Drive(h.Session, h.Run, PrimaryResult);
+
+        lock (h.Verdicts)
+        {
+            h.Verdicts.Should().ContainSingle("вердикт вынесен на result — не ждёт ни хвоста, ни окна");
+            h.Verdicts[0].CompletedIds.Should().Equal(id);
+            h.Verdicts[0].UnprovenIds.Should().BeEmpty();
+            h.Verdicts[0].TailResult.Should().BeNull("хвоста нет: уточнение впитано ходом");
+        }
+        Field<bool>(h.Run, "HeldForQueuedDelivery").Should().BeFalse("доставлять нечего — прогон свободен");
+        Field<bool>(h.Run, "StdinClosed").Should().BeTrue("stdin закрыт: CLI выйдет сам");
+        h.Sent.OfType<ResultMessage>().Should().ContainSingle("primary result отдан downstream ровно один раз");
+        h.RestoreSteerCalls.Should().Be(0, "доставленное уточнение не возвращается в очередь");
+        // Эпизод закрыт: повторная проба того же result — no-op, второго вердикта нет
+        var tryComplete = typeof(ClaudeSession).GetMethod("TryCompleteSteerDeliveryAsync",
+            BindingFlags.NonPublic | BindingFlags.Instance)!;
+        await (Task)tryComplete.Invoke(h.Session, [h.Run, null])!;
+        lock (h.Verdicts) h.Verdicts.Should().ContainSingle();
+    }
+
+    // queued-форма (строка в очереди CLI, исполнение впереди) — НЕ основание закрывать
+    // эпизод рано: ход-продолжение ещё доставит уточнение, окно должно дожить.
+    [Fact]
+    public async Task PrimaryResult_QueuedOnlyProof_KeepsWindowAndStdin()
+    {
+        var h = NewHarness();
+        var id = NewSteerId();
+        (await h.Session.TrySteerAsync("уточнение в очереди CLI", id)).Should().Be(SteerOutcome.Accepted);
+        WriteTranscriptLines(h, [
+            $$$"""{"type":"attachment","attachment":{"type":"queued_command","source_uuid":"{{{id}}}","content":"уточнение в очереди CLI"}}""",
+        ]);
+
+        await Drive(h.Session, h.Run, PrimaryResult);
+
+        lock (h.Verdicts) h.Verdicts.Should().BeEmpty("queued — не потребление: вердикт ждёт хвост или окно");
+        Field<bool>(h.Run, "HeldForQueuedDelivery").Should().BeTrue("ходу-продолжению нужен живой permission-канал");
+        Field<bool>(h.Run, "StdinClosed").Should().BeFalse();
+        h.RestoreSteerCalls.Should().Be(0);
+    }
+
+    // Эпизод закрывается по ранней пробе только ЦЕЛИКОМ: пока хоть один id не потреблён
+    // (в очереди CLI или недоказан), окно живёт для всех — как и раньше.
+    [Fact]
+    public async Task PrimaryResult_MixedAbsorbedAndQueued_KeepsWindow()
+    {
+        var h = NewHarness();
+        var idAbsorbed = NewSteerId();
+        var idQueued = NewSteerId();
+        (await h.Session.TrySteerAsync("впитавшееся", idAbsorbed)).Should().Be(SteerOutcome.Accepted);
+        (await h.Session.TrySteerAsync("в очереди", idQueued)).Should().Be(SteerOutcome.Accepted);
+        WriteTranscriptLines(h, [
+            $$"""{"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn","commandUuid":"{{idAbsorbed}}"}""",
+            $$$"""{"type":"attachment","attachment":{"type":"queued_command","source_uuid":"{{{idQueued}}}","content":"в очереди"}}""",
+        ]);
+
+        await Drive(h.Session, h.Run, PrimaryResult);
+
+        lock (h.Verdicts) h.Verdicts.Should().BeEmpty("эпизод закрывается, когда потреблены ВСЕ id");
+        Field<bool>(h.Run, "HeldForQueuedDelivery").Should().BeTrue();
+        Field<bool>(h.Run, "StdinClosed").Should().BeFalse();
+    }
+
     // ── Сценарий 5. Хвостовой result: один вердикт и usage без второго ResultMessage ───
 
     [Fact]

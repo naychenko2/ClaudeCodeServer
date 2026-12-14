@@ -118,6 +118,10 @@ export async function mockApi(page: Page) {
       '/tasks/features/index': { features: [], chats: {} },
       '/modules': { items: [] },
       '/usage': { snapshots: [] },
+      // Объектные формы — десктоп-воркспейс при маунте поднимает взрослые опросы:
+      // со списком вместо объекта экран падал в error boundary («e is not iterable»)
+      '/home/summary': { active: [], recent: [] },
+      '/watchdogs': { sessions: [], projects: [] },
     };
     if (p in OBJ) return json(OBJ[p]);
     return method === 'GET' ? json([]) : json({});

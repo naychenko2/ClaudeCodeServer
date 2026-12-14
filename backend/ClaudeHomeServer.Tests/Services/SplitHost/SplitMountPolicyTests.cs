@@ -252,29 +252,55 @@ public sealed class SplitMountPolicyTests
     {
         // RP-1t п.4: пустой и пробельный ownerId отвергается ОБЕИМИ точками — AllowedMounts
         // бросает при сборке таблицы (fail-fast), CheckMount отказывает текстом у маунта
-        // под ProfilesRoot (граница per-owner не определима)
+        // под ProfilesRoot (граница per-owner не определима). Причина в обеих точках
+        // названа текстом: пинится не только факт отказа, но и формулировка «пустой/пробельный»
         Action table = () => SplitMountPolicy.AllowedMounts(SplitHostRole.Inner, Ctx, ownerId);
         table.Should().Throw<ArgumentException>(
-            $"ownerId «{ownerId}» — таблица внутренней роли не собирается (У13)");
+                $"ownerId «{ownerId}» — таблица внутренней роли не собирается (У13)")
+            .WithMessage("*пустой/пробельный*");
 
-        SplitMountPolicy.CheckMount(new SplitMount($"{ProfilesRoot}/{ownerId}", "/profile", false),
-            SplitHostRole.Inner, Ctx, ownerId).Should().NotBeNull(
+        var refusal = SplitMountPolicy.CheckMount(new SplitMount($"{ProfilesRoot}/{ownerId}", "/profile", false),
+            SplitHostRole.Inner, Ctx, ownerId);
+        refusal.Should().NotBeNull(
             $"ownerId «{ownerId}» — пустой/пробельный, граница не определима (У13)");
+        refusal.Should().Contain("пустой/пробельный",
+            "текст отказа CheckMount называет причину — вторая точка (RP-1t п.4)");
+    }
+
+    [Fact]
+    public void ПробелВOwnerId_Проходит()
+    {
+        // Обратная сторона RP-1t п.4 (SplitMountPolicy.IsStrictOwnerSegment): отвергается
+        // пробельный ЦЕЛИКОМ ownerId, но пробел ВНУТРИ сегмента («my owner») допущен —
+        // законное имя каталога, per-owner-граница определима: свой профиль проходит
+        // через CheckMount, таблица внутренней роли собирается
+        const string ownerId = "my owner";
+        var profile = $"{ProfilesRoot}/{ownerId}";
+
+        SplitMountPolicy.CheckMount(new SplitMount(profile, "/profile", false),
+            SplitHostRole.Inner, Ctx, ownerId).Should().BeNull(
+            "ownerId с пробелом внутри сегмента — законное имя каталога (У13)");
+
+        SplitMountPolicy.AllowedMounts(SplitHostRole.Inner, Ctx, ownerId)
+            .Should().ContainSingle(m => m.HostPath == profile,
+                "таблица внутренней роли собирается по профилю владельца");
     }
 
     [Theory]
-    [InlineData(@"C:\profiles\owner:/profile")]
-    [InlineData("a:/x")]
-    public void ДисковаяБукваВТома_ЯвныйОтказ(string spec)
+    [InlineData(@"C:\profiles\owner:/profile", "диск-префикс")]
+    [InlineData("a:/x", "относительных")]
+    public void ДисковаяБукваВТома_ЯвныйОтказ(string spec, string formWord)
     {
         // Windows-путь «C:\...» (RP-1r): раньше первое двоеточие отдавало хосту «C»
         // и давало ложный отказ «путь не абсолютен»; теперь форма запрещена явно.
-        // RP-1t п.8: «a:/x» диск-префиксом не называется — отказ говорит, что хост-часть
-        // не абсолютна, и называет обе формы
+        // RP-1t п.8: «a:/x» диск-префиксом не называется — уточнённый отказ называет
+        // причину (хост-часть «не абсолютна») и каждую форму своим именем: и диск-префикс,
+        // и относительный путь
         var refusal = SplitMountPolicy.CheckDockerArgs(
             ["-v", spec], SplitHostRole.Inner, Ctx, Owner);
         refusal.Should().NotBeNull("неабсолютная хост-часть в спецификаторе тома — отказ (У9)");
-        refusal.Should().Contain("диск-префикс", "отказ явно называет форму, а не артефакт разбора");
+        refusal.Should().Contain("не абсолютна", "отказ называет причину: хост-часть не абсолютна");
+        refusal.Should().Contain(formWord, "отказ называет форму своим именем (RP-1t п.8)");
         refusal.Should().Contain(spec, "отказ повторяет полученный спецификатор");
     }
 
@@ -292,6 +318,31 @@ public sealed class SplitMountPolicyTests
         // штатный ownerId — таблица собирается как прежде
         SplitMountPolicy.AllowedMounts(SplitHostRole.Inner, Ctx, Owner)
             .Should().ContainSingle(m => m.HostPath == $"{ProfilesRoot}/{Owner}");
+    }
+
+    [Theory]
+    [InlineData("a/b")]
+    [InlineData(" ")]
+    [InlineData("..")]
+    public void НестрогийOwnerId_ВнеПрофилей_НеВлияет(string ownerId)
+    {
+        // Контракт ленивости CheckMount (RP-1t п.5): ownerId проверяется ТОЛЬКО у хостовых
+        // путей под ProfilesRoot — там он определяет границу per-owner. Для путей ВНЕ
+        // ProfilesRoot (проект наружной роли, иной каталог стенда) нестрогий ownerId
+        // на результат не влияет: null, а не отказ и не ArgumentException
+        SplitMountPolicy.CheckMount(new SplitMount(ProjectRoot, "/work", false),
+            SplitHostRole.Outer, Ctx, ownerId).Should().BeNull(
+            $"проект наружной роли не под ProfilesRoot: ownerId «{ownerId}» не проверяется");
+
+        SplitMountPolicy.CheckMount(new SplitMount($"{StandRoot}/scratch", "/scratch", false),
+            SplitHostRole.Inner, Ctx, ownerId).Should().BeNull(
+            $"каталог стенда вне профилей: ownerId «{ownerId}» не проверяется");
+
+        // Контраст: тот же ownerId под ProfilesRoot — отказ. Ленивость именно про «вне
+        // профилей»: внутри граница per-owner проверяется всегда
+        SplitMountPolicy.CheckMount(new SplitMount($"{ProfilesRoot}/{Owner}", "/profile", false),
+            SplitHostRole.Inner, Ctx, ownerId).Should().NotBeNull(
+            $"под ProfilesRoot граница проверяется: ownerId «{ownerId}» → отказ (У13)");
     }
 
     [Fact]

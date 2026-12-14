@@ -426,6 +426,23 @@ function clickByLabel(container: any, label: string): (() => void) | null {
   return hit;
 }
 
+// Корень карточки по её заголовку: заголовок — текстовый узел в span шапки
+// карточки (узел → span → шапка → корень — три уровня вверх). Нужен, чтобы
+// искать кнопки ВНУТРИ нужной карточки: «Все» есть и у карточки «Фичи» —
+// глобальный поиск взял бы её (раньше в DOM), а не «Панели проекта»
+function findCardByTitle(scope: any, title: string): any {
+  let card: any = null;
+  const walk = (n: any): void => {
+    if (card) return;
+    if (n.nodeType === 3 && n.nodeValue === title) {
+      card = n.parentNode?.parentNode?.parentNode ?? null;
+    }
+    for (const c of n.childNodes ?? []) walk(c);
+  };
+  walk(scope);
+  return card;
+}
+
 async function mountAdult(width = 360, leftTab: 'sessions' | 'tasks' | 'plugins' = 'sessions') {
   const win = (globalThis as any);
   win.window.innerWidth = width;
@@ -1196,6 +1213,44 @@ describe('WorkspacePage: шторка панелей закрывается пр
       expect(sheet, 'шторка из чата не открылась').not.toBeNull();
       expect(findNodeByAttr(sheet, 'aria-label', 'Контекст'), 'рельса чата без «Контекста»').not.toBeNull();
       expect(findNodeByAttr(sheet, 'aria-label', 'Команда'), 'рельса чата с «Командой» — не чатная').toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // J·доработка (вердикт eadb04f2, К2(а), major): «Все» карточки «Панели
+  // проекта» в теле «Обзор проекта» зовёт openAllPanels — без fromChat она
+  // сбрасывала чат-охват УЖЕ открытой из чата шторки (каталог терял группу
+  // «Чат», рельса — «Контекст»; Ч4/K1: из чата — чатная рельса). Правка —
+  // openPanelSheet({ all: true, fromChat: sheetFromChat }) (WorkspacePage:1685).
+  // Мутация-проверка из вердикта: убрать «fromChat: sheetFromChat» — assert
+  // на «Контекст» краснеет; вернуть — зелёный.
+  it('J·доработка: «Все» из тела «Обзор проекта» не сбрасывает чат-охват шторки', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      // Путь 1: шторка открыта ИЗ ЧАТА — чатная рельса («Контекст» на месте)
+      const btns = collectByAttr(container as any, 'aria-label', 'Панели');
+      expect(btns.length, 'кнопки «Панели» чата нет').toBeGreaterThanOrEqual(1);
+      act(() => { (reactProps(btns[btns.length - 1]) as { onClick?: () => void }).onClick!(); });
+      const sheet = sheetInBody();
+      expect(sheet, 'шторка из чата не открылась').not.toBeNull();
+      expect(findNodeByAttr(sheet, 'aria-label', 'Контекст'), 'рельса чата без «Контекста»').not.toBeNull();
+      // Рельса «Все панели» → каталог (чат-охват не меняется — на рельсе лишь onMode('all'))
+      const all = findNodeByAttr((globalThis as any).document.body as any, 'aria-label', 'Все панели');
+      expect(all, 'кнопки рельсы «Все панели» нет').not.toBeNull();
+      act(() => { (reactProps(all!) as { onClick?: () => void }).onClick!(); });
+      // Строка каталога «Обзор проекта» → тело панели в той же шторке
+      const row = clickByLabel(sheetInBody(), 'Обзор проекта');
+      expect(row, 'строки каталога «Обзор проекта» нет').not.toBeNull();
+      act(() => { row!(); });
+      // Кнопка «Все» карточки «Панели проекта» — в рамках карточки: у карточки
+      // «Фичи» тоже есть «Все» (раньше в DOM — глобальный поиск взял бы не ту)
+      const card = findCardByTitle(sheetInBody(), 'Панели проекта');
+      expect(card, 'карточки «Панели проекта» в теле «Обзор проекта» нет').not.toBeNull();
+      const more = clickByLabel(card, 'Все');
+      expect(more, 'кнопки «Все» карточки «Панели проекта» нет').not.toBeNull();
+      act(() => { more!(); });
+      // Чат-охват остался: шторка снова в каталоге, но рельса — чатная
+      expect(findNodeByAttr(sheetInBody(), 'aria-label', 'Контекст'),
+        'кнопка «Все» сбросила чат-охват шторки: рельса потеряла «Контекст»').not.toBeNull();
     } finally { root.unmount(); }
   });
 

@@ -1682,7 +1682,7 @@ const windowWidth = useWindowWidth();
           setSheetMode('panel');
           setPanelSheetOpen(true);
         },
-        openAllPanels: () => openPanelSheet({ all: true }),
+        openAllPanels: () => openPanelSheet({ all: true, fromChat: sheetFromChat }),
         openSection: s => { setPanelSheetOpen(false); handleSectionSwitch(s); },
       },
     };

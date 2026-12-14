@@ -1,23 +1,22 @@
 // Левый карман проекта (primitives.md, «Левый карман»; витрина kit.html, раздел
-// «Левый карман»): дровер поверх чата. Ширина = экран − 48, шапка 56 (проект
-// PT Serif FS.xl и крестик 40), ряд из инлайн-поиска и «+ Чат», дерево: группы
-// «Фичи» (точка, название, слово состояния) и «Чаты» (строки 56 с аватаром 32;
-// ветки 48 с отступом 48, раскрытие — отдельная цель 40 справа), внизу строка 56
-// «Все чаты и проекты». Закрывают крестик, тап по полоске (затемнение), Esc
-// (стек слоёв Ф2 — layerStack) и выбор чата. Свайпа нет (открытый вопрос 2).
+// «Левый карман»): дровер поверх чата. Оболочка (ширина «экран − 48», шапка 56 с
+// крестиком 40, затемнение, Esc через стек слоёв Ф2) — примитив ui/SideDrawer,
+// вынесенный из этого кармана на шаге D фичи рельса персон без смены механики;
+// карман передаёт ему заголовок «Чаты проекта», consumer-тесты и крестик.
+// Содержимое: ряд из инлайн-поиска и «+ Чат», дерево: группы «Фичи» (точка,
+// название, слово состояния) и «Чаты» (строки 56 с аватаром 32; ветки 48 с
+// отступом 48, раскрытие — отдельная цель 40 справа), внизу строка 56 «Все чаты
+// и проекты». Закрывают крестик, тап по полоске (затемнение), Esc и выбор чата.
+// Свайпа нет (открытый вопрос 2).
 //
 // Дерево берётся из ГОТОВЫХ сторов: вызывающий передаёт sessions (список чатов
 // проекта) и features (индекс фич) пропсами — своего кэша и запросов у кармана нет.
 // Свёрнутость ветвей — существующий стор useTreeCollapse (localStorage). Фильтр
 // поиска синхронный, по названию: чат и фича видны, если их имя содержит запрос;
 // buildChatTreeRows сам поднимает видимых потомков к видимому предку.
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { ChevronLeft, GitBranch, Plus, SearchX, X } from 'lucide-react';
-import { C, FONT, FS, R, SHADOW, SP, TB, Z } from '../lib/design';
-import { useWindowWidth } from '../lib/breakpoints';
-import { getPopupDepth } from '../lib/popupEscape';
-import { handleEscapeTop, pushLayer, releaseLayer } from '../lib/layerStack';
+import { useMemo, useState } from 'react';
+import { ChevronLeft, GitBranch, Plus, SearchX } from 'lucide-react';
+import { C, FONT, FS, R, SP, TB } from '../lib/design';
 import { buildChatTreeRows, useTreeCollapse } from '../lib/chatTree';
 import { FEATURE_KIND_LABEL } from '../lib/chatGroups';
 import { relTime } from '../lib/gitFormat';
@@ -26,12 +25,10 @@ import type { FeatureIndexFeature } from '../types/featureIndex';
 import { ChatTreeBranch, nestTreeRows } from './ChatTreeRow';
 import { ChatSearchField } from './ChatSearchResults';
 import { SidebarSection } from './ui/SidebarSection';
-import { Badge, Button, EmptyState, IconButton, type BadgeTone } from './ui';
+import { Badge, Button, EmptyState, type BadgeTone } from './ui';
+import { SideDrawer } from './ui/SideDrawer';
 import { TONE_DOT } from './ui/Badge';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
-
-// id слоя кармана в стеке Esc: карман на экране один, id стабилен
-const LAYER_ID = 'chat-pocket';
 
 // Точка фичи по bucket — тон из того же словаря, что у плашек состояния
 const BUCKET_TONE: Record<FeatureIndexFeature['bucket'], BadgeTone> = {
@@ -41,10 +38,6 @@ const BUCKET_TONE: Record<FeatureIndexFeature['bucket'], BadgeTone> = {
   idle: 'neutral',
   closed: 'neutral',
 };
-
-// Полоска, которую карман оставляет открытой справа (primitives.md: «Ширина =
-// экран − 48»): тап по ней закрывает карман
-const STRIP = 48;
 
 interface Props {
   projectName: string;
@@ -80,25 +73,7 @@ export function ChatPocket({
   onSelectChat, onClose, onNewChat, onAllChats,
 }: Props) {
   const [q, setQ] = useState('');
-  const windowWidth = useWindowWidth();
   const { collapsedIds, expandedIds, toggleCollapse } = useTreeCollapse(projectId);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  // Слой стека Esc (Ф2): capture-обработчик на document, как у MobileSheet —
-  // Esc снимает верхний слой и не пускает событие к нижним
-  useEffect(() => {
-    pushLayer(LAYER_ID, () => onCloseRef.current());
-    const handler = (e: KeyboardEvent) => {
-      if (getPopupDepth() > 0) return;
-      if (handleEscapeTop(e, LAYER_ID)) e.stopPropagation();
-    };
-    document.addEventListener('keydown', handler, true);
-    return () => {
-      releaseLayer(LAYER_ID);
-      document.removeEventListener('keydown', handler, true);
-    };
-  }, []);
 
   const needle = q.trim().toLowerCase();
 
@@ -174,42 +149,19 @@ export function ChatPocket({
     );
   };
 
-  return createPortal(
-    <div
-      data-testid="pocket-backdrop"
-      // Тап по полоске чата (затемнение справа от кармана) закрывает карман
-      onPointerDown={e => { if (e.target === e.currentTarget) onClose(); }}
-      style={{ position: 'fixed', inset: 0, background: C.overlay, zIndex: Z.modal }}
+  // Оболочка — примитив ui/SideDrawer (шаг D, механика без изменений): ширина
+  // «экран − 48», затемнение C.overlay, шапка 56 с крестиком 40, Esc через стек
+  // слоёв. Карман передаёт consumer-тесты («pocket»/«pocket-backdrop») — по ним
+  // их ищут тест и витрина.
+  return (
+    <SideDrawer
+      title={projectName}
+      ariaLabel="Чаты проекта"
+      onClose={onClose}
+      closeLabel="Закрыть карман"
+      panelTestId="pocket"
+      backdropTestId="pocket-backdrop"
     >
-      <div
-        role="dialog"
-        aria-label="Чаты проекта"
-        data-testid="pocket"
-        style={{
-          position: 'fixed', left: 0, top: 0, bottom: 0,
-          width: Math.max(0, windowWidth - STRIP),
-          background: C.bgCard,
-          borderTopRightRadius: R.sheet, borderBottomRightRadius: R.sheet,
-          boxShadow: SHADOW.modal,
-          display: 'flex', flexDirection: 'column', overflow: 'hidden', boxSizing: 'border-box',
-        }}
-      >
-        {/* Шапка 56: проект PT Serif FS.xl и крестик 40 */}
-        <div style={{
-          height: TB.heightMobile, flexShrink: 0,
-          display: 'flex', alignItems: 'center', gap: SP.sm,
-          padding: `0 ${SP.xs}px 0 ${SP.lg}px`,
-        }}>
-          <span style={{
-            flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-            fontFamily: FONT.serif, fontWeight: 700, fontSize: FS.xl, color: C.textHeading,
-          }}>
-            {projectName}
-          </span>
-          <IconButton size="md" isMobile tone="muted" ariaLabel="Закрыть карман" onClick={onClose}>
-            <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
-          </IconButton>
-        </div>
 
         {/* Ряд: инлайн-поиск и «+ Чат» */}
         <div style={{
@@ -339,9 +291,7 @@ export function ChatPocket({
           <ChevronLeft size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />
           <span style={{ flex: 1, minWidth: 0 }}>Все чаты и проекты</span>
         </button>
-      </div>
-    </div>,
-    document.body,
+    </SideDrawer>
   );
 }
 

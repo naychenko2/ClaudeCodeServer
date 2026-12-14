@@ -74,3 +74,5 @@ export { Tabs } from './Tabs';
 export type { TabItem } from './Tabs';
 export { Stepper } from './Stepper';
 export { ResizeHandle } from './ResizeHandle';
+export { ListRow } from './ListRow';
+export { SideDrawer } from './SideDrawer';

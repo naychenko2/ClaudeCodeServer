@@ -183,7 +183,10 @@ public static class OrchestratorReportHint
         // §6.2-§6.3 — порядок при нехватке места: сначала полные имена; затем сокращённые
         // имена; затем удаление целей с конца (наибольший входивший префикс — это и есть
         // «убирать с конца, по строке») с пометкой серверными числами.
-        if (reserved + EpicLine(task.Title).Length + taskLine.Length
+        // Замер ВЕТВЬЮ, которую печатает Assemble: строка эпика — с epicTitle, а не с
+        // заголовком задачи (блокер be039075: недомер = Title эпика − Title задачи,
+        // полная ветка проходила замер, а блок превышал потолок).
+        if (reserved + EpicLine(epicTitle).Length + taskLine.Length
             + reviewOfLine.Length + ownShaLine.Length + goalsLen <= Limit)
             return Hint(Assemble(epicTitle, task.Title, goalsTotal, false), false, goalsTotal);
 

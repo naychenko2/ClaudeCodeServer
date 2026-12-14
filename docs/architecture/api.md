@@ -62,6 +62,7 @@ GET                 /api/modules                      → { items[] }  (внеш
 PUT                 /api/auth/timezone                { timeZone }  (IANA-зона устройства — для напоминаний)
 GET                 /api/tasks                        ?from=&to=&q=&status=&priority=&assignee=&projectId=&personal=&personaId=&doneDays=  (все задачи владельца с фильтрами; personaId — поручения персоне; doneDays=N — закрытые только за N дней по CompletedAt, 0 — без закрытых, не задан — все)
 POST                /api/tasks/{id}/execute           → Task  (запуск Claude-исполнителя; personaId у задачи → от лица персоны)
+POST                /api/tasks/features/{id}/merge    { tail? }  → Task  (мерж фичи: создаёт role=merge с DevopsExecutor и запускает; идемпотентен — возвращает открытую merge-задачу. 409: final_stale — финал устарел, со списком staleRequirements[]; tail_decision_required — нужно решение о закрытом хвосте (tail: "withdraw"|"keep", tailSteps); tail_withdraw_not_applied — часть шагов перестала быть закрытым хвостом, tailSteps)
 GET                 /api/push/vapid-public-key        → { publicKey }
 POST                /api/push/subscribe|unsubscribe   { endpoint, p256dh?, auth? }  (web-push подписки устройств)
 GET/POST/PUT/DELETE /api/personas                     (CRUD персон; ?scope=context&projectId= — доступные в контексте)  [флаг personas]

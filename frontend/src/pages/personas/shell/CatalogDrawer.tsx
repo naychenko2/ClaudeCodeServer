@@ -13,7 +13,7 @@
 // закрывает шторку перед выбором действия. Подача строк — render-колбэк:
 // строку собирают PersonaRow / ListRow на месте, ящик отвечает за порядок
 // зон, окно «Показать ещё» и шторку действий.
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Plus, Search, X } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../../lib/design';
 import { Button } from '../../../components/ui/Button';
@@ -140,6 +140,28 @@ export function CatalogDrawer({
   // нажатия живёт в примитиве ListRow (lpFired), ящик его не дублирует.
   const [sheetKey, setSheetKey] = useState<string | null>(null);
   const sheetRow = sheetKey != null ? rows.find(r => r.key === sheetKey) ?? null : null;
+  // Фокус шторки (хвост К5): при открытии запоминаем, кто его держал («⋮»
+  // строки или строка при долгом нажатии), при закрытии — Esc/крестик/фон
+  // и после выбора пункта — возвращаем на него. Образец — мобильная ветка
+  // ui/Menu (Menu.tsx): синхронный focus() до перерисовки React — пока
+  // sheetOpen держит «⋮» включённой, focus засчитывается; после коммита
+  // на тач-устройстве canHover=false, кнопка остаётся фокус-стопом, и
+  // фокус не падает в body. instanceof HTMLElement здесь не годится: в
+  // тестовом окружении node класса нет — проверяем duck-typing'ом
+  const sheetOpener = useRef<Element | null>(null);
+  const openSheet = (key: string) => {
+    sheetOpener.current = typeof document !== 'undefined' ? document.activeElement : null;
+    setSheetKey(key);
+  };
+  const closeSheet = () => {
+    setSheetKey(null);
+    const opener = sheetOpener.current;
+    sheetOpener.current = null;
+    const doc = typeof document !== 'undefined' ? document : null;
+    if (opener && opener !== doc?.body && typeof (opener as HTMLElement).focus === 'function') {
+      (opener as HTMLElement).focus();
+    }
+  };
 
   return (
     <SideDrawer
@@ -172,13 +194,15 @@ export function CatalogDrawer({
             }}
           />
           {query !== '' && (
+            // Хвост К9: тач-цель 40×40 (порог каркаса Г), иконка по-прежнему
+            // ICON_SIZE.sm по центру — зона нажатия выросла, вид нет
             <button
               type="button"
               aria-label="Очистить поиск"
               onClick={() => onQueryChange('')}
               style={{
                 display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                width: 24, height: 24, flexShrink: 0, padding: 0, border: 'none',
+                width: 40, height: 40, flexShrink: 0, padding: 0, border: 'none',
                 borderRadius: R.sm, background: 'transparent', color: C.textMuted, cursor: 'pointer',
               }}
             >
@@ -245,7 +269,7 @@ export function CatalogDrawer({
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `0 ${SP.sm}px ${SP.md}px` }}>
         {rows.map(r => (
           <div key={r.key}>
-            {r.render(() => setSheetKey(r.key), sheetKey === r.key)}
+            {r.render(() => openSheet(r.key), sheetKey === r.key)}
           </div>
         ))}
         {listNote}
@@ -258,7 +282,7 @@ export function CatalogDrawer({
           и имя записи (М2); выключенное действие не закрывает шторку */}
       {sheetRow && (
         <MobileSheet
-          onClose={() => setSheetKey(null)}
+          onClose={closeSheet}
           ariaLabel={`Действия: ${sheetRow.name}`}
           title={sheetRow.avatar != null ? (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: SP.sm, minWidth: 0 }}>
@@ -275,7 +299,10 @@ export function CatalogDrawer({
               aria-disabled={a.disabled || undefined}
               onClick={() => {
                 if (a.disabled) return;
-                setSheetKey(null);
+                // Фокус — на «⋮», открывший шторку (хвост К5); если действие
+                // открывает диалог или поле правки, их autofocus перехватит
+                // фокус дальше
+                closeSheet();
                 a.onSelect();
               }}
               style={{

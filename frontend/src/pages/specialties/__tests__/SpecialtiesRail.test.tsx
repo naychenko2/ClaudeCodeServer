@@ -373,22 +373,23 @@ describe('SpecialtiesRail · панель на рельсе (десктоп 1280
   });
 });
 
-describe('SpecialtiesRail · меню строки и И1', () => {
-  // Меню открывается Shift+F10 по строке-фокус-стопу — тот же путь, что у «⋮»
-  // и правого клика (один onMenuOpen у примитива). Дёргать onMenuOpen напрямую
-  // нельзя: reactProps видит пропсы DOM-узла, а onMenuOpen — проп компонента
-  // ListRow, на его корневом div'е этого пропа нет
-  async function openMenuByKey(container: WalkNode, key: string) {
-    const row = rows(container).find(r => rowKey(r) === key)!;
-    const listRow = collect('list-row', row)[0];
-    await act(async () => {
-      (reactProps(listRow as never)?.onKeyDown as (e: Record<string, unknown>) => void)?.({
-        key: 'F10', shiftKey: true, target: listRow, currentTarget: listRow, preventDefault: () => {},
-      });
+// Меню открывается Shift+F10 по строке-фокус-стопу — тот же путь, что у «⋮»
+// и правого клика (один onMenuOpen у примитива). Дёргать onMenuOpen напрямую
+// нельзя: reactProps видит пропсы DOM-узла, а onMenuOpen — проп компонента
+// ListRow, на его корневом div'е этого пропа нет. Хелпер поднят из describe
+// «меню строки и И1» на уровень модуля: его зовут и кейсы удаления (хвосты G)
+async function openMenuByKey(container: WalkNode, key: string) {
+  const row = rows(container).find(r => rowKey(r) === key)!;
+  const listRow = collect('list-row', row)[0];
+  await act(async () => {
+    (reactProps(listRow as never)?.onKeyDown as (e: Record<string, unknown>) => void)?.({
+      key: 'F10', shiftKey: true, target: listRow, currentTarget: listRow, preventDefault: () => {},
     });
-    await flush();
-  }
+  });
+  await flush();
+}
 
+describe('SpecialtiesRail · меню строки и И1', () => {
   it('своя специальность: «Новая», «Дублировать», «Переименовать» (F2), «Удалить…» — активны', async () => {
     vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
     const { container } = await mountRail();
@@ -449,6 +450,18 @@ describe('SpecialtiesRail · меню строки и И1', () => {
     await flush();
     expect(findNodeByAttr(container as never, 'aria-label', 'Новое имя специальности'),
       'F2 открыл правку не-админу').toBeNull();
+    // Del по СВОЕЙ строке не-админу не открывает диалог удаления (хвост G:
+    // тест-пробел — Del и F2 под одним isAdmin-гейтом, но путь отдельный)
+    const own = rows(container).find(r => rowKey(r) === 'myEditor')!;
+    await act(async () => {
+      (reactProps(own as never)?.onKeyDown as (e: Record<string, unknown>) => void)?.({
+        key: 'Delete', preventDefault: () => {},
+      });
+    });
+    await flush();
+    expect(allText(bodyRoot()), 'Del открыл не-админу диалог удаления')
+      .not.toContain('Удалить специальность?');
+    expect(api.specialties.deleteCustom).not.toHaveBeenCalled();
     // «+» скрыт
     expect(collect('studio-create-button', container)).toHaveLength(0);
   });
@@ -477,6 +490,46 @@ describe('SpecialtiesRail · меню строки и И1', () => {
     expect(api.specialties.updateCustom).toHaveBeenCalledWith(
       'myEditor', expect.objectContaining({ label: 'Новый редактор', base: 'designer' }),
     );
+    // Хвост G: фокус после переименования возвращается строке — поле
+    // размонтировано, каталог перезагружен, фокус сел на новый фокус-стоп
+    const rowAfter = rows(container).find(r => rowKey(r) === 'myEditor')!;
+    const listRowAfter = collect('list-row', rowAfter)[0];
+    expect((globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement,
+      'фокус после переименования не вернулся к строке').toBe(listRowAfter);
+  });
+});
+
+describe('SpecialtiesRail · удаление (хвосты G)', () => {
+  // Мутация «убрать select(null) из confirmDelete» красит РОВНО этот кейс:
+  // адрес держит мёртвый ключ удалённой записи
+  it('удаление выбранной записи сбрасывает выбор и адрес: onSelectKey(null)', async () => {
+    vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
+    const onSelectKey = vi.fn();
+    const { container } = await mountRail({ onSelectKey, initialKey: 'myEditor' });
+    expect(findNodeByAttr(container as never, 'aria-label', 'Карточка специальности'),
+      'карточка не открылась по initialKey').toBeTruthy();
+    await openMenuByKey(container, 'myEditor');
+    await click(buttonByText(bodyRoot(), 'Удалить…')!);
+    await click(buttonByText(bodyRoot(), 'Удалить')!);
+    expect(api.specialties.deleteCustom).toHaveBeenCalledWith('myEditor');
+    expect(onSelectKey, 'выбор и адрес не сброшены после удаления').toHaveBeenCalledWith(null);
+  });
+
+  // Хвост G: busy-выход confirmDelete закрывает диалог — кнопка «Удалить»
+  // не остаётся без отклика, пока «Дублировать» в полёте по тому же ключу
+  it('busy-подтверждение: «Удалить» при полёте «Дублировать» закрывает диалог', async () => {
+    vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
+    // Ответ «Дублировать» не разрешается: busy-ключ занят на всё время кейса
+    vi.mocked(api.specialties.createCustom).mockImplementation(() => new Promise(() => {}));
+    const { container } = await mountRail();
+    await openMenuByKey(container, 'myEditor');
+    await click(buttonByText(bodyRoot(), 'Дублировать')!);
+    // busy на месте — открываем удаление и подтверждаем
+    await openMenuByKey(container, 'myEditor');
+    await click(buttonByText(bodyRoot(), 'Удалить…')!);
+    await click(buttonByText(bodyRoot(), 'Удалить')!);
+    expect(allText(bodyRoot()), 'busy-выход не закрыл диалог').not.toContain('Удалить специальность?');
+    expect(api.specialties.deleteCustom).not.toHaveBeenCalled();
   });
 });
 

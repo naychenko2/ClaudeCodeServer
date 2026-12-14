@@ -380,7 +380,7 @@ test('3e02c624 · 390: иконки действий под сообщением
   }
 });
 
-test('сверка · кадры остальных экранов 390 (хаб, обзор, задачи, шторка файлов)', async ({ page }) => {
+test('сверка · кадры остальных экранов 390 (хаб, чаты проекта, задачи, шторка файлов)', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await loginViaUi(page, 'admin', '12345');
 
@@ -390,7 +390,7 @@ test('сверка · кадры остальных экранов 390 (хаб, 
 
   await page.goto(`/?qa=${Date.now()}#/project/${projectId}`);
   await page.waitForTimeout(6000);
-  await page.screenshot({ path: `${OUT}/390-project-overview.png` });
+  await page.screenshot({ path: `${OUT}/390-project-chats.png` });
 
   // Хаб «Задачи» — раздел таббара (маршрут #/calendar)
   await page.goto(`/?qa=${Date.now()}#/calendar`);

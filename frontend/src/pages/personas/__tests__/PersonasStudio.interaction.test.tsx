@@ -129,6 +129,24 @@ const click = (node: { getAttribute: (n: string) => string | null } | null) => {
   act(() => { onClick(); });
 };
 
+// Esc ящика: слушатель SideDrawer висит на document — зовём его напрямую
+// (у fakeDom своей системы событий document, dispatchEvent у неё нет;
+// образец — CatalogDrawer.test)
+const pressEscape = () => {
+  const doc = globalThis as unknown as {
+    document: { listeners?: Record<string, Set<unknown>> };
+  };
+  const handlers = [...(doc.document.listeners?.keydown ?? new Set())];
+  act(() => {
+    for (const h of handlers) {
+      (h as (e: Record<string, unknown>) => void)({
+        key: 'Escape', defaultPrevented: false,
+        preventDefault: () => {}, stopPropagation: () => {},
+      });
+    }
+  });
+};
+
 describe('клики студии', () => {
   beforeAll(() => { installFakeDom(); stubRailEnvironment(); });
   afterAll(() => { uninstallFakeDom(); });
@@ -255,6 +273,85 @@ describe('клики студии', () => {
     click(pocket!);
     const drawer = findNodeByAttr(body as never, 'aria-label', 'Каталог персон');
     expect(findNodeByAttr(drawer as never, 'aria-label', 'Память')).toBeNull();
+    act(() => root.unmount());
+  });
+
+  // Хвост уборки H (покрытие П3): выбор персоны из ящика при открытой ленте —
+  // визитка (ветка selected) подменяет ленту, ящик закрывается
+  it('персона из ящика при открытой ленте: визитка подменяет ленту', () => {
+    m.mobile = true;
+    m.width = 360;
+    const { root, container } = mount(<PersonasStudio project={PROJECT} initialArea="team" />);
+    const body = (globalThis as unknown as { document: { body: unknown } }).document.body;
+    const pocket = findNodeByAttr(container, 'aria-label', 'Открыть каталог персон');
+    // Лента открыта через ящик
+    click(pocket!);
+    click(findNodeByAttr(
+      findNodeByAttr(body as never, 'aria-label', 'Каталог персон') as never,
+      'aria-label', 'Активность')!);
+    expect(findNodeByAttr(container, 'data-testid', 'activity-feed'), 'лента не открылась').not.toBeNull();
+    // Персона из ящика
+    click(pocket!);
+    const dialog = findNodeByAttr(body as never, 'aria-label', 'Каталог персон');
+    expect(dialog, 'ящик не открылся').not.toBeNull();
+    click(findNodeByAttr(dialog as never, 'data-persona-id', 't1')!);
+    // Визитка на месте, лента вытеснена (ветка selected раньше гейта ленты),
+    // ящик закрыт
+    expect(textOf(container)).toContain('Разделы персоны');
+    expect(findNodeByAttr(container, 'data-testid', 'activity-feed'),
+      'визитка не вытеснила ленту').toBeNull();
+    expect(findNodeByAttr(body as never, 'aria-label', 'Каталог персон'), 'ящик не закрылся').toBeNull();
+    act(() => root.unmount());
+  });
+
+  // Хвост уборки H (порядок строк): view-строки ящика team идут как вкладки
+  // десктопа — «Обзор, Память, Активность». Мутация «переставить Память после
+  // Активности» красит РОВНО этот кейс
+  it('ящик team: порядок view-строк «Обзор, Память, Активность»', () => {
+    m.mobile = true;
+    m.width = 360;
+    const { root, container } = mount(<PersonasStudio project={PROJECT} initialArea="team" />);
+    const body = (globalThis as unknown as { document: { body: unknown } }).document.body;
+    click(findNodeByAttr(container, 'aria-label', 'Открыть каталог персон')!);
+    const dialog = findNodeByAttr(body as never, 'aria-label', 'Каталог персон');
+    expect(dialog, 'ящик не открылся').not.toBeNull();
+    // View-строки в документном порядке (персоны отброшены — у них другие aria-label)
+    const order: string[] = [];
+    const walk = (n: unknown) => {
+      const node = n as {
+        nodeType?: number; getAttribute?: (a: string) => string | null; childNodes?: unknown[];
+      };
+      if (node.nodeType !== 1) return;
+      const label = node.getAttribute?.('aria-label');
+      if (label === 'Обзор' || label === 'Память' || label === 'Активность') order.push(label);
+      for (const c of node.childNodes ?? []) walk(c);
+    };
+    walk(dialog);
+    expect(order, 'порядок view-строк расходится с вкладками десктопа')
+      .toEqual(['Обзор', 'Память', 'Активность']);
+    act(() => root.unmount());
+  });
+
+  // Хвост уборки H (покрытие П3): Esc ящика при открытой ленте — закрывается
+  // только ящик, вкладка ленты не сбрасывается
+  it('Esc при открытой ленте закрывает ящик, лента сохраняется', () => {
+    m.mobile = true;
+    m.width = 360;
+    const { root, container } = mount(<PersonasStudio project={PROJECT} initialArea="team" />);
+    const body = (globalThis as unknown as { document: { body: unknown } }).document.body;
+    const pocket = findNodeByAttr(container, 'aria-label', 'Открыть каталог персон');
+    click(pocket!);
+    click(findNodeByAttr(
+      findNodeByAttr(body as never, 'aria-label', 'Каталог персон') as never,
+      'aria-label', 'Активность')!);
+    expect(findNodeByAttr(container, 'data-testid', 'activity-feed'), 'лента не открылась').not.toBeNull();
+    // Ящик открыт поверх ленты — Esc снимает только его
+    click(pocket!);
+    expect(findNodeByAttr(body as never, 'aria-label', 'Каталог персон'), 'ящик не открылся').not.toBeNull();
+    pressEscape();
+    expect(findNodeByAttr(body as never, 'aria-label', 'Каталог персон'), 'Esc не закрыл ящик').toBeNull();
+    expect(findNodeByAttr(container, 'data-testid', 'activity-feed'),
+      'Esc сбросил вкладку ленты').not.toBeNull();
     act(() => root.unmount());
   });
 

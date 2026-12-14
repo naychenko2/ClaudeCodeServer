@@ -21,6 +21,11 @@
 //   напрямую в PanelShell.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement, type ComponentProps } from 'react';
+// Хвост F (стиль): импорты — в начало файла; раньше часть стояла после
+// объявления типа RailProps (легальный ESM, но стиль — сверху)
+import { C } from '../../../../lib/design';
+import type { Persona, Project } from '../../../../types';
+import type { PersonaGroup } from '../studioModel';
 
 // Моки API/стора/тоста — до импорта панели
 const m = vi.hoisted(() => ({
@@ -60,10 +65,6 @@ const { PersonasRailPanel } = await import('../PersonasRail');
 const { PanelShell } = await import('../../../../components/ui/PanelShell');
 
 type RailProps = ComponentProps<typeof PersonasRailPanel>;
-
-import { C } from '../../../../lib/design';
-import type { Persona, Project } from '../../../../types';
-import type { PersonaGroup } from '../studioModel';
 
 type WalkNode = {
   nodeType: number;
@@ -370,6 +371,67 @@ describe('F · рельс персон: меню и действия строк�
     expect(m.update, 'Esc отправил запрос').toHaveBeenCalledTimes(1);
     expect(findNodeByAttr(container as never, 'aria-label', 'Имя персоны'),
       'Esc не закрыл поле').toBeNull();
+  });
+
+  // Хвост F (doneRef): двойной commit в полёте запроса (Enter и затем blur)
+  // — один запрос. Мутация «убрать doneRef» красит РОВНО этот кейс: blur
+  // повторяет update, пока ответ в полёте
+  it('двойной commit: Enter и blur в полёте — один update', async () => {
+    m.update.mockImplementation(() => new Promise(() => {})); // ответ в полёте
+    const { container } = await mountPanel();
+    await openMenuByKey(container, 'p1');
+    await clickItem('Переименовать');
+    const input = allInputs(container).find(i => i.getAttribute('aria-label') === 'Имя персоны');
+    expect(input, 'поле правки не открылось').toBeTruthy();
+    await act(async () => {
+      (reactProps(input as never)?.onChange as (e: { target: { value: string } }) => void)?.({ target: { value: 'Ольга Нова' } });
+    });
+    await act(async () => {
+      (reactProps(input as never)?.onKeyDown as (e: Record<string, unknown>) => void)?.({
+        key: 'Enter', preventDefault: () => {}, stopPropagation: () => {},
+      });
+    });
+    expect(m.update).toHaveBeenCalledTimes(1);
+    // blur при полёте запроса: поле ещё не размонтировано — doneRef гасит повтор
+    await act(async () => {
+      (reactProps(input as never)?.onBlur as () => void)?.();
+    });
+    expect(m.update, 'blur повторил запрос — doneRef не работает').toHaveBeenCalledTimes(1);
+  });
+
+  // Хвост D: перед открытием меню фокусим строку — Menu снимает opener в
+  // момент открытия и по Escape возвращает фокус на него. Кнопка «⋮» после
+  // коммита выключается (фокус упал бы в body), строка — фокус-стоп, который
+  // не выключается. Мутация «убрать focus строки в onMenuOpen» красит РОВНО
+  // этот кейс: opener'ом остаётся кнопка
+  it('D: opener меню — строка, фокус по Escape не падает в body', async () => {
+    const { container } = await mountPanel();
+    const listRow = listRowOf(container, 'p1')!;
+    await act(async () => { (reactProps(listRow as never)?.onMouseEnter as () => void)?.(); });
+    await flush();
+    const zone = findNodeByAttr(wrapOf(container, 'p1') as never, 'data-testid', 'list-row-menu');
+    const btn = buttons(zone!)[0];
+    // Клавиатурная сцена: фокус на «⋮», Enter зовёт меню
+    btn.focus();
+    expect((globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement).toBe(btn);
+    await clickNode(btn);
+    expect(buttonByText(bodyRoot(), 'Новая персона'), 'меню не открылось').toBeTruthy();
+    const active = (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement;
+    expect(active, 'opener меню — не строка: по Escape фокус упадёт в body').toBe(listRow);
+  });
+
+  // Хвост F: персона без роли — вторая строка адрес, а не дубль имени
+  // (personaTitleLines кладёт в primary то же имя, когда роли нет)
+  it('персона без роли: вторая строка — адрес, имя не дублируется', async () => {
+    const plain = mkPersona('p9', { name: 'Без роли', handle: 'plain' });
+    const { container } = await mountPanel({}, [plain]);
+    const row = listRowOf(container, 'p9')!;
+    const texts = textNodes(row as never) as string[];
+    expect(texts).toContain('Без роли');
+    expect(texts).toContain('@plain');
+    expect(texts.filter(t => t.trim() === 'Без роли'),
+      'имя продублировано во второй строке — без роли должен занимать адрес')
+      .toHaveLength(1);
   });
 
   it('F2 по строке — правка на месте; «Удалить…» ведёт к диалогу, отмена закрывает', async () => {

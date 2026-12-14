@@ -124,6 +124,26 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
   const [rowMenu, setRowMenu] = useState<{ key: string; anchor: DOMRect } | null>(null);
   // Инлайн-переименование строки (F2 или пункт меню): ключ записи под правкой
   const [renameKey, setRenameKey] = useState<string | null>(null);
+  // Возврат фокуса после успешного переименования (хвост G): ключ строки,
+  // куда вернуть фокус. После коммита поле размонтировано и фокус пал бы
+  // в body; каталог при этом перезагружается (load сбрасывает entries),
+  // строка перемонтируется — эффект ждёт этого момента и возвращает
+  // фокус на фокус-стоп строки
+  const [focusAfterRename, setFocusAfterRename] = useState<string | null>(null);
+  // Рефы обёрток строк: возврат фокуса после переименования (выше) и фокус
+  // перед открытием меню (хвост D: Menu по Escape возвращает фокус opener'у,
+  // а кнопка «⋮» после коммита выключается — фокус упал бы в body)
+  const rowRefs = useRef(new Map<string, HTMLDivElement>());
+  useEffect(() => {
+    if (focusAfterRename == null) return;
+    const target = rowRefs.current.get(focusAfterRename)
+      ?.querySelector('[data-testid="list-row"]') as HTMLElement | null;
+    // Строка ещё не смонтирована (каталог перезагружается) — ждём entries
+    if (target) {
+      target.focus();
+      setFocusAfterRename(null);
+    }
+  }, [focusAfterRename, entries]);
   // Удаление — в два шага: подтверждение (диалог) → сам запрос
   const [deleteTarget, setDeleteTarget] = useState<StudioEntry | null>(null);
   // Одна операция на ключ: busy-множество в полёте, повтор игнорируется
@@ -244,6 +264,9 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
     try {
       await api.specialties.updateCustom(e.key, bodyFrom(e, label));
       load();
+      // Хвост G: фокус после переименования возвращается строке — эффект
+      // дождётся перемонтирования строки после перезагрузки каталога
+      setFocusAfterRename(e.key);
     } catch (err) {
       showToast('Специальности',
         err instanceof Error && err.message ? err.message : 'Не удалось переименовать специальность');
@@ -252,12 +275,20 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
 
   const confirmDelete = async () => {
     const e = deleteTarget;
-    if (!e || busyRef.current.has(e.key)) return;
+    if (!e) return;
+    // busy (например, «Дублировать» в полёте по тому же ключу): подтверждение
+    // игнорируется — но диалог обязан закрыться, иначе кнопка «Удалить»
+    // остаётся без отклика до завершения запроса (хвост G)
+    if (busyRef.current.has(e.key)) { setDeleteTarget(null); return; }
     busyRef.current.add(e.key);
     try {
       await api.specialties.deleteCustom(e.key);
       showToast('Специальности', `Удалена «${e.label}»`);
       setDeleteTarget(null);
+      // Удаление выбранной записи сбрасывает выбор и адрес: выбор строки —
+      // единая точка (состояние и адрес хоста), иначе адрес держит мёртвый
+      // ключ (хвост G)
+      if (selectedKey === e.key) select(null);
       load();
     } catch (err) {
       // 409 «занята персонами» приходит текстом сервера — показываем как есть
@@ -347,6 +378,7 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
                 key={e.key}
                 data-testid="specialty-row"
                 data-key={e.key}
+                ref={el => { if (el) rowRefs.current.set(e.key, el); else rowRefs.current.delete(e.key); }}
                 // F2 — переименовать, Del — удалить (пути шага И1; только у своей
                 // записи и только админу — у встроенной оба действия закрыты)
                 onKeyDown={ev => {
@@ -372,7 +404,15 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
                   }
                   ariaLabel={e.label}
                   onOpen={() => select(e.key)}
-                  onMenuOpen={isAdmin ? anchor => setRowMenu({ key: e.key, anchor }) : undefined}
+                  // Хвост D: перед открытием меню фокусим строку — Menu по
+                  // Escape возвращает фокус opener'у, а строка не выключается
+                  // (кнопка «⋮» после коммита гаснет — фокус пал бы в body)
+                  onMenuOpen={isAdmin ? anchor => {
+                    const row = rowRefs.current.get(e.key)
+                      ?.querySelector('[data-testid="list-row"]') as HTMLElement | null;
+                    row?.focus();
+                    setRowMenu({ key: e.key, anchor });
+                  } : undefined}
                 />
               </div>
             ))}
@@ -643,6 +683,9 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
           <div
             data-testid="specialty-row"
             data-key={e.key}
+            // Тот же реф, что у десктопной строки: возврат фокуса после
+            // переименования из шторки (хвост G)
+            ref={el => { if (el) rowRefs.current.set(e.key, el); else rowRefs.current.delete(e.key); }}
             // F2 — переименовать, Del — удалить (пути шага И1; только у своей
             // записи и только админу — у встроенной оба действия закрыты)
             onKeyDown={ev => {

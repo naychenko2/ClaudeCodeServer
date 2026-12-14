@@ -1299,7 +1299,7 @@ export function WorkspacePage({ project, onProjectUpdated, onSubjectsChanged, on
   });
 
   // ===== П1 волны мобильного редизайна: секции проекта и шторка панелей =====
-  // Секции под шапкой («Обзор · Чаты · Фичи · Задачи», screens-project.md): смена на
+  // Секции под шапкой («Чаты · Фичи · Задачи · Команда», screens-project.md): смена на
   // месте, стек не растёт. leftTab остаётся источником для ребёнка и для кода,
   // завязанного на него (tasksMode, центральные режимы): взрослые секции синхронизируют
   // его, чтобы центр/задачи/чат продолжали работать (сегмент «Задачи» → leftTab='tasks').
@@ -1484,7 +1484,7 @@ const windowWidth = useWindowWidth();
   // (ensureGit — идемпотентная первичная загрузка, чтобы кружок был виден до открытия панели).
   const gitState = useGitState(project.id);
 
-  // ===== П1: данные шапки 56 и «Обзора» =====
+  // ===== П1: данные шапки 56 =====
   // Текущая ветка git для шапки 56 (имя и ветка): первая current из списка веток.
   const sheetBranch = useMemo(
     () => (gitState.branches ?? []).find(b => b.current)?.name ?? null,
@@ -3629,7 +3629,18 @@ const windowWidth = useWindowWidth();
         {/* Sidebar — ВСЕГДА в DOM: FileExplorer не теряет текущий путь при смене вида.
             Ридер, как и файл, занимает контентную зону целиком — сайдбар уступает */}
         <div style={{ flex: 1, display: !openFile && !readerOpenMobile && mobileView === 'sidebar' ? 'flex' : 'none', flexDirection: 'column', overflow: 'hidden' }}>
-          <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+          {/* Содержимое секций взрослого — панель tabpanel, связанная с
+              вкладками шапки (InlineSegmented panelId="project-section-panel",
+              хвост E К11); у ребёнка свои вкладки — без связи */}
+          <div
+            {...(isChildScreen
+              ? {}
+              : {
+                id: 'project-section-panel', role: 'tabpanel',
+                'aria-labelledby': `project-section-panel-tab-${projectSection}`,
+              })}
+            style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}
+          >
             {isChildScreen ? (leftTab === 'sessions'
               // Ребёнку — детская панель уроков (Х-W4-78, дефект fab7e418): в штатном
               // SessionList ребёнку нечем действовать (тулбар фильтров и действия карточек
@@ -3682,9 +3693,10 @@ const windowWidth = useWindowWidth();
         {!isChildScreen && !openFile && mobileView === 'sidebar' && (
           <OwnerSettingsNotice project={projectForEdit} revoked={accessRevoked} onGoHome={() => onSwitchHub('home')} />
         )}
-        {/* Р-7: карточки онбординга (ProjectIntroCard, LeadCard, IntroDoneStrip) переехали
-            внутрь прокручиваемого обзора — первыми блоками ProjectOverviewMobile (макет
-            pstart): раньше они стояли братьями под контентной зоной и отнимали место обзору */}
+        {/* Р-7 (состав обновлён в E п.5): карточки онбординга (ProjectIntroCard,
+            LeadCard, IntroDoneStrip) живут в потоке секции «Чаты» — первыми
+            карточками сегмента (слот intro у ProjectChatsSegment, макет pstart):
+            раньше они стояли братьями под контентной зоной и отнимали место контенту */}
         {/* Чат (или карточка задачи в режиме «Задачи») — ВСЕГДА в DOM; ридер,
             как и файл, вытесняет его из контентной зоны */}
         {/* Видимость контейнера — по featurePageOpen (MAJOR-2): когда открыта страница, центр
@@ -4290,7 +4302,8 @@ function ProjectMobileHeader({ project, branch, section, onSection, onBack, onSe
       {/* Сегменты «Чаты · Фичи · Задачи · Команда» (E, п.5; макет М3): вкладки-навигация
           role=tablist, смена на месте, стек не растёт; «Обзор» удалён */}
       <div style={{ padding: '2px 12px 10px', borderTop: `1px solid ${C.borderLight}` }}>
-        <InlineSegmented<ProjectSection> full isMobile tabs ariaLabel="Разделы проекта" value={section} onChange={onSection} options={[
+        <InlineSegmented<ProjectSection> full isMobile tabs ariaLabel="Разделы проекта"
+          panelId="project-section-panel" value={section} onChange={onSection} options={[
           { value: 'chats', label: 'Чаты', title: 'Чаты' },
           { value: 'features', label: 'Фичи', title: 'Фичи' },
           { value: 'tasks', label: 'Задачи', title: 'Задачи' },

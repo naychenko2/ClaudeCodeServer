@@ -68,13 +68,12 @@ function duplicateDto(p: Persona, num: number | null | undefined): CreatePersona
 // (busy), ошибка переименования показана тостом, имя возвращается из стора —
 // rejection наружу не выходит.
 export function usePersonaRowActions(opts: {
-  project: Project | null;
   projects: readonly Project[];
   canCreate: boolean;
   numbers: ReadonlyMap<string, number>;
   onNew: () => void;
 }) {
-  const { project, projects, canCreate, numbers, onNew } = opts;
+  const { projects, canCreate, numbers, onNew } = opts;
   // Идёт инлайн-правка имени этой строки (М1: F2 / «Переименовать»)
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Persona | null>(null);
@@ -82,18 +81,20 @@ export function usePersonaRowActions(opts: {
   const busyRef = useRef<Set<string>>(new Set());
 
   // Права строк — та же матрица canPersona, что у кнопок студии (И1):
-  // контекст — проект персоны (studioProject), роль — его myRole
+  // контекст — проект персоны (studioProject), роль — его myRole. Фолбэк
+  // «текущий проект, если его нет в списке» убран как мёртвый (хвост F):
+  // projects — полный список (useAllProjects), текущий проект в него входит,
+  // studioProject находит его сам
   const rightsOf = useCallback((p: Persona): PersonaRowRights => {
     const role = personaRole(p, projects);
-    const ctx = studioProject(p, projects)
-      ?? (p.projectId && project && p.projectId === project.id ? project : null);
+    const ctx = studioProject(p, projects);
     return {
       edit: canPersona(role, 'editCard', ctx),
       duplicate: canPersona(role, 'createPersona', ctx),
       remove: canPersona(role, 'delete', ctx),
       create: canCreate,
     };
-  }, [projects, project, canCreate]);
+  }, [projects, canCreate]);
 
   // Пункты меню строки. Действия пишут в стор персон (bumpPersonas) — выделение
   // строк не трогают: устаревший ответ (приехал после смены области/выбора)
@@ -197,7 +198,7 @@ export function PersonasRailPanel({
 }) {
   const [searchOpen, setSearchOpen] = useState(false);
   // Действия строки — общий хук шагов F и H (права, busy, тосты)
-  const rowActions = usePersonaRowActions({ project, projects, canCreate, numbers, onNew });
+  const rowActions = usePersonaRowActions({ projects, canCreate, numbers, onNew });
 
   // Окно строк: первые RAIL_PAGE; сброс при смене области, режима и поиска
   // (как renderLimit в SessionList)

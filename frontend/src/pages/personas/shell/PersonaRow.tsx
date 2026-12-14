@@ -8,7 +8,7 @@
 // Обёртка с data-persona-id — якорь выбора строки (e2e и тесты студии кликают
 // узел по нему): в настоящем браузере клик по обёртке приходит в координатах
 // строки-ребёнка и всплывает до её onClick — второй обработчик не дублируем.
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { CheckCircle2, Copy, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { Persona } from '../../../types';
 import { C, FONT, FS, R, SHADOW, SP } from '../../../lib/design';
@@ -52,6 +52,15 @@ function RenameField({ initial, onCancel, onCommit }: {
   onCommit: (name: string) => void;
 }) {
   const [draft, setDraft] = useState(initial);
+  // Хвост F (doneRef): одно завершение на правку. Запрос в полёте поле ещё
+  // не размонтировано — blur (или второй Enter) после первого завершения
+  // не должен повторять commit; образец — RenameField SpecialtiesStudioPage
+  const done = useRef(false);
+  const finish = (fn: () => void) => {
+    if (done.current) return;
+    done.current = true;
+    fn();
+  };
   return (
     <input
       type="text"
@@ -61,10 +70,10 @@ function RenameField({ initial, onCancel, onCommit }: {
       onClick={e => e.stopPropagation()}
       onKeyDown={e => {
         // Enter/Escape до строки-родителя не должны доходить: гасим здесь
-        if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); onCommit(draft.trim()); }
-        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); }
+        if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); finish(() => onCommit(draft.trim())); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(onCancel); }
       }}
-      onBlur={() => onCommit(draft.trim())}
+      onBlur={() => finish(() => onCommit(draft.trim()))}
       aria-label="Имя персоны"
       style={{
         width: '100%', minWidth: 0, boxSizing: 'border-box',
@@ -98,13 +107,19 @@ export function PersonaRow({ persona, number, lead, current, subtitle, onOpen, i
 }) {
   // Якорь открытого меню строки (anchor-режим ui/Menu — портал в body)
   const [menuAnchor, setMenuAnchor] = useState<DOMRect | null>(null);
+  // Обёртка строки: фокус-возврат перед открытием меню (хвост D, см. onMenuOpen)
+  const wrapRef = useRef<HTMLDivElement>(null);
   const lines = personaTitleLines(persona, number);
   const handle = persona.handle.startsWith('@') ? persona.handle : `@${persona.handle}`;
   const name = persona.name.trim();
   // М1: строка 1 — имя, строка 2 — роль. У персоны без имени на первое место
   // встаёт роль с номером («Дизайнер №3»), адрес — запасная подпись.
   const rowName = name || lines.primary || handle;
-  const rowSubtitle = subtitle ?? (name ? lines.primary : undefined) ?? handle;
+  // Хвост F: вторая строка — РОЛЬ. У персоны без роли personaTitleLines
+  // кладёт в primary то же имя — не дублируем его, вторую строку занимает
+  // адрес (у имени без роли primary === name)
+  const roleLine = name && lines.primary !== name ? lines.primary : undefined;
+  const rowSubtitle = subtitle ?? roleLine ?? handle;
   const renaming = actions?.renaming === true;
 
   const commitRename = (raw: string) => {
@@ -117,6 +132,7 @@ export function PersonaRow({ persona, number, lead, current, subtitle, onOpen, i
 
   return (
     <div
+      ref={wrapRef}
       data-persona-id={persona.id}
       onKeyDown={e => {
         // F2 — переименование на месте (И1: только при 'editCard'; в открытой
@@ -140,7 +156,7 @@ export function PersonaRow({ persona, number, lead, current, subtitle, onOpen, i
         // SpecialtiesStudioPage.tsx, menuOpen={rowMenu?.key === e.key}).
         // Шаге H к этому состоянию добавляется открытая шторка действий:
         // иначе «⋮» строки под шторкой выпадала бы из Tab-порядка (гард К1)
-        menuOpen={menuAnchor != null || sheetOpen === true}
+        menuOpen={(menuAnchor != null && !!actions) || sheetOpen === true}
         isMobile={isMobile}
         ariaLabel={`Персона: ${rowName}`}
         readOnly={!!actions && !actions.rights.edit}
@@ -155,9 +171,19 @@ export function PersonaRow({ persona, number, lead, current, subtitle, onOpen, i
         ) : undefined}
         onOpen={onOpen}
         // Режим шторки (шаг H): триггер меню зовёт колбэк экрана, якорь не нужен
-        // (MobileSheet не позиционируется); иначе — локальный Menu с якорем
+        // (MobileSheet не позиционируется); иначе — локальный Menu с якорем.
+        // Хвост D (возврат фокуса по Escape): перед открытием фокусим СТРОКУ —
+        // Menu снимает opener в момент открытия и по Escape возвращает фокус
+        // на него; кнопка «⋮» после коммита выключается, и фокус упал бы в
+        // body, а строка — фокус-стоп (tabIndex=0), который не выключается
         onMenuOpen={actions
-          ? (onRequestActions ? () => onRequestActions() : anchor => setMenuAnchor(anchor))
+          ? (onRequestActions
+            ? () => onRequestActions()
+            : anchor => {
+              const row = wrapRef.current?.querySelector('[data-testid="list-row"]') as HTMLElement | null;
+              row?.focus();
+              setMenuAnchor(anchor);
+            })
           : undefined}
       />
       {menuAnchor && actions && !onRequestActions && (

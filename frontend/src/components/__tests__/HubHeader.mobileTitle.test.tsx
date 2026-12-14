@@ -75,9 +75,12 @@ vi.mock('../../lib/api', () => {
   return {
     setGitSessionContext: () => {},
     api: {
-      projects: { list: () => Promise.resolve([]) },
+      // backgroundTileUrl — фоновый тайл CanvasBackdrop (экраны студий, хвост К7)
+      projects: { list: () => Promise.resolve([]), backgroundTileUrl: () => null },
       projectGroups: { list: () => Promise.resolve([]) },
       sessions: { list: () => Promise.resolve([]) },
+      // каталог для SpecialtiesStudioPage (хвост К7)
+      specialties: { list: () => Promise.resolve([]) },
       deploy: { status: apiDeployStatus },
       power: { status: apiPowerStatus },
       remoteCommands: { status: apiRemoteStatus },
@@ -189,7 +192,24 @@ vi.mock('../../lib/presets', async (importOriginal) => {
 vi.mock('../../lib/personas', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../lib/personas')>()),
   usePersonas: () => [],
+  // Студии шага H монтируются целиком (хвост К7): загрузка стора — заглушка
+  ensurePersonasLoaded: () => Promise.resolve(),
 }));
+// Студии (хвост К7): тяжёлые ветки студий — заглушки, набор как у
+// PersonasStudio.interaction.test
+vi.mock('../../features/personas/personasActivity', () => ({
+  usePersonasActivity: () => ({ items: [], loading: false }),
+}));
+vi.mock('../../features/personas/PersonaActivityFeed', () => ({
+  PersonaActivityFeed: () => null,
+}));
+vi.mock('../../pages/personas/team/TeamMemoryView', () => ({
+  TeamMemoryView: () => null,
+}));
+vi.mock('../../pages/personas/wizard', () => ({ PersonaWizard: () => null }));
+vi.mock('../../features/personas/TeamCommandCenter', () => ({ makeLead: () => Promise.resolve() }));
+vi.mock('../../features/workflowTemplates/WorkflowTemplatesEditor', () => ({ WorkflowTemplatesEditor: () => null }));
+vi.mock('../../features/tasks/NewTaskDialog', () => ({ NewTaskDialog: () => null }));
 vi.mock('../../lib/defaultPersona', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../lib/defaultPersona')>()),
   useMe: () => env.me.current,
@@ -488,6 +508,42 @@ describe('Страницы · И3: ровно один [data-mobile-toolbar] н�
       // У формы edit свой «назад» в тулбаре (SpecialtyEditView/SpecialtyCustomForm);
       // в шапке его дублировать нельзя — вторая кнопка обходила бы подтверждение черновика
       expect(countByAttr(c, 'aria-label', 'Назад'), '«назад» в шапке у формы не рисуем').toBe(0);
+    } finally { root.unmount(); }
+  });
+
+  // Хвост H (К7): page-level обеих студий шага H — экран «шапка хаба + студия»
+  // держит РОВНО один [data-mobile-toolbar]: студия собственного заголовка не
+  // рисует (её дерево сторожит CatalogDrawer.test), но и второй шапки под
+  // шапкой хаба у студий не появилось
+  it('PersonasStudioScreen (#/personas, 360): шапка ровно одна, студия под ней', async () => {
+    const { PersonasStudioScreen } = await import('../../pages/personas/PersonasStudioScreen');
+    setupWindow('#/personas');
+    const { root, container } = mount(createElement(PersonasStudioScreen, {
+      auth, onLogout: () => {}, onHubTab: () => {},
+    } as never));
+    roots.push(root);
+    try {
+      await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+      const c = container as never as FNodeLike;
+      expect(countByAttr(c, 'data-mobile-toolbar', 'true'), 'шапок две — И3 нарушен').toBe(1);
+      expect(findNodeByAttr(container, 'aria-label', 'Открыть каталог персон'),
+        'студия не отрисовалась').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  it('SpecialtiesStudioScreen (#/specialties, 360): шапка ровно одна, студия под ней', async () => {
+    const { SpecialtiesStudioScreen } = await import('../../pages/specialties/SpecialtiesStudioScreen');
+    setupWindow('#/specialties');
+    const { root, container } = mount(createElement(SpecialtiesStudioScreen, {
+      auth, onLogout: () => {}, onHubTab: () => {},
+    } as never));
+    roots.push(root);
+    try {
+      await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+      const c = container as never as FNodeLike;
+      expect(countByAttr(c, 'data-mobile-toolbar', 'true'), 'шапок две — И3 нарушен').toBe(1);
+      expect(findNodeByAttr(container, 'aria-label', 'Открыть каталог специальностей'),
+        'студия не отрисовалась').not.toBeNull();
     } finally { root.unmount(); }
   });
 });

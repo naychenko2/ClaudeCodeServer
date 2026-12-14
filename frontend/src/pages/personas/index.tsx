@@ -199,7 +199,7 @@ export function PersonasStudio({
   // Действия строк мобильного ящика — тот же хук, что у десктопной панели
   // (шаг F, И1): права canPersona, busy на id, тосты при ошибках
   const rowActions = usePersonaRowActions({
-    project, projects, canCreate: canCreateNow, numbers, onNew: newScopePick,
+    projects, canCreate: canCreateNow, numbers, onNew: newScopePick,
   });
 
   // ——— Действия ———
@@ -711,30 +711,8 @@ export function PersonasStudio({
     // Входы в представления вкладки (доработка H, К3): на мобиле у студии нет
     // тулбара с PillSwitch — «Активность» (global и team) и «Память» (team при
     // проекте) живут строками ящика; механика как у «Обзор»: вкладка, сброс
-    // выбора и закрытие ящика
-    {
-      key: '__activity',
-      name: 'Активность',
-      render: () => (
-        <ListRow
-          isMobile
-          avatar={
-            <span aria-hidden style={{
-              width: 32, height: 32, borderRadius: R.md, flexShrink: 0,
-              background: C.bgSelected, color: C.textSecondary,
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-            }}>
-              <Activity size={16} strokeWidth={ICON_STROKE} />
-            </span>
-          }
-          name="Активность"
-          subtitle="лента событий"
-          selected={!selected && activeTab === 'activity'}
-          ariaLabel="Активность"
-          onOpen={() => { openHome(); changeTab('activity'); closeCatalog(); }}
-        />
-      ),
-    },
+    // выбора и закрытие ящика. Порядок — как вкладки десктопа (scopeTabs):
+    // «Обзор, Память, Активность» (хвост уборки H)
     ...(area === 'team' && project ? [{
       key: '__memory',
       name: 'Память',
@@ -758,6 +736,29 @@ export function PersonasStudio({
         />
       ),
     }] : []),
+    {
+      key: '__activity',
+      name: 'Активность',
+      render: () => (
+        <ListRow
+          isMobile
+          avatar={
+            <span aria-hidden style={{
+              width: 32, height: 32, borderRadius: R.md, flexShrink: 0,
+              background: C.bgSelected, color: C.textSecondary,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+            }}>
+              <Activity size={16} strokeWidth={ICON_STROKE} />
+            </span>
+          }
+          name="Активность"
+          subtitle="лента событий"
+          selected={!selected && activeTab === 'activity'}
+          ariaLabel="Активность"
+          onOpen={() => { openHome(); changeTab('activity'); closeCatalog(); }}
+        />
+      ),
+    },
     ...flatPersonas.slice(0, drawerLimit).map(p => ({
       key: p.id,
       name: personaLabel(p, numbers.get(p.id)),

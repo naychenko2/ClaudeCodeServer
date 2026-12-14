@@ -18,7 +18,7 @@ import { SEG_MUTED_BORDER, type SegmentOptionState } from './Segmented';
 // получает role="tablist" (имя — ariaLabel), каждый сегмент — role="tab" с
 // aria-selected вместо aria-pressed; подпись не переливается за сегмент
 // (nowrap + ellipsis), геометрия по М3: высота 36, подпись FS.md
-export function InlineSegmented<T extends string>({ value, options, onChange, disabled, isMobile, touchWidth, touch, full, size = 'md', tabs, ariaLabel }: {
+export function InlineSegmented<T extends string>({ value, options, onChange, disabled, isMobile, touchWidth, touch, full, size = 'md', tabs, ariaLabel, panelId }: {
   value: T | null;
   options: ({ value: T; label: string; tone?: { bg: string; fg: string }; icon?: ReactNode } & SegmentOptionState)[];
   onChange: (v: T) => void;
@@ -40,6 +40,12 @@ export function InlineSegmented<T extends string>({ value, options, onChange, di
   tabs?: boolean;
   // Доступное имя tablist (даётся только в режиме tabs)
   ariaLabel?: string;
+  // id управляемой панели (только в режиме tabs; хвост E, К11): каждый таб
+  // получает id `${panelId}-tab-<value>` и aria-controls на панель, а
+  // контейнер содержимого у потребителя — этот же id и role="tabpanel"
+  // (связь для скринридера, ARIA tabs pattern). Не задан — роли живут
+  // только на вкладках, связь с панелью не объявлена
+  panelId?: string;
 }) {
   // 'sm': кнопка 20 + поля дорожки 2+2 = 24; 'md': 32 на десктопе, 40 на телефоне (тач-цель);
   // touch (любой размер, включая 'sm'): 40 на любой ширине — проп не зависит от size
@@ -64,7 +70,13 @@ export function InlineSegmented<T extends string>({ value, options, onChange, di
           <button
             key={o.value}
             disabled={disabled || o.disabled}
-            {...(tabs ? { role: 'tab', 'aria-selected': active } : { 'aria-pressed': active })}
+            {...(tabs
+              ? {
+                role: 'tab', 'aria-selected': active,
+                // Хвост E, К11: связь вкладки с панелью содержимого
+                ...(panelId ? { id: `${panelId}-tab-${o.value}`, 'aria-controls': panelId } : {}),
+              }
+              : { 'aria-pressed': active })}
             title={o.title}
             aria-label={o.title}
             onClick={() => onChange(o.value)}

@@ -572,6 +572,71 @@ describe('H · конкурентность (c3)', () => {
   });
 });
 
+// ——— хвост H, К5: фокус шторки действий ———
+
+describe('H · К5: шторка действий возвращает фокус на «⋮»', () => {
+  const activeElement = (): unknown =>
+    (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement;
+
+  async function mountStudioWithDrawer() {
+    installFakeDom();
+    stubEnv(360);
+    const mounted = mount(createElement(PersonasStudio, {
+      project: OWNER, initialArea: 'global',
+    }));
+    roots.push(mounted.root);
+    await flush();
+    const container = mounted.container as unknown as WalkNode;
+    await clickNode(findNodeByAttr(container as never, 'aria-label', 'Открыть каталог персон')!);
+    const dialog = dialogByLabel('Каталог персон')!;
+    const row = personaRowsIn(dialog)[0];
+    // Клавиатурный путь: Tab по строке включает «⋮» (подсказка :focus-visible,
+    // гард К1) — фокус на кнопке в этой сцене легитимен
+    const listRow = listRowOf(row)!;
+    (listRow as unknown as { focusVisible: boolean }).focusVisible = true;
+    await act(async () => {
+      (reactProps(listRow as never)?.onFocus as (e: Record<string, unknown>) => void)?.({
+        target: listRow, currentTarget: listRow,
+      });
+    });
+    await flush();
+    const trigger = menuButtonOf(row)!;
+    expect(reactProps(trigger as never)?.disabled, '«⋮» не включилась от фокуса строки').toBeFalsy();
+    return { container, trigger };
+  }
+
+  // Мутация «убрать opener.focus() из closeSheet» красит РОВНО этот кейс:
+  // в момент закрытия фокус ВНУТРИ шторки, её узлы размонтированы — без
+  // возврата activeElement остаётся на удалённом пункте (в браузере это
+  // сброс в body), а не на «⋮»
+  it('Esc закрывает шторку — фокус возвращается на «⋮»', async () => {
+    const { trigger } = await mountStudioWithDrawer();
+    trigger.focus();
+    expect(activeElement()).toBe(trigger);
+    await clickNode(trigger);
+    expect(dialogByLabel('Действия: Ассистент (Ольга)'), 'шторка не открылась').toBeTruthy();
+    // Фокус — внутри шторки (тап по пункту в браузере фокусит кнопку)
+    buttonByText(bodyRoot(), 'Дублировать')!.focus();
+    pressEscape();
+    await flush();
+    expect(dialogByLabel('Действия: Ассистент (Ольга)'), 'Esc не закрыл шторку').toBeNull();
+    expect(activeElement(), 'после Esc фокус не вернулся на «⋮»').toBe(trigger);
+  });
+
+  it('после выбора пункта фокус на «⋮» и действие выполнено', async () => {
+    const { trigger } = await mountStudioWithDrawer();
+    trigger.focus();
+    await clickNode(trigger);
+    // Пункт под фокусом: выбор размонтирует шторку — возврат обязателен
+    const item = buttonByText(bodyRoot(), 'Дублировать')!;
+    item.focus();
+    await clickNode(item);
+    expect(dialogByLabel('Действия: Ассистент (Ольга)'), 'шторка не закрылась после выбора').toBeNull();
+    expect(m.personasCreate).toHaveBeenCalledTimes(1);
+    expect(activeElement(), 'после выбора фокус не вернулся на «⋮»').toBe(trigger);
+  });
+});
+
 // ——— И1: права шторки (F, G) ———
 
 describe('H · И1: права действий в ящике', () => {

@@ -382,53 +382,41 @@ test('4 · шапка файла на 360 и 390', async ({ page }) => {
   await fileHeader(page, { width: 390, height: 844 }, '390');
 });
 
-// ── П.5 Обзор проекта ────────────────────────────────────────────────────────────────
-test('5 · обзор: ветка в шапке, карточки знакомства первым блоком', async ({ page }) => {
+// ── П.5 Секции проекта (E п.5: «Чаты · Фичи · Задачи · Команда», «Обзор» удалён) ────
+// Приведён к новой навигации (хвост уборки E): старый тест мерил порядок секций
+// «Недавние чаты»/«Панели проекта» и карточки «выше таббара» — этих сущностей
+// в новой раскладке нет. Проверки: ветка в шапке, состав вкладок-секций,
+// карточка знакомства — ПЕРВАЯ в потоке чатов (слот intro ProjectChatsSegment)
+// и её нет в остальных секциях
+test('5 · секция «Чаты»: ветка в шапке, карточка знакомства — первая в потоке', async ({ page }) => {
   await openApp(page, `/project/${PID}`, W360);
   await closeToasts(page);
   await page.waitForTimeout(1500);
   const m = await page.evaluate(() => {
     const header = document.querySelector('[data-testid="mobile-header"]');
-    const headerText = header ? header.textContent : '';
-    const introBtn = document.querySelector('[data-testid="intro-primary"], [data-testid="intro-variant"], [data-testid="intro-quick"]') as HTMLElement | null;
-    const introTop = introBtn ? Math.round(introBtn.getBoundingClientRect().top * 10) / 10 : null;
-    const introBottom = introBtn ? Math.round(introBtn.getBoundingClientRect().bottom * 10) / 10 : null;
-    const tb = document.querySelector('nav[aria-label="Разделы"]') as HTMLElement | null;
     const headerBranch = header ? header.textContent.includes('qa-mob2') || header.textContent.includes('main') : false;
-    const sectionHeads = ['Ждут вас', 'Фичи', 'Недавние чаты', 'Панели проекта']
-      .map(t => {
-        const el = Array.from(document.querySelectorAll('div, section'))
-          .find(e => e.childElementCount === 0 && /^(Ждут вас|Фичи|Недавние чаты|Панели проекта)/.test((e.textContent || '').trim()));
-        void t;
-        return el ? Math.round(el.getBoundingClientRect().top * 10) / 10 : null;
-      })
-      .filter((x): x is number => x !== null);
-    return {
-      headerBranch, headerText: (headerText || '').slice(0, 80),
-      introVisible: !!introBtn, introTop, introBottom,
-      tabbarTop: tb ? Math.round(tb.getBoundingClientRect().top * 10) / 10 : null,
-      firstSectionTop: sectionHeads.length ? Math.min(...sectionHeads) : null,
-      sectionHeads,
-    };
+    const introBtn = document.querySelector('[data-testid="intro-primary"], [data-testid="intro-variant"], [data-testid="intro-quick"]') as HTMLElement | null;
+    // Вкладки-секции взрослого мобила (InlineSegmented tabs, М3)
+    const tablist = document.querySelector('[role="tablist"][aria-label="Разделы проекта"]');
+    const tabs = tablist
+      ? Array.from(tablist.querySelectorAll('[role="tab"]')).map(t => (t.textContent || '').trim())
+      : [];
+    // Поток чатов: intro-слот — первый элемент (ProjectChatsSegment, E Q1=А)
+    const scroll = document.querySelector('[data-testid="segment-chats-scroll"]');
+    const firstChild = scroll ? scroll.firstElementChild : null;
+    const firstIsIntro = !!(firstChild && firstChild.querySelector('[data-testid^="intro-"]'));
+    return { headerBranch, tabs, introVisible: !!introBtn, firstIsIntro };
   });
-  const secTops: number[] = [];
-  for (const t of ['Недавние чаты', 'Панели проекта']) {
-    if (!await page.getByText(t, { exact: false }).first().count()) continue;
-    const b = await page.getByText(t, { exact: false }).first().boundingBox().catch(() => null);
-    if (b) secTops.push(Math.round(b.y * 10) / 10);
-  }
-  m.firstSectionTop = secTops.length ? Math.min(...secTops) : null;
-  record('p5_overview_360', m);
-  await shot(page, 'p5-overview-360');
+  record('p5_chats_360', m);
+  await shot(page, 'p5-chats-360');
   expect(m.headerBranch, 'в шапке проекта видна текущая ветка (имя ветки в шапке)').toBeTruthy();
-  expect(m.introVisible, 'карточка знакомства показана').toBeTruthy();
-  if (m.introVisible) {
-    expect(m.introBottom! <= m.tabbarTop! + 1, 'нижняя кромка карточек выше таббара').toBeTruthy();
-    expect(m.firstSectionTop! > m.introTop!, 'карточки знакомства — первый блок потока').toBeTruthy();
-  }
-  // В секциях «Чаты»/«Задачи»/«Фичи» карточек знакомства нет
-  for (const seg of ['Чаты', 'Задачи', 'Фичи']) {
-    await page.getByText(seg, { exact: true }).first().click();
+  // Новая навигация: четыре секции вместо прежнего набора с «Обзором»
+  expect(m.tabs, 'состав вкладок-секций').toEqual(['Чаты', 'Фичи', 'Задачи', 'Команда']);
+  expect(m.introVisible, 'карточка знакомства показана в секции «Чаты»').toBeTruthy();
+  expect(m.firstIsIntro, 'карточка знакомства — первый блок потока чатов').toBeTruthy();
+  // В остальных секциях карточек знакомства нет
+  for (const seg of ['Фичи', 'Задачи', 'Команда']) {
+    await page.getByRole('tab', { name: seg, exact: true }).click();
     await page.waitForTimeout(1200);
     const introCount = await page.locator('[data-testid^="intro-"]').count();
     record(`p5_section_${seg}`, { introCount });

@@ -281,8 +281,11 @@ public sealed class SplitMountPolicyTests
             SplitHostRole.Inner, Ctx, ownerId).Should().BeNull(
             "ownerId с пробелом внутри сегмента — законное имя каталога (У13)");
 
+        // Ожидаемый HostPath берём той же сборкой, что и продакшен — Path.Combine
+        // (AllowedMounts, RP-1y): на Windows Combine ставит «\», и сравнение со
+        // слэш-константой давало бы ложный красный
         SplitMountPolicy.AllowedMounts(SplitHostRole.Inner, Ctx, ownerId)
-            .Should().ContainSingle(m => m.HostPath == profile,
+            .Should().ContainSingle(m => m.HostPath == Path.Combine(ProfilesRoot, ownerId),
                 "таблица внутренней роли собирается по профилю владельца");
     }
 
@@ -339,8 +342,11 @@ public sealed class SplitMountPolicyTests
             $"каталог стенда вне профилей: ownerId «{ownerId}» не проверяется");
 
         // Контраст: тот же ownerId под ProfilesRoot — отказ. Ленивость именно про «вне
-        // профилей»: внутри граница per-owner проверяется всегда
-        SplitMountPolicy.CheckMount(new SplitMount($"{ProfilesRoot}/{Owner}", "/profile", false),
+        // профилей»: внутри граница per-owner проверяется всегда. Контрастный путь строим
+        // от ТОГО ЖЕ ownerId, а не из константы Owner (RP-1y): путь из чужого ownerId
+        // отбивался бы несовпадением с границей по SequenceEqual, и мутация «снята
+        // строгая проверка ownerId» оставила бы тест зелёным
+        SplitMountPolicy.CheckMount(new SplitMount($"{ProfilesRoot}/{ownerId}", "/profile", false),
             SplitHostRole.Inner, Ctx, ownerId).Should().NotBeNull(
             $"под ProfilesRoot граница проверяется: ownerId «{ownerId}» → отказ (У13)");
     }

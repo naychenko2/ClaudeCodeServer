@@ -3264,6 +3264,24 @@ describe('useSession: отказ и обрыв ручной отправки (LS
     chat.unmount();
   });
 
+  it('LS2-T17: старая «моя» реплика с тем же текстом — обрыв новой отправки, снимок без новой: запись остаётся', async () => {
+    const sid = nextSid();
+    const old = [{ kind: 'user_message', text: 'делай', ts: 1 }];
+    m.getHistory.mockResolvedValue(old);
+    const chat = openChat(sid);
+    await flush();
+
+    m.sendMessage.mockRejectedValueOnce(new Error(TRANSPORT_ERROR));
+    await chat.first.send('делай');
+    expect(chat.render().outbox[0]).toMatchObject({ state: 'unconfirmed', seen: 1 });
+
+    m.getHistory.mockResolvedValue(old);
+    await m.reconnectHandlers[0]!();
+    await flush();
+    expect(chat.render().outbox).toHaveLength(1); // не погашена старой репликой
+    chat.unmount();
+  });
+
   // --- Правило 2 (очередь): pending_messages с kind 'user' ---
 
   it('LS2-T12: обрыв, затем pending_messages с kind user, тем же текстом и моим senderUserId — запись снята', async () => {

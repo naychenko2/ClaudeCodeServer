@@ -355,17 +355,21 @@ function userRequestHistory(items: ChatItem[]): string[] {
 }
 
 export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader: onOpenReaderProp, onOpenTaskAside: onTaskAsideProp, pendingMessage, onPendingMessageSent, onSessionUpdated, onProjectUpdated, onSubjectsChanged, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader, pocket, onOpenPanels, panelsBadge, onBranchChat, issueReturnSink }: Props) {
-  const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, outbox, composerRestore, consumeRestore, send: rawSend, retryLocalSend, removeLocalSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
+  const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, outbox, composerRestore, consumeRestore, send: rawSend, retryLocalSend: rawRetryLocalSend, removeLocalSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
   // Участник общего проекта не запускает ходы и не отвечает агенту (бэк откажет): все входы
   // вне композера идут через гейт в точке отправки, а не каждый со своей проверкой
   const projectRef = useRef(project);
   projectRef.current = project;
   const turnDenied = turnDeniedReason(project);
-  const { send, allowPermission, denyPermission, allowAlways, answerQuestion, respondPlan, respondTeamPlan, respondTeamEscalation } = useMemo(() => {
+  // retryLocalSend («Повторить» на карточке «не подтверждено», LS-2) — тоже вход в ход:
+  // он зовёт хуковый send, поэтому гейтится тем же оборотом, что и остальные (финиш
+  // 33e672b91: без него читателю запрос уходил на сервер и возвращался отказом хаба)
+  const { send, retryLocalSend, allowPermission, denyPermission, allowAlways, answerQuestion, respondPlan, respondTeamPlan, respondTeamEscalation } = useMemo(() => {
     const deny = (reason: string) => showToast('Чат', reason);
     const get = () => projectRef.current;
     return {
       send: guardTurnAction(get, rawSend, deny),
+      retryLocalSend: guardTurnAction(get, rawRetryLocalSend, deny),
       allowPermission: guardTurnAction(get, rawAllowPermission, deny, ownerDecisionDeniedReason),
       allowAlways: guardTurnAction(get, rawAllowAlways, deny, ownerDecisionDeniedReason),
       answerQuestion: guardTurnAction(get, rawAnswerQuestion, deny),
@@ -374,7 +378,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       respondTeamPlan: guardTurnAction(get, rawRespondTeamPlan, deny, ownerDecisionDeniedReason),
       respondTeamEscalation: guardTurnAction(get, rawRespondTeamEscalation, deny, ownerDecisionDeniedReason),
     };
-  }, [rawSend, rawAllowPermission, rawDenyPermission, rawAllowAlways, rawAnswerQuestion, rawRespondPlan, rawRespondTeamPlan, rawRespondTeamEscalation]);
+  }, [rawSend, rawRetryLocalSend, rawAllowPermission, rawDenyPermission, rawAllowAlways, rawAnswerQuestion, rawRespondPlan, rawRespondTeamPlan, rawRespondTeamEscalation]);
   // История запросов для листания в композере (Ф1): из items этого чата (useSession
   // привязан к session.id, а Composer ремоунтится по key={session.id}) — данных чужого
   // чата под этот ключ не бывает. Memo по items: массив пересобирается только при

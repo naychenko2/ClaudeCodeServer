@@ -2,8 +2,8 @@
 // + студия (index.tsx) + НАСТОЯЩАЯ навигация (lib/nav поверх фейкового history).
 // Пункты вердикта 072bcdb3, которые здесь доказаны Сменой видимого состояния
 // (не фактом вызова):
-// 1. переход в «Специальности» из студии жив: пилюля/мостик зовут переключатель
-//    хоста (onHubTab), ключ роли доезжает до адреса;
+// 1. переход в «Специальности» из студии жив: чип области/мостик зовут
+//    переключатель хоста (onHubTab), ключ роли доезжает до адреса;
 // 2. «Разделы персоны» открывают вкладки студии: видима смена вкладки, а не
 //    только адрес;
 // 3. канал personaView/'automation' потребляется на всех трёх путях (диплинк,
@@ -106,6 +106,27 @@ vi.mock('../../../features/personas/PersonaForm', () => ({
 // lib/nav — НАСТОЯЩИЙ: адрес и history.state проверяются как видимое состояние
 const { installFakeDom, uninstallFakeDom, mount, findNodeByAttr, reactProps, textNodes } =
   await import('../../../components/chat/__tests__/fakeDom');
+
+// Среда рельса (шаг F): студию монтирует IslandScaffold+PanelZone — PanelShell
+// анимируется rAF, Zone пишет CSS-переменные в documentElement; стабы как у
+// SpecialtiesRail.test
+function stubRailEnvironment() {
+  const g = globalThis as Record<string, unknown>;
+  if (typeof g.requestAnimationFrame !== 'function') {
+    g.requestAnimationFrame = (cb: (t: number) => void) => { cb(0); return 1; };
+    g.cancelAnimationFrame = () => {};
+  }
+  if (typeof g.ResizeObserver !== 'function') {
+    g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  }
+  const doc = g.document as { documentElement?: unknown } | undefined;
+  if (doc && doc.documentElement == null) {
+    doc.documentElement = { style: { setProperty: () => {}, removeProperty: () => {} } };
+  }
+  const win = g.window as Record<string, unknown> | undefined;
+  if (win) { win.innerWidth = 1280; win.innerHeight = 800; }
+}
+
 const { PersonasStudioScreen } = await import('../PersonasStudioScreen');
 
 type FNodeT = ReturnType<typeof mount>['container'];
@@ -154,9 +175,16 @@ const profileTitle = (container: FNodeT): string => {
   return h2s.length ? (textNodes(h2s[0]) as string[]).join('') : '';
 };
 
+// Клик по узлу. Строка каталога — обёртка [data-persona-id] (шаг F): onClick живёт
+// на внутреннем [data-testid="list-row"] примитива — без обработчика клик уходит внутрь
 const click = (node: FNodeT | null) => {
   if (!node) throw new Error('узел не найден');
-  const props = reactProps(node as never);
+  let target = node;
+  let props = reactProps(target as never);
+  if (!props?.onClick) {
+    const inner = findNodeByAttr(target as never, 'data-testid', 'list-row');
+    if (inner) { target = inner; props = reactProps(inner as never); }
+  }
   const onClick = props?.onClick as (() => void) | undefined;
   if (!onClick) throw new Error('у узла нет onClick');
   act(() => { onClick(); });
@@ -195,6 +223,7 @@ async function renderScreen(hash: string) {
 describe('маршруты студии персон (вердикт 072bcdb3, 5 блокеров)', () => {
   beforeAll(() => {
     installFakeDom();
+    stubRailEnvironment();
     const w = win();
     w.location = { hash: '#/personas' };
     w.history = {
@@ -220,9 +249,15 @@ describe('маршруты студии персон (вердикт 072bcdb3, 5
   afterEach(() => { root?.unmount(); root = null; });
 
   // ── п.1: переход в «Специальности» из студии жив ──────────────────────────────
-  it('п.1: пилюля «Специальности» переключает раздел хоста, а не только адрес', async () => {
+  // Шаг F: десктопный ряд с пилюлями областей ушёл — области студует SectionChip
+  // на шапке панели каталога; пункт меню ведёт так же, как пилюля вела раньше
+  it('п.1: чип области «Специальности» переключает раздел хоста, а не только адрес', async () => {
     const container = await renderScreen('#/personas');
-    click(findNodeByAttr(container, 'aria-label', 'Специальности'));
+    // Чип → портал-меню в document.body (menu-карточка ui/Menu в anchor-режиме)
+    click(findNodeByAttr(container, 'title', 'Область каталога'));
+    const item = findByText(document.body as unknown as FNodeT, 'Специальности');
+    expect(item, 'пункта «Специальности» в меню чипа нет').toBeTruthy();
+    click(item!);
     // Раздел переключает хост (onHubTab → switchHubTab App): до правки звался
     // один navPush — экран оставался «Персоны»
     expect(onHubTab, 'раздел хаба не переключён').toHaveBeenCalledWith('specialties');

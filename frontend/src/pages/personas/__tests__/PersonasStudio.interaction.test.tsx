@@ -59,6 +59,26 @@ vi.mock('../../../lib/api', () => ({
 
 const { installFakeDom, uninstallFakeDom, mount, findNodeByAttr, reactProps, textNodes } =
   await import('../../../components/chat/__tests__/fakeDom');
+
+// Среда рельса (шаг F): панель на PanelZone монтирует PanelShell с rAF-анимацией
+// и Zone пишет CSS-переменные в documentElement — стабы как у SpecialtiesRail.test
+function stubRailEnvironment() {
+  const g = globalThis as Record<string, unknown>;
+  if (typeof g.requestAnimationFrame !== 'function') {
+    g.requestAnimationFrame = (cb: (t: number) => void) => { cb(0); return 1; };
+    g.cancelAnimationFrame = () => {};
+  }
+  if (typeof g.ResizeObserver !== 'function') {
+    g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  }
+  const doc = g.document as { documentElement?: unknown } | undefined;
+  if (doc && doc.documentElement == null) {
+    doc.documentElement = { style: { setProperty: () => {}, removeProperty: () => {} } };
+  }
+  const win = g.window as Record<string, unknown> | undefined;
+  if (win) { win.innerWidth = 1280; win.innerHeight = 800; }
+}
+
 const { PersonasStudio } = await import('../index');
 
 const textOf = (container: unknown): string =>
@@ -84,15 +104,23 @@ const T1 = persona({
   projectId: 'p1', specialtyKey: 'designer',
 });
 
+// Клик по узлу. Строка каталога — обёртка [data-persona-id] (шаг F): клик-обработчик
+// живёт на внутреннем [data-testid="list-row"] примитива — если у узла нет onClick,
+// клик уходит внутрь (в браузере так же: тап приходит в координатах строки-ребёнка)
 const click = (node: { getAttribute: (n: string) => string | null } | null) => {
-  const props = node ? reactProps(node as never) : null;
+  let target = node;
+  let props = target ? reactProps(target as never) : null;
+  if (target && !props?.onClick) {
+    const inner = findNodeByAttr(target as never, 'data-testid', 'list-row');
+    if (inner) { target = inner; props = reactProps(inner as never); }
+  }
   const onClick = props?.onClick as (() => void) | undefined;
   if (!onClick) throw new Error('у узла нет onClick');
   act(() => { onClick(); });
 };
 
 describe('клики студии', () => {
-  beforeAll(() => { installFakeDom(); });
+  beforeAll(() => { installFakeDom(); stubRailEnvironment(); });
   afterAll(() => { uninstallFakeDom(); });
   beforeEach(() => {
     m.personas = [T1];

@@ -122,5 +122,8 @@ export function endPanelDragIfFrom(zone: Zone) {
 }
 
 export function usePanelDragState(): PanelDragState {
-  return useSyncExternalStore(subscribe, () => _state);
+  // Третий аргумент (getServerSnapshot) — статический рендер (renderToStaticMarkup
+  // в SSR-тестах разделов с PanelZone): без него React бросает «Missing
+  // getServerSnapshot». Снимок тот же: на сервере drag'а нет — состояние IDLE.
+  return useSyncExternalStore(subscribe, () => _state, () => _state);
 }

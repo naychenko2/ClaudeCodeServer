@@ -1415,8 +1415,12 @@ function createPanelZones(ns: string, opts?: {
   };
 
   function usePanelZones(): PanelZonesApi {
-    const zones = useSyncExternalStore(subscribe, () => _zones);
-    const zoneKeys = useSyncExternalStore(subscribeZoneKeys, () => _zoneKeys);
+    // Третий аргумент (getServerSnapshot) — статический рендер (renderToStaticMarkup
+    // в SSR-тестах разделов): без него React бросает «Missing getServerSnapshot».
+    // Снимок тот же, что клиентский: при чистом localStorage серверный кадр рисует
+    // дефолтную раскладку зоны (у «Персон» — открытую personasList).
+    const zones = useSyncExternalStore(subscribe, () => _zones, () => _zones);
+    const zoneKeys = useSyncExternalStore(subscribeZoneKeys, () => _zoneKeys, () => _zoneKeys);
     return { zones, zoneKeys, ...ops };
   }
 

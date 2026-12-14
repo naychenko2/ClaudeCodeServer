@@ -20,6 +20,10 @@ import type { Persona, Project, Session } from '../../types';
 import { C, FONT, FS, ISLAND, R, SP } from '../../lib/design';
 import { PageCanvas } from '../../components/ui/PageCanvas';
 import { Island } from '../../components/ui/Island';
+import { IslandScaffold } from '../../components/ui/IslandScaffold';
+import { PanelZone } from '../workspace/PanelZone';
+import { PERSONAS_KEYS } from '../workspace/panelCatalog';
+import { personasPanels } from '../workspace/panelStackState';
 import { Button } from '../../components/ui/Button';
 import { IconButton } from '../../components/ui/IconButton';
 import { Modal } from '../../components/ui/Modal';
@@ -31,6 +35,7 @@ import { ensurePersonasLoaded, usePersonas, bumpPersonas } from '../../lib/perso
 import { useMe } from '../../lib/defaultPersona';
 import { personaLabel } from '../../lib/personaDisplay';
 import { useAllProjects } from '../../features/projects/useAllProjects';
+import { useSpecialtyCatalog } from '../../lib/specialties';
 import { canPersona, personaRole } from '../../features/personas/personaRights';
 import { PersonaForm } from '../../features/personas/PersonaForm';
 import { AGENT_COLORS } from '../../components/AgentSelector';
@@ -46,7 +51,7 @@ import { api } from '../../lib/api';
 import { showToast } from '../../lib/toast';
 import { getNav, navPush } from '../../lib/nav';
 import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
-import { PersonasRail } from './shell/PersonasRail';
+import { PersonasRail, PersonasRailPanel } from './shell/PersonasRail';
 import { PersonaProfile, type PersonaTab } from './shell/PersonaProfile';
 import {
   catalogGroups, defaultAssistant, globalPersonas, personaNumbers, teamCatalog, teamLead, teamPersonas,
@@ -116,6 +121,9 @@ export function PersonasStudio({
   const allPersonas = usePersonas();
   const me = useMe();
   const projects = useAllProjects();
+  // Каталог специальностей — счётчик пункта «Специальности» в меню чипа
+  // областей (шаг F): стор уже общий с разделом хаба, новых запросов нет
+  const specialtyCatalog = useSpecialtyCatalog();
 
   const [area, setArea] = useState<StudioArea>(() => initialArea ?? (project ? 'team' : 'global'));
   const [listMode, setListMode] = useState<GlobalListMode>('global');
@@ -149,6 +157,12 @@ export function PersonasStudio({
   const team = useMemo(() => (project ? teamPersonas(allPersonas, project.id) : []), [allPersonas, project]);
   const boss = useMemo(() => defaultAssistant(allPersonas, me.defaultPersonaId), [allPersonas, me.defaultPersonaId]);
   const lead = useMemo(() => teamLead(team, project?.defaultPersonaId), [team, project?.defaultPersonaId]);
+  // Счётчики областей для меню SectionChip чипа рельса (М1)
+  const areaCounts = useMemo(() => ({
+    global: assistants.length,
+    team: team.length,
+    specialties: specialtyCatalog?.length ?? 0,
+  }), [assistants, team, specialtyCatalog]);
   // Каталог рейла следует области: команда показывает свой состав, глобальная —
   // «Глобальные/Все». Общий глобальный каталог в области команды показывал бы не тех.
   const groups = useMemo(
@@ -249,6 +263,16 @@ export function PersonasStudio({
     else navPush({ screen: 'specialties' });
   }, [onOpenSpecialties]);
 
+  // Выбор области — один обработчик для чипа на рельсе (шаг F, М1) и пилюли
+  // мобильной шапки: «Специальности» — не область студии, а переход в свой
+  // раздел хаба (реальный переключатель — хост, onOpenSpecialties)
+  const pickArea = useCallback((v: StudioArea | 'specialties') => {
+    if (v === 'specialties') { openSpecialties(); return; }
+    setArea(v);
+    setSelectedId(null);
+    setDetail(!isMobile);
+  }, [openSpecialties, isMobile]);
+
   const makeDefault = useCallback(async (p: Persona) => {
     try {
       await api.personas.makeDefault(p.id);
@@ -313,6 +337,13 @@ export function PersonasStudio({
           onClick={() => { setSection(null); setEditing(false); }}>
           <ArrowLeft size={16} strokeWidth={ICON_STROKE} color={C.textSecondary} />
         </IconButton>
+      )}
+      {/* «Закрыть» (шаг F): десктопный ряд шапки студии ушёл — кнопка живёт
+          в тулбаре центра (когда onClose передал встраивающий экран) */}
+      {!isMobile && onClose && (
+        <div style={{ marginLeft: 'auto' }}>
+          <Button variant="ghost" size="xs" onClick={onClose}>Закрыть</Button>
+        </div>
       )}
     </div>
   );
@@ -471,80 +502,100 @@ export function PersonasStudio({
     );
   };
 
+  // Одно описание каталога на обе ветки: мобильный остров (старый PersonasRail)
+  // и десктопную панель (PersonasRailPanel, М1)
+  const railCatalog = {
+    area, project, groups, query,
+    onQueryChange: setQuery,
+    mode: listMode,
+    onModeChange: setListMode,
+    selectedId,
+    homeActive: !selected,
+    onOpenHome: openHome,
+    onOpenPersona: openPersona,
+    onNew: () => setNewScope(area === 'team' && !project ? 'global' : area === 'team' ? 'project' : 'global'),
+    canCreate: area === 'global' || canCreateTeam,
+    numbers,
+  };
+
+  /* Центр — на холсте с орнаментом (волна 3, шаг C): прозрачный, без заливки,
+     рамки и тени. Шаг F это не меняет: рельс — остров панели, центр — прозрачный */
+  const centerIsland = (
+    <Island bg="transparent" borderColor="transparent" shadow="none" style={{ flex: 1, minWidth: 0 }}>
+      {toolbar}
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `${SP.xl}px ${wide ? SP.xxl : SP.lg}px ${SP.xxxl}px` }}>
+        <div style={{ maxWidth: 1020, margin: '0 auto' }}>
+          {centerBody()}
+        </div>
+      </div>
+    </Island>
+  );
+
   const shell = (
     <>
-      <header style={{
-        height: 56, flexShrink: 0, display: 'flex', alignItems: 'center', gap: SP.md,
-        padding: `0 ${SP.lg}px`,
-      }}>
-        {!isMobile && (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: SP.sm, color: C.textHeading }}>
-            <Users size={20} strokeWidth={ICON_STROKE} />
-            <h1 style={{
-              margin: 0, fontFamily: FONT.serif, fontSize: FS.h1, fontWeight: 600, lineHeight: 1,
-            }}>Персоны</h1>
-          </span>
-        )}
-        <PillSwitch<StudioArea | 'specialties'>
-          value={area}
-          options={[
-            { value: 'global', label: 'Глобальные' },
-            { value: 'team', label: 'Команда' },
-            { value: 'specialties', label: 'Специальности' },
-          ]}
-          onChange={v => {
-            if (v === 'specialties') { openSpecialties(); return; }
-            setArea(v);
-            setSelectedId(null);
-            setDetail(!isMobile);
-          }}
-          isMobile={isMobile}
-        />
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: SP.sm }}>
-          {onClose && (
-            <Button variant="ghost" size="xs" onClick={onClose}>Закрыть</Button>
-          )}
-        </div>
-      </header>
+      {/* Мобильная шапка 56 (десктопный ряд шаг F убрал: области — чип панели,
+          «Закрыть» — тулбар центра). Мобильную ветку забирает шаг H (М2) */}
+      {isMobile && (
+        <header style={{
+          height: 56, flexShrink: 0, display: 'flex', alignItems: 'center', gap: SP.md,
+          padding: `0 ${SP.lg}px`,
+        }}>
+          <PillSwitch<StudioArea | 'specialties'>
+            value={area}
+            options={[
+              { value: 'global', label: 'Глобальные' },
+              { value: 'team', label: 'Команда' },
+              { value: 'specialties', label: 'Специальности' },
+            ]}
+            onChange={pickArea}
+            isMobile={isMobile}
+          />
+          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: SP.sm }}>
+            {onClose && (
+              <Button variant="ghost" size="xs" onClick={onClose}>Закрыть</Button>
+            )}
+          </div>
+        </header>
+      )}
 
-      <div style={{
-        flex: 1, minHeight: 0, display: 'flex', gap: ISLAND.gap,
-        padding: `${ISLAND.gap}px ${ISLAND.pad}px ${ISLAND.pad}px`,
-      }}>
-        {railVisible && (
-          <Island bg={C.bgPanel} style={{ width: isMobile ? '100%' : 300, flexShrink: 0 }}>
-            <PersonasRail
-              area={area}
-              project={project}
-              groups={groups}
-              query={query}
-              onQueryChange={setQuery}
-              mode={listMode}
-              onModeChange={setListMode}
-              selectedId={selectedId}
-              homeActive={!selected}
-              onOpenHome={openHome}
-              onOpenPersona={openPersona}
-              onNew={() => setNewScope(area === 'team' && !project ? 'global' : area === 'team' ? 'project' : 'global')}
-              canCreate={area === 'global' || canCreateTeam}
-              numbers={numbers}
-              isMobile={isMobile}
+      {isMobile ? (
+        /* Мобильная ветка без изменений до шага H: список — отдельный экран */
+        <div style={{
+          flex: 1, minHeight: 0, display: 'flex', gap: ISLAND.gap,
+          padding: `${ISLAND.gap}px ${ISLAND.pad}px ${ISLAND.pad}px`,
+        }}>
+          {railVisible && (
+            <Island bg={C.bgPanel} style={{ width: '100%', flexShrink: 0 }}>
+              <PersonasRail {...railCatalog} isMobile />
+            </Island>
+          )}
+          {centerVisible && centerIsland}
+        </div>
+      ) : (
+        /* Десктоп (шаг F, М1): список персон — панель `personasList` на рельсе
+           PanelZone (как «Знания»); открытость панели — в сторе personasPanels */
+        <IslandScaffold
+          centerBare
+          left={(
+            <PanelZone
+              side="left"
+              panelStack={personasPanels}
+              allowedKeys={PERSONAS_KEYS}
+              panels={{
+                personasList: (
+                  <PersonasRailPanel
+                    {...railCatalog}
+                    projects={projects}
+                    counts={areaCounts}
+                    onAreaPick={pickArea}
+                  />
+                ),
+              }}
             />
-          </Island>
-        )}
-        {centerVisible && (
-          /* Центр — на холсте с орнаментом (волна 3, шаг C): прозрачный, без
-             заливки, рамки и тени. Списки остаются островами до шагов F–G. */
-          <Island bg="transparent" borderColor="transparent" shadow="none" style={{ flex: 1, minWidth: 0 }}>
-            {toolbar}
-            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `${SP.xl}px ${wide ? SP.xxl : SP.lg}px ${SP.xxxl}px` }}>
-              <div style={{ maxWidth: 1020, margin: '0 auto' }}>
-                {centerBody()}
-              </div>
-            </div>
-          </Island>
-        )}
-      </div>
+          )}
+          center={centerIsland}
+        />
+      )}
 
       {newScope && (
         <Modal width={920} title="Новая персона" onClose={() => setNewScope(null)}>

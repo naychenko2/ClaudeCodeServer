@@ -79,10 +79,45 @@ async function personRow(page: Page, id: string) {
   return row.first();
 }
 
+// Десктоп или мобильная ветка (шаг F рельс — только десктоп, шире 640)
+function isWide(page: Page): boolean {
+  return (page.viewportSize()?.width ?? 1280) > 640;
+}
+
 // Область студии: по умолчанию при открытом проекте — «Команда», глобальные персоны
-// видны только в области «Глобальные». Пилюля шапки студии идёт первой в DOM (до рейла).
+// видны только в области «Глобальные».
+// Десктоп (шаг F, М1): области — SectionChip на шапке панели каталога; пункт меню
+// несёт счётчик («Глобальные · N»), меню — портал в body (в DOM после #root), поэтому
+// .last() — пункт меню, а не сам чип с его подписью.
+// Мобильная ветка (её забирает шаг H): пилюля шапки студии идёт первой в DOM.
 async function setArea(page: Page, area: 'Глобальные' | 'Команда') {
-  await page.getByRole('button', { name: area, exact: true }).first().click();
+  if (!isWide(page)) {
+    await page.getByRole('button', { name: area, exact: true }).first().click();
+    return;
+  }
+  await page.locator('button[title="Область каталога"]').click();
+  await page.getByRole('button', { name: new RegExp(`^${area}`) }).last().click();
+}
+
+// Переход в «Специальности» из студии: десктоп — меню чипа области (шаг F),
+// мобильная ветка — пилюля шапки
+async function openSpecialtiesFromStudio(page: Page) {
+  if (!isWide(page)) {
+    await page.getByRole('button', { name: 'Специальности', exact: true }).first().click();
+    return;
+  }
+  await page.locator('button[title="Область каталога"]').click();
+  await page.getByRole('button', { name: /^Специальности/ }).last().click();
+}
+
+// Мастер создания: мобильный рейл — кнопка «Создать»; десктоп (шаг F) — закреплённая
+// «+» в шапке панели каталога (aria-label «Новая персона»)
+async function openCreateWizard(page: Page) {
+  if (!isWide(page)) {
+    await openCreateWizard(page);
+    return;
+  }
+  await page.locator('button[aria-label="Новая персона"]').first().click();
 }
 
 async function openPersonaCard(page: Page, id: string, area: 'Глобальные' | 'Команда' = 'Глобальные') {
@@ -140,7 +175,7 @@ async function openScreen(page: Page, key: string) {
       break;
     case 'wizard':
       await openApp(page, '#/personas');
-      await page.getByRole('button', { name: 'Создать', exact: true }).first().click();
+      await openCreateWizard(page);
       await expect(page.getByText('С чего начнём?', { exact: true })).toBeVisible();
       break;
     default:
@@ -202,8 +237,8 @@ test('п.1: «Специальности» из студии переключа�
   await openApp(page, '#/personas');
   await expect(page.locator('aside[aria-label="Каталог персон"]')).toBeVisible();
 
-  // Пилюля области студии «Специальности» — реальный переключатель раздела хаба.
-  await page.getByRole('button', { name: 'Специальности', exact: true }).click();
+  // Чип области студии «Специальности» (шаг F) — реальный переключатель раздела хаба.
+  await openSpecialtiesFromStudio(page);
   await expect(page.locator('aside[aria-label="Каталог специальностей"]')).toBeVisible();
   await expect(page).toHaveURL(/#\/specialties$/);
   await expect(page.locator('aside[aria-label="Каталог персон"]')).toHaveCount(0);
@@ -352,7 +387,7 @@ test('10 экранов × обе темы × 360/1280: нет горизонт�
 test('мастер: черновик переживает размонтирование, выход спрашивает и очищает', async ({ page }) => {
   watchErrors(page, 'wizard');
   await openApp(page, '#/personas');
-  await page.getByRole('button', { name: 'Создать', exact: true }).first().click();
+  await openCreateWizard(page);
   await expect(page.getByText('С чего начнём?', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Далее', exact: true }).click();
@@ -370,7 +405,7 @@ test('мастер: черновик переживает размонтиров
   // Перезагрузка страницы размонтирует мастер, черновик поднимается при повторном входе.
   await page.reload();
   await openApp(page, '#/personas');
-  await page.getByRole('button', { name: 'Создать', exact: true }).first().click();
+  await openCreateWizard(page);
   await expect(page.getByText('Основа', { exact: true })).toBeVisible();
   await expect(page.getByPlaceholder('Например, Ассистент')).toHaveValue('QA-черновик');
 

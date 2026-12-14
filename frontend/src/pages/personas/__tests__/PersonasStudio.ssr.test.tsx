@@ -87,10 +87,15 @@ describe('глобальная область', () => {
     expect(html).toContain('Знакомство с ассистентом');
     expect(html).toContain('Каталог специальностей');
     expect(html).not.toContain('Связанные');
-    // Каталог рейла: глобальная группа и обе персоны
-    expect(html).toContain('Мои персоны');
-    expect(html).toContain('@olga');
-    expect(html).toContain('@lev');
+    // Каталог на рельсе (шаг F, М1): панель `personasList` на PanelZone — при
+    // чистом localStorage ОТКРЫТА, строки рисует ui/ListRow (имя сверху; адрес
+    // из строки ушёл — он живёт в визитке)
+    expect(html).toContain('aria-label="Каталог персон"');
+    expect(html).toContain('data-testid="list-row"');
+    expect(html).toContain('aria-label="Персона: Ольга"');
+    expect(html).toContain('aria-label="Персона: Лев"');
+    expect(html).not.toContain('@olga');
+    expect(html).not.toContain('@lev');
   });
 
   it('визитка персоны: специальность, факты и разделы', () => {

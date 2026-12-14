@@ -194,6 +194,22 @@ describe('D · ListRow: триггеры меню', () => {
     expect(a.x).toBe(120);
   });
 
+  it('скрытая «⋮» не фокус-стоп: в покое disabled и клик её не зовёт, при наведении включена', async () => {
+    const menuSpy = vi.fn();
+    const row = await render({ onMenuOpen: menuSpy, onOpen: vi.fn() });
+    const btn = menuBtn()!;
+    // Покой: кнопка скрыта и disabled — вне Tab-порядка, Enter/Space с неё не
+    // зовут меню, скринридер не теряет фокус на невидимом фокус-стопе
+    expect(btn.disabled, 'скрытая «⋮» осталась фокус-стопом').toBe(true);
+    await act(async () => { btn.dispatchEvent(new win.Event('click', { bubbles: true })); });
+    expect(menuSpy, 'клик по скрытой «⋮» открыл меню').not.toHaveBeenCalled();
+    // Строка с onOpen остаётся фокус-стопом — клавиатурный путь в меню цел
+    expect(row!.getAttribute('tabindex'), 'строка перестала быть фокус-стопом').toBe('0');
+    // Кнопка проявилась (наведение) — снова фокусируема и рабочая
+    await hover(row!);
+    expect(menuBtn()!.disabled, 'видимая «⋮» осталась disabled').toBe(false);
+  });
+
   it('Shift+F10: то же меню с якорем «⋮»', async () => {
     const menuSpy = vi.fn();
     const row = await render({ onMenuOpen: menuSpy });

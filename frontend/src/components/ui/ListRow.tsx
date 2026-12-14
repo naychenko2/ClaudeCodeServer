@@ -227,7 +227,11 @@ export function ListRow({
 
       {/* «⋮» — постоянное место действий строки. В покое скрыта (opacity 0,
           место держит), видна при наведении/фокусе/открытом меню; на тач-устройстве
-          видна всегда. На мобиле цель тач 40 (isMobile у IconButton) */}
+          видна всегда. На мобиле цель тач 40 (isMobile у IconButton).
+          Скрытая кнопка — не фокус-стоп: disabled выводит её из Tab-порядка,
+          Enter/Space с неё не зовут меню, скринридер не видит фантомного фокуса
+          (aria-hidden на фокусируемом элементе — дефект доступности). Клавиатурный
+          путь в меню не теряется: Shift+F10 по строке-фокус-стопу (onKeyDown выше) */}
       {menuAllowed && (
         <div
           data-testid="list-row-menu"
@@ -246,6 +250,8 @@ export function ListRow({
             title="Действия со строкой"
             ariaLabel="Действия со строкой"
             active={!!menuOpen}
+            // гард К1: скрытая «⋮» не фокус-стоп
+            disabled={!showMenuBtn}
             onClick={e => {
               e.stopPropagation();
               const r = e.currentTarget.getBoundingClientRect();

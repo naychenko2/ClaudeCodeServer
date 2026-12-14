@@ -37,8 +37,20 @@ public static class SplitMountPolicy
     /// точечных имён с точкой в начале здесь нет. Если OC-2A введёт новый генератор
     /// ключей — сверить согласование заново: при столкновении ключ с именем из списка
     /// маунт профиля отвергается (fail-closed), а не монтируется.
+    ///
+    /// Инвариант (RP-1z п.1): все имена перечня начинаются с точки — у имён генераторов
+    /// ведущей точки нет, и на этом держится обоснование предела снимка теста
+    /// SplitMountPolicyTests: секрет без точки тихо сломает обоснование (имя генератора
+    /// без точки могло бы с ним столкнуться). Инвариант сторожится тестом
+    /// СекретныеКаталоги_ТочечныйПрефиксУВсех, читающим боевой перечень, а не копию:
+    /// перечень — internal (IVT на тестовую сборку) и только чтение
+    /// (Array.AsReadOnly по образцу SplitLaunchPolicy: перечень — это политика,
+    /// тихая подмена не допускается).
     /// </summary>
-    private static readonly string[] SecretDirectories = [".ssh", ".gnupg", ".aws", ".kube", ".claude"];
+    internal static readonly IReadOnlyList<string> SecretDirectories = Array.AsReadOnly(new[]
+    {
+        ".ssh", ".gnupg", ".aws", ".kube", ".claude",
+    });
 
     /// <summary>Путь сокета движка контейнеров: не монтируется ни одной роли (У9).</summary>
     private const string DockerSocketPath = "/var/run/docker.sock";

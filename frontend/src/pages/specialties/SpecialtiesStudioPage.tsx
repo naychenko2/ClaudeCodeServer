@@ -1057,8 +1057,8 @@ function PanelHeaderControls({ searchOpen, filter, isAdmin, onToggleSearch, onPi
   usePanelHeaderHold(searchOpen || filterOpen || filter !== 'all');
 
   return (<>
-    // restVisible: чип виден и в покое — по макету М1 скрыты только поиск/фильтр
-    // (дефект 61dc32b2; на нём же падал e2e personas-studio-regression)
+    {/* restVisible: чип виден и в покое — по макету М1 скрыты только поиск/фильтр
+        (дефект 61dc32b2; на нём же падал e2e personas-studio-regression) */}
     <PanelHeaderSlot side="left" restVisible>
       <span data-testid="studio-area-chip" title="Специальности" style={areaChipStyle}>
         Специальности

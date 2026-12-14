@@ -1705,10 +1705,15 @@ public class SessionManagerQueueTests : SessionManagerTestBase
     }
 
     [Fact]
-    public async Task SendMessage_ЖивойTurnWaiter_ПереполненнаяОчередь_ОтказПрежний()
+    public async Task SendMessage_ЖивойTurnWaiter_ПереполненнаяОчередь_ОтказHubException()
     {
-        // Потолок очереди и QueueFull не менялись: реплика сверх десяти не добавляется,
-        // вызывающий получает тот же понятный отказ, а ожидатель не трогается.
+        // Потолок очереди и текст отказа не менялись: реплика сверх десяти не добавляется,
+        // ожидатель не трогается. Тип — HubException (дефект fc21270f): SignalR доносит до
+        // клиента текстом и маркером «HubException: » только этот тип, а прежний
+        // InvalidOperationException доезжал общей ошибкой invoke без причины — фронт
+        // классифицировал отказ как «исход неизвестен» («не подтверждено») вместо возврата
+        // текста реплике. REST-путь (SendMessageAndWaitAsync) по-прежнему возвращает
+        // QueueFull значением — контракт там не менялся.
         var session = await MkBusySessionAsync("waiter-full", SessionStatus.Working);
         session.Name = "есть имя";
         var entry = GetEntry(session.Id);
@@ -1720,8 +1725,9 @@ public class SessionManagerQueueTests : SessionManagerTestBase
 
         var act = async () => await _sut.SendMessageAsync(session.Id, "сверх потолка", []);
 
-        (await act.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Message.Should().Contain("10 сообщений");
+        (await act.Should().ThrowAsync<HubException>())
+            .Which.Message.Should().Contain("В очереди чата уже 10 сообщений")
+            .And.Contain("дождитесь, пока она разберётся");
         _sut.GetPending(session.Id).Should().HaveCount(10, "реплика сверх потолка не добавлена");
         ((object?)GetTurnWaiter(entry)).Should().BeSameAs(waiter);
         adapter.Verify(a => a.Interrupt(), Times.Never());

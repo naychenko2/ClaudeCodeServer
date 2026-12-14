@@ -65,9 +65,17 @@ public sealed class SplitLaunchPolicyTests
             Action castToArray = () => _ = (string[])list;
             castToArray.Should().Throw<InvalidCastException>(
                 $"«{name}» — защищённый перечень: приведение к string[] отвергнуто");
-            ((IList<string>)list).IsReadOnly.Should().BeTrue(
+
+            // RP-1x п.1: сначала именованная проверка типа обёртки, работа через
+            // интерфейс — только по проверенной ссылке: при смене read-only обёртки
+            // на тип без IList<string> сторож назовёт перечень в отказе, а не бросит
+            // невнятный InvalidCastException из каста
+            var asInterface = list.Should().BeAssignableTo<IList<string>>(
+                $"«{name}» — защищённый перечень: read-only обёртка реализует IList<string>")
+                .Subject;
+            asInterface.IsReadOnly.Should().BeTrue(
                 $"«{name}» — только чтение и через интерфейс");
-            Action mutate = () => ((IList<string>)list)[0] = "mutated";
+            Action mutate = () => asInterface[0] = "mutated";
             mutate.Should().Throw<NotSupportedException>(
                 $"«{name}» — попытка мутации общего состояния перечня отвергнута");
         }

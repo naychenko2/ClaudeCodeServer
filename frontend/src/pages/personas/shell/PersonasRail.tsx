@@ -1,8 +1,6 @@
 // Левый остров студии: каталог персон области. Заголовок, поиск, переключатель
-// «Глобальные/Все», пункт «Обзор»/«Командный центр» и строки персон. На мобиле
-// внизу — вход в «Связанные экраны».
-import type { ReactNode } from 'react';
-import { Layers, Plus, Search, User, Users } from 'lucide-react';
+// «Глобальные/Все», пункт «Обзор»/«Командный центр» и строки персон.
+import { Plus, Search, User, Users } from 'lucide-react';
 import type { Persona, Project } from '../../../types';
 import { C, FONT, FS, R, SP } from '../../../lib/design';
 import { Button } from '../../../components/ui/Button';
@@ -14,7 +12,7 @@ import { PersonaRow } from './PersonaRow';
 import { LinkRow } from './parts';
 
 export function PersonasRail({ area, project, groups, query, onQueryChange, mode, onModeChange,
-  selectedId, homeActive, onOpenHome, onOpenPersona, onNew, canCreate, onRelated, numbers, isMobile }: {
+  selectedId, homeActive, onOpenHome, onOpenPersona, onNew, canCreate, numbers, isMobile }: {
   area: StudioArea;
   project: Project | null;
   groups: PersonaGroup[];
@@ -28,7 +26,6 @@ export function PersonasRail({ area, project, groups, query, onQueryChange, mode
   onOpenPersona: (p: Persona) => void;
   onNew: () => void;
   canCreate: boolean;
-  onRelated: () => void;
   numbers: ReadonlyMap<string, number>;
   isMobile: boolean;
 }) {
@@ -113,25 +110,6 @@ export function PersonasRail({ area, project, groups, query, onQueryChange, mode
           </div>
         ))}
       </div>
-
-      {isMobile && (
-        <div style={{ padding: SP.sm, borderTop: `1px solid ${C.borderLight}` }}>
-          <RailAction icon={<Layers size={16} strokeWidth={ICON_STROKE} />} title="Связанные экраны" onOpen={onRelated} />
-        </div>
-      )}
     </aside>
-  );
-}
-
-function RailAction({ icon, title, onOpen }: { icon: ReactNode; title: string; onOpen: () => void }) {
-  return (
-    <button type="button" onClick={onOpen} style={{
-      display: 'flex', alignItems: 'center', gap: SP.sm, width: '100%',
-      padding: `${SP.sm}px`, background: 'transparent', border: 'none', borderRadius: R.lg,
-      cursor: 'pointer', fontFamily: FONT.sans, fontSize: FS.base, color: C.textSecondary,
-    }}>
-      {icon}
-      <span>{title}</span>
-    </button>
   );
 }

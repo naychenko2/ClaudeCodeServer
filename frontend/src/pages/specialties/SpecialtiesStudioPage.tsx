@@ -151,9 +151,11 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
   });
 
   return (
+    /* Корень на холсте с орнаментом (волна 3, шаг C): без заливки — дудл-фон
+       виден сквозь визитку. Список остаётся островом до шагов F–G. */
     <div style={{
       flex: 1, minHeight: 0, display: 'flex',
-      background: C.bgMain, fontFamily: FONT.sans, color: C.textPrimary,
+      background: 'transparent', fontFamily: FONT.sans, color: C.textPrimary,
     }}>
       {/* ── Рейл: поиск, фильтр, список ── */}
       {(!isMobile || !selectedKey) && (

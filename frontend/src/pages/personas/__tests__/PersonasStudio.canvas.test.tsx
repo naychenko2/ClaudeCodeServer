@@ -1,0 +1,92 @@
+// Студия на холсте с орнаментом (волна 3, п.1 и п.6): центральный остров
+// прозрачный — без заливки, рамки и тени, дудл-фон виден сквозь основную
+// область; список-рейл остаётся островом до шага F. Кнопка «Связанные
+// экраны» и вход в реестр на мобиле убраны (п.6) — диалога больше нет.
+//
+// Мутации, на которых кейсы краснеют:
+// — центр-остров снова получает заливку, рамку или тень (холст закрывается);
+// — список-рейл становится прозрачным вместе с центром (острова нет вовсе);
+// — у студии появляется кнопка/вход «Связанные экраны».
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Persona, Project } from '../../../types';
+
+const m = vi.hoisted(() => ({
+  personas: [] as Persona[],
+  me: { defaultPersonaId: null as string | null, userId: 'me', role: 'admin' },
+  projects: [] as Project[],
+  mobile: false,
+  width: 1280,
+  activity: [] as unknown[],
+}));
+
+vi.mock('../../../lib/personas', () => ({
+  usePersonas: () => m.personas,
+  ensurePersonasLoaded: () => Promise.resolve(),
+  bumpPersonas: () => {},
+  personaInitials: (name: string) => name.slice(0, 2).toUpperCase(),
+}));
+vi.mock('../../../lib/defaultPersona', () => ({ useMe: () => m.me }));
+vi.mock('../../../features/projects/useAllProjects', () => ({ useAllProjects: () => m.projects }));
+vi.mock('../../../lib/breakpoints', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../../lib/breakpoints')>();
+  return { ...orig, useIsMobile: () => m.mobile, useWindowWidth: () => m.width };
+});
+vi.mock('../../../features/personas/personasActivity', () => ({
+  usePersonasActivity: () => ({ items: m.activity, loading: false }),
+}));
+vi.mock('../../../features/personas/PersonaActivityFeed', () => ({ PersonaActivityFeed: () => null }));
+vi.mock('../wizard', () => ({ PersonaWizard: () => null }));
+vi.mock('../../../features/personas/TeamCommandCenter', () => ({ makeLead: () => Promise.resolve() }));
+vi.mock('../../../features/workflowTemplates/WorkflowTemplatesEditor', () => ({ WorkflowTemplatesEditor: () => null }));
+vi.mock('../../../features/tasks/NewTaskDialog', () => ({ NewTaskDialog: () => null }));
+
+import { PersonasStudio } from '../index';
+
+const PROJECT = {
+  id: 'p1', name: 'Мастерская', rootPath: '/p/m',
+  createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+  defaultPersonaId: null, mcpServersOn: [],
+} as Project;
+
+const renderStudio = (props: Parameters<typeof PersonasStudio>[0] = {}) =>
+  renderToStaticMarkup(createElement(PersonasStudio, props));
+
+describe('студия на холсте', () => {
+  beforeEach(() => {
+    m.personas = [];
+    m.projects = [PROJECT];
+    m.me = { defaultPersonaId: null, userId: 'me', role: 'admin' };
+    m.activity = [];
+    m.mobile = false;
+    m.width = 1280;
+  });
+
+  it('десктоп: центральный остров прозрачный — холст виден сквозь основную область', () => {
+    const html = renderStudio({ initialArea: 'global' });
+    // Island сериализует корневой стиль по порядку: background → border → radius → shadow
+    expect(html).toMatch(/background:transparent;border:1px solid transparent;border-radius:\d+px;box-shadow:none/);
+    // холст под экраном остаётся: корень PageCanvas красит C.bgMain
+    expect(html).toContain('background:var(--c-bg-main)');
+  });
+
+  it('десктоп: список остаётся островом — у рейла по-прежнему есть заливка', () => {
+    const html = renderStudio({ initialArea: 'global' });
+    expect(html).toContain('background:var(--c-bg-panel)');
+  });
+
+  it('десктоп: кнопки «Связанные экраны» нет', () => {
+    const html = renderStudio({ initialArea: 'global' });
+    expect(html).not.toContain('Связанные экраны');
+  });
+
+  it('мобиле: входа в «Связанные экраны» в рейле нет', () => {
+    m.mobile = true;
+    m.width = 360;
+    const html = renderStudio({ initialArea: 'global' });
+    // рейл отрисован (выбора нет): под ним раньше стоял вход в реестр
+    expect(html).toContain('Мои персоны');
+    expect(html).not.toContain('Связанные экраны');
+  });
+});

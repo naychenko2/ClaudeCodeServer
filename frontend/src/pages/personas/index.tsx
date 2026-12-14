@@ -5,8 +5,8 @@
 // • оболочка, рейл-каталог, оба хаба и визитка персоны — новые, по макету
 //   docs/mockups/personas-canvas/index.html;
 // • глубокие редакторы НЕ переписаны: специальности, процессы фичи, сферы, модели,
-//   расходы, MCP, плагины, заметки и память открываются там, где уже живут
-//   (см. shell/relatedScreens.ts); «Разделы персоны» визитки — вкладки студии
+//   расходы, MCP, плагины, заметки и память открываются там, где уже живут;
+//   «Разделы персоны» визитки — вкладки студии
 //   (tabs/PersonaStudioTabs) с действующими панелями: умений/привязок, памяти,
 //   задач, проактивности, прав; обзор моделей и цепочек — секция на визитке
 //   (tabs/PersonaModelsTab, серверное превью);
@@ -15,7 +15,7 @@
 // • третья область «Специальности» — переход в собственный раздел хаба: реальный
 //   переключает хост-экран (onOpenSpecialties), студия лишь просит об этом.
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Layers, Users } from 'lucide-react';
+import { ArrowLeft, Users } from 'lucide-react';
 import type { Persona, Project, Session } from '../../types';
 import { C, FONT, FS, ISLAND, R, SP } from '../../lib/design';
 import { PageCanvas } from '../../components/ui/PageCanvas';
@@ -48,8 +48,6 @@ import { getNav, navPush } from '../../lib/nav';
 import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
 import { PersonasRail } from './shell/PersonasRail';
 import { PersonaProfile, type PersonaTab } from './shell/PersonaProfile';
-import { RelatedScreensDialog } from './shell/RelatedScreensDialog';
-import { relatedScreens } from './shell/relatedScreens';
 import {
   catalogGroups, defaultAssistant, globalPersonas, personaNumbers, teamCatalog, teamLead, teamPersonas,
   type GlobalListMode, type GlobalTab, type StudioArea, type TeamTab,
@@ -133,7 +131,6 @@ export function PersonasStudio({
   const [globalTab, setGlobalTab] = useState<GlobalTab>('overview');
   const [teamTab, setTeamTab] = useState<TeamTab>('overview');
   const [ready, setReady] = useState(false);
-  const [relatedOpen, setRelatedOpen] = useState(false);
   const [newScope, setNewScope] = useState<Persona['scope'] | null>(initialCreate);
   const [processesOpen, setProcessesOpen] = useState(false);
   const [taskOpen, setTaskOpen] = useState(false);
@@ -277,14 +274,6 @@ export function PersonasStudio({
     openSession(session);
   }, [openSession]);
 
-  const related = useMemo(() => relatedScreens({
-    project,
-    onOpenProcesses: project ? () => setProcessesOpen(true) : undefined,
-    onOpenMemory: area === 'team'
-      ? () => { setSelectedId(null); setTeamTab('memory'); setDetail(true); }
-      : undefined,
-  }), [project, area]);
-
   // ——— Метрики и раскладка ———
   const railVisible = !isMobile || !detail;
   const centerVisible = !isMobile || detail;
@@ -325,14 +314,6 @@ export function PersonasStudio({
           <ArrowLeft size={16} strokeWidth={ICON_STROKE} color={C.textSecondary} />
         </IconButton>
       )}
-      <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: SP.sm }}>
-        {!isMobile && (
-          <Button variant="ghost" size="xs" onClick={() => setRelatedOpen(true)}
-            leftIcon={<Layers size={13} strokeWidth={ICON_STROKE} />}>
-            Связанные экраны
-          </Button>
-        )}
-      </div>
     </div>
   );
 
@@ -546,14 +527,15 @@ export function PersonasStudio({
               onOpenPersona={openPersona}
               onNew={() => setNewScope(area === 'team' && !project ? 'global' : area === 'team' ? 'project' : 'global')}
               canCreate={area === 'global' || canCreateTeam}
-              onRelated={() => setRelatedOpen(true)}
               numbers={numbers}
               isMobile={isMobile}
             />
           </Island>
         )}
         {centerVisible && (
-          <Island bg={C.bgMain} style={{ flex: 1, minWidth: 0 }}>
+          /* Центр — на холсте с орнаментом (волна 3, шаг C): прозрачный, без
+             заливки, рамки и тени. Списки остаются островами до шагов F–G. */
+          <Island bg="transparent" borderColor="transparent" shadow="none" style={{ flex: 1, minWidth: 0 }}>
             {toolbar}
             <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `${SP.xl}px ${wide ? SP.xxl : SP.lg}px ${SP.xxxl}px` }}>
               <div style={{ maxWidth: 1020, margin: '0 auto' }}>
@@ -563,8 +545,6 @@ export function PersonasStudio({
           </Island>
         )}
       </div>
-
-      {relatedOpen && <RelatedScreensDialog screens={related} onClose={() => setRelatedOpen(false)} />}
 
       {newScope && (
         <Modal width={920} title="Новая персона" onClose={() => setNewScope(null)}>

@@ -86,6 +86,7 @@ describe('глобальная область', () => {
     expect(html).toContain('Поговорить');
     expect(html).toContain('Знакомство с ассистентом');
     expect(html).toContain('Каталог специальностей');
+    expect(html).not.toContain('Связанные экраны');
     // Каталог рейла: глобальная группа и обе персоны
     expect(html).toContain('Мои персоны');
     expect(html).toContain('@olga');

@@ -61,6 +61,7 @@ const { PanelShell } = await import('../../../../components/ui/PanelShell');
 
 type RailProps = ComponentProps<typeof PersonasRailPanel>;
 
+import { C } from '../../../../lib/design';
 import type { Persona, Project } from '../../../../types';
 import type { PersonaGroup } from '../studioModel';
 
@@ -278,6 +279,34 @@ describe('F · рельс персон: меню и действия строк�
     expect(buttonByText(bodyRoot(), 'Удалить…'), 'нет пункта «Удалить…»').toBeTruthy();
     // Клик по «⋮» строку не выбирает
     expect(onOpenPersona, 'клик по «⋮» открыл строку').not.toHaveBeenCalled();
+  });
+
+  // Состояние М1 «меню открыто» (PersonaRow → ListRow menuOpen): мутация
+  // «убрать menuOpen» краснит РОВНО этот кейс — без пропа подсветка и
+  // включённость кнопки держатся только на hover и гаснут с уходом мыши
+  it('меню открыто: мышь ушла со строки — строка подсвечена, «⋮» не disabled', async () => {
+    const { container } = await mountPanel();
+    const listRow = listRowOf(container, 'p1')!;
+    await act(async () => { (reactProps(listRow as never)?.onMouseEnter as () => void)?.(); });
+    await flush();
+    const zone = findNodeByAttr(wrapOf(container, 'p1') as never, 'data-testid', 'list-row-menu');
+    const btn = buttons(zone!)[0];
+    await clickNode(btn);
+    expect(buttonByText(bodyRoot(), 'Новая персона'), 'меню не открылось').toBeTruthy();
+    // Мышь ушла со строки, меню живо: строка держит подсветку (bgSelected,
+    // не hover), «⋮» — включённой (не выпадает из Tab-порядка, фокус
+    // возвращается к ней, а не в body)
+    await act(async () => { (reactProps(listRow as never)?.onMouseLeave as () => void)?.(); });
+    await flush();
+    expect(isDisabled(btn), 'при открытом меню «⋮» выключилась с уходом мыши').toBe(false);
+    const bg = (listRow as unknown as { style: Record<string, string> }).style.background;
+    expect(bg, 'при открытом меню строка не подсвечена').toBe(C.bgSelected);
+    // Меню закрыто — состояние вернулось к «только наведение»: и подсветки,
+    // и включённости кнопки в покое больше нет
+    await clickItem('Дублировать');
+    expect(isDisabled(btn), 'после закрытия меню «⋮» осталась включённой').toBe(true);
+    const bgAfter = (listRow as unknown as { style: Record<string, string> }).style.background;
+    expect(bgAfter, 'строка осталась подсвеченной после закрытия меню').toBe('transparent');
   });
 
   it('правый клик строки открывает то же меню', async () => {

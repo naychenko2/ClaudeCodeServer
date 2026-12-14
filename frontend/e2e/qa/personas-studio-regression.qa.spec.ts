@@ -114,7 +114,7 @@ async function openSpecialtiesFromStudio(page: Page) {
 // «+» в шапке панели каталога (aria-label «Новая персона»)
 async function openCreateWizard(page: Page) {
   if (!isWide(page)) {
-    await openCreateWizard(page);
+    await page.getByRole('button', { name: 'Создать', exact: true }).first().click();
     return;
   }
   await page.locator('button[aria-label="Новая персона"]').first().click();

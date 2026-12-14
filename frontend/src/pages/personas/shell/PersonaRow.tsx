@@ -128,6 +128,10 @@ export function PersonaRow({ persona, number, lead, current, subtitle, onOpen, i
         ) : undefined}
         subtitle={rowSubtitle}
         selected={!!current}
+        // М1: открытое меню держит строку подсвеченной, а «⋮» — включённой,
+        // пока мышь не вернулась к строке и меню не закрыто (эталон —
+        // SpecialtiesStudioPage.tsx, menuOpen={rowMenu?.key === e.key})
+        menuOpen={menuAnchor != null}
         isMobile={isMobile}
         ariaLabel={`Персона: ${rowName}`}
         readOnly={!!actions && !actions.rights.edit}

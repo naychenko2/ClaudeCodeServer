@@ -4,13 +4,16 @@
 import type { ReactNode } from 'react';
 import { Lock } from 'lucide-react';
 import type { SpendCardRow, SpendOverviewResponse, SpendTurnDto } from './types';
-import { C, FONT, FS, R, SHADOW, SP } from 'aihome_shell/kit';
+// И2: подпись модели для человека — только из lib/models.ts (локальные → Name
+// каталога), и ТОЖЕ через кит: единая точка подписей, иначе spend-remote несёт
+// вторую копию стора, которую хост не наполняет (QA-дефект 4780ccb2).
+// useModels — реактивная подписка: каталог хоста мог приехать позже первого
+// рендера раздела, emit заставит перерисоваться метки.
+import { C, FONT, FS, modelLabel, R, SHADOW, SP, useModels } from 'aihome_shell/kit';
 import {
   DIM_LABELS, SPEND_TIERS, TIER_KEYS, dayColumn, fmtDate, fmtRub, fmtTok, fmtTime, genUnit, genUnitLong,
   isGenSource, nodeName, rowBarColor, sourceColor, sourceLabel,
 } from './spendModel';
-// И2: подпись модели для человека — только из lib/models.ts (локальные → Name каталога)
-import { modelLabel } from '../../lib/models';
 import type { SpendDim, SpendFilter, SpendTokenMode } from '../../lib/spendContract';
 import { Dot, EmptyBody, GhostBtn, nodeIcon } from './spendUi';
 import { SpendTilesMobile } from './SpendTilesMobile';
@@ -146,6 +149,9 @@ export function SpendOverview({ data, showUsers, isMobile, isTablet = false, emp
   onClearFilters: () => void;
   onClose: () => void;
 }) {
+  // Подписка на каталог моделей: догрузка /api/models (единственный стор — хост,
+  // см. shell-kit) ре-рендерит метки modelLabel ниже по emit стора
+  useModels();
   const s = data.totals;
   const empty = s.total === 0 && data.falGenerations === 0 && data.turns === 0;
   if (empty) {

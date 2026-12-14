@@ -1,12 +1,15 @@
 // Данные аналитики расхода токенов (Spend Analytics v2): словари разрезов, периоды,
 // источники, форматирование. Контракт входа в раздел — lib/spendContract.ts;
 // данные — /api/spend/* (docs/architecture/spend-analytics-api.md).
-import { C } from 'aihome_shell/kit';
+// И2: подпись модели для человека собирается только в lib/models.ts (локальные →
+// Name каталога, облачные → DisplayName; вне каталога — сырец как откат).
+// Каталог берётся ЧЕРЕЗ КИТ — единая точка подписей для всех сборок (QA-дефект
+// 4780ccb2: относительный импорт собрал бы в spend-remote вторую копию стора
+// lib/models, которую хост не наполняет, — метки раздела падали бы в откат
+// «сырой id» вместо имени из каталога).
+import { C, modelLabel } from 'aihome_shell/kit';
 import { addDaysUtc, todayUtc, SPEND_LABEL_NO_IMAGES, type SpendDim } from '../../lib/spendContract';
 import { COST_TIERS, COST_TIER_KEYS, costTierColor, type CostTierKey } from '../../lib/costTiers';
-// И2: подпись модели для человека собирается только в lib/models.ts (локальные →
-// Name каталога, облачные → DisplayName; вне каталога — сырец как откат)
-import { modelLabel } from '../../lib/models';
 
 // Разрезы pivot-дерева и фильтров. 'turn' — терминальный псевдо-уровень (лист-ходы).
 export type SpendLevel = SpendDim | 'turn';

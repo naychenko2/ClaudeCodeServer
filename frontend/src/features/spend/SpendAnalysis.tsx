@@ -7,15 +7,17 @@ import type {
   SpendOverviewResponse, SpendPivotNode, SpendTaskPromptRun, SpendTurnDetailResponse,
   SpendTurnDto, SpendTurnsResponse,
 } from './types';
-// Стор режима токенов — из кита (единственный экземпляр, см. SpendScreen, дефект D1)
-import { api, C, FONT, R, SHADOW, SP, Z, useSpendTokenMode } from 'aihome_shell/kit';
+// Стор режима токенов — из кита (единственный экземпляр, см. SpendScreen, дефект D1).
+// И2: подпись модели — тоже через кит (единый стор lib/models хоста): относительный
+// импорт собрал бы в spend-remote вторую копию, которую хост не наполняет, и метки
+// падали бы в откат «сырой id» (QA-дефект 4780ccb2). useModels — реактивная
+// подписка: emit хостового каталога ре-рендерит метки, приехшие позже первого рендера.
+import { api, C, FONT, modelLabel, R, SHADOW, SP, useModels, Z, useSpendTokenMode } from 'aihome_shell/kit';
 import {
   ADMIN_ONLY_DIMS, DIM_LABELS, SPEND_PRESETS, fmtDate, fmtRub, fmtTok, fmtTime, genUnit,
   genTurnTitle, genUnitLong, isGenSource, nodeName, rowBarColor, sourceColor, sourceLabel, sourceTextColor,
   type SpendLevel,
 } from './spendModel';
-// И2: подпись модели для человека — только из lib/models.ts (локальные → Name каталога)
-import { modelLabel } from '../../lib/models';
 import { spendQuery, type SpendDim, type SpendFilter, type SpendTokenMode } from '../../lib/spendContract';
 import type { SpendEmptyKind, SpendState } from './SpendScreen';
 import {
@@ -58,6 +60,9 @@ interface Props {
 }
 
 export function SpendAnalysis({ st, patch, range, showUsers, userReadOnly = false, isMobile, isTablet = false, emptyKind, overview, overviewError, onRetryOverview, onCloseScreen }: Props) {
+  // Подписка на каталог моделей хоста: метки modelLabel (в т.ч. в TurnPassport
+  // и genTurnTitle) ре-рендерятся по emit догрузки /api/models — дефект 4780ccb2
+  useModels();
   // Планшет: экран растянут на вьюпорт, значит панелям деталей потолок высоты не нужен —
   // они тянутся сами (цепочка определённой высоты описана в SpendScreen)
   const fill = isTablet;

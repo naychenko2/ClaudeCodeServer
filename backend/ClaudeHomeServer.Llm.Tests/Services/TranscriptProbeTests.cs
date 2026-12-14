@@ -348,6 +348,42 @@ public class TranscriptProbeTests : IDisposable
         Prove(path, "u1", "q1", "r1").Should().BeEquivalentTo("u1", "q1", "r1");
     }
 
+    // --- FindSteerConsumedIds: проба «потреблённых» форм для раннего вердикта на primary
+    // result (инцидент 14.12.2026, чат c5b96e2a). Считаются ТОЛЬКО (1) user.uuid и
+    // (3) remove absorbed_mid_turn — строку впитал идущий ход, исполнения ждёт нечем.
+    // queued-форма (2) НЕ считается: строка только в очереди CLI, исполнение впереди
+    // (ход-продолжение) — ранний вердикт по ней потерял бы продолжение. Полная проба
+    // (FindSteerProofIds, вердикт окна/tail) формы не теряет.
+
+    [Fact]
+    public void Consumed_UserИAbsorbed_Доказываются_QueuedНет()
+    {
+        var path = WriteTranscript(
+            AssistantUuidLine("noise"),
+            UserUuidLine("u1"),
+            QueuedAttachLine("q1"),
+            AbsorbedRemoveLine("r1"));
+        // queued-форма не потреблена: строка только в очереди CLI, исполнение впереди
+        TranscriptProbe.FindSteerConsumedIds(path, ["u1", "q1", "r1"])
+            .Should().BeEquivalentTo("u1", "r1");
+        Prove(path, "u1", "q1", "r1").Should().BeEquivalentTo("u1", "q1", "r1");
+    }
+
+    [Fact]
+    public void Consumed_EnqueueИЧужаяПричинаRemove_НеДоказательство()
+    {
+        var path = WriteTranscript(EnqueueLine("r1"), RemoveLine("r1", "superseded"));
+        TranscriptProbe.FindSteerConsumedIds(path, ["r1"]).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Consumed_ФайлаНет_ПустоеМножество()
+    {
+        TranscriptProbe.FindSteerConsumedIds(null, new[] { "u1" }).Should().BeEmpty();
+        TranscriptProbe.FindSteerConsumedIds(
+            Path.Combine(_root, "нет-такого.jsonl"), new[] { "u1" }).Should().BeEmpty();
+    }
+
     //batch: enqueue — не доставка (строка поставили в очередь, до модели она не дошла).
     [Fact]
     public void Batch_Enqueue_НеДоказательство()

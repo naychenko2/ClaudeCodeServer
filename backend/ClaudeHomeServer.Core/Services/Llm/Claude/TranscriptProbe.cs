@@ -60,7 +60,21 @@ public static class TranscriptProbe
     // множество: недоказанное не считается доставленным (в сторону потери, а не ложного «дошло»).
     // Порядок вердикта и выбор точного пути (FindMainTranscriptExact) — вне этой функции:
     // она лишь читает один файл, обход чужих профилей не добавляет.
-    public static HashSet<string> FindSteerProofIds(string? transcriptPath, IEnumerable<string>? ids)
+    public static HashSet<string> FindSteerProofIds(string? transcriptPath, IEnumerable<string>? ids) =>
+        FindSteerProofIds(transcriptPath, ids, consumedOnly: false);
+
+    // Та же проба, но ТОЛЬКО «потреблённые» формы: (1) user-запись с uuid и (3) remove
+    // absorbed_mid_turn — строку уже ВПИЛА В СЕБЯ идущий ход. queued-форма (2) сюда не входит:
+    // она значит «строка принята в очередь CLI», исполнение ещё впереди (ход-продолжение).
+    // Нужна раннему вердикту на primary result (инцидент 14.12.2026, чат c5b96e2a): уточнение,
+    // впитавшееся в ход, хвост-продолжение не получит, а вердикт ждал окна ContinuationStart
+    // Grace — чат висел в Working после показанного ответа. По «потреблённым» формам эпизод
+    // закрывается сразу; по queued — окно должно дожить ход-продолжение.
+    public static HashSet<string> FindSteerConsumedIds(string? transcriptPath, IEnumerable<string>? ids) =>
+        FindSteerProofIds(transcriptPath, ids, consumedOnly: true);
+
+    private static HashSet<string> FindSteerProofIds(string? transcriptPath, IEnumerable<string>? ids,
+        bool consumedOnly)
     {
         var wanted = new HashSet<string>(StringComparer.Ordinal);
         if (ids is not null)
@@ -73,7 +87,7 @@ public static class TranscriptProbe
         // Без потолка хвоста: поиск идёт до начала файла, пока не доказаны все id.
         ScanTranscriptTail(transcriptPath, line =>
         {
-            ScanProofLine(line, wanted, found);
+            ScanProofLine(line, wanted, found, consumedOnly);
             return found.Count == wanted.Count;
         }, maxBytes: null);
         return found;
@@ -95,7 +109,7 @@ public static class TranscriptProbe
         var found = new HashSet<string>(StringComparer.Ordinal);
         ScanTranscriptTail(transcriptPath, line =>
         {
-            ScanProofLine(line, wanted, found);
+            ScanProofLine(line, wanted, found, consumedOnly: false);
             return found.Count == wanted.Count;
         }, maxBytes: Math.Max(0, tailBytes));
         return found.Contains(uuid);
@@ -196,7 +210,9 @@ public static class TranscriptProbe
     }
 
     // Одна строка транскрипта: является ли она точным доказательством какого-то из id.
-    private static void ScanProofLine(ReadOnlySpan<byte> lineBytes, HashSet<string> wanted, HashSet<string> found)
+    // consumedOnly — считать только «потреблённые» формы (см. FindSteerConsumedIds).
+    private static void ScanProofLine(ReadOnlySpan<byte> lineBytes, HashSet<string> wanted,
+        HashSet<string> found, bool consumedOnly)
     {
         var line = System.Text.Encoding.UTF8.GetString(lineBytes).TrimEnd('\r');
         if (line.Length == 0) return;
@@ -210,7 +226,7 @@ public static class TranscriptProbe
         try
         {
             using var doc = JsonDocument.Parse(line);
-            if (IsSteerProofLine(doc.RootElement, wanted, out var provenId)) found.Add(provenId);
+            if (IsSteerProofLine(doc.RootElement, wanted, consumedOnly, out var provenId)) found.Add(provenId);
         }
         catch (JsonException) { /* обрезанная/битая строка — недоказанное, идём дальше */ }
     }
@@ -220,7 +236,10 @@ public static class TranscriptProbe
     // (3) queue-operation remove с reason=absorbed_mid_turn и этим commandUuid.
     // enqueue, remove с другой причиной, assistant, api-request-blob и просто подстрока без
     // точной структуры доказательством НЕ являются — формы проверяются полями, не текстом.
-    private static bool IsSteerProofLine(JsonElement root, HashSet<string> wanted, out string provenId)
+    // consumedOnly: формы (1) и (3) — строку ВПИЛА идущий ход (исполнение состоялось);
+    // форма (2) — только принята в очередь CLI, исполнение впереди (см. FindSteerConsumedIds).
+    private static bool IsSteerProofLine(JsonElement root, HashSet<string> wanted, bool consumedOnly,
+        out string provenId)
     {
         provenId = "";
         if (root.ValueKind != JsonValueKind.Object) return false;
@@ -233,7 +252,8 @@ public static class TranscriptProbe
         }
 
         // (2) приложенный queued_command с этим source_uuid — CLI принял строку в очередь.
-        if (TryString(root, "type") == "attachment"
+        if (!consumedOnly
+            && TryString(root, "type") == "attachment"
             && root.TryGetProperty("attachment", out var att) && att.ValueKind == JsonValueKind.Object
             && TryString(att, "type") == "queued_command"
             && TryString(att, "source_uuid") is { } sourceUuid && wanted.Contains(sourceUuid))

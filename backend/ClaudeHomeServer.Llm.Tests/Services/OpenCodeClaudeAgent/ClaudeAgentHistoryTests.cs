@@ -11,7 +11,10 @@ namespace ClaudeHomeServer.Tests.Services.OpenCodeClaudeAgent;
 // OC-ISO OC-2B · история «opencode-claude-agent» — только на чтение (критерий c2).
 // Сторож инварианта: «ни одно обращение к профилю — мимо EnsureNativeScope» —
 // ОбращениеМимоОбласти_Отказ (все ветки гейта: привязка, ключ движка, владелец, проект,
-// персона, ID по белому списку SessionIdGuard и равенство привязке). Ветка и правка-откат
+// персона, ID по белому списку SessionIdGuard и равенство привязке) и
+// КаноническийКореньСменилсяИлиСимлинк_Отказ (блокер D-OC-2B-3: сверка binding.RootPath
+// с текущим каноническим корнем проекта — перенос/симлинк дают отказ, не чтение по
+// устаревшему корню). Ветка и правка-откат
 // — явный Unsupported (текст отказа, ноль новых чатов, ноль изменений на диске). Запись
 // изнаружу невозможна: 0 маунтов профиля у наружной роли (У5) + у класса нет методов
 // записи. Чтение чистое: профили обоих владельцев байтово не меняются (хеш до/после).
@@ -86,12 +89,19 @@ public sealed class ClaudeAgentHistoryTests : IAsyncLifetime
         return result;
     }
 
+    // История с швом канонического корня (блокер D-OC-2B-3): резолвер отвечает ТЕКУЩИМ
+    // каноническим корнем проекта (как SessionStore.CanonicalNativeRoot: стор проектов →
+    // SafePath.Canonical). По умолчанию — корень ValidSession (совпадение: гейт пропускает);
+    // тесты расхождения передают свой корень (или null — чат вне проекта).
+    private ClaudeAgentHistory NewHistory(string? currentRoot = "/work/projA") =>
+        new(ProfilesRoot, _ => currentRoot);
+
     // ─── c2: ветка и правка-откат — явный Unsupported ───────────────────────────────────────
 
     [Fact]
     public void ВеткаИПравкаОткат_ЯвныйОтказ()
     {
-        var history = new ClaudeAgentHistory(ProfilesRoot);
+        var history = NewHistory();
         var session = ValidSession();
         var before = SnapshotDir(ProfilesRoot);
 
@@ -157,7 +167,7 @@ public sealed class ClaudeAgentHistoryTests : IAsyncLifetime
     [Fact]
     public async Task ОбращениеМимоОбласти_Отказ()
     {
-        var history = new ClaudeAgentHistory(ProfilesRoot);
+        var history = NewHistory();
         PlantTranscript("owner-A", "abc-123_XY", "транскрипт-A");
 
         // Без привязки к движку — область истории не определима.
@@ -201,6 +211,43 @@ public sealed class ClaudeAgentHistoryTests : IAsyncLifetime
         // (Успешное чтение той же области — в ЧтениеНеМеняетПрофили_ХешДоПосле.)
     }
 
+    // ─── D-OC-2B-3: гейт сверяет канонический корень — перенос/симлинк дают отказ ──────────
+
+    [Fact]
+    public async Task КаноническийКореньСменилсяИлиСимлинк_Отказ()
+    {
+        // Транскрипт посеян по СТАРОМУ корню (мангл «-work-projA»): чтение по устаревшему
+        // корню дало бы данные — гейт обязан отказать ДО чтения (оригинал SessionStore.cs:
+        // 1518-1521: перенос корня или симлинк → каноническая форма сменилась → отказ).
+        PlantTranscript("owner-A", "abc-123_XY", "транскрипт-A");
+
+        // Корень проекта перенесён после привязки: текущий канонический корень (стор
+        // проектов) не совпадает с binding.RootPath — отказ, транскрипт не читается.
+        var moved = NewHistory("/work/projA-moved");
+        var exMoved = await Record.ExceptionAsync(() => moved.ReadAsync(ValidSession()));
+        exMoved.Should().BeOfType<ClaudeAgentHistoryRefusedException>();
+        exMoved!.Message.Should().Contain("корень проекта сменился");
+
+        // Корень «уехал через симлинк»: привязка зафиксировала канонический корень до
+        // подмены, текущая каноническая форма (SafePath.Canonical — резолвер) указывает
+        // в другое место — та же сверка, тот же отказ.
+        var symlinked = NewHistory("/real/projA");
+        var exLink = await Record.ExceptionAsync(() => symlinked.ReadAsync(ValidSession()));
+        exLink.Should().BeOfType<ClaudeAgentHistoryRefusedException>();
+        exLink!.Message.Should().Contain("симлинк");
+
+        // Чат вне проекта (резолвер вернул null): зафиксированный корень в привязке есть —
+        // расхождение с null тоже отказ (оригинал: null != boundRoot — fail-closed).
+        var noProject = NewHistory(null);
+        var exNull = await Record.ExceptionAsync(() => noProject.ReadAsync(ValidSession()));
+        exNull.Should().BeOfType<ClaudeAgentHistoryRefusedException>();
+
+        // Контроль: корень совпадает — гейт пропускает, чтение состоялось (сверка не
+        // запечатывает область целиком).
+        var read = await NewHistory().ReadAsync(ValidSession());
+        read.Content.Should().Be("транскрипт-A");
+    }
+
     // ─── c2: чтение чистое — профили обоих владельцев байтово не меняются ───────────────────
 
     [Fact]
@@ -214,7 +261,7 @@ public sealed class ClaudeAgentHistoryTests : IAsyncLifetime
         var beforeA = SnapshotDir(ownerA);
         var beforeB = SnapshotDir(ownerB);
 
-        var history = new ClaudeAgentHistory(ProfilesRoot);
+        var history = NewHistory();
         var read = await history.ReadAsync(ValidSession("abc-123_XY"));
 
         read.NativeSessionId.Should().Be("abc-123_XY");

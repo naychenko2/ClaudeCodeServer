@@ -8,8 +8,8 @@ namespace ClaudeHomeServer.Services.Llm.OpenCodeClaudeAgent;
 // 25d6beae, задача c22442db, инвариант U5/У14 карточки CUT).
 //
 // Инвариант шага: ни одно обращение к профилю владельца не идёт мимо гейта области
-// (EnsureNativeScope-семантика: владелец, проект, персона, родной ID — белым списком
-// SessionIdGuard и равенством привязке). Гейт — своя копия семантики
+// (EnsureNativeScope-семантика: владелец, проект, канонический корень, персона, родной ID
+// — белым списком SessionIdGuard и равенством привязке). Гейт — своя копия семантики
 // SessionStore.EnsureNativeScope: та internal в основной вертикали (вертикаль Llm её не
 // видит — граница слоёв), а конкретно здесь сравнивается с ключом «opencode-claude-agent»
 // (в HarnessContract ключ ещё не заведён — заявка №1 OC-1D, проводка OC-2C).
@@ -54,11 +54,21 @@ public sealed class ClaudeAgentHistory
 
     private readonly string _profilesRoot;
 
-    public ClaudeAgentHistory(string profilesRoot)
+    // Шов канонического корня (блокер D-OC-2B-3): ТЕКУЩИЙ канонический корень проекта чата
+    // — семантика SessionStore.CanonicalNativeRoot (корень проекта → SafePath.Canonical;
+    // null — чат вне проекта либо проект/корень не резолвятся). Гейт области сверяет по
+    // нему binding.RootPath: перенос корня или симлинк меняют каноническую форму — старый
+    // корень для чтения недостоверен. Резолвер подаётся СНАРУЖИ (стор проектов живёт в
+    // основной вертикали — вертикаль Llm его не видит, граница слоёв); проводка — OC-3D.
+    private readonly Func<Session, string?> _canonicalRoot;
+
+    public ClaudeAgentHistory(string profilesRoot, Func<Session, string?> canonicalRootResolver)
     {
         if (string.IsNullOrWhiteSpace(profilesRoot))
             throw new ArgumentException("Корень профилей (ProfilesRoot) не задан.", nameof(profilesRoot));
+        ArgumentNullException.ThrowIfNull(canonicalRootResolver);
         _profilesRoot = profilesRoot;
+        _canonicalRoot = canonicalRootResolver;
     }
 
     // Ветка — явный Unsupported: до гейта не доходит (операция не поддерживается вообще),
@@ -98,7 +108,7 @@ public sealed class ClaudeAgentHistory
 
     // Гейт области (семантика SessionStore.EnsureNativeScope, срез OC-2B): каждый пункт —
     // отказ (ClaudeAgentHistoryRefusedException), чтение НЕ состоится.
-    private static void EnsureNativeScope(Session session, SessionHarnessBinding? binding,
+    private void EnsureNativeScope(Session session, SessionHarnessBinding? binding,
         string? nativeId, string? callerOwnerId)
     {
         if (binding is null)
@@ -130,6 +140,17 @@ public sealed class ClaudeAgentHistory
             throw new ClaudeAgentHistoryRefusedException(
                 "Обращение к истории отклонено: корень чата не зафиксирован в привязке — путь "
                 + "транскрипта не определим (читаем только область с закреплённым корнем).");
+        // Сверка канонического корня (блокер D-OC-2B-3; оригинал — SessionStore.cs:1518-1521):
+        // привязка зафиксировала канонический корень проекта в момент бинда. Перенос корня
+        // или симлинк «в другое место» меняют каноническую форму — привязка устарела,
+        // родное состояние недостоверно: ОТКАЗ, а не чтение по устаревшему корню. Резолвер,
+        // вернувший null (чат вне проекта, проект/корень не резолвятся), — тоже расхождение
+        // с зафиксированным корнем (оригинал: null != boundRoot — отказ).
+        if (_canonicalRoot(session) != binding.RootPath)
+            throw new ClaudeAgentHistoryRefusedException(
+                "Обращение к истории отклонено: корень проекта сменился с момента привязки "
+                + "(или указывает через симлинк в другое место) — область истории недостоверна, "
+                + "транскрипт не читается.");
         if (string.IsNullOrWhiteSpace(binding.NativeSessionId))
             throw new ClaudeAgentHistoryRefusedException(
                 "Обращение к истории отклонено: родной ID сессии в привязке не записан — "

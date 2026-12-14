@@ -127,11 +127,15 @@ public sealed class ClaudeAgentSessionTests : IAsyncLifetime
             TasksMcp: null,
             OwnerId: ownerId);
 
+    // intercept (шов теста гонки, блокер D-OC-2B-1): обработчик ПОСЛЕ записи в ленту —
+    // может заморозить доставку конкретного сообщения (детерминированное окно «сторож в
+    // уступе OnMessage»). Прод-путь не затрагивает: в проде intercept нет.
     private async Task<(ClaudeAgentSession session, FakeServer server,
             FakeSplitHostLauncher launcher, ConcurrentQueue<ServerMessage> messages)>
         CreateSessionAsync(string? model = "deepseek-v4-flash",
             IReadOnlyDictionary<string, string>? serverEnv = null,
-            ISplitHostLauncher? launcher = null, string? chatId = null, FakeServer? server = null)
+            ISplitHostLauncher? launcher = null, string? chatId = null, FakeServer? server = null,
+            Func<ServerMessage, Task>? intercept = null)
     {
         var splitLauncher = launcher as FakeSplitHostLauncher ?? new FakeSplitHostLauncher();
         // Двойник сервера: свой на сессию, либо ПОДКЛЮЧЁННЫЙ (два чата одного владельца
@@ -144,7 +148,11 @@ public sealed class ClaudeAgentSessionTests : IAsyncLifetime
         var root = Path.Combine(_tempBase, "project-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var messages = new ConcurrentQueue<ServerMessage>();
-        var context = Ctx(root, m => { messages.Enqueue(m); return Task.CompletedTask; });
+        var context = Ctx(root, m =>
+        {
+            messages.Enqueue(m);
+            return intercept?.Invoke(m) ?? Task.CompletedTask;
+        });
         var info = new Session
         {
             Id = chatId ?? Guid.NewGuid().ToString(),
@@ -396,6 +404,115 @@ public sealed class ClaudeAgentSessionTests : IAsyncLifetime
         launcher.StartCount.Should().Be(2);
         launcher.Sessions[0].Should().NotBeSameAs(launcher.Sessions[1], "две пары — два сокета");
         server.Prompts.Should().HaveCount(2);
+    }
+
+    // ─── D-OC-2B-1: поздняя смерть СТАРОЙ попытки — РЕАЛЬНЫЙ путь (без DeathWatchDelay) ─────
+    //
+    // Детерминированное окно строится швом ТЕСТА (intercept OnMessage), а не швом прода:
+    // сторож смерти замораживается в реальном уступе своей эмиссии — Emit(ErrorMessage)
+    // внутри OnProcessDiedAsync. К моменту заморозки сторож уже прошёл сверку поколения
+    // и поставил защёлку (сверка+защёлка атомарны под локом _generationGate), а перезапуск
+    // ещё не заявлен. Под исправлением: перезапуск потребляет поколение и сбрасывает
+    // защёлку под тем же локом, а повторная сверка после уступа отбрасывает ExitedMessage
+    // старой попытки. Под прежним порядком «сброс защёлки → инкремент» без повторной
+    // сверки поздний ExitedMessage ложится в ленту НОВОЙ попытки уже после
+    // SessionStartedMessage.
+    [Fact]
+    public async Task ПоздняяСмертьСтаройПопытки_НеТрогаетНовуюПопытку()
+    {
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (session, server, launcher, messages) = await CreateSessionAsync(
+            intercept: m =>
+            {
+                if (m is ErrorMessage)
+                {
+                    reached.TrySetResult();
+                    return release.Task;
+                }
+                return Task.CompletedTask;
+            });
+        await session.StartAsync();
+        await server.WaitForConnectionsAsync(1);
+        var (turn1, sid1) = await StartTurnAsync(session, server, 1, "первая");
+
+        // Обрыв пары: сторож просыпается сам (реальный путь), проходит сверку (поколение 1
+        // ещё текущее — перезапуска ещё не было), ставит защёлку и замирает на эмиссии
+        // ErrorMessage (уступ OnProcessDiedAsync — реальная точка заморозки).
+        launcher.Sessions[0].Kill();
+        var reachedWait = await Task.WhenAny(reached.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+        reachedWait.Should().Be(reached.Task,
+            "сторож старого поколения доходит до эмиссии ErrorMessage (сверка и защёлка уже позади)");
+
+        // Перезапуск при замороженном стороже: попытка 2 — инкремент поколения и сброс
+        // защёлки заявляются одной точкой под локом сверки.
+        await session.StartAsync();
+        await server.WaitForConnectionsAsync(1);
+        var (turn2, sid2) = await StartTurnAsync(session, server, 2, "вторая");
+        sid2.Should().NotBe(sid1, "перезапуск создаёт НОВУЮ родную сессию движка");
+        server.RecordDurable(sid2, OpenCodeContract.EvExecutionSucceeded, new { sessionID = sid2 });
+        var finished2 = await Task.WhenAny(turn2, Task.Delay(TimeSpan.FromSeconds(5)));
+        finished2.Should().Be(turn2, "ход новой попытки доживает до терминала");
+
+        // Защёлка снята под локом: защёлка сторожа старой попытки (поставлена до заморозки)
+        // не остаётся НОВОЙ попытке.
+        session.FaultLatched.Should().BeFalse("защёлка новой попытки не тронута смертью старой");
+
+        // Снимаем заморозку: поздний хвост просыпается уже ПОСЛЕ успешного запуска новой
+        // попытки. Повторная сверка после уступа (поколение 2 ≠ 1) отбрасывает ExitedMessage
+        // старой попытки — лента новой не тронута.
+        release.TrySetResult();
+        var finished1 = await Task.WhenAny(turn1, Task.Delay(TimeSpan.FromSeconds(5)));
+        finished1.Should().Be(turn1, "старый ход разрешается терминалом (ErrorMessage обрыва)");
+        await Task.Delay(300); // окно поздних эмиссий (образец — ClaudeAgentRace)
+
+        messages.Count(m => m is ExitedMessage).Should().Be(0,
+            "смерть старой попытки отбракована сверкой: ExitedMessage не доходит до ленты новой");
+        messages.Count(m => m is ErrorMessage).Should().Be(1,
+            "единственная ошибка — обрыв хода ПЕРВОЙ попытки смертью пары");
+        messages.Count(m => m is ResultMessage).Should().Be(1,
+            "успех новой попытки — ровно один терминал");
+        messages.Count(m => m is SessionStartedMessage).Should().Be(2);
+        session.FaultLatched.Should().BeFalse("поздний хвост не защёлкивает новую попытку");
+    }
+
+    // ─── D-OC-2B-2: смена модели — разбор с провайдером пары (claude-agent), не ccs-gw ──────
+
+    [Fact]
+    public async Task СменаМодели_ОбаВхода_УходятПодПровайдеромПары()
+    {
+        var (session, server, _, _) = await CreateSessionAsync();
+        await session.StartAsync();
+        await server.WaitForConnectionsAsync(1);
+        var sid = OpenCodeControlTests.NativeId(server);
+
+        // Вход 1: голая модель — разбирается с провайдером пары (сессия создана с
+        // providerID «claude-agent»): POST /session/{id}/model с providerID=claude-agent.
+        // Под прежним ParseModelRef (H4B, зашит на ccs-gw) запрос уходил к провайдеру,
+        // которого у сервера этой пары нет — тихий провал (блокер D-OC-2B-2).
+        session.TrySetModelLive("qwen3-max").Should().BeTrue("отправка принята");
+        await OpenCodeControlTests.WaitForQueueCountAsync(server.ModelSwitches, 1);
+        var (sid1, model1, provider1) = server.ModelSwitches.Single();
+        sid1.Should().Be(sid);
+        model1.Should().Be("qwen3-max");
+        provider1.Should().Be(ClaudeAgentHarness.ProviderKey,
+            "провайдер сессии пары — claude-agent, а не ccs-gw контрольной плоскости H4B");
+
+        // Вход 2: «claude-agent/<модель>» — свой префикс снимается, id уходит как есть
+        // (под прежним ParseModelRef этот вход отбивался как «чужой провайдер»).
+        session.TrySetModelLive("claude-agent/deepseek-v4-flash").Should().BeTrue();
+        await OpenCodeControlTests.WaitForQueueCountAsync(server.ModelSwitches, 2);
+        var (_, model2, provider2) = server.ModelSwitches.Last();
+        model2.Should().Be("deepseek-v4-flash");
+        provider2.Should().Be(ClaudeAgentHarness.ProviderKey);
+
+        // Чужой провайдер и битые входы — явный отказ ДО отправки: ноль POST к тегу.
+        session.TrySetModelLive("anthropic/claude-sonnet").Should().BeFalse("чужой провайдер");
+        session.TrySetModelLive("ccs-gw/qwen3-max").Should().BeFalse("ccs-gw — не провайдер этой пары");
+        session.TrySetModelLive("claude-agent/").Should().BeFalse("пустой id модели");
+        session.TrySetModelLive("   ").Should().BeFalse("пустая модель");
+        await Task.Delay(250); // окно наблюдения: отказ синхронный, но ноль запросов подтверждаем
+        server.ModelSwitches.Should().HaveCount(2, "отклонённые модели — ноль POST к тегу");
     }
 
     // ─── Конкурентность: два чата одного владельца — две пары и два сокета ─────────────────

@@ -30,7 +30,9 @@ namespace ClaudeHomeServer.Services.Llm.OpenCodeClaudeAgent;
 //  • ответ на разрешение — по «чат, ход, попытка, requestId»: claim-ключ адаптера составной,
 //    а claim'ы СБРАСЫВАЮТСЯ на новой попытке (старый requestId новой попытки не блокирует);
 //  • устаревший ответ: смерть СТАРОЙ попытки (после переподключения/смены Generation) отбрасывается
-//    по сверке поколения — защёлка и терминал НОВОЙ попытки не трогаются (U12 + гонка);
+//    по сверке поколения — сверка+защёлка сторожа и инкремент+сброс перезапуска под ОДНИМ локом,
+//    терминал — после повторной сверки поколений по уступу (блокер D-OC-2B-1): защёлка и терминал
+//    НОВОЙ попытки не трогаются (U12 + гонка);
 //  • отказ операции: обрыв моста, docker exec или SSE гасит пару — ход кончается ERROR, не
 //    finished (OnProcessDiedAsync: ErrorMessage без ResultMessage(success)); исключение
 //    наружу не выходит (ожидатель терминала разрешается, а не падает).
@@ -65,8 +67,17 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
     // (сторож смерти) несут снимок и отбрасываются при расхождении (устаревший ответ).
     private long _generation;
     // Защёлка обрыва (U12/M2B): 1 — пара погасла вне запроса, автоматический повтор хода
-    // запрещён; сбрасывается ТОЛЬКО явным новым запуском (StartAsync).
+    // запрещён; сбрасывается ТОЛЬКО явным новым запуском (StartAsync) — под тем же локом,
+    // что инкремент поколения (блокер D-OC-2B-1).
     private int _faultLatched;
+    // Лок сверки поколения (блокер D-OC-2B-1): «сверка+защёлка» сторожа смерти и
+    // «инкремент+сброс защёлки» перезапуска — под ОДНИМ локом. Порядок прежней версии
+    // «сброс защёлки → инкремент» оставлял окно: сторож СТАРОЙ попытки проходил сверку до
+    // инкремента, а его действия (защёлка, ExitedMessage после уступа OnProcessDiedAsync)
+    // ложились уже на НОВУЮ попытку. Под локом раскладка одна: либо сторож успел до
+    // инкремента (его защёлку тут же сбрасывает перезапуск), либо инкремент уже
+    // потреблён — смерть отбрасывается сверкой.
+    private readonly object _generationGate = new();
     private long _submittedTurnSeq;
 
     // Заявки ответов: составной ключ «чат|ход|попытка|requestId» (карточка OC-2B) —
@@ -163,11 +174,16 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
 
         // Мёртвая пара — НОВАЯ попытка (явное действие, не авто-повтор): старый ход
         // завершается честной ошибкой (обрыв — не «успех»), потоки событий старой попытки
-        // гасятся, claim'ы и защёлка сбрасываются. Живая пара — идемпотентный выход.
+        // гасятся, claim'ы сбрасываются. Инкремент поколения и сброс защёлки — НЕ здесь:
+        // они заявляются одной точкой под локом _generationGate ниже (блокер D-OC-2B-1):
+        // прежний порядок «сброс защёлки (до уборки) → инкремент (после валидации)»
+        // оставлял окно, в котором хвост СТАРОЙ попытки ставил защёлку уже НОВОЙ.
         var existing = _process;
+        var restart = false;
         if (existing is not null)
         {
             if (!existing.HasDied) return;
+            restart = true;
             if (_events is not null) await _events.OnProcessDiedAsync().ConfigureAwait(false);
             if (_events is not null) await _events.DisposeAsync().ConfigureAwait(false);
             await existing.DisposeAsync().ConfigureAwait(false);
@@ -177,7 +193,6 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
             _nativeSessionId = null;
             _permissionClaims.Clear();
             _formClaims.Clear();
-            Interlocked.Exchange(ref _faultLatched, 0);
         }
 
         var ownerId = _context.OwnerId ?? _info.OwnerId;
@@ -214,7 +229,18 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
                 + "пилоту не выдаётся — это была бы тихая подмена маршрута).");
         _model = model;
 
-        var generation = Interlocked.Increment(ref _generation);
+        // Поколение новой попытки и сброс защёлки — одна атомарная точка под локом
+        // _generationGate (блокер D-OC-2B-1): сверка+защёлка сторожа смерти — под тем же
+        // локом. Инкремент сначала потребляет старое поколение (поздний сторож уже не
+        // пройдёт сверку), затем сброс защёлки снимает всё, что успел легитимно поставить
+        // сторож старой. Сброс — только при перезапуске: явный запуск потребляет поколение,
+        // у первого запуска защёлки сбрасывать нечего.
+        long generation;
+        lock (_generationGate)
+        {
+            generation = Interlocked.Increment(ref _generation);
+            if (restart) Interlocked.Exchange(ref _faultLatched, 0);
+        }
         var process = new ClaudeAgentProcess(new ClaudeAgentProcessOptions
         {
             OwnerId = ownerId,
@@ -297,11 +323,25 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
         // Сверка поколения: смерть СТАРОЙ попытки (после смены попытки/переподключения)
         // отбрасывается — защёлка и терминал НОВОЙ попытки не трогаются, ExitedMessage
         // старой попытки в ленту новой не уходит (устаревший ответ, U12).
-        if (Volatile.Read(ref _generation) != generation) return;
-        // Защёлка обрыва: ход автоматически не повторяется — нужен явный новый запуск.
-        Interlocked.Exchange(ref _faultLatched, 1);
+        // Сверка и защёлка — АТОМАРНО (тот же лок, что инкремент+сброс перезапуска,
+        // StartAsync): поздний хвост не может застать защёлку между проверками — либо
+        // сверка прошла, пока поколение старое (защёлку затем сбросит перезапуск),
+        // либо поколение уже потреблено перезапуском и смерть отбрасывается здесь.
+        lock (_generationGate)
+        {
+            if (Volatile.Read(ref _generation) != generation) return;
+            // Защёлка обрыва: ход автоматически не повторяется — нужен явный новый запуск.
+            Interlocked.Exchange(ref _faultLatched, 1);
+        }
         var events = _events;
         if (events is not null) await events.OnProcessDiedAsync().ConfigureAwait(false);
+        // Повторная сверка после уступа (блокер D-OC-2B-1): OnProcessDiedAsync может быть
+        // долгим (завершение активного хода) — если к моменту эмиссии началась НОВАЯ
+        // попытка, ExitedMessage СТАРОЙ попытки в ленту новой не уходит (терминал новой
+        // попытки не тронут). Окно «сверка → эмиссия» больше не накрывается перезапуском
+        // целиком: инкремент перезапуска заявлен под локом, эмиссия — после повторной
+        // сверки.
+        if (Volatile.Read(ref _generation) != generation) return;
         try { await _context.OnMessage(new ExitedMessage()).ConfigureAwait(false); }
         catch { /* ExitedMessage клиенту — best-effort */ }
     }
@@ -566,12 +606,24 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
     public bool TrySetPermissionModeLive(ClaudeMode mode) => false;
 
     // Смена модели (switchModel контрольной плоскости): true — запрос ОТПРАВЛЕН живому
-    // серверу пары. Чужой провайдер — отказ ДО отправки (ParseModelRef), тихой подмены нет.
+    // серверу пары. Модель разбирается с провайдером ПАРЫ (ClaudeAgentHarness.ProviderKey
+    // «claude-agent» — под этим providerID сессия создана, CreateNativeSessionAsync):
+    // контрольная плоскость H4B (ParseModelRef/SwitchModelAsync) зашита на «ccs-gw» —
+    // файла ХАРН здесь не правят, а у сервера этой пары провайдера ccs-gw нет (блокер
+    // D-OC-2B-2: голая модель уходила POST /model к несуществующему провайдеру — тихий
+    // провал, а «claude-agent/<модель>» отбивалась как «чужой провайдер» — смена модели
+    // не работала ни для одного входа). Запрос идёт напрямую через HTTP-клиент пары
+    // (OpenCodeProcess как есть), тем же телом POST /session/{id}/model. Чужой провайдер
+    // — явный отказ ДО отправки, тихой подмены нет.
     public bool TrySetModelLive(string model)
     {
         var control = _control;
-        if (control is null || Volatile.Read(ref _disposed) == 1) return false;
-        try { OpenCodeControl.ParseModelRef(model); }
+        var process = _process;
+        var nativeId = _nativeSessionId;
+        if (control is null || process is null || nativeId is null
+            || Volatile.Read(ref _disposed) == 1) return false;
+        string modelId;
+        try { modelId = ParsePairModelRef(model); }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[ClaudeAgentSession] Смена модели отклонена: {ex.Message}");
@@ -581,14 +633,52 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
         {
             try
             {
-                await control.SwitchModelAsync(model, CancellationToken.None).ConfigureAwait(false);
+                var body = new Dictionary<string, object?>
+                {
+                    ["model"] = new Dictionary<string, string>
+                    {
+                        ["id"] = modelId,
+                        ["providerID"] = ClaudeAgentHarness.ProviderKey,
+                    },
+                };
+                using var response = await process.Server
+                    .SendAsync(HttpMethod.Post, OpenCodeContract.SessionModelPath(nativeId), body,
+                        CancellationToken.None)
+                    .ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                    Console.Error.WriteLine(
+                        $"[ClaudeAgentSession] Модель не переключена ({model}): сервер пары "
+                        + $"вернул HTTP {(int)response.StatusCode}.");
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"[ClaudeAgentSession] Модель не переключена ({model}): {ex.Message}");
+                Console.Error.WriteLine(
+                    $"[ClaudeAgentSession] Модель не переключена ({model}): {ex.Message}");
             }
         });
         return true;
+    }
+
+    // Разбор «provider/model» с провайдером пары (блокер D-OC-2B-2): без «/» — модель
+    // провайдером пары (claude-agent); со своим префиксом — id модели; чужой префикс или
+    // пустой id — явный отказ (пилот работает только под своим провайдером: тихая смена
+    // провайдера недопустима).
+    private static string ParsePairModelRef(string model)
+    {
+        if (string.IsNullOrWhiteSpace(model))
+            throw new ArgumentException("Модель пуста: switchModel требует явную модель.", nameof(model));
+        var slash = model.IndexOf('/');
+        if (slash < 0) return model;
+        var providerId = model[..slash];
+        var modelId = model[(slash + 1)..];
+        if (!string.Equals(providerId, ClaudeAgentHarness.ProviderKey, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                $"Модель «{model}» указывает на чужого провайдера «{providerId}»: пара работает "
+                + $"только под провайдером «{ClaudeAgentHarness.ProviderKey}» — тихая смена "
+                + "провайдера недопустима.");
+        if (string.IsNullOrWhiteSpace(modelId))
+            throw new ArgumentException($"Модель «{model}» без id модели.", nameof(model));
+        return modelId;
     }
 
     // Уточнение ИДУЩЕГО хода: inbox-постановка delivery=steer (как у H4B). TurnEnded —

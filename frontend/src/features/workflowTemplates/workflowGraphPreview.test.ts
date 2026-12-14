@@ -171,6 +171,10 @@ describe('WorkflowGraphPreview — разметка', () => {
   });
   it('редактор передаёт графу тот же selectedStageId и setSelectedStageId', async () => {
     const t = await import('node:fs').then(f => f.readFileSync(new URL('./WorkflowTemplatesEditor.tsx', import.meta.url), 'utf8'));
-    expect(t).toMatch(/<WorkflowGraphPreview[\s\S]*?onSelectStage=\{setSelectedStageId\}/);
+    // Фича 446f75cc (F3): выбор у графа и полосы идёт через selectStage — обёртку над
+    // тем же setSelectedStageId (при смене выбора гасится сигнал перехода к варианту).
+    // Инвариант прежний: граф ведёт тот же общий выбор, что и шторка.
+    expect(t).toMatch(/const selectStage = \(key: string \| null\) => \{ setSelectedStageId\(key\); setOutcomeJump\(null\); \}/);
+    expect(t).toMatch(/<WorkflowGraphPreview[\s\S]*?onSelectStage=\{selectStage\}/);
   });
 });

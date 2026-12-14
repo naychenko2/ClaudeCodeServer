@@ -165,6 +165,72 @@ describe('Хвост Р-Ф-2.39: подсказка об ошибке — у с�
     expect(t).toContain('Согласование требует показа');
   });
 
+  // ─── Фича 446f75cc, F3 (c3): сводка ошибок и переход к варианту ───
+  // Строка «Исправьте поле «X», чтобы сохранить шаблон.» (макет stage-texts-v2, #summary)
+  // кликом открывает нужный этап и вариант и ставит фокус в поле; ошибка общего текста —
+  // фокус в него. document.activeElement читается из fakeDom (FNode.focus двигает его).
+  const activeElement = (): unknown =>
+    (globalThis as unknown as { document?: { activeElement?: unknown } }).document?.activeElement;
+
+  it('ошибка сервера по варианту: строка сводки открывает этап и вариант, фокус в поле', async () => {
+    // 400 с названием варианта: черновик клиента чист — сервер возразил на сохранение.
+    vi.mocked(workflowTemplatesApi.saveTemplate).mockRejectedValueOnce(Object.assign(
+      new Error('шаблон не прошёл проверку.'),
+      {
+        status: 400,
+        body: {
+          error: 'шаблон не прошёл проверку.',
+          // Метка этапа — как её строит сервер (и stageLabel на фронте): роль, не имя из UI.
+          errors: ['этап «review»: исход «Возвращено» — текст подсказки длиннее 600 символов'],
+        },
+      },
+    ));
+    const m = await openTemplate([{ id: 'check', role: 'review', presence: 'on' }]);
+    act(() => {
+      (reactProps(firstInput(m.container))!.onChange as (e: unknown) => void)(
+        { target: { value: 'Мой процесс (правка)' } });
+    });
+    click(buttonByText(m.container, 'Сохранить')!);
+    await flush();
+
+    // Строка сводки — формат макета, с названием варианта.
+    const line = buttonByText(m.container, 'Исправьте поле «Возвращено»');
+    expect(line, 'строка сводки про вариант').not.toBeNull();
+    expect(textNodes(line!).join('')).toBe('Исправьте поле «Возвращено», чтобы сохранить шаблон.');
+
+    // Клик — открывает нужный этап и вариант и ставит фокус в его поле.
+    click(line!);
+    await flush();
+    expect(findNodeByAttr(m.container, 'aria-label', 'Настройка этапа «Ревью»')).not.toBeNull();
+    const card = findNodeByAttr(m.container, 'data-outcome-key', 'returned');
+    expect(card, 'карточка «Возвращено»').not.toBeNull();
+    expect(card!.getAttribute('aria-checked')).toBe('true');
+    const field = findNodeByAttr(m.container, 'aria-label', 'Оркестратору после доклада: Возвращено');
+    expect(field, 'поле открытого варианта «Возвращено»').not.toBeNull();
+    expect(field!.nodeName).toBe('TEXTAREA');
+    expect(activeElement()).toBe(field);
+  });
+
+  it('ошибка общего текста: клик по строке сводки ставит фокус в общее поле', async () => {
+    // 601 знак в общем тексте — ошибка клиентского валидатора, строка та же.
+    const m = await openTemplate([{ id: 'check', role: 'review', presence: 'on' }]);
+    click(findNodeByAttr(m.container, 'aria-label', 'Этап «Ревью»')!);
+    await flush();
+    const common = findNodeByAttr(m.container, 'aria-label', 'Оркестратору после доклада: общий текст')!;
+    act(() => {
+      (reactProps(common)!.onChange as (e: { target: { value: string } }) => void)(
+        { target: { value: 'а'.repeat(601) } });
+    });
+    await flush();
+    const line = buttonByText(m.container, 'Исправьте поле «Общий текст»');
+    expect(line, 'строка сводки про общий текст').not.toBeNull();
+    expect(textNodes(line!).join('')).toBe('Исправьте поле «Общий текст», чтобы сохранить шаблон.');
+    click(line!);
+    await flush();
+    expect(activeElement()).toBe(
+      findNodeByAttr(m.container, 'aria-label', 'Оркестратору после доклада: общий текст'));
+  });
+
   it('отказ сервера 400 по повторяющейся роли: его ошибка — у своей строки', async () => {
     // Фронтовый валидатор здесь чист (повтор «qa» леголен), отказ говорит только сервер.
     const m = await openTemplate([

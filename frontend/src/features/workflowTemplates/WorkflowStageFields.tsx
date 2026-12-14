@@ -1,6 +1,7 @@
 // Поля настройки этапа (F24, макет templates-editor.html T51–T61): имя, «после», присутствие,
-// исполнитель, «тексты этапа» (исполнителю при постановке; оркестратору после доклада и
-// предпросмотр — фича 446f75cc, макет stage-texts-v1), модели по уровням, уровень по
+// исполнитель, «тексты этапа» (исполнителю при постановке; оркестратору после доклада —
+// общий текст и варианты по исходам, фича 446f75cc, макет stage-texts-v2 — блок в
+// WorkflowStageOutcomeFields; предпросмотр — stage-texts-v2, F3), модели по уровням, уровень по
 // умолчанию, права, порог и действие при молчании.
 // Интерактивные этапы (разрез d605d245 §2.1, макет templates-editor-interview.html): у ролей
 // interview|plan|design — «Результат этапа» (Show/Approval) и у plan — «План ведёт» (executor).
@@ -23,15 +24,17 @@ import { specialtyOf } from '../../lib/specialties';
 import type { Persona } from '../personas/types';
 import type { SpecialtyCatalogEntry } from '../specialties/types';
 import {
-  GATES_ROLES, ON_REPORT_PROMPT_LIMIT, ON_REPORT_PROMPT_RECOMMENDED, PROMPT_LIMIT,
-  REQUIREMENTS_ROLES, STALL_POLICIES, STALL_RANGE_ERROR, TITLE_LIMIT, stallInRange, titleRequired,
+  GATES_ROLES, ON_REPORT_PROMPT_LIMIT, PROMPT_LIMIT,
+  REQUIREMENTS_ROLES, STALL_POLICIES, STALL_RANGE_ERROR, TITLE_LIMIT,
+  reportOutcomeName, stallInRange, titleRequired,
 } from './workflowTemplateModel';
-import { listOrNull, presenceEditable } from './workflowEditorLogic';
+import { StageOutcomeFields, outcomeFieldsKey } from './WorkflowStageOutcomeFields';
+import { listOrNull, pluralRu, presenceEditable } from './workflowEditorLogic';
 import { afterOptions, normalizeStages } from './workflowGraphModel';
 import { NON_SKIPPABLE_HINT, STAGE_ROLE_LABEL } from './WorkflowStageRow';
 import {
-  DEFAULT_PREVIEW_SAMPLE, PREVIEW_SAMPLES, buildPreviewRequest, createReportHintPreviewRunner,
-  type ReportHintPreviewRunner, type ReportHintSample,
+  buildPreviewRequest, createReportHintPreviewRunner, previewOutcomesFor,
+  type ReportHintPreviewResponse, type ReportHintPreviewRunner, type ReportOutcome,
 } from './reportHintPreview';
 import { workflowTemplatesApi } from './api';
 import type { WorkflowStage, WorkflowStagePresence } from './types';
@@ -79,6 +82,12 @@ export interface StageFieldsProps {
   personas: Persona[];
   // Ключи MCP, уже выданные (проекту/персоне): шаблон может только сузить, не выдать новое.
   mcpChoices: string[];
+  // Отказы с адресной меткой этого этапа (400 или подсказки валидатора): у карточки и
+  // поля своего варианта. Штатное поле блока «Оркестратору после доклада».
+  serverErrors?: readonly string[];
+  // Сигнал редактора (F3): клик по строке сводки ошибок открывает этот вариант (key —
+  // ключ исхода) или общий текст (key — null) и ставит фокус в поле.
+  outcomeJump?: { key: string | null } | null;
   onChange: (next: WorkflowStage) => void;
   onRenameId: (newId: string) => void;
   onRemove: () => void;
@@ -92,7 +101,8 @@ export function mcpNotGranted(persona: Persona | undefined, key: string): boolea
 }
 
 export function StageFields({
-  stage, stages, index, readOnly, specialties, personas, mcpChoices, onChange, onRenameId, onRemove,
+  stage, stages, index, readOnly, specialties, personas, mcpChoices, serverErrors, outcomeJump,
+  onChange, onRenameId, onRemove,
 }: StageFieldsProps): React.ReactElement {
   const isMobile = useIsMobile();
   const fixed = !presenceEditable(stage.role);
@@ -189,10 +199,10 @@ export function StageFields({
 
       <ExecutorField stage={stage} specialties={specialties} personas={personas} readOnly={readOnly} patch={patch} />
 
-      {/* «Тексты этапа» (фича 446f75cc, макет stage-texts-v1): у этапа два адресата.
-          У merge второго текста и предпросмотра нет — остаётся одно прежнее поле.
-          Место под флаг требований из bab8d2b0 — отдельной строкой НАД заголовком;
-          флага в ветке ещё нет, пустую строку не оставляем. */}
+      {/* «Тексты этапа» (фича 446f75cc): у этапа два адресата. У merge второго текста
+          и предпросмотра нет — остаётся одно прежнее поле. Блок «Оркестратору после
+          доклада» (общий текст + варианты по исходам, макет stage-texts-v2) смонтирован
+          по ключу этапа: черновики и отмены очистки не перетекают на другой этап. */}
       {stage.role === 'merge' ? (
         <PromptField stage={stage} readOnly={readOnly} patch={patch} />
       ) : (
@@ -201,7 +211,11 @@ export function StageFields({
             Тексты этапа
           </div>
           <PromptField stage={stage} readOnly={readOnly} patch={patch} />
-          <OnReportPromptField stage={stage} readOnly={readOnly} patch={patch} />
+          <StageOutcomeFields
+            key={outcomeFieldsKey(stage)}
+            stage={stage} readOnly={readOnly} patch={patch}
+            serverErrors={serverErrors} outcomeJump={outcomeJump}
+          />
           <ReportHintPreview stage={stage} />
         </>
       )}
@@ -274,64 +288,38 @@ function PromptField({ stage, readOnly, patch }: {
   );
 }
 
-// «Оркестратору после доклада» (фича 446f75cc): что сверить перед следующим действием.
-// Длина считается после обрезки краёв — так же, как у серверного Normalize и stageErrors
-// (одни пробелы — «0 / 600»). Выше 500 — предупреждение (сохранить можно), выше 600 —
-// ошибка: сохранение и просмотр заблокированы, ввод при этом не обрезается.
-function OnReportPromptField({ stage, readOnly, patch }: {
-  stage: WorkflowStage; readOnly: boolean; patch: Patch;
-}): React.ReactElement {
-  const raw = stage.onReportPrompt ?? '';
-  const len = raw.trim().length;
-  const over = len > ON_REPORT_PROMPT_LIMIT;
-  const warn = !over && len > ON_REPORT_PROMPT_RECOMMENDED
-    ? len === ON_REPORT_PROMPT_LIMIT
-      ? 'Достигнут лимит. Сохранить можно.'
-      : `Лучше уложиться в ${ON_REPORT_PROMPT_RECOMMENDED} знаков. Сохранить можно.`
-    : null;
-  return (
-    <Field
-      label="Оркестратору после доклада"
-      error={over
-        ? `Сократите текст до ${ON_REPORT_PROMPT_LIMIT} знаков. Лишних знаков: ${len - ON_REPORT_PROMPT_LIMIT}.`
-        : undefined}
-    >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
-        <div style={{ ...hintStyle, display: 'flex', flexWrap: 'wrap', gap: SP.sm, alignItems: 'baseline' }}>
-          <span style={{ flex: 1, minWidth: 0 }}>Что сверить перед следующим действием? Рекомендуем 300–500 знаков. Если оставить поле пустым, останется стандартная подсказка</span>
-          <span data-on-report-counter="" style={{ fontFamily: FONT.mono, flexShrink: 0, color: over ? C.dangerText : warn ? C.warningText : C.textMuted }}>
-            {len} / {ON_REPORT_PROMPT_LIMIT}
-          </span>
-        </div>
-        <TextArea
-          value={raw}
-          onChange={v => patch({ onReportPrompt: v })}
-          readOnly={readOnly}
-          autoGrow
-          minHeight={80}
-          maxHeight={320}
-          placeholder="Например, какие доказательства проверить…"
-          ariaLabel="Оркестратору после доклада"
-          invalid={over}
-          style={over ? { border: `1px solid ${C.dangerBorder}` } : undefined}
-        />
-        {/* Об изменении состояния и пересечении порога объяняем, а не о каждом символе:
-            сам счётчик — не живая область. */}
-        {warn && (
-          <span aria-live="polite" style={{ fontSize: FS.xs, color: C.warningText }}>{warn}</span>
-        )}
-      </div>
-    </Field>
-  );
-}
-
-// Результат предпросмотра: read-only блок с текстом сервера. Выводится ЦЕЛИКОМ простым
-// текстом, без разбора (переносится и строка, и длинный идентификатор): клиент текст не
-// собирает и не парсит — заглушек и своих генераторов у него нет (И11).
-export function ReportHintPreviewResult({ text, fieldEmpty }: {
-  text: string; fieldEmpty: boolean;
+// Результат предпросмотра: read-only блок с текстом сервера (контракт §5). Выводится
+// ЦЕЛИКОМ простым текстом, без разбора (переносится и строка, и длинный идентификатор):
+// клиент текст не собирает и не парсит — заглушек и своих генераторов у него нет (И11).
+// Исход и источник подписывает сервер; выключенная доставка, сокращение сводки (числа
+// серверные) и отсутствие хода — отдельными пометками (макет stage-texts-v2, сцены
+// off/short; §8.3: если чисел нет — пометка без чисел). Свой выбор не вычисляется.
+export function ReportHintPreviewResult({ text, response }: {
+  text: string; response: ReportHintPreviewResponse;
 }): React.ReactElement {
   const isMobile = useIsMobile();
+  // Источник (§3): outcome → «из исхода», stage → «из общего», base → «без текста».
+  // Неизвестный источник — подписи нет: свою формулировку клиент не выдумывает.
+  const sourceLabel = response.source === 'outcome' ? 'из исхода'
+    : response.source === 'stage' ? 'из общего'
+    : response.source === 'base' ? 'без текста' : null;
+  const outcomeName = response.outcome ? reportOutcomeName(response.outcome) : null;
+  // Причина отсутствия хода (§5): результат показывается карточкой либо нет пути доставки.
+  const noTurnText = response.noTurnReason === 'result_card'
+    ? 'Нового хода не будет: результат показывается карточкой.'
+    : response.noTurnReason === 'no_delivery_path' ? 'Нового хода не будет: у этапа нет пути доставки.'
+    : null;
+  // Сокращение сводки: числа goalsShown/goalsTotal серверные, клиент их не вычисляет.
+  const shortText = response.truncated === true
+    ? response.goalsShown != null && response.goalsTotal != null
+      ? `Сводка сокращена: показаны ${response.goalsShown} из ${response.goalsTotal} ${pluralRu(response.goalsTotal, 'цель', 'цели', 'целей')}. Полный список — в карточке задачи.`
+      : 'Сводка сокращена. Полный список — в карточке задачи.'
+    : null;
+  const messageStyle: React.CSSProperties = {
+    fontSize: FS.sm, color: C.warningText, background: C.warningBg,
+    borderLeft: `2px solid ${C.warningText}`, borderRadius: R.md,
+    padding: `${SP.sm}px ${SP.md}px`,
+  };
   return (
     <div style={{
       display: 'flex', flexDirection: 'column', gap: SP.sm, minWidth: 0,
@@ -343,24 +331,40 @@ export function ReportHintPreviewResult({ text, fieldEmpty }: {
       <span style={{ fontSize: FS.sm, fontWeight: 600, color: C.textSecondary }}>
         Пример для оркестратора · Только чтение
       </span>
-      {fieldEmpty && (
-        <span style={{ fontSize: FS.sm, color: C.textMuted }}>Поле пустое. Ниже — стандартная подсказка</span>
+      {(outcomeName !== null || sourceLabel !== null) && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: SP.sm, alignItems: 'baseline' }}>
+          {outcomeName !== null && <strong style={{ color: C.textHeading }}>{outcomeName}</strong>}
+          {sourceLabel !== null && (
+            <span style={{ fontSize: FS.sm, color: C.textSecondary }}>Источник: {sourceLabel}</span>
+          )}
+        </div>
       )}
+      {/* Выключенная доставка ≠ пустому полю: пример остаётся, рядом — что не будет доставлено. */}
+      {response.deliveryEnabled === false && (
+        <span style={messageStyle}>Доставка выключена. Оркестратору ничего не будет доставлено.</span>
+      )}
+      {shortText !== null && <span style={messageStyle}>{shortText}</span>}
+      {noTurnText !== null && <span style={messageStyle}>{noTurnText}</span>}
       <span>{text}</span>
     </div>
   );
 }
 
-// «Пример исхода» + «Предпросмотр» (фича 446f75cc): выбор примера-исхода и запрос к
-// серверному предпросмотру. Конкурентность держит раннер (reportHintPreview.ts):
-// повторный клик при загрузке не шлёт второй запрос; при смене шаблона, этапа, текста
-// или примера ответ сбрасывается, и применяется только последняя версия запроса текущего
-// черновика — включая ошибки. Предпросмотр не меняет шаблон: patch не вызывается,
-// сохранение и снимок «грязного» не задевает. В режиме чтения просмотр примера разрешён —
-// он только читает.
-function ReportHintPreview({ stage }: { stage: WorkflowStage }): React.ReactElement {
+// «Посмотреть пример для исхода…» + «Предпросмотр» (фича 446f75cc, F3, контракт §5,
+// макет stage-texts-v2): выбор примера — тот же список, что у вариантов роли
+// (previewOutcomesFor), запрос — раннером. Конкурентность держит раннер
+// (reportHintPreview.ts): повторный клик при загрузке не шлёт второй запрос; ключ
+// черновика включает всё, что входит в тело запроса, плюс пример (словарь вариантов,
+// режим поиска, общий текст, исход) — при смене ответ сбрасывается, и применяется
+// только последняя версия запроса текущего черновика, включая ошибки. Пока любой
+// текст реакции длиннее 600, запрос закрыт (как сохранение). Предпросмотр не меняет
+// шаблон: patch не вызывается, сохранение и снимок «грязного» не задевает. В режиме
+// чтения просмотр примера разрешён — он только читает. У ролей без исходов (cut,
+// design, plan, interview; merge сюда не попадает вовсе) секции нет.
+function ReportHintPreview({ stage }: { stage: WorkflowStage }): React.ReactElement | null {
   const isMobile = useIsMobile();
-  const [sample, setSample] = useState<ReportHintSample>(DEFAULT_PREVIEW_SAMPLE);
+  const outcomes = previewOutcomesFor(stage.role, stage.noVerdict);
+  const [sample, setSample] = useState<ReportOutcome | null>(null);
   const [, setTick] = useState(0);
   const runnerRef = useRef<ReportHintPreviewRunner | null>(null);
   if (!runnerRef.current) {
@@ -370,23 +374,41 @@ function ReportHintPreview({ stage }: { stage: WorkflowStage }): React.ReactElem
     );
   }
   const runner = runnerRef.current;
-  // Ключ черновика = всё, что входит в тело запроса, плюс пример. note() идемпотентен на
-  // том же ключе: сброс происходит только при настоящем изменении.
-  const draftKey = JSON.stringify([stage.id, stage.role, stage.title, stage.lane, stage.onReportPrompt ?? '', sample]);
+  // Выбранный пример: текущий, если он ещё допустим для роли и режима, иначе первый.
+  const outcome: ReportOutcome | null =
+    sample !== null && outcomes.some(o => o.value === sample) ? sample : (outcomes[0]?.value ?? null);
+  // Ключ черновика = всё, что входит в тело запроса, плюс пример. Словарь — парами по
+  // отсортированным ключам: порядок ключей в JSON не значим (контракт §1), перестановка
+  // ключей — не «правка». note() идемпотентен на том же ключе: сброс только при
+  // настоящем изменении.
+  const dict = stage.onReportPromptsByOutcome ?? {};
+  const draftKey = JSON.stringify([
+    stage.id, stage.role, stage.title, stage.lane,
+    stage.noVerdict ?? null, stage.show ?? null, stage.onReportPrompt ?? '',
+    Object.keys(dict).sort().map(k => [k, dict[k] ?? '']),
+    outcome,
+  ]);
   runner.note(draftKey);
   const view = runner.view();
-  const overLimit = (stage.onReportPrompt ?? '').trim().length > ON_REPORT_PROMPT_LIMIT;
+  // Сверх лимита — общий текст или любой вариант: запрос закрыт до сокращения
+  // (тот же порог, что у сохранения; макет: «Предпросмотр недоступен…»).
+  const overLimit = (stage.onReportPrompt ?? '').trim().length > ON_REPORT_PROMPT_LIMIT
+    || Object.values(dict).some(v => (v ?? '').trim().length > ON_REPORT_PROMPT_LIMIT);
+  // Хуки отработали — у ролей без исходов секции нет (карточка cut/design/plan — §8.2).
+  if (outcome === null) return null;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, minWidth: 0 }}>
-      <span style={{ fontSize: FS.sm, fontWeight: 600, color: C.textSecondary }}>Пример исхода</span>
+      <span style={{ fontSize: FS.sm, fontWeight: 600, color: C.textSecondary }}>
+        Посмотреть пример для исхода…
+      </span>
       {/* Десктоп: выбор и кнопка рядом под общей подписью; мобильная: друг под другом
-          во всю ширину, цель от FIELD.heightMobile (44). */}
+          во всю ширину — кнопка под списком, цель от FIELD.heightMobile (44). */}
       <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: SP.sm, alignItems: isMobile ? 'stretch' : 'flex-end' }}>
         <div style={{ flex: isMobile ? undefined : 1, minWidth: 0 }}>
-          <Select<ReportHintSample>
-            value={sample}
+          <Select<ReportOutcome>
+            value={outcome}
             onChange={v => { if (v) setSample(v); }}
-            options={PREVIEW_SAMPLES.map(o => ({ value: o.value, label: o.label }))}
+            options={outcomes.map(o => ({ value: o.value, label: o.label }))}
             title="Пример исхода для предпросмотра"
             ariaLabel="Пример исхода"
           />
@@ -399,29 +421,34 @@ function ReportHintPreview({ stage }: { stage: WorkflowStage }): React.ReactElem
           // остаётся в фокусе, подсказка объясняет причину.
           ariaDisabled={overLimit || undefined}
           title={overLimit ? `Сократите текст до ${ON_REPORT_PROMPT_LIMIT} знаков` : undefined}
+          dataTestId="report-hint-preview"
           style={isMobile ? { minHeight: FIELD.heightMobile, width: '100%' } : undefined}
-          onClick={() => { if (!overLimit) runner.run(buildPreviewRequest(stage, sample)); }}
+          onClick={() => { if (!overLimit) runner.run(buildPreviewRequest(stage, outcome)); }}
         >
           Предпросмотр
         </Button>
       </div>
+      {/* Условность примера — постоянная подпись секции (макет): «Пример, не реальная доставка». */}
+      <span style={{ fontSize: FS.xs, color: C.textMuted }}>Пример, не реальная доставка</span>
       {/* Смену состояния (загрузка → результат/отказ) объявляем живым region'ом. */}
       <div aria-live="polite" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, minWidth: 0 }}>
-        {view.status === 'idle' && (
-          <span style={{ fontSize: FS.xs, color: C.textMuted }}>Выберите исход и нажмите «Предпросмотр». Задача не создастся.</span>
-        )}
-        {view.status === 'loading' && (
-          <span style={{ fontSize: FS.xs, color: C.textMuted }}>Готовим пример…</span>
-        )}
-        {view.status === 'failed' && (
-          <span style={{ fontSize: FS.xs, color: C.dangerText }}>Не удалось загрузить пример. Нажмите «Предпросмотр» ещё раз.</span>
-        )}
-        {view.status === 'ready' && (
-          <ReportHintPreviewResult
-            text={view.text}
-            fieldEmpty={(stage.onReportPrompt ?? '').trim() === ''}
-          />
-        )}
+        {overLimit
+          ? (
+            <span style={{ fontSize: FS.xs, color: C.dangerText }}>
+              Предпросмотр недоступен, пока текст длиннее {ON_REPORT_PROMPT_LIMIT} знаков.
+            </span>
+          ) : view.status === 'idle'
+            ? (
+              <span style={{ fontSize: FS.xs, color: C.textMuted }}>Выберите исход и нажмите «Предпросмотр». Задача не создастся.</span>
+            ) : view.status === 'loading'
+              ? (
+                <span style={{ fontSize: FS.xs, color: C.textMuted }}>Готовим пример…</span>
+              ) : view.status === 'failed'
+                ? (
+                  <span style={{ fontSize: FS.xs, color: C.dangerText }}>Не удалось загрузить пример. Нажмите «Предпросмотр» ещё раз.</span>
+                ) : (
+                  <ReportHintPreviewResult text={view.text} response={view.response} />
+                )}
       </div>
     </div>
   );

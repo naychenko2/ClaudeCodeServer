@@ -59,6 +59,44 @@ export const ON_REPORT_PROMPT_LIMIT = 600;
 // сохранение и предпросмотр разрешены (ниже 300 — тоже без предупреждений).
 export const ON_REPORT_PROMPT_RECOMMENDED = 500;
 
+// ─── Исходы доклада (фича 446f75cc, контракт v1 §2): ключи вариантов реакции ───
+// Полный набор ключей (семь) — для разбора «неизвестный ключ» в stageErrors.
+export const REPORT_OUTCOME_KEYS_ALL: readonly string[] =
+  ['done', 'rework_done', 'search', 'accepted', 'accepted_with_remarks', 'returned', 'no_verdict'];
+
+// Ключи вердикта: review не-поиск, qa (включая qa-plan) и final. Порядок — как в таблице
+// контракта (значим только для показа списка; сравнение словаря — по ключам).
+const VERDICT_OUTCOME_KEYS: readonly string[] =
+  ['accepted', 'accepted_with_remarks', 'returned', 'no_verdict'];
+
+// Названия вариантов в интерфейсе (таблица §2, колонка «Названия в интерфейсе»).
+export const REPORT_OUTCOME_NAMES: Readonly<Record<string, string>> = {
+  done: 'Сдан шаг',
+  rework_done: 'Сдана доработка',
+  search: 'Поиск завершён',
+  accepted: 'Принято',
+  accepted_with_remarks: 'Принято с замечаниями',
+  returned: 'Возвращено',
+  no_verdict: 'Закрыто без решения',
+};
+
+export function reportOutcomeName(key: string): string {
+  return REPORT_OUTCOME_NAMES[key] ?? key;
+}
+
+// Ключи вариантов реакции для этапа (таблица контракта §2): step (все линии) → done и
+// rework_done; review-поиск (NoVerdict=true) → только search; review с вердиктом, qa
+// (включая qa-plan) и final → четыре ключа вердикта; у cut, design, plan, interview
+// и merge ключей нет (любой ключ → 400). Режим поиска — только у review: NoVerdict
+// на прочих ролях ошибка разметки (то же правило валидирует сервер, WorkflowRules).
+export function reportOutcomeKeys(role: string, noVerdict?: boolean | null): readonly string[] {
+  const r = (role ?? '').trim();
+  if (r === 'step') return ['done', 'rework_done'];
+  if (r === 'review') return noVerdict === true ? ['search'] : VERDICT_OUTCOME_KEYS;
+  if (r === 'qa' || r === 'final') return VERDICT_OUTCOME_KEYS;
+  return [];
+}
+
 // Лимит имени этапа (G7, решение контракта a5d0c76e; серверный WorkflowRules.TitleLimit).
 export const TITLE_LIMIT = 40;
 
@@ -260,6 +298,33 @@ export function stageErrors(tpl: WorkflowTemplate | null | undefined): string[] 
     // 600) — предупреждение UI, сюда не попадает: сохранение при этом разрешено.
     if ((stage.onReportPrompt ?? '').trim().length > ON_REPORT_PROMPT_LIMIT) {
       errors.push(`${label}: текст подсказки оркестратору длиннее ${ON_REPORT_PROMPT_LIMIT} символов`);
+    }
+
+    // Режим поиска (NoVerdict): допустим только у review — текст тот же, что у серверного
+    // валидатора (WorkflowRules: «NoVerdict задаётся только у этапа review»); ошибка
+    // разметки молча не отбрасывается.
+    if (stage.noVerdict === true && role !== 'review') {
+      errors.push(`${label}: NoVerdict задаётся только у этапа review.`);
+    }
+
+    // Варианты реакции по исходам (контракт v1 §2, §4): неизвестный ключ; ключ не допустим
+    // для роли или режима (в том числе любой ключ у cut, design, plan, interview, merge);
+    // длина после trim больше 600 — ошибки с названием варианта, как и остальные отказы
+    // с адресной меткой этапа. Истина при этом — серверный валидатор (тот же список).
+    const outcomes = stage.onReportPromptsByOutcome;
+    if (outcomes && typeof outcomes === 'object') {
+      const allowed = reportOutcomeKeys(role, stage.noVerdict);
+      for (const [key, value] of Object.entries(outcomes)) {
+        const name = reportOutcomeName(key);
+        if (!REPORT_OUTCOME_KEYS_ALL.includes(key)) {
+          errors.push(`${label}: неизвестный исход «${key}» в вариантах по исходам.`);
+        } else if (!allowed.includes(key)) {
+          errors.push(`${label}: исход «${name}» не настраивается для этапа роли «${role}».`);
+        }
+        if (typeof value === 'string' && value.trim().length > ON_REPORT_PROMPT_LIMIT) {
+          errors.push(`${label}: исход «${name}» — текст подсказки длиннее ${ON_REPORT_PROMPT_LIMIT} символов`);
+        }
+      }
     }
 
     // Имя этапа (G7): длина — по каждому этапу, как на бэке (WorkflowRules.cs:153, трим перед

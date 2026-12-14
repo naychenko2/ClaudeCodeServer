@@ -29,27 +29,39 @@ public static class SplitLaunchPolicy
     /// --permission-prompts, --fork-session и прочие флаги, которых нет в эталонном argv,
     /// отвергаются как незнакомые.
     /// </summary>
-    public static readonly IReadOnlyList<string> ForbiddenFlags =
-        ["--add-dir", "--settings", "--mcp-config", "--plugin-dir", "--agents", "--dangerously-skip-permissions"];
+    // Перечни обёрнуты в Array.AsReadOnly (RP-1v п.1, по образцу SplitBridgeOps, RP-1u п.2):
+    // публичный IReadOnlyList не должен допускать приведение к string[] и мутацию общих
+    // белых списков — списки и есть политика запуска: их тихая подмена открыла бы путь
+    // чужому argv и чужому окружению
+    public static readonly IReadOnlyList<string> ForbiddenFlags = Array.AsReadOnly(new[]
+    {
+        "--add-dir", "--settings", "--mcp-config", "--plugin-dir", "--agents",
+        "--dangerously-skip-permissions",
+    });
 
     /// <summary>Булевы флаги эталонного argv: один токен, значения не принимают.</summary>
-    public static readonly IReadOnlyList<string> BooleanFlags =
-        ["--verbose", "--strict-mcp-config", "--include-partial-messages", "--no-session-persistence"];
+    public static readonly IReadOnlyList<string> BooleanFlags = Array.AsReadOnly(new[]
+    {
+        "--verbose", "--strict-mcp-config", "--include-partial-messages", "--no-session-persistence",
+    });
 
     /// <summary>
     /// Флаги двухтокенной формы (флаг и значение отдельными токенами) — в эталоне только
     /// префикс форматов. Остальные именованные флаги едут одним токеном <c>--флаг=значение</c>.
     /// </summary>
-    public static readonly IReadOnlyList<string> PairFlags = ["--output-format", "--input-format"];
+    public static readonly IReadOnlyList<string> PairFlags =
+        Array.AsReadOnly(new[] { "--output-format", "--input-format" });
 
     /// <summary>
     /// Именованные флаги эталонного argv формы <c>--флаг=значение</c> (SDK ставит их одним
     /// токеном через «=»): значения сверяются в <see cref="ValueRefusalOf"/>. Флага нет в
     /// этом перечне и в булевых/парных — незнакомый, отказ.
     /// </summary>
-    public static readonly IReadOnlyList<string> ValueFlags =
-        ["--thinking", "--thinking-display", "--effort", "--model", "--resume", "--session-id",
-         "--allowedTools", "--tools", "--setting-sources", "--permission-mode"];
+    public static readonly IReadOnlyList<string> ValueFlags = Array.AsReadOnly(new[]
+    {
+        "--thinking", "--thinking-display", "--effort", "--model", "--resume", "--session-id",
+        "--allowedTools", "--tools", "--setting-sources", "--permission-mode",
+    });
 
     /// <summary>
     /// Allow-list окружения внутреннего Claude (карта П4, таблица 4.3 OC-1B): из него
@@ -59,8 +71,8 @@ public static class SplitLaunchPolicy
     /// (ANTHROPIC_MODEL и DEFAULT_*), NODE_OPTIONS, прокси и сокеты хоста в списке
     /// отсутствуют по построению — доехать до Claude они не могут.
     /// </summary>
-    public static readonly IReadOnlyList<string> AllowedEnvKeys =
-    [
+    public static readonly IReadOnlyList<string> AllowedEnvKeys = Array.AsReadOnly(new[]
+    {
         "ANTHROPIC_BASE_URL",            // адрес петлевого туннеля, строит сервер
         "CLAUDE_CONFIG_DIR",              // профиль владельца: ровно один путь
         "API_TIMEOUT_MS",
@@ -86,7 +98,7 @@ public static class SplitLaunchPolicy
         "HOME",
         "TMPDIR",
         "LANG",
-    ];
+    });
 
     /// <summary>Ключ профиля Claude в окружении запуска.</summary>
     public const string ConfigDirKey = "CLAUDE_CONFIG_DIR";

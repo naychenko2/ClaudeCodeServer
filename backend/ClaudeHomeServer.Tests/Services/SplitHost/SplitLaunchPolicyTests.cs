@@ -47,6 +47,33 @@ public sealed class SplitLaunchPolicyTests
     }
 
     [Fact]
+    public void ПеречниПолитики_ЗащищеныОтМутации()
+    {
+        // RP-1v п.1: перечни обёрнуты в Array.AsReadOnly (по образцу SplitBridgeOps, RP-1u п.2) —
+        // приведение к мутабельному string[] отвергается, через интерфейс список тоже только
+        // на чтение: белые списки и есть политика, их тихая подмена открыла бы чужой argv
+        var lists = new (string Name, IReadOnlyList<string> List)[]
+        {
+            ("ForbiddenFlags", SplitLaunchPolicy.ForbiddenFlags),
+            ("BooleanFlags", SplitLaunchPolicy.BooleanFlags),
+            ("PairFlags", SplitLaunchPolicy.PairFlags),
+            ("ValueFlags", SplitLaunchPolicy.ValueFlags),
+            ("AllowedEnvKeys", SplitLaunchPolicy.AllowedEnvKeys),
+        };
+        foreach (var (name, list) in lists)
+        {
+            Action castToArray = () => _ = (string[])list;
+            castToArray.Should().Throw<InvalidCastException>(
+                $"«{name}» — защищённый перечень: приведение к string[] отвергнуто");
+            ((IList<string>)list).IsReadOnly.Should().BeTrue(
+                $"«{name}» — только чтение и через интерфейс");
+            Action mutate = () => ((IList<string>)list)[0] = "mutated";
+            mutate.Should().Throw<NotSupportedException>(
+                $"«{name}» — попытка мутации общего состояния перечня отвергнута");
+        }
+    }
+
+    [Fact]
     public async Task ЧужойResume_Отказ()
     {
         var launcher = new FakeSplitHostLauncher();

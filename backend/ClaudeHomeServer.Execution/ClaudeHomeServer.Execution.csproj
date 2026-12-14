@@ -23,6 +23,11 @@
   <ItemGroup>
     <!-- Ретранслятор stdio удалённого хода: RemoteProcessRunner ищет его рядом со сборкой -->
     <None Include="Services\Execution\exec-relay.mjs" Link="exec-relay.mjs" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Пара split-host (OC-2A0): заглушка claude наружной стороны и петлевой туннель до /gw.
+         Скрипты запускаются через node и ищутся рядом со сборкой — без CopyToOutputDirectory
+         они не доехали бы до выходного каталога. -->
+    <None Include="Services\Execution\split-claude-stub.mjs" Link="split-claude-stub.mjs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Services\Execution\split-tunnel.mjs" Link="split-tunnel.mjs" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

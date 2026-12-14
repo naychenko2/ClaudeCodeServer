@@ -3,10 +3,11 @@
 // новый запрос: ответ load, начатого до сохранения, старше свежего среза и отбрасывается
 // applyPlanResult (plans.ts).
 //
-// Сценарий — реальный путь диалога: первый load → ответ (карточка-заглушка плана
-// подписки без снимков видна в сетке) → «Изменить план» → 409 → onReload
-// перечитывает (load в полёте) → сохранение (срез B применён) → поздний ответ
-// перечитки (срез A) → UI остаётся на B.
+// Сценарий — реальный путь диалога: первый load → ответ (кандидат-заглушка подписки
+// без карточки видна в сетке; карточка-заглушка плана без снимков убрана хотфиксом
+// SUB-2KEY §2 — план подписки вне пула карточки не получает) → «Задать план» →
+// 409 → onReload перечитывает (load в полёте) → сохранение (срез B применён) →
+// поздний ответ перечитки (срез A) → UI остаётся на B.
 //
 // Мутации этого прогона (вывод — в отчёт задачи):
 // (1) снять `++plansSeqRef.current` в applyPlans → «поздний ответ load не откатывает»
@@ -55,22 +56,19 @@ vi.mock('../ProviderPaymentDialog', () => ({
 }));
 
 import { QuotasTab } from '../QuotasTab';
-import type { PlanForecastDto, PlansResponse } from '../../spend/types';
+import type { PlanCandidateDto, PlansResponse } from '../../spend/types';
 
 type Node = ReturnType<typeof mount>['container'];
 
 const ME = { userId: 'u1', username: 'an', role: 'admin' };
 
-// План подписки без снимков: карточка-заглушка «Нет снимков квоты.» в единой сетке
-// (Ф2) — её секция оплаты и есть вход в диалог плана
-const plan = (displayName: string): PlanForecastDto => ({
-  kind: 'subscription', key: 'glm', displayName, hasPlan: true,
-  unit: 'money', currency: 'USD', amount: 10, period: 'month',
-  nextPaymentDate: '2026-12-10', limit: 100, autoRenew: true,
-  remaining: 40, remainingAsOf: '2026-11-20', rateDays: 7,
+// Кандидат подписки без карточки пула: пунктирная заглушка «Задать план» в единой
+// сетке (Ф2) — её кнопка и есть вход в диалог плана
+const cand = (displayName: string): PlanCandidateDto => ({
+  kind: 'subscription', key: 'glm', displayName,
 });
 const slice = (displayName: string): PlansResponse => ({
-  analyticsAvailable: true, plans: [plan(displayName)], candidates: [],
+  analyticsAvailable: true, plans: [], candidates: [cand(displayName)],
 });
 
 type Gate = { p: Promise<unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void };
@@ -147,7 +145,7 @@ async function openDialogWithPendingReload(c: Node): Promise<Gate> {
   plansGates[0].resolve(slice('GLM-старый'));
   await settle();
   expect(joined(c)).toContain('GLM-старый');
-  clickByText(c, 'Изменить план');
+  clickByText(c, 'Задать план');
   await settle();
   expect(dialogHolder.props).toBeTruthy();
   dialog().onReload(); // 409-путь диалога: перечитать с серверных updatedAt
@@ -178,7 +176,7 @@ describe('QuotasTab · гонка load и мутации (R-К2)', () => {
   it('403 после сохранения тоже поднимает счётчик: устаревший load не возвращает карточку', async () => {
     const c = renderTab();
     const stale = await openDialogWithPendingReload(c);
-    dialog().onForbidden(); // 403: блоки скрыты — карточка-заглушка плана уходит из сетки
+    dialog().onForbidden(); // 403: блоки скрыты — карточка-заглушка кандидата уходит из сетки
     await settle();
     expect(joined(c)).not.toContain('GLM-старый');
 

@@ -112,6 +112,18 @@ export interface ProviderCardData {
   // Не-админу не передаётся вовсе; план уже соединён с карточкой (planForCard по
   // точному ключу аккаунта в QuotasTab). Строка кошелька — из того же пропа.
   payment?: PaymentSectionSpec;
+  // «API-кредиты» (хотфикс SUB-2KEY §3): строка на ПОВЕРХНОСТИ карточки — остаток
+  // ручного API-кошелька подписки с резервным ключом и провайдера gpt с API-ключом.
+  // Собирает QuotasTab из ручного остатка плана (apiCreditsView): числа и валюта
+  // только из записи, без выдуманного «$». null/нет — строки нет (до ответа планов
+  // и не-админу деньги не показываются)
+  apiCredits?: {
+    entered: boolean;
+    valueText: string;
+    asOfText?: string;
+    // «внести» — вход в диалог оплаты (без записи)
+    onEnter?: () => void;
+  } | null;
   // Пунктирная карточка-заглушка (Ф2): план аккаунта без карточки этого аккаунта,
   // кандидат подписки без карточки. Только чтение: действий сверх секции оплаты нет
   dashed?: boolean;
@@ -258,6 +270,33 @@ function CopyCommandButton({ cmd }: { cmd: string }) {
   );
 }
 
+// Строка «API-кредиты» на поверхности карточки (хотфикс SUB-2KEY §3): остаток
+// ручного снимка API-кредитов подписки с резервным ключом. Без записи — «не внесены»
+// и вход в диалог оплаты. Число и валюта — только из записи плана (apiCreditsView
+// не выдумывает ни чисел, ни валюты): в секции оплаты тот же факт был Fact'ом,
+// а в полосе квот его не было вовсе. Клик внутри не раскрывает карточку
+function ApiCreditsRow({ credits }: { credits: NonNullable<ProviderCardData['apiCredits']> }) {
+  return (
+    <div
+      onClick={e => e.stopPropagation()}
+      style={{ marginTop: SP.sm, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: SP.sm, fontSize: FS.xs }}
+    >
+      <span style={{ color: C.textSecondary }}>API-кредиты:</span>
+      {credits.entered
+        ? <>
+            <span style={{ fontFamily: FONT.mono, fontWeight: 600, color: C.textHeading }}>{credits.valueText}</span>
+            {credits.asOfText && <span style={{ color: C.textMuted }}>· {credits.asOfText}</span>}
+          </>
+        : <>
+            <span style={{ color: C.textMuted }}>не внесены</span>
+            {credits.onEnter && (
+              <Button size="xs" variant="ghost" onClick={credits.onEnter}>Внести</Button>
+            )}
+          </>}
+    </div>
+  );
+}
+
 // Свёрнутая карточка (Ф3, вариант «Г · Гибрид»): шапка — кнопка разворота, до двух
 // полосок, строка подписанных чисел, одна строка сигнала и кнопки только ненастроенных.
 // Тон (кромка, точка, плитка числа-виновника) — ТОЛЬКО из plan.signal.tone: пороги
@@ -388,6 +427,10 @@ function CompactCard({ data }: { data: ProviderCardData }) {
           })}
         </div>
       )}
+
+      {/* «API-кредиты» (хотфикс SUB-2KEY §3) — видна и в свёрнутом виде: остаток
+          ищут в полосе квот, не раскрывая секцию оплаты */}
+      {data.apiCredits && <ApiCreditsRow credits={data.apiCredits} />}
 
       {/* Одна строка сигнала под числами: текст собирает фронт по коду сервера */}
       {signalBody && (
@@ -601,6 +644,10 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
           сброс {fmtReset(data.exhaustedResetAt ?? undefined)}
         </div>
       )}
+
+      {/* «API-кредиты» (хотфикс SUB-2KEY §3) — на поверхности, между окнами и секцией
+          оплаты: остаток виден, не раскрывая карточку */}
+      {data.apiCredits && <ApiCreditsRow credits={data.apiCredits} />}
 
       {/* Секция оплаты (Ф1) — между окнами и здоровьем; клик внутри не раскрывает
           карточку. План, режим и кошелёк приходят одним срезом QuotasTab */}

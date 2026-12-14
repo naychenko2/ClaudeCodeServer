@@ -30,6 +30,21 @@ vi.mock('../../../lib/api', async (importOriginal) => {
   };
 });
 
+// «Процессы» (задача 98ae1ccf): строка экрана открывает полноэкранную модалку
+// с редактором шаблонов. Редактор застаблен стабом (его монтаж проверяют
+// тесты редактора); useMe переопределён на владельца проекта — canWrite true.
+const edRef = vi.hoisted(() => ({ props: null as Record<string, unknown> | null }));
+vi.mock('../../../lib/defaultPersona', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../../lib/defaultPersona')>();
+  return { ...orig, useMe: () => ({ ...orig.useMe(), userId: 'owner-1', role: 'admin' }) };
+});
+vi.mock('../../workflowTemplates/WorkflowTemplatesEditor', () => ({
+  WorkflowTemplatesEditor: (props: Record<string, unknown>) => {
+    edRef.props = props;
+    return <div data-testid="editor-stub" />;
+  },
+}));
+
 type Node = Parameters<typeof reactProps>[0];
 
 // «Сервер»: update мержит DTO в текущий проект и возвращает его — как частичный PUT.
@@ -206,5 +221,39 @@ describe('P8д · Настройки проекта', () => {
     const swatch = findByAttr(b2, 'title', 'blue');
     const border = (swatch as unknown as { style: { border?: string } }).style.border;
     expect(border, 'перезагрузка не показывает выбранный цвет').not.toBe('2px solid transparent');
+  });
+});
+
+// ——— «Процессы» (задача 98ae1ccf): на телефоне секции процессов не было вовсе —
+// строка экрана SettingsMain открывает полноэкранную модалку с редактором.
+// Мутация, на которой краснеет кейс: строку убрать / пропсы окна собрать не из
+// проекта (projectId, canWrite владельца, mcpServersOn).
+describe('P8д · строка «Процессы»', () => {
+  it('строка «Процессы» → полноэкранная модалка с редактором и пропсами проекта', async () => {
+    serverProject = {
+      id: 'p1', name: 'AI Home', rootPath: '/srv/p1', createdAt: '', updatedAt: '',
+      ownerId: 'owner-1', mcpServersOn: ['fs'],
+    };
+    const { container } = mount(<Harness initial={serverProject} />);
+    await flush();
+
+    // Стаб редактора ищется от body: порталы Modal живут там
+    const stubs = (): Node[] => {
+      const out: Node[] = [];
+      const walk = (x: Node) => {
+        if (x.nodeType === 1 && x.getAttribute('data-testid') === 'editor-stub') out.push(x);
+        for (const c of x.childNodes) walk(c);
+      };
+      walk(body());
+      return out;
+    };
+    expect(stubs(), 'редактор смонтирован до открытия строки').toHaveLength(0);
+
+    await clickAsync(findByText(container, 'BUTTON', 'Процессы'));
+    await flush();
+    expect(stubs(), 'строка «Процессы» не открыла модалку').toHaveLength(1);
+    expect(edRef.props).toMatchObject({
+      projectId: 'p1', projectName: 'AI Home', canWrite: true, isAdmin: true, mcpChoices: ['fs'],
+    });
   });
 });

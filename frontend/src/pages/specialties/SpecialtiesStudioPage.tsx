@@ -32,7 +32,7 @@
 // визитка по очереди (её забирает шаг H); десктоп — IslandScaffold: рельс
 // панелей по краям, центр студии прозрачный (шаг C).
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Camera, ChevronDown, CloudOff, Copy, Filter, LayoutGrid, PanelLeft, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { Camera, ChevronDown, CloudOff, Copy, Filter, LayoutGrid, PanelLeft, Pencil, Plus, Search, Trash2, Workflow } from 'lucide-react';
 import type { Persona, SpecialtyCatalogEntry, SpecialtyPromptSectionsCatalog } from '../../types';
 import { C, FONT, FS, R, SHADOW, SP } from '../../lib/design';
 import { api } from '../../lib/api';
@@ -46,13 +46,14 @@ import {
 } from '../../lib/specialties';
 import {
   Button, ConfirmDialog, EmptyState, IconButton, IslandScaffold, ListRow, Menu, MenuItem, MenuSep,
-  PanelHeaderSlot, TextField, usePanelElement, usePanelHeaderHold,
+  Modal, PanelHeaderSlot, TextField, usePanelElement, usePanelHeaderHold,
 } from '../../components/ui';
 import { PillSwitch } from '../../components/ui/PillSwitch';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { AGENT_COLORS } from '../../components/AgentSelector';
 import { RoleBindingsBlock } from '../../components/specialties/RoleBindingsBlock';
 import { RolePeopleSlice } from '../../components/specialties/RolePeopleSlice';
+import { WorkflowTemplatesAdminPanel } from '../../features/workflowTemplates/WorkflowTemplatesAdminPanel';
 import { PanelZone } from '../workspace/PanelZone';
 import { specialtiesPanels } from '../workspace/panelStackState';
 import { SPECIALTIES_KEYS } from '../workspace/panelCatalog';
@@ -115,6 +116,8 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
   const pickFilter = (v: SpecialtyFilter) => { setFilter(v); setRenderLimit(RENDER_PAGE); };
   const [searchOpen, setSearchOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
+  // Окно ГЛОБАЛЬНОЙ панели «Процессы фичи» из шапки студии (задача 98ae1ccf)
+  const [workflowsOpen, setWorkflowsOpen] = useState(false);
   // Ящик каталога на мобиле (шаг H, М2): локальное состояние экрана; выбор
   // записи — состояние студии и адрес, как на десктопе. Фокус после закрытия
   // возвращается на кнопку-«карман» (pocketRef), не в body
@@ -609,6 +612,48 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
     />
   ) : null;
 
+  // ——— Строка шапки студии: вход в ГЛОБАЛЬНУЮ панель «Процессы фичи» ———
+  // После переезда #/specialties на студию (коммит 832bb45be) панель осиротела:
+  // прежний вход жил в PillSwitch старой витрины SpecialtiesPage. Макет —
+  // docs/mockups/specialties-studio/workflow-entry-v1.md: заголовок слева,
+  // кнопка справа (margin-inline-start:auto), только админ, над обеими
+  // колонками; вместо роута #/specialties/workflows — широкое окно (задача
+  // 98ae1ccf): сегмент под-адреса студии занят ключом роли
+  // (#/specialties/{roleKey}), заводить под панель отдельный сегмент — правка
+  // реестра маршрутов хаба; окно ≥900 в постановке разрешено и уже используется
+  // студией персон («Команда → Процессы фичи», Modal 1080 — сохранён).
+  const titleRow = (
+    <div style={{
+      flexShrink: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: SP.sm,
+      padding: isMobile ? `${SP.sm}px ${SP.md}px` : `${SP.sm}px ${SP.lg}px`,
+      background: C.bgCard, borderBottom: `1px solid ${C.borderLight}`,
+    }}>
+      <span style={{
+        fontFamily: FONT.serif, fontWeight: 600,
+        fontSize: isMobile ? FS.lg : FS.xl, color: C.textHeading,
+      }}>
+        Специальности
+      </span>
+      {isAdmin && (
+        <Button
+          variant="ghostFilled" size="sm" dataTestId="studio-workflows-button"
+          leftIcon={<Workflow size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} aria-hidden />}
+          title="Шаблоны того, как идёт разработка фичи: этапы, исполнители и модели. Правки коснутся новых задач."
+          style={{ marginInlineStart: 'auto' }}
+          onClick={() => setWorkflowsOpen(true)}
+        >
+          Процессы фичи
+        </Button>
+      )}
+    </div>
+  );
+  // Панель сама гейтит запись админ-ручками и несёт свой maxWidth/падинг
+  const workflowsModal = workflowsOpen && isAdmin ? (
+    <Modal width={1080} title="Процессы фичи" onClose={() => setWorkflowsOpen(false)}>
+      <WorkflowTemplatesAdminPanel />
+    </Modal>
+  ) : null;
+
   // === Мобильная ветка (шаг H, М2): строка-карман 48, обзор или карточка ===
   if (isMobile) {
     // Закрытие ящика возвращает фокус на карман: фокус не должен падать в body
@@ -766,6 +811,9 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
         flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
         background: 'transparent', fontFamily: FONT.sans, color: C.textPrimary,
       }}>
+        {/* Строка шапки студии (макет workflow-entry-v1): заголовок + вход в
+            «Процессы фичи» (только админ) — над карманом каталога */}
+        {titleRow}
         {/* Строка экрана 48: кнопка-«карман» (значок, имя области или записи,
             счётчик, шеврон 16) и «+» 40 — создание без захода в ящик */}
         <div style={{
@@ -851,6 +899,7 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
           />
         )}
         {avatarEditor}
+        {workflowsModal}
         {deleteTarget && (
           <ConfirmDialog
             title="Удалить специальность?"
@@ -869,14 +918,20 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
   const menuEntry = rowMenu ? (entries ?? []).find(x => x.key === rowMenu.key) ?? null : null;
 
   return (
-    <div style={{ flex: 1, minHeight: 0 }}>
-      <IslandScaffold
-        left={<PanelZone side="left" panelStack={specialtiesPanels} allowedKeys={SPECIALTIES_KEYS} panels={zonePanels} />}
-        right={<PanelZone side="right" panelStack={specialtiesPanels} allowedKeys={SPECIALTIES_KEYS} panels={zonePanels} />}
-        centerBare
-        center={card}
-      />
+    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      {/* Строка шапки студии (макет workflow-entry-v1): заголовок + вход в
+          «Процессы фичи» (только админ) — над обеими колонками, вне прокрутки */}
+      {titleRow}
+      <div style={{ flex: 1, minHeight: 0 }}>
+        <IslandScaffold
+          left={<PanelZone side="left" panelStack={specialtiesPanels} allowedKeys={SPECIALTIES_KEYS} panels={zonePanels} />}
+          right={<PanelZone side="right" panelStack={specialtiesPanels} allowedKeys={SPECIALTIES_KEYS} panels={zonePanels} />}
+          centerBare
+          center={card}
+        />
+      </div>
       {avatarEditor}
+      {workflowsModal}
 
       {/* Меню действий строки: «⋮», правый клик и Shift+F10 зовут одно меню (М1) */}
       {rowMenu && menuEntry && isAdmin && (

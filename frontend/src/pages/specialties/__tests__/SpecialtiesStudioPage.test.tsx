@@ -57,6 +57,12 @@ vi.mock('../../../components/specialties/RolePeopleSlice', () => ({
 vi.mock('../../../lib/api', () => ({
   api: { specialties: { list: vi.fn() } },
 }));
+// Админ-панель «Процессы фичи» (задача 98ae1ccf): в кейсах шапки застаблена —
+// доказуемы кнопка, её админ-гейт и открытие окна; монтаж самой панели —
+// её собственные тесты (WorkflowTemplatesEditor)
+vi.mock('../../../features/workflowTemplates/WorkflowTemplatesAdminPanel', () => ({
+  WorkflowTemplatesAdminPanel: () => createElement('div', { 'data-testid': 'admin-panel-stub' }),
+}));
 vi.mock('../specialtyAvatarApi', () => ({
   specialtyAvatarUrl: (k: string, f: string) => `/api/specialties/${k}/avatar?access_token=t&v=${f}`,
   specialtyAvatarOriginalUrl: (k: string) => `/api/specialties/${k}/avatar/original?access_token=t`,
@@ -467,3 +473,38 @@ function collectImages(from: WalkNode): WalkNode[] {
   walk(from);
   return out;
 }
+// ——— Шапка студии: вход в ГЛОБАЛЬНУЮ панель «Процессы фичи» (задача 98ae1ccf) ———
+// После переезда #/specialties на студию (832bb45be) панель осиротела; строка
+// шапки (макет workflow-entry-v1) возвращает вход: кнопка только у админа,
+// открывает широкое окно с панелью. Портал Modal — в document.body.
+describe('SpecialtiesStudioPage · шапка: «Процессы фичи»', () => {
+  it('админ: кнопка в шапке открывает глобальную панель за один клик', async () => {
+    vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
+    const { container } = await mountPage();
+    const btn = findNodeByAttr(container as never, 'data-testid', 'studio-workflows-button');
+    expect(btn, 'в шапке студии нет кнопки «Процессы фичи»').toBeTruthy();
+    await click(btn!);
+    expect(collect('admin-panel-stub', bodyRoot())).toHaveLength(1);
+  });
+
+  it('не-админ: кнопки «Процессы фичи» нет — панель админская', async () => {
+    uiRef.role = 'user';
+    vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
+    const { container } = await mountPage();
+    expect(
+      findNodeByAttr(container as never, 'data-testid', 'studio-workflows-button'),
+      'кнопка видна не-админу',
+    ).toBeNull();
+    expect(allText(container)).not.toContain('Процессы фичи');
+  });
+
+  it('мобильная ветка: строка шапки с кнопкой на месте (гейт админа тот же)', async () => {
+    uiRef.isMobile = true;
+    vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
+    const { container } = await mountPage();
+    const btn = findNodeByAttr(container as never, 'data-testid', 'studio-workflows-button');
+    expect(btn, 'на мобиле кнопки «Процессы фичи» нет').toBeTruthy();
+    await click(btn!);
+    expect(collect('admin-panel-stub', bodyRoot())).toHaveLength(1);
+  });
+});

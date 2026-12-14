@@ -20,6 +20,15 @@ public class ClaudeSubscriptionConfig
     // Приоритет: ApiKey > OAuthToken.
     public string ApiKey { get; set; } = "";
 
+    // РЕЗЕРВНЫЙ API-ключ (sk-ant-...) поверх OAuth-маршрута (SUB-2KEY). В отличие от ApiKey
+    // (запись «только API» — приоритет ApiKey > OAuthToken), FallbackApiKey живёт ВТОРЫМ
+    // маршрутом той же записи: ход идёт по OAuth-токену, а при недоступности OAuth-маршрута
+    // (окно лимита исчерпано либо токен auth-dead) — по FallbackApiKey в ТОМ ЖЕ профиле
+    // sub-{key} и с той же моделью, без отдельной записи в пуле. Решение о маршруте принимает
+    // ClaudeSubscriptionPool.ResolveRoute; состояние маршрутов раздельно (исчерпание OAuth
+    // не банит API-маршрут и обратно). Пусто — фолбэка нет, поведение записи прежнее.
+    public string FallbackApiKey { get; set; } = "";
+
     // Аккаунту доступны Opus-модели. false — план без Opus (например, Pro):
     // пул не отдаёт такому аккаунту чаты с пином opus-тира, иначе CLI падает
     // «There's an issue with the selected model (opus)».
@@ -39,12 +48,16 @@ public class ClaudeSubscriptionConfig
     // тарифа — наименее загруженному. Пусто/не распознано — тариф не задан (низший приоритет).
     public string Tier { get; set; } = "";
 
-    // Провайдер включён при наличии хотя бы одного способа аутентификации
+    // Провайдер включён при наличии хотя бы одного способа аутентификации. FallbackApiKey
+    // сюда НЕ входит: резервный ключ без основного маршрута запись не включает — без
+    // OAuthToken/ApiKey пускать ходы нечем (резерв без основного не переживает его смерти).
     public bool Enabled => !string.IsNullOrWhiteSpace(OAuthToken) || !string.IsNullOrWhiteSpace(ApiKey);
 
     // Аккаунт на `claude setup-token`: токен задан в конфиге, API-ключа нет (ключ перебил бы
     // токен, ApiKey > OAuthToken). Только такие ходят через шлюз локальных проектов (ADR-016 §2):
     // интерактивный логин обновляет серверный CLI, а у локального проекта его нет.
+    // FallbackApiKey на признаки не влияет (SUB-2KEY п.2): запись «OAuth + резервный API-ключ»
+    // остаётся setup-token — шлюз и PickSetupToken видят её как прежде.
     public bool IsSetupToken => !string.IsNullOrWhiteSpace(OAuthToken) && string.IsNullOrWhiteSpace(ApiKey);
 }
 

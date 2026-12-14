@@ -275,6 +275,14 @@ export function ProviderPaymentDialog({ open, slice, wallet, plans, candidates, 
       }
       if (r !== null && !remainingDate) e.remainingDate = 'Укажите дату фиксации остатка';
     }
+    if (isQuotaUnit && remaining.trim()) {
+      // Ручной снимок остатка кредитов (SUB-2KEY §C): поле необязательное — но введённое
+      // обязано быть числом с датой фиксации. Пустое — на карточке останется «неизвестно».
+      const r = parseNum(remaining);
+      if (r === undefined) e.remaining = 'Остаток должен быть числом';
+      else if (r !== null && r < 0) e.remaining = 'Остаток не может быть отрицательным';
+      if (r !== null && !remainingDate) e.remainingDate = 'Укажите дату фиксации остатка';
+    }
     return e;
   };
 
@@ -512,7 +520,7 @@ export function ProviderPaymentDialog({ open, slice, wallet, plans, candidates, 
         <>
           <Field
             label="Вид плана"
-            hint={isQuotaUnit ? 'Ограничение — окна квоты провайдера, а не сумма. Поля лимита и остатка для подписки не используются.' : undefined}
+            hint={isQuotaUnit ? 'Ограничение — окна квоты провайдера, а не сумма. Лимит за период подписке не задаётся.' : undefined}
           >
             {isSub ? (
               <Select value="quota" onChange={() => {}} options={[{ value: 'quota', label: UNIT_LABEL.quota }]} disabled />
@@ -616,6 +624,37 @@ export function ProviderPaymentDialog({ open, slice, wallet, plans, candidates, 
                   type="date"
                   invalid={!!errors.remainingDate}
                   disabled={balanceGiven}
+                  ariaLabel="Дата фиксации остатка"
+                />
+              </Field>
+            </>
+          )}
+
+          {/* Остаток кредитов подписки (SUB-2KEY §C) — только ручной снимок: автоматического
+              источника с выданными ключами нет (Anthropic Admin API 401, OpenAI billing 403) */}
+          {isQuotaUnit && (
+            <>
+              <Field
+                label="Остаток кредитов, USD"
+                hint="Ручной снимок остатка API-кредитов подписки. Пусто — на карточке будет «неизвестно»."
+                error={errors.remaining}
+              >
+                <TextField
+                  value={remaining}
+                  onChange={setRemaining}
+                  inputMode="decimal"
+                  inputRef={remainingRef}
+                  invalid={!!errors.remaining}
+                  ariaLabel="Остаток кредитов, USD"
+                />
+              </Field>
+
+              <Field label="Дата фиксации остатка" error={errors.remainingDate}>
+                <TextField
+                  value={remainingDate}
+                  onChange={setRemainingDate}
+                  type="date"
+                  invalid={!!errors.remainingDate}
                   ariaLabel="Дата фиксации остатка"
                 />
               </Field>

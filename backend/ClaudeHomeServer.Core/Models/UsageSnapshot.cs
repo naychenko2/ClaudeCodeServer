@@ -165,7 +165,15 @@ public record SubscriptionUsage(IReadOnlyList<UsageSnapshot> Snapshots, string? 
     IReadOnlyList<ModelUnavailableMark>? UnavailableModels = null,
     // Прогноз по живым окнам этой подписки (limitType → WindowPaceInfo): полный ответ
     // /api/usage. Лёгкий scope=limits — без прогноза (null): шапке чата окно не нужно.
-    Dictionary<string, WindowPaceInfo>? WindowPaces = null);
+    Dictionary<string, WindowPaceInfo>? WindowPaces = null,
+    // Маршруты аутентификации (SUB-2KEY). AuthRoute — ЭФФЕКТИВНЫЙ маршрут хода сейчас:
+    // "oauth" | "api" | null (запись не обслужит ход ни одним маршрутом). HasFallbackApiKey —
+    // у записи задан резервный API-ключ (второй маршрут поверх OAuth). ApiRouteDown —
+    // API-маршрут недоступен (исчерпание кредитов либо негодный ключ). По этим трём полям
+    // карточка показывает, по какому маршруту идёт ход, и состояние обоих (требование A9).
+    // У записей без резервного ключа: AuthRoute = "oauth" (или "api" у «только API»),
+    // HasFallbackApiKey = false, ApiRouteDown = false — прежняя картина.
+    string? AuthRoute = null, bool HasFallbackApiKey = false, bool ApiRouteDown = false);
 
 // Пометка «модель недоступна на подписке» для выдачи наружу (ClaudeSubscriptionPool).
 // Reason — wire-имя класса отказа: "model_no_access" (подписка не имеет доступа к модели —

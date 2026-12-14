@@ -75,8 +75,11 @@ public sealed class SubscriptionUsageWarmupService(
 
     // Ключи пула, простаивающие дольше порога — кандидаты на пинг этого тика.
     // Вынесено отдельно от ExecuteAsync: проверяется тестом без ожидания реальной минуты.
+    // Исчерпанные записи не пингуем (хвост ревью b5ef6e28): пинг бил бы в мёртвое окно до
+    // resetsAt — шум в логах без информации. Auth-dead намеренно НЕ отсекаем: пробный ход —
+    // единственный путь узнать, что протухший токен починили (P31, см. RecordAndGuard).
     internal List<string> KeysDueForPing(TimeSpan idleThreshold) =>
-        AllKeys().Where(k => activity.IsIdle(k, idleThreshold)).ToList();
+        AllKeys().Where(k => activity.IsIdle(k, idleThreshold) && !pool.IsExhausted(k)).ToList();
 
     // Все настроенные подписки пула (каждая — по своему токену). Локальный Claude не пробуем:
     // warmup вообще работает только при непустом пуле (HasExtra), а вход без ключа лимиты не копит.
@@ -106,6 +109,11 @@ public sealed class SubscriptionUsageWarmupService(
 
     private async Task ProbeAsync(string key, TimeSpan timeout, CancellationToken ct)
     {
+        // Страховка под KeysDueForPing (хвост ревью b5ef6e28): запись с помеченным
+        // исчерпанием OAuth-маршрута не пингуется даже при прямом вызове — пинг бил бы
+        // в мёртвое окно до resetsAt и только шумел в логах.
+        if (pool.IsExhausted(key)) return;
+
         // Env подписки пула: изолированный профиль + её токен (для всех, включая "claude").
         var sub = pool.All.FirstOrDefault(s => s.Key == key);
         if (sub is null || !sub.Enabled) return;

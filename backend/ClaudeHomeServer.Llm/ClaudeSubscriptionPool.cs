@@ -5,6 +5,29 @@ using ClaudeHomeServer.Services.Llm;
 
 namespace ClaudeHomeServer.Services.Llm;
 
+// Маршрут аутентификации хода подписки пула (SUB-2KEY): OAuth — setup-token из конфига;
+// Api — API-ключ (основной ApiKey записи «только API» либо резервный FallbackApiKey, когда
+// OAuth-маршрут недоступен). Состояние недоступности ведётся РАЗДЕЛЬНО по маршрутам:
+// исчерпание OAuth-окна не банит API-маршрут, отказ API-маршрута (кредиты) не банит OAuth.
+public enum ClaudeSubRoute
+{
+    OAuth,
+    Api,
+}
+
+// Эффективные креденшалы хода подписки: маршрут + что класть в env CLI.
+// Ровно та пара, что раньше передавалась в BuildOAuthCliEnv(sub.OAuthToken, sub.ApiKey),
+// но выбранная пулом по состоянию маршрутов.
+public sealed record ClaudeSubAuth(ClaudeSubRoute Route, string OAuthToken, string ApiKey);
+
+// Явный отказ хода подписки (SUB-2KEY, обязательный пункт 2 ревью b5ef6e28): запись пула
+// не может обслужить ход ни одним маршрутом (ResolveAuth == null). Раньше в этом случае
+// env подписки просто не накладывался — CLI стартовал с учёткой хоста
+// (~/.claude/.credentials.json) и ход уходил чужой квотой. Теперь запуск хода отказывает
+// честной формулировкой — механизм тот же, что у ChildRouteRefusedException: исключение
+// ловится в SendMessageAsync, текст берётся TurnFailureText.ForException.
+public sealed class SubscriptionRouteRefusedException(string message) : InvalidOperationException(message);
+
 // Пул подписок Claude. Позволяет использовать несколько аккаунтов на одном сервере:
 // новые чаты направляются на наименее загруженную подписку (по утилизации 5-часового
 // окна), аккаунты выше мягкого порога хотя бы по одному из окон (5-часовое или
@@ -33,6 +56,10 @@ public class ClaudeSubscriptionPool
     // пополнить в любой момент (час). Дефолты перекрываются конфигом, значения в часах.
     private const double DefaultNoAccessTtlHours = 24;
     private const double DefaultOutOfCreditsTtlHours = 1;
+    // TTL недоступности API-маршрута по credit-отказу (SUB-2KEY) — по образцу out_of_credits:
+    // кредиты могут пополнить в любой момент, час — достаточный горизонт. Перекрывается
+    // конфигом ClaudeSubscriptions:ApiCreditsTtlHours.
+    private const double DefaultApiCreditsTtlHours = 1;
 
     // Окно подавления MarkExhausted после отказа ПО МОДЕЛИ (см. HadRecentModelRejection).
     // Минуты — цена ошибки в обе стороны: ложный бан живой подписки стоит до сброса
@@ -105,6 +132,17 @@ public class ClaudeSubscriptionPool
     // мёртвую (инцидент 2026-08-13: половина ходов падала на протухшей подписке при живой второй).
     private readonly ConcurrentDictionary<string, byte> _authDead = new();
 
+    // Состояние API-маршрута (SUB-2KEY) — РАЗДЕЛЬНО от _exhausted/_authDead выше: те живут
+    // по OAuth-маршруту (окна лимита, setup-token). Api-маршрут — это ЛИБО основной ApiKey
+    // записи «только API», ЛИБО резервный FallbackApiKey. Отказ API-маршрута не банит
+    // OAuth-маршрут (критерий приёмки c3): credit-отказ (UsageLimit/ModelOutOfCredits)
+    // кладёт дедлайн по образцу out_of_credits (TTL, по умолчанию час), auth-отказ —
+    // пометку без TTL (ключ не воскреснет сам, снимается успешным ходом/рестартом).
+    // In-memory, как остальные пометки: рестарт сервера снимает — повторная пометка первым
+    // же отказом.
+    private readonly ConcurrentDictionary<string, DateTime?> _apiExhausted = new();
+    private readonly ConcurrentDictionary<string, byte> _apiAuthDead = new();
+
     // Пометка «пара (подписка × модель) недоступна»: (ключ подписки, модель) → (дедлайн, причина).
     // В отличие от _exhausted (вся подписка на лимите), режет ТОЛЬКО пару — Sonnet/Opus на той же
     // подписке остаются кандидатами. In-memory, как _exhausted/_authDead (рестарт сервера снимает
@@ -123,6 +161,13 @@ public class ClaudeSubscriptionPool
 
     private readonly double _noAccessTtlHours;
     private readonly double _outOfCreditsTtlHours;
+    private readonly double _apiCreditsTtlHours;
+
+    // Фоновые one-shot и резервный API-ключ (хвост ревью b5ef6e28): резерв платный (кредиты),
+    // и фоновые действия (теги, сводки, память) не должны жечь их, пока интерактивная работа
+    // может идти по OAuth. По умолчанию false — ResolveEnv фоновых вызовов при выбывшем
+    // OAuth-маршруте отказывает. Интерактивные ходы (ClaudeSession) резерв используют всегда.
+    private readonly bool _allowBackgroundApiFallback;
 
     public ClaudeSubscriptionPool(IConfiguration config, UsageService? usage = null)
     {
@@ -150,6 +195,8 @@ public class ClaudeSubscriptionPool
         _weeklyThreshold = config.GetValue($"{Section}:WeeklyThreshold", DefaultWeeklyThreshold);
         _noAccessTtlHours = config.GetValue($"{Section}:NoAccessTtlHours", DefaultNoAccessTtlHours);
         _outOfCreditsTtlHours = config.GetValue($"{Section}:OutOfCreditsTtlHours", DefaultOutOfCreditsTtlHours);
+        _apiCreditsTtlHours = config.GetValue($"{Section}:ApiCreditsTtlHours", DefaultApiCreditsTtlHours);
+        _allowBackgroundApiFallback = config.GetValue($"{Section}:ApiFallbackForBackground", false);
 
         if (usage is not null)
             RestoreFromSnapshots(usage);
@@ -252,17 +299,38 @@ public class ClaudeSubscriptionPool
         // исчерпание — факт до resetsAt. Без этого шага PickSoonestRecovery отсекал по тарифу
         // раньше, чем по сроку, и отдавал исчерпанный max20 вместо живого max5 с пометкой
         // (инцидент 2026-10-26: задача на «claude» с недельным лимитом при живой «claude-3»).
-        var alive = capable.Where(k => !IsExhausted(k) && !IsAuthDead(k)).ToList();
+        // ResolveRoute != null — обязательное условие (обязательный пункт 2 ревью b5ef6e28):
+        // запись, которая не обслужит ход НИ ОДНИМ маршрутом, кандидатами не считается —
+        // иначе новый чат получал бы мёртвый провайдер и отказ на первом же ходе.
+        var alive = capable.Where(k => !IsExhausted(k) && !IsAuthDead(k) && ResolveRoute(k) is not null).ToList();
         if (alive.Count > 0)
             return PickTopTier(alive, deterministic);
+
+        // Проход резервного маршрута (SUB-2KEY): подписка с мёртвым OAuth-маршрутом, но живым
+        // резервным API-ключом. Стоит ПОСЛЕ живых OAuth-кандидатов и после способных по плану:
+        // API-маршрут платный (кредиты), и живая подписка (даже с пометкой пары) всегда
+        // предпочтительнее — иначе фолбэк жёг бы API-кредиты рядом с рабочей подпиской
+        // (требование A8).
+        var fallback = AllKeys()
+            .Where(k => IsFallbackApiRoute(k) && IsPairUsable(k, model))
+            .ToList();
+        if (fallback.Count > 0)
+            return PickTopTier(fallback, deterministic);
 
         return PickSoonestRecovery(capable.Count > 0 ? capable : AllKeys(), deterministic);
     }
 
-    // Живой кандидат из набора: не исчерпан, не auth-dead, пара с моделью пригодна. null — живых нет.
+    // Живой кандидат из набора: не исчерпан, не auth-dead, пара с моделью пригодна и маршрут
+    // записи вообще есть. ResolveRoute != null — отсечение мёртвых записей (обязательный пункт
+    // 2 ревью b5ef6e28): запись с OAuthToken+ApiKey, у которой умер API-маршрут, легаси-карты
+    // не видят (пометка API-маршрута живёт отдельно), и без этой проверки Pick выдавал бы её
+    // новым чатам — а ход такой записи отказывает (ResolveAuth == null).
     private string? PickLive(IReadOnlyList<string> keys, string? model, bool deterministic)
     {
-        var candidates = keys.Where(k => !IsExhausted(k) && !IsAuthDead(k) && IsPairUsable(k, model)).ToList();
+        var candidates = keys
+            .Where(k => !IsExhausted(k) && !IsAuthDead(k) && IsPairUsable(k, model)
+                        && ResolveRoute(k) is not null)
+            .ToList();
         if (candidates.Count == 0) return null;
         // Приоритет свободным (ниже порога) — крупный, но перегруженный тариф уступает
         // свободному мелкому; если свободных нет — выбираем среди всех кандидатов.
@@ -282,6 +350,10 @@ public class ClaudeSubscriptionPool
     // не присылает, и у всех выходит 0 → случайный выбор гнал новые чаты на мёртвый аккаунт).
     // Близкие сроки (в пределах RecoveryTieWindow) считаем равными: разница в секунды —
     // это порядок прихода событий, а не реальное преимущество, решает загрузка.
+    // Здесь ResolveRoute НЕ проверяется (последний рубеж, вернуть null нечем — контракт
+    // Pick non-nullable): если выбранная запись не обслужит ход, отказ наступит на старте
+    // хода — ClaudeSession бросает SubscriptionRouteRefusedException (обязательный пункт 2
+    // ревью b5ef6e28), а не тихо пойдёт по учётке хоста.
     private string PickSoonestRecovery(IReadOnlyList<string> keys, bool deterministic)
     {
         if (keys.Count == 0) return PrimaryKey;
@@ -361,8 +433,11 @@ public class ClaudeSubscriptionPool
     public bool CanServeWindow1M(string? model)
     {
         if (!LlmProviderRegistry.IsClaudeTierWindowAlias(model)) return true;
+        // Резервный API-маршрут (SUB-2KEY) тянет окно той же записи: план у неё тот же,
+        // OAuth-окно кредиты API-маршрута не ограничивают.
         return _subscriptions.Count == 0
-            || AllKeys().Any(k => !IsExhausted(k) && !IsAuthDead(k) && SupportsModel(k, model));
+            || AllKeys().Any(k => (!IsExhausted(k) && !IsAuthDead(k) || IsFallbackApiRoute(k))
+                && SupportsModel(k, model));
     }
 
     /// <summary>Модель, которая уйдёт в --model: семейство + окно 1M, если его можно получить.</summary>
@@ -500,11 +575,14 @@ public class ClaudeSubscriptionPool
         return DateTime.UtcNow >= until.Value ? null : until.Value;
     }
 
-    /// <summary>Сбросить exhaustion вручную (для тестов / админ-действий)</summary>
+    /// <summary>Сбросить состояние подписки вручную (для тестов / админ-действий).</summary>
+    /// Чистит оба маршрута: exhaustion/auth-dead OAuth и пометки API-маршрута (SUB-2KEY).
     public void Reset(string key)
     {
         _exhausted.TryRemove(key, out _);
         _authDead.TryRemove(key, out _);
+        _apiExhausted.TryRemove(key, out _);
+        _apiAuthDead.TryRemove(key, out _);
         BumpVersion();
     }
 
@@ -532,6 +610,178 @@ public class ClaudeSubscriptionPool
     {
         if (!string.IsNullOrEmpty(key) && _authDead.TryRemove(key, out _)) BumpVersion();
     }
+
+    // ─── Маршруты аутентификации (SUB-2KEY) ───────────────────────────────────────────
+
+    /// <summary>Есть ли у записи резервный API-ключ (второй маршрут поверх OAuth)?</summary>
+    public bool HasFallbackApiKey(string key)
+    {
+        var sub = FindSub(key);
+        return sub is not null && !string.IsNullOrWhiteSpace(sub.FallbackApiKey);
+    }
+
+    /// <summary>
+    /// Фоновые one-shot могут идти по РЕЗЕРВНОМУ API-ключу подписки (OAuth-маршрут мёртв)?
+    /// Дефолт false (хвост ревью b5ef6e28): фон не жжёт API-кредиты, пока резерв не включён
+    /// явно — ClaudeSubscriptions:ApiFallbackForBackground=true. Интерактивные ходы
+    /// (ClaudeSession) резерв используют всегда, флаг на них не действует.
+    /// </summary>
+    public bool AllowApiFallbackForBackground => _allowBackgroundApiFallback;
+
+    /// <summary>
+    /// ЭФФЕКТИВНЫЙ маршрут хода подписки прямо сейчас; null — ключ не обслужит ход НИ ОДНИМ
+    /// маршрутом (нет записи, нет креденшалов, либо оба маршрута недоступны).
+    /// Порядок: основной ApiKey записи («только API») → OAuth, пока он жив (не исчерпан и
+    /// не auth-dead) → резервный FallbackApiKey, пока API-маршрут жив. Возврат на OAuth
+    /// автоматический: пометка исчерпания истечением resetsAt (IsExhausted снимает её сама),
+    /// auth-dead — снятием по доказательству работоспособности (ClearAuthDead/ClearApiAuthDead).
+    /// </summary>
+    public ClaudeSubRoute? ResolveRoute(string key)
+    {
+        var sub = FindSub(key);
+        if (sub is null) return null;
+        if (!string.IsNullOrWhiteSpace(sub.ApiKey))
+        {
+            // Запись «только API»: маршрут у неё один (Api), пометки исторически живут в
+            // легаси-картах (_exhausted/_authDead) — читаем обе, чтобы отказ выводил её
+            // из ротации как прежде.
+            return IsExhausted(key) || IsAuthDead(key) || IsApiRouteDead(key)
+                ? null
+                : ClaudeSubRoute.Api;
+        }
+        if (string.IsNullOrWhiteSpace(sub.OAuthToken)) return null;
+        if (!IsExhausted(key) && !IsAuthDead(key)) return ClaudeSubRoute.OAuth;
+        if (string.IsNullOrWhiteSpace(sub.FallbackApiKey) || IsApiRouteDead(key)) return null;
+        return ClaudeSubRoute.Api;
+    }
+
+    /// <summary>Эффективные креденшалы хода подписки: маршрут + пара для BuildOAuthCliEnv.</summary>
+    /// null — ход по этой записи не обслужится (см. <see cref="ResolveRoute"/>).
+    public ClaudeSubAuth? ResolveAuth(string key)
+    {
+        var route = ResolveRoute(key);
+        if (route is null) return null;
+        var sub = FindSub(key)!;
+        return route == ClaudeSubRoute.Api && string.IsNullOrWhiteSpace(sub.ApiKey)
+            // Резервный маршрут: OAuth-токен в env НЕ кладём (ключ бы его перебил по
+            // приоритету BuildOAuthCliEnv, но лишний секрет в env хода — лишняя поверхность)
+            ? new ClaudeSubAuth(ClaudeSubRoute.Api, "", sub.FallbackApiKey)
+            : new ClaudeSubAuth(route.Value, sub.OAuthToken, sub.ApiKey);
+    }
+
+    /// <summary>
+    /// Ход идёт по РЕЗЕРВНОМУ API-ключу (OAuth-маршрут записи мёртв, FallbackApiKey жив)?
+    /// Нужно рекордеру лимитов: rate_limit_event такого хода пришёл от API-эндпоинта, а не
+    /// от подписочного окна — состояние OAuth-маршрута им не трогаем (ложный бан/ложное
+    /// самолечение), снимаем только auth-пометку API-маршрута (дошёл до эндпоинта — ключ жив).
+    /// </summary>
+    public bool IsFallbackApiRoute(string key)
+    {
+        var sub = FindSub(key);
+        return sub is not null
+            && string.IsNullOrWhiteSpace(sub.ApiKey)
+            && !string.IsNullOrWhiteSpace(sub.OAuthToken)
+            && !string.IsNullOrWhiteSpace(sub.FallbackApiKey)
+            && ResolveRoute(key) == ClaudeSubRoute.Api;
+    }
+
+    /// <summary>Пометить API-маршрут недоступным до дедлайна (credit-отказ, TTL).</summary>
+    /// until — время, до которого маршрут не пробуем; null — DefaultApiCreditsTtlHours.
+    public void MarkApiExhausted(string key, DateTime? until = null)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        if (until.HasValue && until.Value.Kind != DateTimeKind.Utc)
+            until = until.Value.ToUniversalTime();
+        _apiExhausted[key] = until ?? DateTime.UtcNow.AddHours(_apiCreditsTtlHours);
+        BumpVersion();
+    }
+
+    /// <summary>API-маршрут сейчас на лимите/кредитах? Истёкшую пометку снимаем сами.</summary>
+    public bool IsApiExhausted(string key)
+    {
+        if (string.IsNullOrEmpty(key)) return false;
+        if (!_apiExhausted.TryGetValue(key, out var until) || until is null)
+            return false;
+        if (DateTime.UtcNow >= until.Value)
+        {
+            _apiExhausted.TryRemove(key, out _);
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>Срок сброса API-маршрута (UTC); null — маршрут не на лимите. Только чтение
+    /// для блока providerLimits в /api/usage?scope=limits: самый ранний срок, когда маршрут
+    /// оживёт сам (LlmProviderAvailability.SubRouteRevivalUntil). Истёкшую пометку не снимает
+    /// (это делает <see cref="IsApiExhausted"/>), но и не считает маршрут живым.</summary>
+    public DateTime? ApiExhaustedUntilUtc(string key)
+    {
+        if (string.IsNullOrEmpty(key)) return null;
+        if (!_apiExhausted.TryGetValue(key, out var until) || until is null) return null;
+        return DateTime.UtcNow >= until.Value ? null : until.Value;
+    }
+
+    /// <summary>Пометить API-маршрут негодным по auth (протухший/отозванный API-ключ).</summary>
+    /// Без TTL — по образцу <see cref="MarkAuthDead"/>: ключ сам не воскреснет до замены.
+    public void MarkApiAuthDead(string key)
+    {
+        if (!string.IsNullOrEmpty(key)) { _apiAuthDead[key] = 1; BumpVersion(); }
+    }
+
+    /// <summary>API-маршрут помечен негодным по auth?</summary>
+    public bool IsApiAuthDead(string key)
+        => !string.IsNullOrEmpty(key) && _apiAuthDead.ContainsKey(key);
+
+    /// <summary>Снять auth-пометку API-маршрута (успешный ход через него — доказательство).</summary>
+    public void ClearApiAuthDead(string key)
+    {
+        if (!string.IsNullOrEmpty(key) && _apiAuthDead.TryRemove(key, out _)) BumpVersion();
+    }
+
+    // API-маршрут мёртв по ЛЮБОЙ из пометок (исчерпание или auth).
+    private bool IsApiRouteDead(string key) => IsApiExhausted(key) || IsApiAuthDead(key);
+
+    // У записи есть OAuth-маршрут (для неё раздельные карты состояний осмысленны — у
+    // записей «только API» маршрут один, и пометки её лечат легаси-карты).
+    private bool HasOAuthToken(string key)
+        => FindSub(key) is { } sub && !string.IsNullOrWhiteSpace(sub.OAuthToken);
+
+    /// <summary>Пометить маршрут отказа лимита/кредита (SUB-2KEY): пул сам выбирает карту —
+    /// API-маршрут записи с OAuth-маршрутом получает ОТДЕЛЬНУЮ пометку (OAuth не трогается),
+    /// запись «только API» и OAuth-маршрут — легаси-пометку (прежние потребители).</summary>
+    public void MarkRouteExhausted(string key, ClaudeSubRoute route, DateTime? resetsAt = null)
+    {
+        if (route == ClaudeSubRoute.Api && HasOAuthToken(key)) MarkApiExhausted(key, resetsAt);
+        else MarkExhausted(key, resetsAt);
+    }
+
+    /// <summary>Пометить негодный auth маршрута (SUB-2KEY): та же развилка карт, что у
+    /// <see cref="MarkRouteExhausted"/>.</summary>
+    public void MarkRouteAuthDead(string key, ClaudeSubRoute route)
+    {
+        if (route == ClaudeSubRoute.Api && HasOAuthToken(key)) MarkApiAuthDead(key);
+        else MarkAuthDead(key);
+    }
+
+    /// <summary>Пометить API-маршрут недоступным по отказу ПО МОДЕЛИ (нет доступа к модели
+    /// / кончились кредиты модели): TTL — по образцу парных пометок (out_of_credits — час,
+    /// no_access — сутки). OAuth-маршрут и пары не трогает: отказ API-ключа — не свойство
+    /// тарифа подписки (критерий c3).</summary>
+    public void MarkApiUnavailable(string key, FallbackErrorClass reason)
+    {
+        if (string.IsNullOrEmpty(key)) return;
+        var ttl = reason == FallbackErrorClass.ModelOutOfCredits
+            ? TimeSpan.FromHours(_apiCreditsTtlHours)
+            : TimeSpan.FromHours(_noAccessTtlHours);
+        _apiExhausted[key] = DateTime.UtcNow.Add(ttl);
+        BumpVersion();
+    }
+
+    // Запись пула по ключу; null — ключ вне пула (сторонний провайдер, локальный вход).
+    private ClaudeSubscriptionConfig? FindSub(string key)
+        => string.IsNullOrEmpty(key)
+            ? null
+            : _subscriptions.FirstOrDefault(s => string.Equals(s.Key, key, StringComparison.Ordinal));
 
     /// <summary>Пометить пару (подписка, модель) недоступной до истечения TTL причины.</summary>
     /// Не трогает исчерпание подписки: пометка режет ТОЛЬКО пару (SupportsModel), Sonnet/Opus на

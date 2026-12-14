@@ -39,7 +39,7 @@ import { ProviderPaymentDialog } from './ProviderPaymentDialog';
 import type { PaymentDialogOpen } from './ProviderPaymentDialog';
 import type { PaymentWalletView } from './ProviderPaymentSection';
 import {
-  applyBillingResult, applyPlanResult, BILLING_INITIAL, gridPlaceholders, isEmptyProvidersState,
+  apiCreditsView, applyBillingResult, applyPlanResult, BILLING_INITIAL, gridPlaceholders, isEmptyProvidersState,
   placeholderHint, planForCard, PLANS_INITIAL, quotaCardGrid, shouldLoadPlans,
 } from './plans';
 import type { BillingUiState, PlansUiState } from './plans';
@@ -306,6 +306,26 @@ export function subscriptionPills(sub: SubscriptionUsage): PillSpec[] {
   if (sub.tier) pills.push({ label: `Тариф: ${sub.tier}`, tone: 'plain' });
   const limits = limitsLabel(sub);
   if (limits) pills.push({ label: limits, tone: 'plain' });
+  // Маршруты аутентификации (SUB-2KEY, требование A9): по какому маршруту идёт ход
+  // сейчас и состояние резервного API-маршрута. Поля приходят только с нового бэка —
+  // у старых снимков (undefined) пилюль нет, карточка не врёт.
+  // Хвост ревью b5ef6e28: «(резерв)» — только у записей с резервным ключом. У легаси
+  // «только API» (ApiKey без OAuth) резерва нет, и подпись про резерв врала бы.
+  if (sub.authRoute === 'api') {
+    pills.push({
+      label: sub.apiRouteDown
+        ? 'Маршрут: API-ключ недоступен'
+        : sub.hasFallbackApiKey
+          ? 'Ход идёт по API-ключу (резерв)'
+          : 'Ход идёт по API-ключу',
+      tone: sub.apiRouteDown ? 'warn' : 'info',
+    });
+  } else if (sub.authRoute === null && sub.hasFallbackApiKey) {
+    // Оба маршрута записи мертвы: OAuth-окно/токен и API-ключ
+    pills.push({ label: 'Оба маршрута недоступны', tone: 'danger' });
+  } else if (sub.hasFallbackApiKey) {
+    pills.push({ label: 'Резерв: API-ключ', tone: 'plain' });
+  }
   return pills;
 }
 
@@ -887,6 +907,17 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
           onClosePeriod: plan && !plansFailed ? () => setConfirmPlan({ kind: 'close', plan }) : undefined,
           onDeletePlan: plan && !plansFailed ? () => setConfirmPlan({ kind: 'delete', plan }) : undefined,
         };
+        // Строка «API-кредиты» на поверхности карточки (хотфикс SUB-2KEY §3): остаток
+        // виден в полосе квот, не только в раскрытой секции оплаты. Только записям с
+        // резервным API-ключом: у легаси «только API» резерва нет, строка про резерв
+        // врала бы (тот же гард, что у пилюль subscriptionPills). Блок оплаты
+        // навешивается только админу — деньги остальным не показываются
+        if (sub.hasFallbackApiKey) {
+          card.apiCredits = {
+            ...apiCreditsView(plan, today),
+            onEnter: card.payment.onEditPlan ?? card.payment.onNewPlan,
+          };
+        }
       }
       out.push(card);
     }
@@ -921,6 +952,19 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
       };
     };
 
+    // Строка «API-кредиты» на поверхности карточки провайдера (хотфикс SUB-2KEY §3):
+    // только gpt с заданным API-ключом (признак — флаг каталога configured; карточка
+    // есть лишь у настроенного провайдера, но проверка написана явно). Строка живёт
+    // только при админском блоке оплаты (card.payment) — деньги остальным не показывают
+    const attachApiCredits = (card: ProviderCardData, accountKey: string) => {
+      if (!card.payment || providerKeyOf(accountKey) !== 'gpt') return;
+      if (providerCapsByKey('gpt').configured === false) return;
+      card.apiCredits = {
+        ...apiCreditsView(card.payment.plan, today),
+        onEnter: card.payment.onNewPlan ?? card.payment.onEditPlan,
+      };
+    };
+
     // --- CLI-провайдеры: квотные и денежные ---
     for (const key of balanceKeys) {
       const data = prov[key];
@@ -937,6 +981,7 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
       if (isQuota) {
         const card = providerReadyCard(key, providerLabel(key), sourceColor(key), bal, data.snapshots ?? []);
         attachPayment(card, key, bal);
+        attachApiCredits(card, key);
         out.push(card);
       } else if (isAdmin) {
         // Денежный CLI-провайдер (Ф2): карточка со строкой кошелька вместо снятой
@@ -967,6 +1012,7 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
           },
         };
         attachPayment(card, key, bal);
+        attachApiCredits(card, key);
         out.push(card);
       }
     }
@@ -982,21 +1028,24 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
       }
     }
 
-    // Заглушки той же сетки (Ф2): план провайдера без карточки (ключ выбыл из каталога),
-    // план подписки без снимков, кандидат подписки без карточки (пустой пул). До ответа
-    // планов список пуст — карточку не помечаем «без плана» раньше ответа; при ошибке
-    // планов прочитанный срез сохраняется (applyPlanResult), заглушки не исчезают
+    // Заглушки той же сетки (Ф2): план живого провайдера без карточки аккаунта,
+    // кандидат подписки без карточки (пустой пул). Планов без живого источника
+    // (выключенный провайдер, выбывшая подписка пула) в полосе квот нет — хотфикс
+    // SUB-2KEY §2. До ответа планов список пуст — карточку не помечаем «без плана»
+    // раньше ответа; при ошибке планов прочитанный срез сохраняется (applyPlanResult),
+    // заглушки не исчезают
     if (showPlans) {
       for (const ph of gridPlaceholders({
         plansKnown,
         providerPlans,
-        subscriptionPlans,
         candidates: planCandidates,
         // Карточка АККАУНТА есть, если его ключ среди балансовых: план и настройка оплаты
         // тоже на аккаунт — соединение только по точному ключу
         hasProviderCard: (p) => balanceKeys.includes(p.key),
-        // Провайдер известен каталогу: иначе заглушка — «Провайдер недоступен.»
-        hasProvider: (k) => providerKeys.includes(k),
+        // Живой источник провайдера (хотфикс SUB-2KEY §2): в каталоге И настроен. План
+        // выключенного провайдера (kimi, deepseek на проде — пустой ApiKey) или выбывшего
+        // из каталога в полосу квот не идёт: аккаунтов у него нет, карточка была бы пустой
+        isProviderLive: (k) => providerKeys.includes(k) && providerCapsByKey(k).configured !== false,
         hasSubCard: (k) => !!subs[k],
       })) {
         if (ph.kind === 'orphanPlan' && ph.plan) {
@@ -1015,24 +1064,6 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
               plan,
               today,
               onDeletePlan: () => setConfirmPlan({ kind: 'delete', plan }),
-            },
-          });
-        } else if (ph.kind === 'noSnapshots' && ph.plan) {
-          const plan = ph.plan;
-          out.push({
-            key: `plan:${ph.key}`, name: ph.name, color: sourceColor('claude'),
-            state: 'ready', isFree: false, onRetry: () => {},
-            windows: [], pills: [], hasExhausted: false, expandable: false,
-            hint: 'Нет снимков квоты.',
-            payment: {
-              modeKnown: true, mode: 'subscription',
-              plansKnown, plansFailed, onRetryPlans: loadPlans,
-              plan,
-              today,
-              onNewPlan: () => openSubscriptionPlan(plan.key),
-              onEditPlan: () => openSubscriptionPlan(plan.key),
-              onClosePeriod: !plansFailed ? () => setConfirmPlan({ kind: 'close', plan }) : undefined,
-              onDeletePlan: !plansFailed ? () => setConfirmPlan({ kind: 'delete', plan }) : undefined,
             },
           });
         } else if (ph.kind === 'candidate' && ph.candidate) {

@@ -16,7 +16,7 @@ import type {
   ConfirmWorkflowBody, MandateIssueBody, WorkflowChangeRequest, WorkflowMandate,
   WorkflowProposal, WorkflowRouteState, WorkflowTemplate, WorkflowTemplateEntry,
 } from './types';
-import type { ReportHintPreviewRequest } from './reportHintPreview';
+import type { ReportHintPreviewRequest, ReportHintPreviewResponse } from './reportHintPreview';
 
 // Строка запроса области: без параметра — глобальная, с параметром — проектная (ScopeOf на бэке).
 function scopeQs(projectId?: string): string {
@@ -54,13 +54,15 @@ export const workflowTemplatesApi = {
   resetBuiltIn: (id: string) =>
     request<WorkflowTemplate>(`/workflow-templates/${encodeURIComponent(id)}/reset`, { method: 'POST' }),
 
-  // Предпросмотр подсказки оркестратору после доклада (фича 446f75cc, разрез f7f0b82b §1):
-  // сервер строит тот же блок, что и реакция на доклад, — на синтетической задаче из тела.
-  // Ничего не пишет: ни шаблон, ни ход. Тело — из черновика (buildPreviewRequest), отказ
-  // приходит как есть (промис с ошибкой request()), разбор — на экране (раннер
-  // reportHintPreview.ts), не здесь.
+  // Предпросмотр подсказки оркестратору после доклада (фича 446f75cc, контракт v1 §5):
+  // сервер строит тот же блок, что и реакция на доклад, — на синтетической задаче из
+  // тела. Ответ — ЦЕЛИКОМ (text, outcome, source, deliveryEnabled, truncated,
+  // goalsShown/goalsTotal, noTurnReason): исход, источник и числа подписывает сервер,
+  // клиент их не вычисляет. Ничего не пишет: ни шаблон, ни журнал, ни задача, ни ход.
+  // Тело — из черновика (buildPreviewRequest), отказ приходит как есть (промис с
+  // ошибкой request()), разбор — на экране (раннер reportHintPreview.ts), не здесь.
   reportHintPreview: (req: ReportHintPreviewRequest) =>
-    request<{ text?: string | null } | null>(
+    request<ReportHintPreviewResponse | null>(
       '/workflow-templates/report-hint-preview', { method: 'POST', body: JSON.stringify(req) },
     ),
 

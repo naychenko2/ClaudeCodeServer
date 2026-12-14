@@ -482,8 +482,60 @@ describe('подсказка оркестратору: снимок и норм�
     runner.note('k1');
     runner.run(buildPreviewRequest(draft.stages[0]!, 'done'));
     await new Promise<void>(r => setTimeout(r, 0));
-    expect(runner.view()).toEqual({ status: 'ready', text: 'какая-то подсказка' });
+    // Ответ раннер несёт ЦЕЛИКОМ (контракт v1 §5): text для показа и response — все поля.
+    expect(runner.view()).toEqual({
+      status: 'ready', text: 'какая-то подсказка', response: { text: 'какая-то подсказка' },
+    });
     expect(templateSnapshot(draft)).toBe(before);
     expect(canSave(draft)).toBe(true);
+  });
+});
+
+// Варианты по исходам доклада (фича 446f75cc, F1, контракт v1 §1, §4): словарь входит
+// в снимок парами по отсортированным ключам (перестановка ключей — не «правка»),
+// перед отправкой всегда нормализуется в объект (хотя бы {}), проектная копия получает
+// отдельный объект словаря.
+describe('варианты по исходам: снимок, нормализация, форк', () => {
+  const dictTpl = (dict: Record<string, string> | null | undefined, noVerdict: boolean | null = null) =>
+    tpl({ stages: [{ role: 'review', presence: 'on', noVerdict, onReportPromptsByOutcome: dict }] });
+
+  // Мутация «не класть словарь в templateSnapshot» красит ровно этот тест (c2).
+  it('templateSnapshot — варианты и noVerdict', () => {
+    // Правка варианта и его очистка делают форму «грязной».
+    expect(templateSnapshot(dictTpl({ accepted: 'принято', returned: 'верни' })))
+      .not.toBe(templateSnapshot(dictTpl({ accepted: 'принято с замечаниями', returned: 'верни' })));
+    expect(templateSnapshot(dictTpl({ accepted: 'принято', returned: 'верни' })))
+      .not.toBe(templateSnapshot(dictTpl({ accepted: 'принято' })));
+    // Очистка всего словаря ({}) — тоже правка, а не «как не было».
+    expect(templateSnapshot(dictTpl({ accepted: 'принято' })))
+      .not.toBe(templateSnapshot(dictTpl({})));
+    // Переключение NoVerdict делает форму «грязной».
+    expect(templateSnapshot(dictTpl(null))).not.toBe(templateSnapshot(dictTpl(null, true)));
+    // Перестановка ключей — НЕ правка: порядок ключей в JSON не значим (контракт §1).
+    expect(templateSnapshot(dictTpl({ accepted: 'а', returned: 'б' })))
+      .toBe(templateSnapshot(dictTpl({ returned: 'б', accepted: 'а' })));
+    // Словаря нет и null — одно и то же «поле не задано».
+    expect(templateSnapshot(dictTpl(null))).toBe(templateSnapshot(dictTpl(undefined)));
+  });
+
+  it('normalizeForSave — словарь объектом', () => {
+    const t = normalizeForSave(tpl({ stages: [
+      { role: 'review', presence: 'on', onReportPromptsByOutcome: { accepted: '  принято  ', returned: '   ', no_verdict: 'ок' } },
+      { role: 'step', presence: 'on' },
+    ] }));
+    // Поле всегда объектом, хотя бы {}: PUT {} — явная очистка, отсутствие поля —
+    // «сохранить прежде полученные» (контракт §4), новый клиент шлёт объектом всегда.
+    expect(t.stages[1]!.onReportPromptsByOutcome).toEqual({});
+    // Значения триммятся; пустые и пробельные записи убираются.
+    expect(t.stages[0]!.onReportPromptsByOutcome).toEqual({ accepted: 'принято', no_verdict: 'ок' });
+  });
+
+  it('forkToProject — словарь вариантов копируется отдельным объектом', () => {
+    const g = tpl({ stages: [{ role: 'review', presence: 'on', onReportPromptsByOutcome: { accepted: 'принято' } }] });
+    const p = forkToProject(g);
+    expect(p.stages[0]!.onReportPromptsByOutcome).toEqual({ accepted: 'принято' });
+    expect(p.stages[0]!.onReportPromptsByOutcome).not.toBe(g.stages[0]!.onReportPromptsByOutcome);
+    p.stages[0]!.onReportPromptsByOutcome!['accepted'] = 'изменено';
+    expect(g.stages[0]!.onReportPromptsByOutcome).toEqual({ accepted: 'принято' });
   });
 });

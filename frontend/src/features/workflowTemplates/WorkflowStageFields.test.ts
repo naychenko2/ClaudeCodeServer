@@ -301,7 +301,7 @@ describe('счётчик подсказки: пороги 500 и 600', () => {
 
 describe('предпросмотр: примеры, тело запроса и вывод ответа', () => {
   const req = (over: Partial<ReportHintPreviewRequest> = {}): ReportHintPreviewRequest => ({
-    role: 'review', stageId: 'review', title: null, lane: null, onReportPrompt: 'сверь текст', sample: 'done', ...over,
+    role: 'review', stageId: 'review', title: null, lane: null, onReportPrompt: 'сверь текст', outcome: 'done', ...over,
   });
   // Промисы раннера разрешаются в микрозадачах; macrotask-разрядка их гарантированно вылавливает.
   const flush = () => new Promise<void>(r => setTimeout(r, 0));
@@ -337,8 +337,11 @@ describe('предпросмотр: примеры, тело запроса и �
     const [url, opts] = request.mock.calls[0] as [string, { method?: string; body?: string }];
     expect(url).toBe('/workflow-templates/report-hint-preview');
     expect(opts.method).toBe('POST');
+    // Тело — контракт v1 §5: outcome вместо sample, словарь вариантов объектом, goals 0.
     expect(JSON.parse(opts.body!)).toEqual({
-      role: 'review', stageId: 'review', title: null, lane: null, onReportPrompt: 'сверь текст', sample: 'done',
+      role: 'review', stageId: 'review', title: null, lane: null,
+      noVerdict: null, show: null, onReportPrompt: 'сверь текст', onReportPromptsByOutcome: {},
+      outcome: 'done', goals: 0,
     });
     expect(JSON.stringify(opts.body)).not.toContain('секретный текст исполнителю');
     expect(saveSpy).not.toHaveBeenCalled();
@@ -372,19 +375,19 @@ describe('предпросмотр: примеры, тело запроса и �
     runner.note('k2'); // смена текста сбросила ответ и аннулировала запрос 1; запроса нет
     expect(fetchText).toHaveBeenCalledTimes(1);
     expect(runner.view()).toEqual({ status: 'idle' });
-    runner.run(req({ onReportPrompt: 'новый текст', sample: 'returned' })); // запрос 2
+    runner.run(req({ onReportPrompt: 'новый текст', outcome: 'returned' })); // запрос 2
     expect(fetchText).toHaveBeenCalledTimes(2);
     // ответы приходят в обратном порядке: сначала свежий, потом старый
     resolvers[1]({ text: 'свежий результат' });
     await flush();
-    expect(runner.view()).toEqual({ status: 'ready', text: 'свежий результат' });
+    expect(runner.view()).toEqual({ status: 'ready', text: 'свежий результат', response: { text: 'свежий результат' } });
     resolvers[0]({ text: 'устаревший результат' });
     await flush();
-    expect(runner.view()).toEqual({ status: 'ready', text: 'свежий результат' });
+    expect(runner.view()).toEqual({ status: 'ready', text: 'свежий результат', response: { text: 'свежий результат' } });
     // запоздалая ошибка старого запроса тоже игнорируется
     rejecters[0](new Error('сеть'));
     await flush();
-    expect(runner.view()).toEqual({ status: 'ready', text: 'свежий результат' });
+    expect(runner.view()).toEqual({ status: 'ready', text: 'свежий результат', response: { text: 'свежий результат' } });
   });
 
   it('пустой ответ и отказ — повтор той же кнопкой; допустимый черновик можно сохранить', async () => {
@@ -405,7 +408,7 @@ describe('предпросмотр: примеры, тело запроса и �
     expect(runner.view()).toEqual({ status: 'failed' });
     runner.run(req({ onReportPrompt: 'ввод не потерян' }));
     await flush();
-    expect(runner.view()).toEqual({ status: 'ready', text: 'третья попытка' });
+    expect(runner.view()).toEqual({ status: 'ready', text: 'третья попытка', response: { text: 'третья попытка' } });
     expect(fetchText).toHaveBeenCalledTimes(3);
     // сбой предпросмотра не блокирует сохранение допустимого черновика
     const draft = { id: 'g', name: 'n', version: 1, stages: [{ ...cut, onReportPrompt: 'ввод не потерян' }] };

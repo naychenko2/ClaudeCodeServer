@@ -201,6 +201,71 @@ public class ClaudeSubscriptionRouteTests : IDisposable
     }
 
     [Fact]
+    public void Pick_НеВыдаётЗаписьСМёртвымApiМаршрутом()
+    {
+        // Обязательный пункт 2, второй вход (ревью b5ef6e28): запись с OAuthToken+ApiKey
+        // (приоритет ApiKey), у которой умер API-маршрут. Легаси-карты у неё чистые
+        // (пометка API-маршрута живёт отдельно), ResolveRoute == null — выдавать её новым
+        // чатам нельзя: ход такой записи отказывает (ResolveAuth == null), и раньше Pick
+        // продолжал её отдавать, уводя чаты в тихий отказ на первом же ходе.
+        var config = Config(new()
+        {
+            ["a:OAuthToken"] = "oauth-a",
+            ["a:ApiKey"] = "sk-ant-api-a",
+            ["b:OAuthToken"] = "oauth-b",
+        });
+        var pool = new ClaudeSubscriptionPool(config);
+        pool.MarkRouteExhausted("a", ClaudeSubRoute.Api, DateTime.UtcNow.AddHours(1));
+
+        pool.ResolveRoute("a").Should().BeNull("API-маршрут записи мёртв");
+        for (var i = 0; i < 20; i++)
+            pool.Pick().Should().Be("b", "запись с мёртвым маршрутом не выдаётся новым чатам");
+    }
+
+    [Fact]
+    public void Recorder_СобытиеApiМаршрутаНеЗасоряетСнимокОкнаПодписки()
+    {
+        // Хвост ревью b5ef6e28: usage.Record вызывался ДО раннего возврата — события
+        // API-маршрута писались в снимок подписки как события её 5-часового окна.
+        // Теперь событие API-маршрута снимок не пишет вовсе.
+        var config = TwoKeyConfig();
+        var usage = new UsageService(config);
+        var pool = new ClaudeSubscriptionPool(config, usage);
+        var recorder = new SubscriptionLimitRecorder(usage, pool);
+        pool.MarkExhausted("claude-1", DateTime.UtcNow.AddHours(2));
+
+        var allowed = new RateLimitMessage("five_hour", DateTime.UtcNow.AddHours(2).ToString("o"),
+            "allowed", 0.1);
+        var outcome = recorder.Record("claude-1", allowed, "turn", context: "тест");
+
+        outcome.Should().Be(LimitRecordOutcome.Recorded);
+        usage.GetAllBySubscription().Should().NotContainKey("claude-1",
+            "события API-маршрута не должны попадать в снимок окна подписки");
+        pool.IsExhausted("claude-1").Should().BeTrue("состояние OAuth-маршрута не тронуто");
+    }
+
+    [Fact]
+    public void Recorder_СобытиеApiМаршрутаОбновляетАктивностьНоНеСнимок()
+    {
+        // Активность аккаунта touch-ится и событием API-маршрута (ход был) — иначе
+        // warmup счёл бы аккаунт простаивающим; снимок при этом не пишется.
+        var config = TwoKeyConfig();
+        var usage = new UsageService(config);
+        var pool = new ClaudeSubscriptionPool(config, usage);
+        var activity = new SubscriptionActivityTracker();
+        var recorder = new SubscriptionLimitRecorder(usage, pool, activity);
+        pool.MarkExhausted("claude-1", DateTime.UtcNow.AddHours(2));
+
+        var allowed = new RateLimitMessage("five_hour", DateTime.UtcNow.AddHours(2).ToString("o"),
+            "allowed", 0.1);
+        recorder.Record("claude-1", allowed, "turn", context: "тест");
+
+        activity.IsIdle("claude-1", TimeSpan.FromMinutes(1)).Should().BeFalse(
+            "API-маршрутный ход — активность аккаунта");
+        usage.GetAllBySubscription().Should().NotContainKey("claude-1");
+    }
+
+    [Fact]
     public void Recorder_СобытиеApiМаршрутаНеСамолечитИсчерпаниеOAuth()
     {
         // Ход идёт резервным API-ключом (OAuth-окно исчерпано). rate_limit_event от

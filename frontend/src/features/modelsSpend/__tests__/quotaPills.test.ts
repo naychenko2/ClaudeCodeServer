@@ -188,6 +188,13 @@ describe('subscriptionPills — маршруты (SUB-2KEY)', () => {
     expect(pills).toEqual([{ label: 'Резерв: API-ключ', tone: 'plain' }]);
   });
 
+  // Хвост ревью b5ef6e28: легаси-запись «только API» (ApiKey без OAuth) — authRoute='api',
+  // но hasFallbackApiKey=false: резерва у записи нет, «(резерв)» в подписи врало бы.
+  it('легаси «только API» без резервного ключа — пилюля без «(резерв)»', () => {
+    const pills = subscriptionPills({ ...baseSub, authRoute: 'api', hasFallbackApiKey: false });
+    expect(pills).toEqual([{ label: 'Ход идёт по API-ключу', tone: 'info' }]);
+  });
+
   it('оба маршрута мертвы — danger-пилюля', () => {
     const pills = subscriptionPills({ ...baseSub, authRoute: null, hasFallbackApiKey: true });
     expect(pills).toEqual([{ label: 'Оба маршрута недоступны', tone: 'danger' }]);

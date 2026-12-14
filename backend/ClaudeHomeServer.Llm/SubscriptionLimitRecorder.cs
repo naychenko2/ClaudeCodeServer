@@ -30,20 +30,22 @@ public sealed class SubscriptionLimitRecorder(
     public LimitRecordOutcome Record(string? subscriptionKey, RateLimitMessage m, string source,
         Func<bool>? rotationOwnedElsewhere = null, string? context = null)
     {
-        usage.Record(m.LimitType, m.Utilization, m.Status, m.IsUsingOverage, m.ResetsAt, m.OverageStatus,
-            m.OverageResetsAt, subscriptionKey: subscriptionKey, source: source,
-            overageDisabledReason: m.OverageDisabledReason);
-        activity?.Touch(subscriptionKey);
-        if (subscriptionKey is null) return LimitRecordOutcome.Recorded;
-
-        // SUB-2KEY: ход идёт РЕЗЕРВНЫМ API-ключом записи (OAuth-маршрут мёртв, FallbackApiKey
-        // жив). Событие пришло от API-эндпоинта, а не из подписочного окна: состояние
-        // OAuth-маршрута не трогаем — rejected API-окна ложно забанил бы подписку, а
-        // allowed самолечением снял бы ещё не истёкшее исчерпание окна. Доказательство
+        // SUB-2KEY, хвост ревью b5ef6e28: событие ПРИШЛО от API-маршрута (ход идёт резервным
+        // API-ключом записи — OAuth-маршрут мёртв, FallbackApiKey жив). Раньше usage.Record
+        // вызывался здесь ДО раннего возврата, и rate-limit-заголовки API-эндпоинта падали
+        // в data/usage.json как события 5-часового/недельного окна ПОДПИСКИ этой же записи:
+        // карточка могла показать ложную утилизацию окна от API-хода. Теперь снимок не пишем
+        // вовсе (вариант «не писать» из ревью — пометка источника заставила бы фильтровать
+        // всех читателей снимка: UtilizationOf, RestoreFromSnapshots, GetLatestPerWindow).
+        // Активность аккаунта (идл-таймер warmup) всё равно обновляем: ход был.
+        //
+        // Состояние OAuth-маршрута не трогаем — rejected API-окна ложно забанил бы подписку,
+        // а allowed самолечением снял бы ещё не истёкшее исчерпание окна. Доказательство
         // живости ключа (запрос дошёл до эндпоинта и авторизовался) снимает auth-пометку
         // API-маршрута.
-        if (pool.IsFallbackApiRoute(subscriptionKey))
+        if (subscriptionKey is not null && pool.IsFallbackApiRoute(subscriptionKey))
         {
+            activity?.Touch(subscriptionKey);
             if (pool.IsApiAuthDead(subscriptionKey))
             {
                 pool.ClearApiAuthDead(subscriptionKey);
@@ -51,6 +53,12 @@ public sealed class SubscriptionLimitRecorder(
             }
             return LimitRecordOutcome.Recorded;
         }
+
+        usage.Record(m.LimitType, m.Utilization, m.Status, m.IsUsingOverage, m.ResetsAt, m.OverageStatus,
+            m.OverageResetsAt, subscriptionKey: subscriptionKey, source: source,
+            overageDisabledReason: m.OverageDisabledReason);
+        activity?.Touch(subscriptionKey);
+        if (subscriptionKey is null) return LimitRecordOutcome.Recorded;
 
         // P31: событие лимита от подписки — доказательство аутентификации (до лимитов запрос
         // не дошёл бы). Снимаем auth-dead независимо от окна и исчерпания: иначе транзитный 401 +

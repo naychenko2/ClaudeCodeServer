@@ -5344,16 +5344,19 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
             {
                 // Маршрут (SUB-2KEY): OAuth-маршрут, либо API — основной ApiKey записи
                 // «только API» и резервный FallbackApiKey, когда OAuth-маршрут недоступен.
-                // ResolveAuth вернёт null, когда запись не может обслужить ход ни одним
-                // маршрутом — env тогда не накладывается (ход отработает штатный отказ
-                // оркестрации фолбэка, а не тихую подмену креденшалов).
+                // ResolveAuth == null — запись не может обслужить ход ни одним маршрутом:
+                // ЯВНЫЙ ОТКАЗ запуска (обязательный пункт 2 ревью b5ef6e28). Раньше блок
+                // просто пропускался, и CLI стартовал без CLAUDE_CONFIG_DIR/токена — ход
+                // уходил на учётку хоста (~/.claude/.credentials.json) чужой квотой.
+                // Исключение ловится в SendMessageAsync, текст отказа — TurnFailureText.
                 var auth = _subscriptionPool.ResolveAuth(sub.Key);
-                var oauthEnv = auth is not null
-                    ? _providers?.BuildOAuthCliEnv(sub.Key, auth.OAuthToken, auth.ApiKey, EffectiveModel)
-                    : null;
-                if (oauthEnv is not null)
-                    foreach (var (k, v) in oauthEnv)
-                        envOverrides[k] = v;
+                if (auth is null)
+                    throw new SubscriptionRouteRefusedException(TurnFailureText.SubscriptionRouteDead(sub.Key));
+                var oauthEnv = _providers?.BuildOAuthCliEnv(sub.Key, auth.OAuthToken, auth.ApiKey, EffectiveModel);
+                if (oauthEnv is null)
+                    throw new SubscriptionRouteRefusedException(TurnFailureText.SubscriptionRouteDead(sub.Key));
+                foreach (var (k, v) in oauthEnv)
+                    envOverrides[k] = v;
             }
         }
 

@@ -182,6 +182,10 @@ public static class TurnFailureText
                 return refused.Message;
             if (inner is ChildRouteRefusedException childRefused)
                 return childRefused.Message;
+            // Мёртвый маршрут подписки (SUB-2KEY): текст отказа уже человеческий — как у
+            // ChildRouteRefusedException, несёт ключ записи в момент броска
+            if (inner is SubscriptionRouteRefusedException subRefused)
+                return subRefused.Message;
             // Ненаведённый провайдер — текст уже человеческий: «Провайдер … не настроен: задай …»
             if (inner is ProviderNotConfiguredException notConfigured)
                 return notConfigured.Message;
@@ -199,6 +203,19 @@ public static class TurnFailureText
         "Память этого разговора не найдена там, где запускается модель — ход не выполнен.\n\n"
         + "Транскрипт CLI удалён или остался на другой машине (у локального проекта он живёт только на его устройстве). "
         + "Продолжить с прежним контекстом нельзя — начните новый чат.";
+
+    // Ход не обслужит ни один маршрут подписки (SUB-2KEY, обязательный пункт 2 ревью
+    // b5ef6e28): OAuth-маршрут записи исчерпан/негоден, резервного API-ключа нет или он тоже
+    // недоступен. Раньше в этом случае env подписки просто не накладывался — CLI стартовал
+    // с учёткой хоста (~/.claude/.credentials.json) и ход уходил чужой квотой. Теперь —
+    // явный отказ запуска, формулировка живёт здесь (по образцу LocalProjectsNeedSetupToken:
+    // без «смените модель» — смена модели тут не лечит мёртвый маршрут).
+    public static string SubscriptionRouteDead(string subKey) =>
+        $"Ход не запущен: подписка «{subKey}» не может его обслужить — OAuth-маршрут недоступен, "
+        + "резервного API-ключа нет или он тоже недоступен.\n\n"
+        + "Дождитесь сброса окна лимита, пополните API-баланс или обновите токен подписки "
+        + "в настройках пула. Ход по учётке сервера не уходит — это не сбой модели, повтор без "
+        + "починки маршрута повторит отказ.";
 
     // Маркер отказа CLI «разговор для --resume не найден»: «No conversation found with session ID: <id>».
     // Приходит двумя каналами: в result.errors (subtype error_during_execution — разбирает

@@ -130,6 +130,21 @@ describe('подписка: без плана и с планом', () => {
     expect(h).toContain('неизвестно');
   });
 
+  // Хвост ревью b5ef6e28 (требование C ТЗ «не выдумывать»): остаток известен, но валюта
+  // в записи не задана — `plan.currency ?? 'USD'` подставлял выдуманную валюту. Теперь — «—».
+  it('подписка: остаток известен, валюта не задана — «—», а не выдуманный «$»', () => {
+    const h = html(spec({
+      plan: basePlan({
+        unit: 'quota', currency: null, amount: null, limit: null, verdict: 'no_forecast',
+        remaining: 42.5, remainingSource: 'manual', remainingAsOf: '2026-12-01',
+      }),
+    }));
+    expect(h).toContain('Остаток кредитов');
+    expect(h).toContain('—');
+    expect(h).not.toContain('42.5');
+    expect(h).not.toContain('$');
+  });
+
   it('выбывший ключ — только чтение, только «Удалить план»', () => {
     const h = html(spec({ plan: basePlan({ requiresConfirmation: true, reason: 'billing_key_gone' }) }));
     expect(h).toContain('Удалить план');

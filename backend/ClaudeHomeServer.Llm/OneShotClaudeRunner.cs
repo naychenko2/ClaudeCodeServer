@@ -152,6 +152,11 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
     // живой чат (ClaudeSession) — иначе фон всегда бил бы в основной аккаунт мимо пула (диагноз
     // задачи). internal — тестируется без запуска процесса (подменить его в тестах нечем).
     //
+    // Env == null — ОТКАЗ вызова (обязательный пункт 2 ревью b5ef6e28): запись пула не может
+    // обслужить ход, и фоновый one-shot не стартует вовсе. Раньше при пустом auth вызов
+    // уходил без подписочного env — на учётку хоста (~/.claude/.credentials.json), чужой
+    // квотой; теперь RunCliAsync по null-env возвращает пустой результат, процесс не запускает.
+    //
     // У РОДНОГО Claude (обе ветки: основной аккаунт и аккаунт пула) добавляем окно контекста
     // фактической модели — сторонним его уже поставил BuildCliEnv по каталогу. Модель сюда
     // приходит после ResolveWindowAlias, т.е. ровно та, что уедет в --model.
@@ -169,13 +174,20 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
         var subKey = subscriptionPool.Pick(model);
         // Маршрут (SUB-2KEY) резолвит пул: фоновый one-shot жжёт API-маршрут (кредиты)
         // только когда OAuth-маршрут записи мёртв — пока он жив, ResolveAuth возвращает
-        // OAuth (требование A8). Пустой auth — запись не обслужит ход: как раньше, без
-        // подписочного env (ход уйдёт дефолтом CLI либо отработает отказ потребителя).
+        // OAuth (требование A8). Пустой auth — запись не обслужит ход: отказ (env null).
         var subAuth = subscriptionPool.ResolveAuth(subKey);
-        var oauthEnv = subAuth is not null
-            ? llmProviders.BuildOAuthCliEnv(subKey, subAuth.OAuthToken, subAuth.ApiKey, model)
-            : null;
-        if (oauthEnv is null) return (native, null);
+        if (subAuth is null) return (null, null);
+        // Хвост ревью b5ef6e28: резервный API-ключ для ФОНА выключен по умолчанию — фоновые
+        // one-shot (теги, сводки, память) не жгут API-кредиты, пока OAuth-маршрут выбыл.
+        // Включение — ClaudeSubscriptions:ApiFallbackForBackground=true. Записи «только API»
+        // (IsFallbackApiRoute=false) не затронуты: API-ключ там — основной маршрут, не резерв.
+        // Интерактивные ходы (ClaudeSession) резерв используют всегда, флаг на них не действует.
+        if (subAuth.Route == ClaudeSubRoute.Api
+            && subscriptionPool.IsFallbackApiRoute(subKey)
+            && !subscriptionPool.AllowApiFallbackForBackground)
+            return (null, null);
+        var oauthEnv = llmProviders.BuildOAuthCliEnv(subKey, subAuth.OAuthToken, subAuth.ApiKey, model);
+        if (oauthEnv is null) return (null, null);
 
         foreach (var (k, v) in oauthEnv) native[k] = v;
         return (native, subKey);
@@ -261,6 +273,18 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
             throw new LocalEngineBusyException(paused.Key);
 
         var (routeEnv, poolSubKey) = ResolveEnv(model);
+        // Env null = отказ вызова (подпись не может обслужить ход: нет маршрута либо
+        // фоновый резервный API-ключ выключен — ResolveEnv). Процесс не стартует: пустой
+        // ответ — тот же «без ответа», что в детском режиме (последний рубеж для всех
+        // потребителей раннера). Раньше здесь шёл ход без подписочного env — на учётку
+        // хоста, чужой квотой (обязательный пункт 2 ревью b5ef6e28).
+        if (routeEnv is null)
+        {
+            logger?.LogInformation(
+                "one-shot {Label}: подписка не может обслужить вызов (маршрут недоступен либо резервный ключ выключен для фона) — вызов не выполняется",
+                label);
+            return new OneShotResult("", null, 0);
+        }
         var env = WithRetryCeilings(routeEnv);
 
         // Отсчёт простоя — от ПОПЫТКИ хода, а не от успеха (как идл-пинг): это фактическая

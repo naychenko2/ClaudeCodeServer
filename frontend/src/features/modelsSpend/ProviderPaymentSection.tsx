@@ -297,9 +297,14 @@ export function ProviderPaymentSection({ spec }: {
               note={plan.remaining == null ? undefined
                 : [plan.remainingAsOf ? `зафиксирован ${formatDate(plan.remainingAsOf, today)}` : null,
                    source?.ageText ?? null].filter(Boolean).join(' · ') || undefined}>
+              {/* Хвост ревью b5ef6e28: валюта не выдумывается — при отсутствии валюты
+                  в записи остаток показывается «—», а не подставным «$» (требование C ТЗ:
+                  «не выдумывать»). */}
               {plan.remaining == null
                 ? 'неизвестно'
-                : formatAmount(plan.remaining, { unit: 'money', currency: plan.currency ?? 'USD' })}
+                : plan.currency
+                  ? formatAmount(plan.remaining, { unit: 'money', currency: plan.currency })
+                  : '—'}
             </Fact>
           )}
           <Fact label="Продление">{plan.autoRenew ? 'автоматически' : 'вручную'}</Fact>

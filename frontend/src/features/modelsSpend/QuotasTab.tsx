@@ -309,9 +309,15 @@ export function subscriptionPills(sub: SubscriptionUsage): PillSpec[] {
   // Маршруты аутентификации (SUB-2KEY, требование A9): по какому маршруту идёт ход
   // сейчас и состояние резервного API-маршрута. Поля приходят только с нового бэка —
   // у старых снимков (undefined) пилюль нет, карточка не врёт.
+  // Хвост ревью b5ef6e28: «(резерв)» — только у записей с резервным ключом. У легаси
+  // «только API» (ApiKey без OAuth) резерва нет, и подпись про резерв врала бы.
   if (sub.authRoute === 'api') {
     pills.push({
-      label: sub.apiRouteDown ? 'Маршрут: API-ключ недоступен' : 'Ход идёт по API-ключу (резерв)',
+      label: sub.apiRouteDown
+        ? 'Маршрут: API-ключ недоступен'
+        : sub.hasFallbackApiKey
+          ? 'Ход идёт по API-ключу (резерв)'
+          : 'Ход идёт по API-ключу',
       tone: sub.apiRouteDown ? 'warn' : 'info',
     });
   } else if (sub.authRoute === null && sub.hasFallbackApiKey) {

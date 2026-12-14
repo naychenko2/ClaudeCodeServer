@@ -20,6 +20,14 @@ public enum ClaudeSubRoute
 // но выбранная пулом по состоянию маршрутов.
 public sealed record ClaudeSubAuth(ClaudeSubRoute Route, string OAuthToken, string ApiKey);
 
+// Явный отказ хода подписки (SUB-2KEY, обязательный пункт 2 ревью b5ef6e28): запись пула
+// не может обслужить ход ни одним маршрутом (ResolveAuth == null). Раньше в этом случае
+// env подписки просто не накладывался — CLI стартовал с учёткой хоста
+// (~/.claude/.credentials.json) и ход уходил чужой квотой. Теперь запуск хода отказывает
+// честной формулировкой — механизм тот же, что у ChildRouteRefusedException: исключение
+// ловится в SendMessageAsync, текст берётся TurnFailureText.ForException.
+public sealed class SubscriptionRouteRefusedException(string message) : InvalidOperationException(message);
+
 // Пул подписок Claude. Позволяет использовать несколько аккаунтов на одном сервере:
 // новые чаты направляются на наименее загруженную подписку (по утилизации 5-часового
 // окна), аккаунты выше мягкого порога хотя бы по одному из окон (5-часовое или
@@ -155,6 +163,12 @@ public class ClaudeSubscriptionPool
     private readonly double _outOfCreditsTtlHours;
     private readonly double _apiCreditsTtlHours;
 
+    // Фоновые one-shot и резервный API-ключ (хвост ревью b5ef6e28): резерв платный (кредиты),
+    // и фоновые действия (теги, сводки, память) не должны жечь их, пока интерактивная работа
+    // может идти по OAuth. По умолчанию false — ResolveEnv фоновых вызовов при выбывшем
+    // OAuth-маршруте отказывает. Интерактивные ходы (ClaudeSession) резерв используют всегда.
+    private readonly bool _allowBackgroundApiFallback;
+
     public ClaudeSubscriptionPool(IConfiguration config, UsageService? usage = null)
     {
         var list = new List<ClaudeSubscriptionConfig>();
@@ -182,6 +196,7 @@ public class ClaudeSubscriptionPool
         _noAccessTtlHours = config.GetValue($"{Section}:NoAccessTtlHours", DefaultNoAccessTtlHours);
         _outOfCreditsTtlHours = config.GetValue($"{Section}:OutOfCreditsTtlHours", DefaultOutOfCreditsTtlHours);
         _apiCreditsTtlHours = config.GetValue($"{Section}:ApiCreditsTtlHours", DefaultApiCreditsTtlHours);
+        _allowBackgroundApiFallback = config.GetValue($"{Section}:ApiFallbackForBackground", false);
 
         if (usage is not null)
             RestoreFromSnapshots(usage);
@@ -284,7 +299,10 @@ public class ClaudeSubscriptionPool
         // исчерпание — факт до resetsAt. Без этого шага PickSoonestRecovery отсекал по тарифу
         // раньше, чем по сроку, и отдавал исчерпанный max20 вместо живого max5 с пометкой
         // (инцидент 2026-10-26: задача на «claude» с недельным лимитом при живой «claude-3»).
-        var alive = capable.Where(k => !IsExhausted(k) && !IsAuthDead(k)).ToList();
+        // ResolveRoute != null — обязательное условие (обязательный пункт 2 ревью b5ef6e28):
+        // запись, которая не обслужит ход НИ ОДНИМ маршрутом, кандидатами не считается —
+        // иначе новый чат получал бы мёртвый провайдер и отказ на первом же ходе.
+        var alive = capable.Where(k => !IsExhausted(k) && !IsAuthDead(k) && ResolveRoute(k) is not null).ToList();
         if (alive.Count > 0)
             return PickTopTier(alive, deterministic);
 
@@ -302,10 +320,17 @@ public class ClaudeSubscriptionPool
         return PickSoonestRecovery(capable.Count > 0 ? capable : AllKeys(), deterministic);
     }
 
-    // Живой кандидат из набора: не исчерпан, не auth-dead, пара с моделью пригодна. null — живых нет.
+    // Живой кандидат из набора: не исчерпан, не auth-dead, пара с моделью пригодна и маршрут
+    // записи вообще есть. ResolveRoute != null — отсечение мёртвых записей (обязательный пункт
+    // 2 ревью b5ef6e28): запись с OAuthToken+ApiKey, у которой умер API-маршрут, легаси-карты
+    // не видят (пометка API-маршрута живёт отдельно), и без этой проверки Pick выдавал бы её
+    // новым чатам — а ход такой записи отказывает (ResolveAuth == null).
     private string? PickLive(IReadOnlyList<string> keys, string? model, bool deterministic)
     {
-        var candidates = keys.Where(k => !IsExhausted(k) && !IsAuthDead(k) && IsPairUsable(k, model)).ToList();
+        var candidates = keys
+            .Where(k => !IsExhausted(k) && !IsAuthDead(k) && IsPairUsable(k, model)
+                        && ResolveRoute(k) is not null)
+            .ToList();
         if (candidates.Count == 0) return null;
         // Приоритет свободным (ниже порога) — крупный, но перегруженный тариф уступает
         // свободному мелкому; если свободных нет — выбираем среди всех кандидатов.
@@ -325,6 +350,10 @@ public class ClaudeSubscriptionPool
     // не присылает, и у всех выходит 0 → случайный выбор гнал новые чаты на мёртвый аккаунт).
     // Близкие сроки (в пределах RecoveryTieWindow) считаем равными: разница в секунды —
     // это порядок прихода событий, а не реальное преимущество, решает загрузка.
+    // Здесь ResolveRoute НЕ проверяется (последний рубеж, вернуть null нечем — контракт
+    // Pick non-nullable): если выбранная запись не обслужит ход, отказ наступит на старте
+    // хода — ClaudeSession бросает SubscriptionRouteRefusedException (обязательный пункт 2
+    // ревью b5ef6e28), а не тихо пойдёт по учётке хоста.
     private string PickSoonestRecovery(IReadOnlyList<string> keys, bool deterministic)
     {
         if (keys.Count == 0) return PrimaryKey;
@@ -581,6 +610,14 @@ public class ClaudeSubscriptionPool
         var sub = FindSub(key);
         return sub is not null && !string.IsNullOrWhiteSpace(sub.FallbackApiKey);
     }
+
+    /// <summary>
+    /// Фоновые one-shot могут идти по РЕЗЕРВНОМУ API-ключу подписки (OAuth-маршрут мёртв)?
+    /// Дефолт false (хвост ревью b5ef6e28): фон не жжёт API-кредиты, пока резерв не включён
+    /// явно — ClaudeSubscriptions:ApiFallbackForBackground=true. Интерактивные ходы
+    /// (ClaudeSession) резерв используют всегда, флаг на них не действует.
+    /// </summary>
+    public bool AllowApiFallbackForBackground => _allowBackgroundApiFallback;
 
     /// <summary>
     /// ЭФФЕКТИВНЫЙ маршрут хода подписки прямо сейчас; null — ключ не обслужит ход НИ ОДНИМ

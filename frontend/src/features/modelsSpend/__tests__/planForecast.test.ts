@@ -3,6 +3,7 @@ import {
   applyPlanResult, forecastSummary, formatDate, formatAmount, formatPaymentDate,
   formatResetDate, FORECAST_NOTE, isEmptyProvidersState, planForCard, planTone, planVerdict, PLANS_INITIAL,
   quotaCardGrid, QUOTA_CONTENT_MIN_W, rateBasisLabel, remainingSourceLabel, shouldLoadPlans, shouldStackProviderRow,
+  usageRemainingText,
 } from '../plans';
 import type { PlanCandidateDto, PlanForecastDto, PlansResponse } from '../../spend/types';
 
@@ -410,5 +411,21 @@ describe('сноски: оценка — не гарантия', () => {
     for (const v of ['no_forecast', 'insufficient_data', 'overdue', 'not_renewed', 'remaining_unknown', 'analytics_off', 'currency_mismatch']) {
       expect(planVerdict(baseRow({ verdict: v }), TODAY).note).toBeUndefined();
     }
+  });
+});
+
+describe('usageRemainingText — валюта не выдумывается (хвост ревью 59eb0e06)', () => {
+  // Мутация «вернуть ?? 'USD'» краснит второй тест: сумма вернулась бы с подставным «$».
+  it('остаток с валютой — сумма с её знаком', () => {
+    expect(usageRemainingText(baseRow({ remaining: 14.2 }), TODAY))
+      .toBe(`14.2${NBSP}$`);
+  });
+
+  it('валюта в записи не задана — «—», а не выдуманный «$»', () => {
+    expect(usageRemainingText(baseRow({ remaining: 14.2, currency: null }), TODAY)).toBe('—');
+  });
+
+  it('остатка нет — null (как и прежде)', () => {
+    expect(usageRemainingText(baseRow({ remaining: null }), TODAY)).toBeNull();
   });
 });

@@ -117,7 +117,14 @@ public class UsageController(UsageService usage, ClaudeSubscriptionPool? subscri
                     UnavailableModels: isAdmin ? subscriptionPool.ModelUnavailableMarks(key) : [],
                     // Прогноз по живым окнам (limitType → WindowPace): только полный ответ;
                     // лёгкий scope=limits — без прогноза (windowPaces = null).
-                    WindowPaces: limits ? null : BuildWindowPaces(snaps));
+                    WindowPaces: limits ? null : BuildWindowPaces(snaps),
+                    // Маршруты (SUB-2KEY): эффективный маршрут хода + состояние резервного
+                    // API-маршрута — карточка показывает, по какому маршруту идёт ход сейчас.
+                    AuthRoute: subscriptionPool.ResolveRoute(key) is { } route
+                        ? route == ClaudeSubRoute.Api ? "api" : "oauth"
+                        : null,
+                    HasFallbackApiKey: subscriptionPool.HasFallbackApiKey(key),
+                    ApiRouteDown: subscriptionPool.IsApiExhausted(key) || subscriptionPool.IsApiAuthDead(key));
             }
             // Фактическая цель роутинга (куда ушёл бы новый чат) — детерминированный выбор,
             // чтобы бейдж не мигал между равными аккаунтами при обновлении экрана

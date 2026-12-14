@@ -30,6 +30,41 @@ public sealed class SubscriptionLimitRecorder(
     public LimitRecordOutcome Record(string? subscriptionKey, RateLimitMessage m, string source,
         Func<bool>? rotationOwnedElsewhere = null, string? context = null)
     {
+        // SUB-2KEY, хвост ревью b5ef6e28: событие ПРИШЛО от API-маршрута (ход идёт резервным
+        // API-ключом записи — OAuth-маршрут мёртв, FallbackApiKey жив). Раньше usage.Record
+        // вызывался здесь ДО раннего возврата, и rate-limit-заголовки API-эндпоинта падали
+        // в data/usage.json как события 5-часового/недельного окна ПОДПИСКИ этой же записи:
+        // карточка могла показать ложную утилизацию окна от API-хода. Теперь снимок не пишем
+        // вовсе (вариант «не писать» из ревью — пометка источника заставила бы фильтровать
+        // всех читателей снимка: UtilizationOf, RestoreFromSnapshots, GetLatestPerWindow).
+        // Активность аккаунта (идл-таймер warmup) всё равно обновляем: ход был.
+        //
+        // Состояние OAuth-маршрута не трогаем — rejected API-окна ложно забанил бы подписку,
+        // а allowed самолечением снял бы ещё не истёкшее исчерпание окна.
+        //
+        // P31 (API-маршрут, находка 4 ревью 59eb0e06): событие лимита по записи — доказательство,
+        // что аутентификация прошла (до лимитов запрос не дошёл бы). Если API-маршрут помечен
+        // auth-dead (MarkApiAuthDead — без TTL), это ЕДИНСТВЕННЫЙ путь восстановления: раньше
+        // снятие стояло ВНУТРИ гейта IsFallbackApiRoute ниже, но IsFallbackApiRoute ⇒
+        // !IsApiRouteDead ⇒ !IsApiAuthDead, и ветка была практически недостижима — при гонке
+        // пометок (состояний) 401 одного чата помечал ключ, пока идущий ход другого доказывал
+        // его живость, и доказательство пропадало: маршрут оставался помеченным негодным до
+        // ручного Reset. Теперь снятие стоит ПЕРЕД гейтом: любое доказательство живости
+        // снимает пометку. Событие по OAuth-маршруту (окно сбросилось, ход пошёл по OAuth при
+        // помеченном API-ключе) снятие считает безвредным: пока OAuth жив, API-пометка на
+        // резолв маршрута не влияет, а при новой смерти OAuth ключ проверится одной попыткой.
+        if (subscriptionKey is not null && pool.IsApiAuthDead(subscriptionKey))
+        {
+            pool.ClearApiAuthDead(subscriptionKey);
+            Console.WriteLine($"[SubscriptionLimits] Подписка «{subscriptionKey}» отвечает ({context}) — снята auth-пометка API-маршрута");
+        }
+
+        if (subscriptionKey is not null && pool.IsFallbackApiRoute(subscriptionKey))
+        {
+            activity?.Touch(subscriptionKey);
+            return LimitRecordOutcome.Recorded;
+        }
+
         usage.Record(m.LimitType, m.Utilization, m.Status, m.IsUsingOverage, m.ResetsAt, m.OverageStatus,
             m.OverageResetsAt, subscriptionKey: subscriptionKey, source: source,
             overageDisabledReason: m.OverageDisabledReason);

@@ -83,6 +83,32 @@ public class SubscriptionUsageWarmupServiceTests : IDisposable
     }
 
     [Fact]
+    public void ИсчерпаннаяЗапись_НеПингуетсяДажеПростаивая()
+    {
+        // Хвост ревью b5ef6e28: пинг записи с помеченным исчерпанием OAuth-маршрута бил бы
+        // в мёртвое окно до resetsAt — шум в логах без информации. Снятие пометки истечением
+        // срока (IsExhausted) сам возвращает запись в кандидаты.
+        var (svc, pool, _, _) = MkService(subKeys: ["second"]);
+        pool.MarkExhausted("second", DateTime.UtcNow.AddHours(2));
+
+        svc.KeysDueForPing(TimeSpan.FromMinutes(5)).Should().NotContain("second");
+
+        pool.Reset("second");
+        svc.KeysDueForPing(TimeSpan.FromMinutes(5)).Should().Contain("second");
+    }
+
+    [Fact]
+    public void AuthDeadЗапись_Пингуется_ТокенМогПочинить()
+    {
+        // Auth-dead намеренно НЕ отсекается KeysDueForPing: пробный ход — единственный путь
+        // узнать, что протухший токен починили (P31, см. RecordAndGuard — снятие auth-dead).
+        var (svc, pool, _, _) = MkService(subKeys: ["second"]);
+        pool.MarkAuthDead("second");
+
+        svc.KeysDueForPing(TimeSpan.FromMinutes(5)).Should().Contain("second");
+    }
+
+    [Fact]
     public void OAuthСнимок_НеСбрасываетТаймер_АккаунтВсёРавноПростаивает()
     {
         // SubscriptionOAuthUsageService пишет usage.Record(..., source: "oauth"), но не трогает

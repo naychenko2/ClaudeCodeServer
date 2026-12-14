@@ -86,6 +86,17 @@ public enum FallbackErrorClass
     // за 12 с в чатах отключённой подписки). Фолбэк не запускается, ход завершается честной
     // ошибкой (TurnFailureText.ResumeTranscriptMissing).
     ResumeTranscriptMissing,
+    // Мёртвый маршрут подписки (SUB-2KEY, находка 3 ревью 59eb0e06): запись пула не может
+    // обслужить ход НИ ОДНИМ маршрутом (ResolveAuth == null — OAuth исчерпан/негоден и живого
+    // резервного API-ключа нет), отказ бросается на сборке env подписки, до запуска CLI. Это
+    // НЕ ошибка доставки: EndKind=FatalError без result, и без отдельного класса ветка «без
+    // result → Unreachable» дала бы ложный Unreachable (эндпоинт ни при чём — маршрут не
+    // пробуется). Класс фолбэковый: ротация уровня 1 уводит ход на живую соседнюю подписку
+    // пула (в master чат, закреплённый на исчерпанной подписке, при живом соседе переезжал
+    // тихо); соседей нет — честный отказ с текстом TurnFailureText.SubscriptionRouteDead.
+    // В пуле ничего не помечается: запись мертва собственным состоянием. Маркер ставит
+    // ClaudeSession первым токеном Details (SubscriptionRouteDeadMarker).
+    RouteDead,
 }
 
 // Итог одной попытки хода глазами потока событий адаптера. Всё, что нужно
@@ -174,6 +185,13 @@ public static class TurnErrorClassifier
     // заморожен slice изоляции (окно бенча). Классификатор работает с СЫРЫМ текстом, поэтому
     // опознать отказ среды по русской формулировке в Text он не может — только по маркеру.
     public const string SliceFrozenMarker = "[Isolation:slice-frozen]";
+
+    // Маркер «маршрут подписки мёртв» (SUB-2KEY, находка 3 ревью 59eb0e06): ClaudeSession
+    // ставит его первым токеном Details, когда ход отказан на сборке env подписки
+    // (SubscriptionRouteRefusedException) — CLI не запускался, delivery-ошибки нет. Без
+    // маркера отказ (человеческий русский текст) не ловится ни одной проверкой
+    // классификатора и давал бы ложный Unreachable по ветке «без result».
+    public const string SubscriptionRouteDeadMarker = "[Sub:route-dead]";
 
     // Транспортный таймаут самого CLI: запрос к модели не получил ответа (API_TIMEOUT_MS) или
     // поток замолчал (CLAUDE_STREAM_IDLE_TIMEOUT_MS). В фолбэк-классы намеренно не входит —
@@ -274,6 +292,14 @@ public static class TurnErrorClassifier
         // (инцидент 21.11: окна бенча роняли ходы, а фолбэк жёг цепочку живых подписок).
         if (outcome.ErrorText?.StartsWith(SliceFrozenMarker, StringComparison.Ordinal) == true)
             return FallbackErrorClass.SliceFrozen;
+
+        // Мёртвый маршрут подписки (SUB-2KEY, находка 3 ревью 59eb0e06) — ДО ветки «без
+        // result → Unreachable»: отказ бросается на сборке env, до запуска CLI, и delivery-
+        // ошибки нет вовсе (маркер — единственный сигнал). Класс фолбэковый: ротация уровня 1
+        // уводит ход на живую соседнюю подписку пула; соседей нет — FailClosed с тем же
+        // человеческим текстом отказа (TurnFailureText.SubscriptionRouteDead).
+        if (outcome.ErrorText?.StartsWith(SubscriptionRouteDeadMarker, StringComparison.Ordinal) == true)
+            return FallbackErrorClass.RouteDead;
         // Транскрипт resume не найден (exit=1 до первого события, маркер CLI в stderr) — тоже
         // ДО ветки "без result → Unreachable": смена пары «модель × подписка» resume не лечит
         // (ход идёт тем же отсутствующим файлом), цепочка гонялась бы впустую (инцидент 21.11:
@@ -401,6 +427,9 @@ public static class TurnErrorClassifier
         FallbackErrorClass.SliceFrozen => "slice_frozen",
         // Транскрипт resume не найден: фолбэк не запускается, имя — для лога/паспорта хода.
         FallbackErrorClass.ResumeTranscriptMissing => "resume_transcript_missing",
+        // Мёртвый маршрут подписки: ротация на соседа пула тиха (Label=null), в ленту имя не
+        // уходит — для лога и паспорта хода.
+        FallbackErrorClass.RouteDead => "subscription_route_dead",
         _ => null,
     };
 

@@ -137,7 +137,16 @@ export function ListRow({
         // не рисует (гейт по matches, как у карточки чата M1)
         if (e.target === e.currentTarget && e.currentTarget.matches(':focus-visible')) setFocused(true);
       }}
-      onBlur={e => { if (e.target === e.currentTarget) setFocused(false); }}
+      onBlur={e => {
+        // Подсказку фокуса гасим, только когда фокус покинул строку ЦЕЛИКОМ.
+        // Tab со строки на «⋮» даёт focusout с relatedTarget внутри строки:
+        // без этой проверки disabled лёг бы на кнопку, только что получившую
+        // фокус, и ронял фокус в body (клавиатурный пользователь выпадал бы
+        // из списка). Всплывающий focusout от потомков (кнопка, поле правки)
+        // проверяется тем же условием: ушёл наружу — гасим
+        const rt = e.relatedTarget as Node | null;
+        if (!rt || !e.currentTarget.contains(rt)) setFocused(false);
+      }}
       // Правый клик — меню прямо у курсора (zero-size rect, ui/Menu раскроется под ней)
       onContextMenu={menuAllowed ? e => {
         e.preventDefault();
@@ -230,8 +239,11 @@ export function ListRow({
           видна всегда. На мобиле цель тач 40 (isMobile у IconButton).
           Скрытая кнопка — не фокус-стоп: disabled выводит её из Tab-порядка,
           Enter/Space с неё не зовут меню, скринридер не видит фантомного фокуса
-          (aria-hidden на фокусируемом элементе — дефект доступности). Клавиатурный
-          путь в меню не теряется: Shift+F10 по строке-фокус-стопу (onKeyDown выше) */}
+          (aria-hidden на фокусируемом элементе — дефект доступности). Tab со
+          строки на «⋮» при этом не роняется в body: подсказка фокуса гасится
+          в onBlur, только когда focus ушёл из строки целиком (relatedTarget
+          снаружи), — см. комментарий у onBlur. Shift+F10 по строке-фокус-стопу
+          (onKeyDown выше) — альтернативный клавиатурный путь в меню */}
       {menuAllowed && (
         <div
           data-testid="list-row-menu"

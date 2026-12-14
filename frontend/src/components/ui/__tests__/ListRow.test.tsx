@@ -210,6 +210,40 @@ describe('D · ListRow: триггеры меню', () => {
     expect(menuBtn()!.disabled, 'видимая «⋮» осталась disabled').toBe(false);
   });
 
+  it('Tab со строки на «⋮» не выбрасывает фокус в body: подсказка держится, пока фокус внутри строки', async () => {
+    const row = await render({ onMenuOpen: vi.fn(), onOpen: vi.fn() });
+    // Клавиатурный фокус строки: :focus-visible в linkedom не вычисляется —
+    // стабим matches, чтобы onFocus прожёг подсказку состояния
+    row!.matches = () => true;
+    await act(async () => {
+      row!.dispatchEvent(new win.Event('focusin', { bubbles: true, cancelable: true }));
+    });
+    expect(menuBtn()!.disabled, '«⋮» не проявилась по фокусу строки').toBe(false);
+    // Tab №2: фокус переходит на «⋮» — focusout строки с relatedTarget=кнопка
+    // (внутри строки). Старый onBlur без проверки relatedTarget гасил здесь
+    // подсказку: disabled лёг бы на только что сфокусированную кнопку,
+    // браузер сбросил бы фокус в body — клавиатурный пользователь выпадал бы
+    // из списка
+    await act(async () => {
+      const e = new win.Event('focusout', { bubbles: true, cancelable: true });
+      (e as unknown as { relatedTarget: unknown }).relatedTarget = menuBtn();
+      row!.dispatchEvent(e);
+    });
+    expect(
+      menuBtn()!.disabled,
+      'переход строка→«⋮» сделал кнопку нефокусируемой — фокус упал бы в body',
+    ).toBe(false);
+    // Фокус ушёл из строки наружу (в узел вне строки): подсказка гаснет,
+    // «⋮» снова скрыта и вне Tab-порядка
+    await act(async () => {
+      const e = new win.Event('focusout', { bubbles: true, cancelable: true });
+      (e as unknown as { relatedTarget: unknown }).relatedTarget = doc.body;
+      menuBtn()!.dispatchEvent(e);
+    });
+    expect(menuBtn()!.disabled, '«⋮» осталась видимой после ухода фокуса из строки').toBe(true);
+    expect(menuWrap()!.style.opacity, 'скрытая «⋮» не вернула opacity 0').toBe('0');
+  });
+
   it('Shift+F10: то же меню с якорем «⋮»', async () => {
     const menuSpy = vi.fn();
     const row = await render({ onMenuOpen: menuSpy });

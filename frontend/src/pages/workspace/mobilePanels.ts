@@ -76,10 +76,14 @@ export interface MobilePanelDeps {
 // mobileBodies/broadcast) и сессионные plan/agents/context (W1C,
 // mobileBodies/session — одно тело на обе области: проектную ветку рисует
 // реестр K2, личную — хост ChatsPage).
+// J (фича b2655510, возврат доступа, вариант 1): 'overview' — псевдоключ
+// «Обзора проекта» в шторке (как __tools__): в WORKSPACE_KEYS (десктопный
+// набор) НЕ входит — десктоп не трогаем, в набор взрослого проекта ключ
+// добавляется вручную в projectEntries (пункт ниже)
 export const MOBILE_BODY_KEYS: readonly string[] = [
   'files', 'tasks', 'changes', 'skills', 'graph', 'arch', 'knowledge', 'docs',
   'dossiers', 'chatContext', 'terminal', 'preview', 'notes', 'video',
-  'plan', 'agents', 'context', PROJECT_SHEET_TOOLS,
+  'plan', 'agents', 'context', 'overview', PROJECT_SHEET_TOOLS,
 ];
 
 // Ключи-модалки: тело — прежняя модалка меню «⋯ Ещё» (тот же гейт isAvailable).
@@ -175,6 +179,19 @@ function projectEntries(scope: Extract<MobilePanelScope, { kind: 'project' }>, d
     presentation: presentationOf(k),
     ...(offlineReason && FILE_GROUP_KEYS.includes(k) ? { unavailableReason: offlineReason } : {}),
   }));
+  // J (фича b2655510, возврат доступа, вариант 1): «Обзор проекта» — панель
+  // в шторке («Панели» в шапке проекта и каталог «Все панели»; сегмент «Обзор»
+  // НЕ возвращается — п.5 утверждён, онбординг-карточки не дублируются: в
+  // «Чатах» они первые, шаг E, Q1=А). Псевдоключ, как __tools__: в WORKSPACE_KEYS
+  // не входит (десктопный набор не меняется), матрицу и снимок не проходит —
+  // добавляется в набор ВЗРОСЛОГО проекта явно: детского ключа в снимке нет
+  // (default-deny), у ребёнка сводки по задачам и чатам показывать нечего.
+  // Порядок: после базовых ключей — первый разрешённый (keys[0]) не меняется,
+  // дефолт возврата resolveSheetPanel (К4) остаётся прежним
+  if (!scope.childSurface) {
+    out.push({ key: 'overview', group: 'project', onRail: false, presentation: 'sheet', title: 'Обзор проекта' });
+  }
+
   // Детский снимок (ADR-041, ред. 8): строки plugin:* и псевдоключ «Инструменты»
   // добавляются ПОСЛЕ childWorkspaceKeys, поэтому без проверки снимка обходили бы
   // его: снимок фильтрует только ключи реестра, а маркер pluginPanels в детский

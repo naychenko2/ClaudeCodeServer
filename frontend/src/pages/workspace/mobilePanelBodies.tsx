@@ -41,6 +41,8 @@ import { projectLibraryBody } from './mobileBodies/project';
 import { BroadcastBody } from './mobileBodies/broadcast';
 import { sessionPanelBody, type SessionPanelBodyKey } from './mobileBodies/session';
 import { personalSoundBody } from './mobileBodies/personal';
+// J (фича b2655510, возврат доступа): тело «Обзора проекта» — шов mobileBodies
+import { ProjectOverviewBody, type OverviewNav } from './mobileBodies/overview';
 import { isSubsystemEnabled } from '../../lib/subsystems';
 import type { SessionArtifacts } from '../../hooks/useSessionArtifacts';
 
@@ -98,6 +100,11 @@ export interface MobileBodyCtx {
   setSkillsData: (d: SkillsData | null) => void;
   // Тело панели плагина по динамическому ключу plugin:* (собирает хост)
   pluginFrames?: Record<string, ReactNode>;
+  // Выходы из панели «Обзор проекта» (J, вариант 1): колбэки хозяина — тапы
+  // по чатам/задачам/фичам и смена панели в шторке. Собирает ТОЛЬКО проектный
+  // хост (WorkspacePage): личный набор ключ 'overview' не выдаёт, ChatsPage
+  // его не передаёт — тело без колбэков не рисуется
+  overviewNav?: OverviewNav;
   // Рендер вклада слота workspace-panel-def (characters/voices): тело рисует
   // подсистема, хост передаёт контекст слота
   defRender: (key: string) => ReactNode;
@@ -299,6 +306,10 @@ export const MOBILE_BODIES: Record<string, Body> = {
     projectId: ctx.project.id, sessionId: ctx.session?.id ?? null,
     isMobile: true, onClose: ctx.closeSheet,
   }),
+  // J (фича b2655510, возврат доступа, вариант 1): «Обзор проекта» — панель
+  // в шторке (п.5 не отменяем: сегментов «Обзор» нет, онбординг живёт в «Чатах»).
+  // Данные подписаны самим телом (при открытии панели), выходы — ctx.overviewNav
+  overview: (ctx) => <ProjectOverviewBody project={ctx.project} nav={ctx.overviewNav} />,
   // Псевдоключ «Инструменты» (PROJECT_SHEET_TOOLS): у панели нет своей записи в
   // реестре — это экран из каталога, а не панель рельса
   [PROJECT_SHEET_TOOLS]: (ctx) => (

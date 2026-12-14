@@ -64,6 +64,10 @@ function titleFor(entry: MobilePanelEntry | undefined, k: string): string {
 const SHEET_SCREEN_TITLES: Partial<Record<string, string>> = {
   graph: 'Граф кода',
   [PROJECT_SHEET_TOOLS]: 'Инструменты',
+  // J (фича b2655510, возврат доступа): у псевдоключа 'overview' нет меты
+  // реестра панелей (в WORKSPACE_KEYS не входит) — без этой записи шапка
+  // рисовала бы сырой ключ вместо «Обзор проекта»
+  overview: 'Обзор проекта',
 };
 // E (фича b2655510, Q3): 'team' исключён — «Команда» секция проекта, в шторке её тела нет
 const SHEET_SCREEN_KEYS: readonly string[] = ['skills', 'graph', 'arch', 'preview', PROJECT_SHEET_TOOLS];

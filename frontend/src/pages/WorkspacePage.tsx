@@ -1518,7 +1518,10 @@ const windowWidth = useWindowWidth();
   const featureIndex = useFeaturesIndex(project.id);
   // E (п.5): данные «Обзора» (ожидающие чаты, задачи с ожиданием, дефекты) удалены
   // вместе с секцией — список недавних чатов и «Ждёт вас» с телефона заменены
-  // сегментами и кнопкой «Панели» (решение Андрея, таблица 7.5 разреза)
+  // сегментами и кнопкой «Панели» (решение Андрея, таблица 7.5 разреза).
+  // J (вариант 1): доступ к сводке возвращён ПАНЕЛЬЮ в шторке 'overview' —
+  // данные подписывает тело панели (mobileBodies/overview.tsx) при её открытии,
+  // страница их не тянет; сегмент «Обзор» не возвращается (п.5 не отменяем)
 
   // Переключение секции взрослого: сегмент меняет содержимое на месте (стек не растёт).
   // leftTab синхронизируется: «Чаты» → 'sessions', «Задачи» → 'tasks' — центр
@@ -1658,6 +1661,30 @@ const windowWidth = useWindowWidth();
       },
       closeSheet: () => setPanelSheetOpen(false),
       enterTools: () => setLeftTab('tools'),
+      // J (фича b2655510, возврат доступа, вариант 1): выходы из панели
+      // «Обзор проекта» — колбэки мастера (onOpenTask/onOpenChat/onOpenFeature/
+      // onPanel/onAllPanels), адаптированные к шторке: уходы в чат/задачу/
+      // страницу фичи ЗАКРЫВАЮТ шторку (переход на новый экран), openPanel
+      // меняет панель в той же шторке, openAllPanels открывает каталог
+      overviewNav: {
+        openTask: t => { setPanelSheetOpen(false); setLeftTab('tasks'); handleSelectTask(t); },
+        openChat: s => { setPanelSheetOpen(false); handleSelectSession(s); },
+        openFeature: fid => {
+          setPanelSheetOpen(false);
+          setOpenFeatureId(fid);
+          navReplace({ screen: 'project', project, view: 'sidebar', file: null, task: null, feature: fid });
+        },
+        openPanel: k => {
+          // П6: «История решений» — экран, а не панель шторки
+          if (k === 'dossiers') { openDossierScreen(null); return; }
+          setSheetPanel(k);
+          setPanelSheet(project.id, { panel: k });
+          setSheetMode('panel');
+          setPanelSheetOpen(true);
+        },
+        openAllPanels: () => openPanelSheet({ all: true }),
+        openSection: s => { setPanelSheetOpen(false); handleSectionSwitch(s); },
+      },
     };
     const body = MOBILE_BODIES[key];
     if (body) return body(ctx);

@@ -24,6 +24,18 @@ public sealed class SplitMountPolicyTests
     private static readonly SplitMountContext Ctx =
         new(StandRoot, ProfilesRoot, ProjectRoot, SocketDir, ClaudeBinary, StubScript, OpencodeConfig);
 
+    // Тот же стенд в форме Windows: политика лексическая и сверяет чужие хостовые строки,
+    // поэтому диск-префикс проверяется на любой ОС раннера (bd2ce99b п.9). Пути не трогают ФС.
+    private const string WinStandRoot = @"C:\stand";
+    private static readonly SplitMountContext WinCtx = new(
+        WinStandRoot,
+        @"C:\stand\profiles",
+        @"C:\stand\projects\chat-1",
+        @"C:\stand\sockets\owner\s-abc123def456",
+        @"C:\stand\bin\claude",
+        @"C:\stand\bin\split-claude-stub.mjs",
+        @"C:\stand\config\opencode");
+
     private static readonly SplitHostRole[] Roles = [SplitHostRole.Outer, SplitHostRole.Inner];
 
     // Запрещённые обеим ролям наборы docker-аргументов (разрез §4.3, У8/У9)
@@ -342,22 +354,53 @@ public sealed class SplitMountPolicyTests
                 "таблица внутренней роли собирается по профилю владельца");
     }
 
-    [Theory]
-    [InlineData(@"C:\profiles\owner:/profile", "диск-префикс")]
-    [InlineData("a:/x", "относительных")]
-    public void ДисковаяБукваВТома_ЯвныйОтказ(string spec, string formWord)
+    [Fact]
+    public void ОтносительнаяХостЧастьВТома_Отказ()
     {
-        // Windows-путь «C:\...» (RP-1r): раньше первое двоеточие отдавало хосту «C»
-        // и давало ложный отказ «путь не абсолютен»; теперь форма запрещена явно.
-        // RP-1t п.8: «a:/x» диск-префиксом не называется — уточнённый отказ называет
-        // причину (хост-часть «не абсолютна») и каждую форму своим именем: и диск-префикс,
-        // и относительный путь
+        // RP-1t п.8: «a:/x» диск-префиксом не называется — у него нет второго двоеточия,
+        // поэтому разделитель host/container не определяется, а хост-часть не абсолютна.
+        // Отказ называет причину и форму своим именем.
+        const string spec = "a:/x";
         var refusal = SplitMountPolicy.CheckDockerArgs(
             ["-v", spec], SplitHostRole.Inner, Ctx, Owner);
         refusal.Should().NotBeNull("неабсолютная хост-часть в спецификаторе тома — отказ (У9)");
         refusal.Should().Contain("не абсолютна", "отказ называет причину: хост-часть не абсолютна");
-        refusal.Should().Contain(formWord, "отказ называет форму своим именем (RP-1t п.8)");
+        refusal.Should().Contain("относительных", "отказ называет форму своим именем (RP-1t п.8)");
         refusal.Should().Contain(spec, "отказ повторяет полученный спецификатор");
+    }
+
+    [Fact]
+    public void ДискПрефиксWindows_ШтатныйТом()
+    {
+        // bd2ce99b п.9: на Windows любой штатный том строится от хостового пути с
+        // диск-префиксом («C:\...»), а прежний разбор принимал первое двоеточие за границу
+        // host/container и отвергал КАЖДЫЙ том — на Windows-раннере, при зелёном Linux-CI.
+        // Теперь «X:\»/«X:/» — часть хостовой части, разделитель ищется после неё.
+        var project = $@"{WinCtx.ProjectRoot}:/work";
+        SplitMountPolicy.CheckDockerArgs(["-v", project], SplitHostRole.Outer, WinCtx, Owner)
+            .Should().BeNull("windows-путь внутри корня стенда — штатный том таблицы (У9)");
+
+        // Обе роли целиком: спецификаторы собираются из самой таблицы, каким бы разделителем
+        // Path.Combine ни склеил профиль (на Linux — «/»), разбор обязан их принять.
+        foreach (var role in Roles)
+            foreach (var mount in SplitMountPolicy.AllowedMounts(role, WinCtx, Owner))
+                SplitMountPolicy.CheckDockerArgs(
+                        ["-v", $"{mount.HostPath}:{mount.ContainerPath}{(mount.ReadOnly ? ":ro" : "")}"],
+                        role, WinCtx, Owner)
+                    .Should().BeNull($"том {mount.ContainerPath} роли {role} — из таблицы (OC-2A1)");
+
+        // Прежние отказы сохранены: путь вне корня стенда и том сверх таблицы.
+        SplitMountPolicy.CheckDockerArgs(
+                ["-v", @"C:\profiles\owner:/profile"], SplitHostRole.Inner, WinCtx, Owner)
+            .Should().NotBeNull("хост-путь вне корня стенда — отказ (У9)");
+        SplitMountPolicy.CheckDockerArgs(
+                ["-v", $@"{WinStandRoot}\scratch:/scratch"], SplitHostRole.Outer, WinCtx, Owner)
+            .Should().NotBeNull("том вне таблицы роли — отказ (OC-2A1)");
+
+        // Корень сравнивается сегментами: чужой диск не «склеивается» с корнем стенда.
+        SplitMountPolicy.CheckDockerArgs(
+                ["-v", @"D:\stand\projects\chat-1:/work"], SplitHostRole.Outer, WinCtx, Owner)
+            .Should().NotBeNull("другой диск — не корень стенда (У9)");
     }
 
     [Fact]

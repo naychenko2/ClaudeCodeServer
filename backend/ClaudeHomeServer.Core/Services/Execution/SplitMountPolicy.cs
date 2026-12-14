@@ -196,17 +196,27 @@ public static class SplitMountPolicy
         if (spec.Contains(DockerSocketPath, StringComparison.Ordinal))
             return $"Сокет движка контейнеров ({DockerSocketPath}) не монтируется ни одной роли (У9)";
 
+        // Разделитель host/container — двоеточие ПОСЛЕ диск-префикса Windows, если он есть
+        // (bd2ce99b п.9): «C:\stand\proj:/work» отдаёт хосту «C:\stand\proj», а не «C».
+        // Диск-префиксом считается только «X:\» или «X:/» и только при наличии второго
+        // двоеточия: у относительного вида «a:/x» его нет, и он остаётся прежним отказом
+        // «хост-часть не абсолютна» (RP-1t п.8) — разбор не смягчает эту форму.
         var colon = spec.IndexOf(':');
+        if (IsWindowsDriveRooted(spec))
+        {
+            var next = spec.IndexOf(':', 2);
+            if (next > 0) colon = next;
+        }
         if (colon <= 0)
             return $"Спецификатор тома «{spec}» неразбираем: нужен вид host:container[:ro]";
 
-        // Одна буква перед первым двоеточием — хост-часть не абсолютна: сюда входят и
-        // диск-префиксы Windows («C:\...», RP-1r: разбор отдал бы хосту «C» и выдал ложный
-        // отказ «путь не абсолютен»), и относительные виды вроде «a:/x» (RP-1t п.8: форма
-        // «a:/x» диск-префиксом не называется). Форма явно запрещена: хостовые пути пары
-        // абсолютные и лежат внутри корня стенда
+        // Одна буква перед первым двоеточием без диск-префикса — хост-часть не абсолютна:
+        // сюда доходит относительный вид «a:/x» (RP-1t п.8: диск-префиксом он не называется,
+        // второго двоеточия у него нет). Windows-путь с диск-префиксом сюда не попадает:
+        // его разделитель найден выше. Хостовые пути пары абсолютные и лежат внутри корня
+        // стенда — относительная форма запрещена
         if (colon == 1 && char.IsAsciiLetter(spec[0]))
-            return $"Спецификатор тома «{spec}»: хост-часть «{spec[0]}» перед первым двоеточием не абсолютна — форма запрещена и для Windows-диск-префикса («C:\\...»), и для относительных путей («a:/x»): хостовый путь пары абсолютный внутри корня стенда (У9)";
+            return $"Спецификатор тома «{spec}»: хост-часть «{spec[0]}» перед первым двоеточием не абсолютна — форма относительных путей («a:/x») запрещена: хостовый путь пары абсолютный внутри корня стенда (У9)";
 
         var host = spec[..colon];
         if (CheckMountPath(host, role, ctx, ownerId) is { } pathRefusal)
@@ -278,7 +288,7 @@ public static class SplitMountPolicy
     private static string? CheckMountPath(
         string hostPath, SplitHostRole role, SplitMountContext ctx, string ownerId)
     {
-        if (string.IsNullOrWhiteSpace(hostPath) || !Path.IsPathFullyQualified(hostPath))
+        if (string.IsNullOrWhiteSpace(hostPath) || !IsFullyQualifiedHostPath(hostPath))
             return $"Путь тома «{hostPath}» должен быть абсолютным";
 
         var segments = Split(hostPath);
@@ -359,6 +369,23 @@ public static class SplitMountPolicy
         }
         return segments;
     }
+
+    // Абсолютность хостового пути. Path.IsPathFullyQualified знает только пути текущей ОС,
+    // поэтому диск-префикс Windows («C:\...», «C:/...») признаётся абсолютным в любом разборе:
+    // политика сверяет чужие хостовые строки и не должна зависеть от ОС раннера (bd2ce99b п.9:
+    // на Windows любой штатный том строился от пути с диск-префиксом и получал ложный отказ,
+    // Linux-CI молчал). Ложного принятия нет: путь по-прежнему обязан лежать СТРОГО внутри
+    // корня стенда, а сегмент «C:» не совпадёт с корнем иной формы.
+    private static bool IsFullyQualifiedHostPath(string path) =>
+        Path.IsPathFullyQualified(path) || IsWindowsDriveRooted(path);
+
+    // «X:\» или «X:/» — начало абсолютного Windows-пути: первое двоеточие здесь часть
+    // хостовой части, а не граница host:container (разбор «C:\...:/work» и «a:/x» различает).
+    private static bool IsWindowsDriveRooted(string path) =>
+        path.Length >= 3
+        && char.IsAsciiLetter(path[0])
+        && path[1] == ':'
+        && (path[2] == '\\' || path[2] == '/');
 
     // path внутри base (или равен ему)
     private static bool IsUnder(List<string> path, List<string> @base) =>

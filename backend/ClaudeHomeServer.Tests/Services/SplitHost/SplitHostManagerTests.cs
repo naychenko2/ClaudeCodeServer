@@ -170,6 +170,30 @@ public sealed class SplitHostManagerTests
     }
 
     [Fact]
+    public void ВнутреннийClaude_ИзКопииСтенда()
+    {
+        // У9: внутренняя роль исполняет сверенную по SHA-256 копию бинарника из корня стенда,
+        // примонтированную к /opt/claude (SplitMountPolicy.ClaudeContainerPath), а не «claude»
+        // из PATH образа: путь в argv docker exec — ровно /opt/claude. Мутация
+        // SplitHostOptions.InnerCommand → "claude" красит ровно этот тест — до него возврат
+        // имени из PATH не краснил ничего (bd2ce99b п.1).
+        using var stand = new SplitHostTestStand();
+        var manager = new SplitHostManager(
+            Options(stand), new FakeSplitDocker(), new FakeSplitInnerFactory(), new FakePeerReader(OwnerPeer()));
+        var request = Request();
+        var plan = manager.BuildPlan(request);
+
+        var exec = manager.BuildInnerExecArgs(plan, request.Launch);
+        var container = exec.ToList().IndexOf(plan.InnerName);
+        container.Should().BeGreaterThan(0, "argv exec несёт имя внутреннего контейнера");
+
+        exec[container + 1].Should().Be("/opt/claude",
+            "исполняется копия бинарника, примонтированная к /opt/claude, а не бинарник образа из PATH");
+        exec.Skip(container + 2).Should().Equal(ReferenceArgs,
+            "аргументы хода идут после пути бинарника");
+    }
+
+    [Fact]
     public async Task МаунтМимоТаблицы_Отказ()
     {
         // Том, которого нет в таблице роли (хоть и внутри корня стенда), — отказ ДО запуска:

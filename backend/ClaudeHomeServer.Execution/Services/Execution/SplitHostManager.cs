@@ -10,11 +10,11 @@ using ClaudeHomeServer.Protocol;
 
 namespace ClaudeHomeServer.Services.Execution;
 
-// Менеджер пары контейнеров на сессию (OC-ISO, OC-2A0; рабочая раскладка Х разреза aa50c917
-// §2.1 пока не решена — топологию подтверждает OC-2A1). Одна точка сборки argv обеих ролей:
-// готовый набор флагов сверяется SplitMountPolicy.CheckDockerArgs, argv и окружение внутреннего
-// Claude — SplitLaunchPolicy.Check, и всё это ДО первого процесса: отказ — SplitHostRefusedException
-// и ноль запусков. Docker в этом шаге — двойник (интерфейсы ниже), реальные образы и корни — OC-2A1.
+// Менеджер пары контейнеров на сессию (OC-ISO, OC-2A0; раскладка Х подтверждена отчётом OC-1A
+// и закреплена OC-2A1). Одна точка сборки argv обеих ролей: готовый набор флагов сверяется
+// SplitMountPolicy.CheckDockerArgs, argv и окружение внутреннего Claude — SplitLaunchPolicy.Check,
+// и всё это ДО первого процесса: отказ — SplitHostRefusedException и ноль запусков. Docker в этом
+// шаге — двойник (интерфейсы ниже); реальные образы, корни и артефакты стенда — OC-2D.
 //
 // Доверие. Наружная сторона (заглушка claude в контейнере OpenCode) недоверенна: она шлёт в мост
 // только кадры stdin и EOF (SplitBridgeOps), а к сокету сессии допускается лишь по учётным данным
@@ -215,25 +215,64 @@ public sealed class SplitHostManager : ISplitHostLauncher, IAsyncDisposable
             throw new SplitHostRefusedException(
                 "Путь сокета сессии длиннее потолка Unix-сокета — сократите SplitHostOptions.SocketRoot");
 
-        var context = new SplitMountContext(stand, profiles, project);
+        // Артефакты стенда (OC-2A1): копия бинарника Claude, заглушка наружной стороны и конфиг
+        // OpenCode. Все три обязаны лежать СТРОГО внутри корня стенда (У9): файл из домашнего
+        // каталога или боевого data/ в контейнер не поедет. Бинарник сверяется по SHA-256 до
+        // docker run — контейнер исполняет ровно проверенную копию.
+        var binary = RealPath(_options.ClaudeBinaryPath, "копия бинарника Claude");
+        EnsureStrictlyBelow(binary, stand, "копия бинарника Claude");
+        VerifyClaudeBinary(binary);
+        var stub = RealPath(_options.StubScriptPath, "заглушка наружной стороны");
+        EnsureStrictlyBelow(stub, stand, "заглушка наружной стороны");
+        if (!File.Exists(stub))
+            throw new SplitHostRefusedException(
+                $"Заглушка наружной стороны «{stub}» не найдена — наружная роль не соберётся");
+        var config = RealPath(_options.OpencodeConfigDir, "конфиг OpenCode");
+        EnsureStrictlyBelow(config, stand, "конфиг OpenCode");
+        if (!Directory.Exists(config))
+            throw new SplitHostRefusedException(
+                $"Каталог конфига OpenCode «{config}» не найден — наружная роль не соберётся");
 
-        // Таблица §2.1 — единственный источник маунтов; политика сверяет её же по каноническим
-        // путям повторно (Filter варьирует, источник — AllowedMounts). Симлинк внутри корня,
-        // выносящий путь наружу, отвергается здесь, потому что после канонизации путь уже вне
-        // границы профиля/корня.
-        var projectMount = CanonicalMount(SplitMountPolicy.AllowedMounts(SplitHostRole.Outer, context, ownerId).Single());
-        var profileMount = CanonicalMount(SplitMountPolicy.AllowedMounts(SplitHostRole.Inner, context, ownerId).Single());
-        if (SplitMountPolicy.CheckMount(projectMount, SplitHostRole.Outer, context, ownerId) is { } projectRefusal)
-            throw new SplitHostRefusedException(projectRefusal);
-        if (SplitMountPolicy.CheckMount(profileMount, SplitHostRole.Inner, context, ownerId) is { } profileRefusal)
-            throw new SplitHostRefusedException(profileRefusal);
+        var context = new SplitMountContext(stand, profiles, project, socketDir, binary, stub, config);
+
+        // Таблица ролей — единственный источник томов пары (OC-2A1); каждый маунт сверяется
+        // CheckMount по КАНОНИЧЕСКОМУ пути (симлинк, выносящий путь из корня, отвергается здесь),
+        // а в argv идёт путь таблицы: набор томов остаётся ровно таблицей.
+        var outerMounts = CheckedMounts(SplitHostRole.Outer, context, ownerId);
+        var innerMounts = CheckedMounts(SplitHostRole.Inner, context, ownerId);
 
         return new SplitHostPlan(
             ownerId, sessionId, request.SessionKey, uid,
             ContainerName(SplitHostRole.Outer, ownerId, sessionId),
             ContainerName(SplitHostRole.Inner, ownerId, sessionId),
             socketDir, socketPath,
-            NewNonce(), context, projectMount, profileMount, profileDir);
+            NewNonce(), context, outerMounts, innerMounts, profileDir);
+    }
+
+    // Копия бинарника Claude сверяется по SHA-256 до docker run (У9): другой файл или отсутствие
+    // файла — отказ, а не запуск «чего нашлось». Значение сверки — SplitHostOptions.ClaudeBinarySha256.
+    private void VerifyClaudeBinary(string path)
+    {
+        var expected = _options.ClaudeBinarySha256?.Trim().ToLowerInvariant() ?? "";
+        if (expected.Length != 64 || !expected.All(Uri.IsHexDigit))
+            throw new SplitHostRefusedException(
+                "SHA-256 копии бинарника Claude не задана (SplitHostOptions.ClaudeBinarySha256 — 64 hex)");
+
+        string actual;
+        try
+        {
+            using var stream = File.OpenRead(path);
+            actual = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            throw new SplitHostRefusedException(
+                $"Копия бинарника Claude «{path}» не читается — внутренняя роль не запустится (У9)");
+        }
+
+        if (!string.Equals(actual, expected, StringComparison.Ordinal))
+            throw new SplitHostRefusedException(
+                "SHA-256 копии бинарника Claude не совпадает с SplitHostOptions.ClaudeBinarySha256 (У9): запуск копии из корня стенда запрещён");
     }
 
     /// <summary>
@@ -245,8 +284,8 @@ public sealed class SplitHostManager : ISplitHostLauncher, IAsyncDisposable
     internal IReadOnlyList<string> BuildDockerRunArgs(SplitHostRole role, SplitHostPlan plan)
     {
         IReadOnlyList<SplitMount> mounts = role == SplitHostRole.Outer
-            ? [plan.ProjectMount]
-            : [plan.ProfileMount];
+            ? plan.OuterMounts
+            : plan.InnerMounts;
         var flags = new List<string>
         {
             "--name", role == SplitHostRole.Outer ? plan.OuterName : plan.InnerName,
@@ -272,7 +311,9 @@ public sealed class SplitHostManager : ISplitHostLauncher, IAsyncDisposable
             "--label", $"ccs.split.session={plan.SessionId}",
             "--label", $"ccs.split.owner-pid={Environment.ProcessId.ToString(CultureInfo.InvariantCulture)}",
             "--label", $"ccs.split.instance={_instanceId}",
-            "--workdir", role == SplitHostRole.Outer ? "/work" : "/profile",
+            "--workdir", role == SplitHostRole.Outer
+                ? SplitMountPolicy.ProjectContainerPath
+                : SplitMountPolicy.ProfileContainerPath,
         ]);
         foreach (var mount in mounts)
             flags.AddRange(["-v", $"{mount.HostPath}:{mount.ContainerPath}{(mount.ReadOnly ? ":ro" : "")}"]);
@@ -298,7 +339,7 @@ public sealed class SplitHostManager : ISplitHostLauncher, IAsyncDisposable
         // Копия в изменяемый словарь: BuildEnv отдаёт только чтение, а CLAUDE_CONFIG_DIR
         // менеджер выставляет сам из того же контекста, что и маунт профиля.
         var env = new Dictionary<string, string>(SplitLaunchPolicy.BuildEnv(launch.ServerEnv), StringComparer.Ordinal);
-        var profileContainerPath = plan.ProfileMount.ContainerPath;
+        var profileContainerPath = SplitMountPolicy.ProfileContainerPath;
         if (env.TryGetValue(SplitLaunchPolicy.ConfigDirKey, out var dir) &&
             !string.Equals(dir, profileContainerPath, StringComparison.Ordinal))
             throw new SplitHostRefusedException(
@@ -491,6 +532,24 @@ public sealed class SplitHostManager : ISplitHostLauncher, IAsyncDisposable
         return mount with { HostPath = host };
     }
 
+    // Таблица роли (OC-2A1) — единственный источник томов: каждый маунт проверяется политикой
+    // по КАНОНИЧЕСКОМУ пути до сборки argv (симлинк, ведущий из корня стенда наружу, —
+    // отказ), а в argv кладётся путь таблицы: набор томов остаётся ровно AllowedMounts.
+    private static IReadOnlyList<SplitMount> CheckedMounts(
+        SplitHostRole role, SplitMountContext ctx, string ownerId)
+    {
+        var mounts = SplitMountPolicy.AllowedMounts(role, ctx, ownerId);
+        var result = new List<SplitMount>(mounts.Count);
+        foreach (var mount in mounts)
+        {
+            var canonical = CanonicalMount(mount);
+            if (SplitMountPolicy.CheckMount(canonical, role, ctx, ownerId) is { } refusal)
+                throw new SplitHostRefusedException(refusal);
+            result.Add(mount);
+        }
+        return result;
+    }
+
     // Имя контейнера: читаемая часть (владелец/сессия) плюс короткий хеш ключа — имена разных
     // владельцев с одинаковыми именами чатов не схлопываются даже после санитизации.
     internal static string ContainerName(SplitHostRole role, string ownerId, string sessionId)
@@ -534,8 +593,8 @@ public sealed class SplitHostManager : ISplitHostLauncher, IAsyncDisposable
         string SocketPath,
         string Nonce,
         SplitMountContext Mounts,
-        SplitMount ProjectMount,
-        SplitMount ProfileMount,
+        IReadOnlyList<SplitMount> OuterMounts,
+        IReadOnlyList<SplitMount> InnerMounts,
         string ProfileDir);
 
     /// <summary>Запущенная пара: stdio внутреннего Claude и жизненный цикл.</summary>

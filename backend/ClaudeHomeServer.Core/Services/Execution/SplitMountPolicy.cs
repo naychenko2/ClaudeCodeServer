@@ -1,11 +1,13 @@
 namespace ClaudeHomeServer.Services.Execution;
 
-// Маунты и флаги docker пары split-host (OC-ISO, разрез §2.2 У5/У8/У9, §4.3). Argv
-// контейнеров собирает в одной точке менеджер пары (OC-2A) по таблице ролей; политика
-// сверяет собранный набор: флаг не из таблицы, путь вне корня стенда, профиль не своей
-// роли — отказ ДО docker run. Сокет движка, --privileged, --pid=host, --network=host,
-// ports и --add-host в таблицу не входят, поэтому запрещены обеим ролям; профиль
-// Claude — только внутренней, и по владельцу.
+// Маунты и флаги docker пары split-host (OC-ISO, разрез §2.2 У5/У8/У9, §4.3). Топология (Х)
+// подтверждена ревизией прототипа (OC-1A, §6) и закреплена шагом OC-2A1: брокер на хосте,
+// каталог сокета — только наружной роли, внутренняя получает копию бинарника Claude из корня
+// стенда. Argv контейнеров собирает в одной точке менеджер пары (OC-2A0) по таблице ролей;
+// политика сверяет собранный набор: флаг не из таблицы, путь вне корня стенда, том сверх
+// таблицы роли, профиль не своей роли — отказ ДО docker run. Сокет движка, --privileged,
+// --pid=host, --network=host, ports и --add-host в таблицу не входят, поэтому запрещены
+// обеим ролям; профиль Claude — только внутренней, и по владельцу.
 
 /// <summary>Роль контейнера пары: Outer — наружный (OpenCode), Inner — внутренний (Claude).</summary>
 public enum SplitHostRole
@@ -18,14 +20,41 @@ public enum SplitHostRole
 public sealed record SplitMount(string HostPath, string ContainerPath, bool ReadOnly);
 
 /// <summary>
-/// Контекст маунтов: корень стенда и внутренние каталоги. Всё, что стенд монтирует, живёт
-/// внутри <see cref="StandRoot"/>: корень стенда — не боевой <c>data/</c> и не домашний
-/// каталог.
+/// Контекст маунтов: корень стенда, внутренние каталоги и артефакты стенда (каталог сокета
+/// сессии, копия бинарника Claude, заглушка наружной стороны, конфиг OpenCode). Всё, что стенд
+/// монтирует, живёт внутри <see cref="StandRoot"/>: корень стенда — не боевой <c>data/</c> и не
+/// домашний каталог. Каталог сокета — на сессию (У3): в контекст его подставляет менеджер пары
+/// (OC-2A0) из <c>SplitHostOptions.SocketRoot</c>.
 /// </summary>
-public sealed record SplitMountContext(string StandRoot, string ProfilesRoot, string ProjectRoot);
+public sealed record SplitMountContext(
+    string StandRoot,
+    string ProfilesRoot,
+    string ProjectRoot,
+    string SocketDir,
+    string ClaudeBinaryPath,
+    string StubScriptPath,
+    string OpencodeConfigDir);
 
 public static class SplitMountPolicy
 {
+    /// <summary>Контейнерный путь проекта наружной роли.</summary>
+    public const string ProjectContainerPath = "/work";
+
+    /// <summary>Контейнерный путь профиля владельца внутренней роли.</summary>
+    public const string ProfileContainerPath = "/profile";
+
+    /// <summary>Контейнерный путь каталога сокета сессии: только наружная роль (Х, У3).</summary>
+    public const string SocketContainerPath = "/wire";
+
+    /// <summary>Контейнерный путь заглушки <c>claude</c> наружной стороны.</summary>
+    public const string StubContainerPath = "/opt/launch";
+
+    /// <summary>Контейнерный путь конфига OpenCode, который пишет сервер (У10).</summary>
+    public const string ConfigContainerPath = "/home/node/.config/opencode";
+
+    /// <summary>Контейнерный путь копии бинарника Claude: только внутренняя роль (У9).</summary>
+    public const string ClaudeContainerPath = "/opt/claude";
+
     /// <summary>
     /// Каталоги с ключами и учётками: не монтируются ни одной роли (образец —
     /// <c>AgentForbiddenPaths</c> DeviceAgent). Проверка идёт по всем сегментам пути,
@@ -34,7 +63,7 @@ public static class SplitMountPolicy
     /// ключ реестра «claude»/«claude-N» (LlmProviderRegistry, claude-profiles/{key}),
     /// подписки пула — «sub-{key}» (LlmProviderRegistry.ProfileDir("sub-"+key)),
     /// песочница — «default» или имя профиля хоста (DockerProcessRunner.RewriteProfileEnv):
-    /// точечных имён с точкой в начале здесь нет. Если OC-2A введёт новый генератор
+    /// точечных имён с точкой в начале здесь нет. Если OC-2A1 введёт новый генератор
     /// ключей — сверить согласование заново: при столкновении ключ с именем из списка
     /// маунт профиля отвергается (fail-closed), а не монтируется.
     ///
@@ -64,19 +93,23 @@ public static class SplitMountPolicy
     /// Флагов вне таблицы (<c>--privileged</c>, <c>--pid</c>, <c>-p</c>, <c>--add-host</c>,
     /// <c>--restart</c>, <c>--cap-add</c> и любые незнакомые, в том числе приписной формы
     /// <c>-p8080:80</c>) у пары нет — отказ. Семантику значений <c>--user</c>,
-    /// <c>--label</c>, <c>--name</c>, <c>--workdir</c> держит менеджер (OC-2A); политика
+    /// <c>--label</c>, <c>--name</c>, <c>--workdir</c> держит менеджер (OC-2A0); политика
     /// сверяет имена флагов, пути томов и значения сети/возможностей/привилегий.
     /// </summary>
     private static readonly IReadOnlyList<string> AllowedDockerFlags =
         ["--network", "--cap-drop", "--security-opt", "--user", "--label", "--name", "--workdir", "-v", "--volume"];
 
     /// <summary>
-    /// Таблица маунтов по ролям (разрез §2.1): наружной — только проект (RW); внутренней —
-    /// только профиль владельца с его историей Claude (RW). Сокет моста, секреты, боевой
-    /// <c>data/</c> и чужие профили не монтируются никому. Таблица — convenience-сборка
-    /// менеджера; фильтрует всё равно <see cref="CheckMount"/>.
+    /// Таблица маунтов по ролям сверх §2.1 (OC-2A1, топология Х по отчёту OC-1A):
+    /// наружной — проект (RW), каталог сокета сессии (RO), заглушка <c>claude</c> (RO) и
+    /// конфиг OpenCode, который пишет сервер (RO); внутренней — профиль владельца с его
+    /// историей Claude (RW) и копия бинарника Claude из корня стенда (RO, У9). Сокет
+    /// движка, секреты, боевой <c>data/</c>, чужие профили и код моста не монтируются
+    /// никому; каталог сокета не монтируется внутренней роли (во внутреннем нет кода
+    /// моста — отчёт OC-1A §6). Таблица — единственный источник томов менеджера пары
+    /// (OC-2A0): <see cref="CheckDockerArgs"/> отвергает и том сверх таблицы.
     ///
-    /// Контракт отказа (RP-1t п.5, для OC-2A): режимы расходятся осознанно. Таблицу
+    /// Контракт отказа (RP-1t п.5, для OC-2A0): режимы расходятся осознанно. Таблицу
     /// собирает код — нестрогий ownerId здесь ошибка программиста на точке сборки,
     /// <see cref="AllowedMounts"/> бросает <see cref="ArgumentException"/> ДО Path.Combine
     /// (fail-fast). <see cref="CheckMount"/> — барьер над ДАННЫМИ (собранным набором
@@ -87,7 +120,13 @@ public static class SplitMountPolicy
     public static IReadOnlyList<SplitMount> AllowedMounts(SplitHostRole role, SplitMountContext ctx, string ownerId)
     {
         if (role == SplitHostRole.Outer)
-            return [new SplitMount(ctx.ProjectRoot, "/work", false)];
+            return
+            [
+                new SplitMount(ctx.ProjectRoot, ProjectContainerPath, ReadOnly: false),
+                new SplitMount(ctx.SocketDir, SocketContainerPath, ReadOnly: true),
+                new SplitMount(ctx.StubScriptPath, StubContainerPath, ReadOnly: true),
+                new SplitMount(ctx.OpencodeConfigDir, ConfigContainerPath, ReadOnly: true),
+            ];
 
         // ownerId валидируется ДО Path.Combine: абсолютное значение отбрасывает ProfilesRoot,
         // составное строит путь за границей — таблица внутренней роли не собирается (У13).
@@ -97,7 +136,11 @@ public static class SplitMountPolicy
                 $"ownerId «{ownerId}» пустой/пробельный или не строгий один сегмент пути — профиль внутренней роли не собирается (У13)",
                 nameof(ownerId));
 
-        return [new SplitMount(Path.Combine(ctx.ProfilesRoot, ownerId), "/profile", false)];
+        return
+        [
+            new SplitMount(Path.Combine(ctx.ProfilesRoot, ownerId), ProfileContainerPath, ReadOnly: false),
+            new SplitMount(ctx.ClaudeBinaryPath, ClaudeContainerPath, ReadOnly: true),
+        ];
     }
 
     /// <summary>
@@ -145,10 +188,9 @@ public static class SplitMountPolicy
 
     // Спецификатор тома «host:container[:ro]»: хостовая часть — теми же правилами, что
     // у явного маунта; docker.sock в спецификаторе — отказ лексически, до всякого разбора.
-    // Разбирается ТОЛЬКО хостовая часть: контейнерный путь и режимы «:ro»/«:rw» политикой
-    // не проверяются (куда монтировать внутри контейнера — решение менеджера). Снятие «:rw»
-    // и проверка containerPath на сокет удалены как мёртвые (RP-1t п.1/п.2): containerPath —
-    // подстрока spec, проверка сырого spec выше — их суперсет, поэтому та ветка недостижима
+    // Затем том сверяется с таблицей роли (OC-2A1): том сверх таблицы — отказ ДО docker run,
+    // поэтому набор томов менеджера — ровно AllowedMounts(role, ctx, ownerId). Контейнерный
+    // путь и режим нужны именно для этой сверки (раньше они не разбирались как мёртвые).
     private static string? VolumeRefusalOf(string spec, SplitHostRole role, SplitMountContext ctx, string ownerId)
     {
         if (spec.Contains(DockerSocketPath, StringComparison.Ordinal))
@@ -167,13 +209,50 @@ public static class SplitMountPolicy
             return $"Спецификатор тома «{spec}»: хост-часть «{spec[0]}» перед первым двоеточием не абсолютна — форма запрещена и для Windows-диск-префикса («C:\\...»), и для относительных путей («a:/x»): хостовый путь пары абсолютный внутри корня стенда (У9)";
 
         var host = spec[..colon];
-        return CheckMountPath(host, role, ctx, ownerId);
+        if (CheckMountPath(host, role, ctx, ownerId) is { } pathRefusal)
+            return pathRefusal;
+
+        // Хвост «container[:ro|:rw]»: контейнерный путь обязателен и абсолютен, режим —
+        // «ro», «rw» или отсутствует (тогда rw). Иное — отказ, а не тихое приведение.
+        var tail = spec[(colon + 1)..];
+        var readOnly = false;
+        var modeColon = tail.LastIndexOf(':');
+        if (modeColon >= 0)
+        {
+            var mode = tail[(modeColon + 1)..];
+            tail = tail[..modeColon];
+            if (mode == "ro") readOnly = true;
+            else if (mode != "rw")
+                return $"Спецификатор тома «{spec}»: режим «{mode}» не «ro» и не «rw» — набор томов пары только из таблицы (OC-2A1)";
+        }
+        if (!tail.StartsWith('/'))
+            return $"Спецификатор тома «{spec}»: контейнерный путь «{tail}» должен быть абсолютным";
+
+        IReadOnlyList<SplitMount> table;
+        try
+        {
+            table = AllowedMounts(role, ctx, ownerId);
+        }
+        catch (ArgumentException)
+        {
+            // Нестрогий ownerId ловится и в CheckMountPath у профиля; до сюда доходит только
+            // том вне ProfilesRoot — таблицу внутренней роли собрать всё равно нельзя (У13)
+            return $"ownerId «{ownerId}» не строгий один сегмент пути — таблица томов роли {role} не собирается (У13)";
+        }
+
+        if (table.Any(m =>
+                string.Equals(m.HostPath, host, StringComparison.Ordinal) &&
+                string.Equals(m.ContainerPath, tail, StringComparison.Ordinal) &&
+                m.ReadOnly == readOnly))
+            return null;
+
+        return $"Том «{spec}» не из таблицы роли {role} (OC-2A1): набор томов пары — ровно SplitMountPolicy.AllowedMounts, лишний том запрещён (У5/У9)";
     }
 
     /// <summary>
     /// Проверка явного маунта (хостовый и контейнерный пути). <paramref name="ownerId"/> —
     /// владелец профиля для роли Inner: граница per-owner (У13) сверяется по нему.
-    /// Контракт отказа (RP-1t п.5, для OC-2A): возврат текста (null — набор допустим),
+    /// Контракт отказа (RP-1t п.5, для OC-2A0): возврат текста (null — набор допустим),
     /// не исключение — в отличие от <see cref="AllowedMounts"/>. ownerId проверяется
     /// лениво и только у хостовых путей под ProfilesRoot: там он определяет границу;
     /// для путей вне ProfilesRoot нестрогий ownerId на результат не влияет.
@@ -190,12 +269,12 @@ public static class SplitMountPolicy
     // только точный каталог её владельца (У13). ФИЛЬТР НЕ ЗАМЕНЯЕТ таблицу §2.1: он
     // отбраковывает заведомо запрещённое, но пропускает и каталоги, которых в таблице
     // нет (например, иной каталог стенда) — полный набор маунтов пары собирает менеджер
-    // (OC-2A) строго по таблице §2.1, фильтр — последний барьер, а не источник маунтов.
+    // (OC-2A0) строго по таблице (OC-2A1), фильтр — последний барьер, а не источник маунтов.
     //
     // Граница ЛЕКСИЧЕСКАЯ (RP-1 п.3): политика в ФС не ходит, поэтому симлинк внутри
     // корня стенда мог бы вынести путь наружу — отсутствие симлинков в корне и
     // канонизация путей (реальные пути вместо связанных) перед docker run ответственность
-    // менеджера пары (OC-2A): у него есть ФС, и argv он собирает из канонических путей
+    // менеджера пары (OC-2A0): у него есть ФС, и argv он собирает из канонических путей
     private static string? CheckMountPath(
         string hostPath, SplitHostRole role, SplitMountContext ctx, string ownerId)
     {

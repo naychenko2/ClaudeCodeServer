@@ -102,6 +102,10 @@ public sealed class SplitOrphanSweeperTests
         ProfilesRoot = "/stand/profiles",
         ProjectRoot = "/stand/projects/chat",
         SocketRoot = "/stand/sockets",
+        ClaudeBinaryPath = "/stand/bin/claude",
+        ClaudeBinarySha256 = new string('0', 64),
+        StubScriptPath = "/stand/bin/split-claude-stub.mjs",
+        OpencodeConfigDir = "/stand/config/opencode",
         OwnerUids = new Dictionary<string, int>(StringComparer.Ordinal) { ["owner"] = 1001 },
     };
 

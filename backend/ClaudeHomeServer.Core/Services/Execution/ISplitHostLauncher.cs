@@ -2,7 +2,7 @@ namespace ClaudeHomeServer.Services.Execution;
 
 // Шов пары контейнеров на сессию (OC-ISO, разрез §1.3): адаптер opencode-claude-agent
 // (вертикаль Llm, OC-2B) держит только этот контракт, а реализация (SplitHostManager —
-// менеджер пары, OC-2A) живёт в вертикали Execution. Шов нужен, потому что Llm ссылается
+// менеджер пары, OC-2A0) живёт в вертикали Execution. Шов нужен, потому что Llm ссылается
 // только на контракты ClaudeHomeServer.Services.Execution из Core, а не на сборку Execution
 // (сторож границ SubsystemBoundaryTests). Поток моста между заглушкой и слушателем пары
 // (кадры SplitBridgeProtocol) потребитель шва не видит: для адаптера пара — обычный stdio.
@@ -23,7 +23,7 @@ public interface ISplitHostLauncher
     /// отмена пришла до завершения подъёма, реализация обязана погасить уже поднятые
     /// контейнеры и сокет сессии и выбросить OperationCanceledException — полуребённой
     /// пары не остаётся и ключ сессии не занимает. Контракт исполняет SplitHostManager
-    /// (OC-2A); потребитель вправе считать отменённый StartAsync не запустившим сессию.
+    /// (OC-2A0); потребитель вправе считать отменённый StartAsync не запустившим сессию.
     /// </summary>
     Task<ISplitHostSession> StartAsync(SplitHostRequest request, CancellationToken cancellationToken = default);
 }
@@ -41,7 +41,7 @@ public interface ISplitHostLauncher
 /// сессии и пути маунтов, поэтому сессионная часть обязана быть безопасной для имени
 /// файла. Имена контейнеров, сокет и пути маунтов строятся из ключа и не должны
 /// пересекаться между владельцами. Формат проверяет при получении реализация
-/// (SplitHostManager, OC-2A); <see cref="SplitMountPolicy"/> независимо сверяет ownerId
+/// (SplitHostManager, OC-2A0); <see cref="SplitMountPolicy"/> независимо сверяет ownerId
 /// ещё раз перед сборкой маунтов внутренней роли.
 /// </summary>
 public sealed record SplitHostRequest(string OwnerId, string SessionKey, SplitLaunchRequest Launch);
@@ -62,7 +62,7 @@ public sealed class SplitHostRefusedException(string message) : Exception(messag
 /// идемпотентны — повторные вызовы, вызовы параллельно друг с другом и вызовы после
 /// уже вышедшего внутреннего процесса завершаются без исключения и без повторного
 /// «убийства» контейнеров; после первого завершённого вызова пара погашена. Контракт
-/// исполняет реализация (SplitHostManager, OC-2A).
+/// исполняет реализация (SplitHostManager, OC-2A0).
 /// </summary>
 public interface ISplitHostSession : IAsyncDisposable
 {

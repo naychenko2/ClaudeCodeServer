@@ -45,6 +45,10 @@ public sealed class SplitHostArgsGuardTests
         ProfilesRoot = stand.Profiles,
         ProjectRoot = projectRoot ?? stand.Project,
         SocketRoot = stand.Sockets,
+        ClaudeBinaryPath = stand.ClaudeBinary,
+        ClaudeBinarySha256 = stand.ClaudeBinarySha256,
+        StubScriptPath = stand.StubScript,
+        OpencodeConfigDir = stand.Config,
         OwnerUids = new Dictionary<string, int>(StringComparer.Ordinal) { [Owner] = 1001 },
         StopTimeout = TimeSpan.FromMilliseconds(100),
     };
@@ -105,17 +109,17 @@ public sealed class SplitHostArgsGuardTests
         var manager = Manager(Options(stand), new FakeSplitDocker());
         var plan = manager.BuildPlan(Request());
 
+        // Тома обеих ролей — ровно таблица SplitMountPolicy (OC-2A1): источник один, счёт и
+        // состав выводятся из неё, поэтому правка таблицы не ломает этот сторож по счёту.
         var outer = manager.BuildDockerRunArgs(SplitHostRole.Outer, plan);
-        var outerVolumes = Volumes(outer);
-        outerVolumes.Should().ContainSingle("наружной роли — только проект (таблица §2.1)");
-        outerVolumes[0].Should().Contain(plan.ProjectMount.HostPath + ":/work");
-        outerVolumes[0].Should().NotContain(plan.Mounts.ProfilesRoot);
+        SplitArgs.Volumes(outer).Should().BeEquivalentTo(
+            SplitMountPolicy.AllowedMounts(SplitHostRole.Outer, plan.Mounts, plan.OwnerId),
+            "наружной роли — ровно тома таблицы (OC-2A1)");
 
         var inner = manager.BuildDockerRunArgs(SplitHostRole.Inner, plan);
-        var innerVolumes = Volumes(inner);
-        innerVolumes.Should().ContainSingle("внутренней роли — только профиль владельца");
-        innerVolumes[0].Should().Contain($"{plan.ProfileDir}:/profile");
-        innerVolumes[0].Should().NotContain(plan.Mounts.ProjectRoot + ":");
+        SplitArgs.Volumes(inner).Should().BeEquivalentTo(
+            SplitMountPolicy.AllowedMounts(SplitHostRole.Inner, plan.Mounts, plan.OwnerId),
+            "внутренней роли — ровно тома таблицы (OC-2A1)");
     }
 
     public static TheoryData<SplitHostRole, string, string[]> ForbiddenInjection => new()
@@ -179,13 +183,5 @@ public sealed class SplitHostArgsGuardTests
         for (var i = 0; i + 1 < args.Count; i++)
             if (args[i] == flag && args[i + 1] == value) return true;
         return false;
-    }
-
-    private static List<string> Volumes(IReadOnlyList<string> args)
-    {
-        var volumes = new List<string>();
-        for (var i = 0; i + 1 < args.Count; i++)
-            if (args[i] is "-v" or "--volume") volumes.Add(args[i + 1]);
-        return volumes;
     }
 }

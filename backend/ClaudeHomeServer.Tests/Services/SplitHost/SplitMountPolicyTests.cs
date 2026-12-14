@@ -15,9 +15,14 @@ public sealed class SplitMountPolicyTests
     private const string StandRoot = "/stand";
     private const string ProfilesRoot = "/stand/profiles";
     private const string ProjectRoot = "/stand/projects/chat-1";
+    private const string SocketDir = "/stand/sockets/owner/s-abc123def456";
+    private const string ClaudeBinary = "/stand/bin/claude";
+    private const string StubScript = "/stand/bin/split-claude-stub.mjs";
+    private const string OpencodeConfig = "/stand/config/opencode";
     private const string Owner = "owner";
 
-    private static readonly SplitMountContext Ctx = new(StandRoot, ProfilesRoot, ProjectRoot);
+    private static readonly SplitMountContext Ctx =
+        new(StandRoot, ProfilesRoot, ProjectRoot, SocketDir, ClaudeBinary, StubScript, OpencodeConfig);
 
     private static readonly SplitHostRole[] Roles = [SplitHostRole.Outer, SplitHostRole.Inner];
 
@@ -71,6 +76,54 @@ public sealed class SplitMountPolicyTests
             "профиль Claude не монтируется в наружный контейнер");
         SplitMountPolicy.CheckDockerArgs(args, SplitHostRole.Inner, Ctx, Owner).Should().BeNull(
             "внутренней роли профиль-owner и нужен");
+    }
+
+    // --- топология Х: сокет — только наружной роли, копия бинарника — только внутренней (OC-2A1) ---
+
+    [Fact]
+    public void СокетТолькоНаружной()
+    {
+        // Топология (Х) отчёта OC-1A: брокер на хосте, каталог сокета сессии монтируется
+        // РОВНО наружной роли (её заглушка подключается к слушателю); во внутренней кода моста
+        // нет, поэтому внутренняя роль обязана остаться без тома сокета. Мутация M2A1 —
+        // «добавить каталог сокета внутренней роли в таблицу» — краснит ровно этот тест.
+        var outer = SplitMountPolicy.AllowedMounts(SplitHostRole.Outer, Ctx, Owner);
+        outer.Should().ContainSingle(m => m.HostPath == Ctx.SocketDir,
+            "наружной роли — ровно один том с каталогом сокета сессии (Х, У3)");
+        var socket = outer.Single(m => m.HostPath == Ctx.SocketDir);
+        socket.ContainerPath.Should().Be(SplitMountPolicy.SocketContainerPath);
+        socket.ReadOnly.Should().BeTrue("заглушка только подключается к сокету: том — только чтение");
+
+        SplitMountPolicy.AllowedMounts(SplitHostRole.Inner, Ctx, Owner)
+            .Should().NotContain(m => m.HostPath == Ctx.SocketDir,
+                "внутренней роли каталог сокета не монтируется: во внутреннем нет кода моста (OC-1A §6)");
+
+        // Тома сверх таблицы внутренней роли нет и в собранном наборе: том сокета — отказ
+        var socketVolume = new[] { "-v", $"{Ctx.SocketDir}:{SplitMountPolicy.SocketContainerPath}:ro" };
+        SplitMountPolicy.CheckDockerArgs(socketVolume, SplitHostRole.Inner, Ctx, Owner).Should().NotBeNull(
+            "сокет — только наружная роль (Х)");
+        SplitMountPolicy.CheckDockerArgs(socketVolume, SplitHostRole.Outer, Ctx, Owner).Should().BeNull(
+            "наружной роли каталог сокета — штатный том таблицы");
+    }
+
+    [Fact]
+    public void БинарникКопииТолькоВнутренней()
+    {
+        // У9: внутренняя роль исполняет копию бинарника Claude из корня стенда, поэтому файл
+        // монтируется ровно ей (RO). Наружной роли — 0 томов с ним.
+        var inner = SplitMountPolicy.AllowedMounts(SplitHostRole.Inner, Ctx, Owner);
+        inner.Should().ContainSingle(m => m.HostPath == Ctx.ClaudeBinaryPath);
+        inner.Single(m => m.HostPath == Ctx.ClaudeBinaryPath).ReadOnly.Should().BeTrue(
+            "копия бинарника — только чтение");
+
+        SplitMountPolicy.AllowedMounts(SplitHostRole.Outer, Ctx, Owner)
+            .Should().NotContain(m => m.HostPath == Ctx.ClaudeBinaryPath,
+                "бинарник Claude — только внутренней роли (У9)");
+
+        var volume = new[] { "-v", $"{Ctx.ClaudeBinaryPath}:{SplitMountPolicy.ClaudeContainerPath}:ro" };
+        SplitMountPolicy.CheckDockerArgs(volume, SplitHostRole.Outer, Ctx, Owner).Should().NotBeNull(
+            "копия бинарника наружной роли — том сверх таблицы (У9)");
+        SplitMountPolicy.CheckDockerArgs(volume, SplitHostRole.Inner, Ctx, Owner).Should().BeNull();
     }
 
     [Fact]

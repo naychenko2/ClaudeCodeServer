@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.IO.Pipelines;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Execution;
@@ -39,7 +40,8 @@ public sealed class SplitHostManagerTests
     private static SplitHostRequest Request(string owner = Owner) =>
         new(owner, $"{owner}/{SessionUuid}", new SplitLaunchRequest(ReferenceArgs, null, Env()));
 
-    private static SplitHostOptions Options(SplitHostTestStand stand, TimeSpan? stopTimeout = null) => new()
+    private static SplitHostOptions Options(
+        SplitHostTestStand stand, TimeSpan? stopTimeout = null, string? binarySha = null) => new()
     {
         OuterImage = "ccs/outer@sha256:" + new string('a', 64),
         InnerImage = "ccs/inner@sha256:" + new string('b', 64),
@@ -47,6 +49,10 @@ public sealed class SplitHostManagerTests
         ProfilesRoot = stand.Profiles,
         ProjectRoot = stand.Project,
         SocketRoot = stand.Sockets,
+        ClaudeBinaryPath = stand.ClaudeBinary,
+        ClaudeBinarySha256 = binarySha ?? stand.ClaudeBinarySha256,
+        StubScriptPath = stand.StubScript,
+        OpencodeConfigDir = stand.Config,
         OwnerUids = new Dictionary<string, int>(StringComparer.Ordinal)
         {
             [Owner] = 1001,
@@ -126,6 +132,73 @@ public sealed class SplitHostManagerTests
 
         await WaitUntilAsync(() => logs.Any(l => l.Contains("категория frame")), TimeSpan.FromSeconds(2));
         await AssertNothingReachedInnerAsync(inner);
+    }
+
+    // ------------------------------------------------------------------ раскладка маунтов (OC-2A1)
+
+    [Fact]
+    public void Маунты_РовноТаблица()
+    {
+        // Тома в argv каждой роли — ровно SplitMountPolicy.AllowedMounts(role, ctx, ownerId):
+        // таблица — единственный источник, менеджер ничего не добавляет и не теряет.
+        using var stand = new SplitHostTestStand();
+        var manager = new SplitHostManager(
+            Options(stand), new FakeSplitDocker(), new FakeSplitInnerFactory(), new FakePeerReader(OwnerPeer()));
+        var plan = manager.BuildPlan(Request());
+
+        foreach (var role in new[] { SplitHostRole.Outer, SplitHostRole.Inner })
+        {
+            var expected = SplitMountPolicy.AllowedMounts(role, plan.Mounts, plan.OwnerId);
+            var actual = SplitArgs.Volumes(manager.BuildDockerRunArgs(role, plan));
+            actual.Should().BeEquivalentTo(expected,
+                $"набор томов роли {role} — ровно таблица AllowedMounts (OC-2A1)");
+        }
+    }
+
+    [Fact]
+    public async Task МаунтМимоТаблицы_Отказ()
+    {
+        // Том, которого нет в таблице роли (хоть и внутри корня стенда), — отказ ДО запуска:
+        // политика сверяет собранный набор с таблицей, а не только легальность пути.
+        using var stand = new SplitHostTestStand();
+        var docker = new FakeSplitDocker();
+        var manager = new SplitHostManager(
+            Options(stand), docker, new FakeSplitInnerFactory(), new FakePeerReader(OwnerPeer()));
+        manager.DockerFlagMutator = (_, flags) => [.. flags, "-v", $"{stand.Root}/scratch:/scratch"];
+
+        var act = async () => await manager.StartAsync(Request());
+
+        (await act.Should().ThrowAsync<SplitHostRefusedException>())
+            .Which.Message.Should().Contain("не из таблицы");
+        docker.RunCount.Should().Be(0, "лишний том — ноль запусков по двойнику");
+    }
+
+    [Fact]
+    public async Task БинарникЧужой_Отказ()
+    {
+        // У9: перед docker run SHA-256 копии в корне стенда сверяется с SplitHostOptions.
+        // Другой файл (подменённое содержимое) и отсутствие файла — отказ и ноль запусков.
+        using var stand = new SplitHostTestStand();
+        var expected = stand.ClaudeBinarySha256;
+
+        File.WriteAllText(stand.ClaudeBinary, "подменённая копия бинарника");
+        var docker = new FakeSplitDocker();
+        var tampered = new SplitHostManager(
+            Options(stand, binarySha: expected), docker, new FakeSplitInnerFactory(), new FakePeerReader(OwnerPeer()));
+
+        var act = async () => await tampered.StartAsync(Request());
+        (await act.Should().ThrowAsync<SplitHostRefusedException>())
+            .Which.Message.Should().Contain("SHA-256");
+        docker.RunCount.Should().Be(0, "подменённая копия — ноль запусков по двойнику");
+
+        File.Delete(stand.ClaudeBinary);
+        var missing = new SplitHostManager(
+            Options(stand, binarySha: expected), docker, new FakeSplitInnerFactory(), new FakePeerReader(OwnerPeer()));
+
+        var actMissing = async () => await missing.StartAsync(Request());
+        (await actMissing.Should().ThrowAsync<SplitHostRefusedException>())
+            .Which.Message.Should().Contain("не читается");
+        docker.RunCount.Should().Be(0, "отсутствие копии — ноль запусков по двойнику");
     }
 
     // ------------------------------------------------------------------ проверка отправителя
@@ -457,7 +530,10 @@ public sealed class SplitHostManagerTests
     }
 }
 
-/// <summary>Стенд теста: временный корень, внутри профили, проекты и сокеты пары.</summary>
+/// <summary>
+/// Стенд теста: временный корень, внутри профили, проекты, сокеты и артефакты пары (копия
+/// бинарника Claude, заглушка наружной стороны, конфиг OpenCode).
+/// </summary>
 internal sealed class SplitHostTestStand : IDisposable
 {
     public SplitHostTestStand()
@@ -467,9 +543,17 @@ internal sealed class SplitHostTestStand : IDisposable
         Profiles = Path.Combine(Root, "profiles");
         Project = Path.Combine(Root, "projects", "chat");
         Sockets = Path.Combine(Root, "sockets");
+        Bin = Path.Combine(Root, "bin");
+        ClaudeBinary = Path.Combine(Bin, "claude");
+        StubScript = Path.Combine(Bin, "split-claude-stub.mjs");
+        Config = Path.Combine(Root, "config", "opencode");
         Directory.CreateDirectory(Profiles);
         Directory.CreateDirectory(Project);
         Directory.CreateDirectory(Sockets);
+        Directory.CreateDirectory(Bin);
+        Directory.CreateDirectory(Config);
+        File.WriteAllText(ClaudeBinary, "#!/bin/sh\necho claude-copy\n");
+        File.WriteAllText(StubScript, "// заглушка claude наружной стороны\n");
     }
 
     public string Base { get; }
@@ -477,10 +561,48 @@ internal sealed class SplitHostTestStand : IDisposable
     public string Profiles { get; }
     public string Project { get; }
     public string Sockets { get; }
+    public string Bin { get; }
+    public string ClaudeBinary { get; }
+    public string StubScript { get; }
+    public string Config { get; }
+
+    /// <summary>SHA-256 текущего содержимого копии бинарника — эталон сверки в тестах.</summary>
+    public string ClaudeBinarySha256 =>
+        Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(ClaudeBinary))).ToLowerInvariant();
 
     public void Dispose()
     {
         try { Directory.Delete(Base, recursive: true); } catch { /* временный каталог */ }
+    }
+}
+
+/// <summary>Разбор томов из argv docker run: спецификатор <c>host:container[:ro|:rw]</c>.</summary>
+internal static class SplitArgs
+{
+    public static List<SplitMount> Volumes(IReadOnlyList<string> args)
+    {
+        var mounts = new List<SplitMount>();
+        for (var i = 0; i + 1 < args.Count; i++)
+            if (args[i] is "-v" or "--volume")
+                mounts.Add(ParseVolume(args[i + 1]));
+        return mounts;
+    }
+
+    private static SplitMount ParseVolume(string spec)
+    {
+        var readOnly = false;
+        var body = spec;
+        var modeColon = body.LastIndexOf(':');
+        if (modeColon >= 0 && body[(modeColon + 1)..] is "ro" or "rw")
+        {
+            readOnly = body[(modeColon + 1)..] == "ro";
+            body = body[..modeColon];
+        }
+
+        // Контейнерный путь абсолютен и идёт после «:»; отделитель ищем последним, чтобы
+        // диск-префикс Windows («C:/…») в хостовой части не был принят за границу.
+        var separator = body.LastIndexOf(":/", StringComparison.Ordinal);
+        return new SplitMount(body[..separator], body[(separator + 1)..], readOnly);
     }
 }
 

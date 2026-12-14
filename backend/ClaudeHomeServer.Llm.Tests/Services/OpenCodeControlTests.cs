@@ -68,6 +68,12 @@ public sealed class OpenCodeControlTests : IAsyncLifetime
         // Режимы сбоев (сценарии RecoveryRace и «сессия потеряна»): запись тестом
         // предшествует HTTP-вызову, видимость обработчику обеспечивает сам запрос.
         public PromptFailMode PromptFail = PromptFailMode.Ok;
+        // Заморозка ответа POST /session/{id}/prompt (тест п.6 вердикта RP-2B): если
+        // задан — обработчик замирает ПОСЛЕ записи запроса (тест дождётся Prompts)
+        // и ДО классификации исхода. Тест замораживает постановку на время смерти пары,
+        // затем снимает заморозку. По умолчанию null — поведение остальных тестов не
+        // меняется (дополнительный кнот, H4B-тесты его не ставят).
+        public volatile TaskCompletionSource? PromptGate;
         public volatile bool MessageGetBreak;
         public volatile bool SessionGone;
         // Режим сбоя сверки существования (блокер C-D-H5B-3): 5xx на GET /api/session/{id} —
@@ -256,6 +262,8 @@ public sealed class OpenCodeControlTests : IAsyncLifetime
                     return;
                 }
                 Prompts.Enqueue(new PromptRecord(sid, msgId, text, resume, delivery));
+                // Заморозка ответа (тест RP-2B п.6): запрос записан — ответ удерживается.
+                if (PromptGate is not null) await PromptGate.Task;
                 if (PromptFail == PromptFailMode.Fail500WithoutRecord)
                 {
                     // Запрос дошёл, но действие НЕ записано (сценарий «не состоялась»).

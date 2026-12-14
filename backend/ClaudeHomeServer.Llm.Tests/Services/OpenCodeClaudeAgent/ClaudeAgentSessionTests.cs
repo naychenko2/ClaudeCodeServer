@@ -50,8 +50,14 @@ public sealed class ClaudeAgentSessionTests : IAsyncLifetime
 
         public Task<int> WaitExitAsync(CancellationToken cancellationToken = default) => _exit.Task;
 
+        // Факт намеренного гашения пары (StopAsync зовёт StopCoreAsync процесса — в т.ч.
+        // при провале хвоста запуска): тесты утверждают «пара погашена — ноль сирот»
+        // (RP-2B п.1). Смерть (Kill) — НЕ гашение, флаг не ставит.
+        public volatile bool Stopped;
+
         public Task StopAsync(string reason, CancellationToken cancellationToken = default)
         {
+            Stopped = true;
             _exit.TrySetResult(0);
             return Task.CompletedTask;
         }
@@ -363,6 +369,9 @@ public sealed class ClaudeAgentSessionTests : IAsyncLifetime
         session.DeathWatchDelay = () => { reached.TrySetResult(); return release.Task; };
 
         await session.StartAsync();
+        // Хвост сторожа ПЕРВОЙ попытки — событием (RP-2B п.12): ноль ExitedMessage в ленте
+        // утверждается после завершения хвоста, а не окном Task.Delay.
+        var watch1 = session.CurrentDeathWatch!;
         await server.WaitForConnectionsAsync(1);
         var (turn1, sid1) = await StartTurnAsync(session, server, 1, "первая");
 
@@ -391,7 +400,9 @@ public sealed class ClaudeAgentSessionTests : IAsyncLifetime
 
         // ОДИН терминал на новую попытку: успех — ResultMessage, без ErrorMessage/
         // ExitedMessage от смерти старой попытки (поздний кадр отбракован поколением).
-        await Task.Delay(300); // окно для поздних эмиссий отбракованного хвоста
+        // Хвост сторожа первой попытки дожал до сверки поколения (RP-2B п.12): после
+        // этого момента его эмиссии невозможны — утверждения детерминированы.
+        await watch1.WaitAsync(TimeSpan.FromSeconds(5));
         messages.Count(m => m is ErrorMessage).Should().Be(1,
             "единственная ошибка — обрыв хода ПЕРВОЙ попытки при перезапуске");
         messages.Count(m => m is ResultMessage).Should().Be(1, "успех новой попытки — ровно один терминал");
@@ -433,6 +444,9 @@ public sealed class ClaudeAgentSessionTests : IAsyncLifetime
                 return Task.CompletedTask;
             });
         await session.StartAsync();
+        // Хвост сторожа ПЕРВОЙ попытки — событием (RP-2B п.12): после его завершения
+        // эмиссии хвоста невозможны, «ноль событий» детерминировано.
+        var watch1 = session.CurrentDeathWatch!;
         await server.WaitForConnectionsAsync(1);
         var (turn1, sid1) = await StartTurnAsync(session, server, 1, "первая");
 
@@ -464,7 +478,9 @@ public sealed class ClaudeAgentSessionTests : IAsyncLifetime
         release.TrySetResult();
         var finished1 = await Task.WhenAny(turn1, Task.Delay(TimeSpan.FromSeconds(5)));
         finished1.Should().Be(turn1, "старый ход разрешается терминалом (ErrorMessage обрыва)");
-        await Task.Delay(300); // окно поздних эмиссий (образец — ClaudeAgentRace)
+        // Хвост сторожа дожал до повторной сверки (поколение 2 ≠ 1 — ExitedMessage
+        // отброшен) и завершился: эмиссии хвоста больше не будет (RP-2B п.12).
+        await watch1.WaitAsync(TimeSpan.FromSeconds(5));
 
         messages.Count(m => m is ExitedMessage).Should().Be(0,
             "смерть старой попытки отбракована сверкой: ExitedMessage не доходит до ленты новой");
@@ -474,6 +490,182 @@ public sealed class ClaudeAgentSessionTests : IAsyncLifetime
             "успех новой попытки — ровно один терминал");
         messages.Count(m => m is SessionStartedMessage).Should().Be(2);
         session.FaultLatched.Should().BeFalse("поздний хвост не защёлкивает новую попытку");
+    }
+
+    // ─── RP-2B п.11: атомарность «сверка+защёлка под локом» — перезапуск не вклинится ───────
+    // Сценарий мутации «убрать lock» (сверка+защёлка, WatchDeathAsync): шов теста
+    // AfterGenerationCheck замораживает сторожа МЕЖДУ сверкой поколения и защёлкой —
+    // под локом. Под исправлением перезапуск эту точку не вытесняет (ждёт тот же
+    // _generationGate) и не завершается в окно наблюдения; без лока перезапуск проскакивает
+    // (инкремент+запись защёлки сторожа ложится на НОВУЮ попытку — FaultLatched истинна).
+    [Fact]
+    public async Task АтомарностьСверкиИЗащёлки_ПерезапускНеВклинится()
+    {
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (session, server, launcher, messages) = await CreateSessionAsync();
+        session.AfterGenerationCheck = () =>
+        {
+            reached.TrySetResult();
+            release.Task.Wait(TimeSpan.FromSeconds(10));
+        };
+        await session.StartAsync();
+        await server.WaitForConnectionsAsync(1);
+        var watch1 = session.CurrentDeathWatch!;
+
+        // Смерть пары: сторож проходит сверку (поколение 1 ещё текущее — перезапуска
+        // ещё не было) и замирает на шве — ВНУТРИ критической секции (лок захвачен).
+        launcher.Sessions[0].Kill();
+        var reachedWait = await Task.WhenAny(reached.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+        reachedWait.Should().Be(reached.Task,
+            "сторож старого поколения дошёл до шва между сверкой и защёлкой");
+
+        // Перезапуск при замороженном стороже: под исправлением он ждёт _generationGate
+        // (критическая секция сторожа не отпущена) и НЕ завершается в окно наблюдения.
+        // Под мутацией «убрать lock» перезапуск проскакивает — тест краснеет здесь.
+        var startTask = session.StartAsync();
+        var completed = await Task.WhenAny(startTask, Task.Delay(TimeSpan.FromSeconds(1)));
+        completed.Should().NotBe(startTask,
+            "перезапуск не вклинится в сверку+защёлку: ждёт тот же лок");
+
+        // Отпускаем: сторож ставит защёлку и выходит из лока; перезапуск потребляет
+        // поколение и сбрасывает защёлку — защёлка сторожа НЕ остаётся новой попытке.
+        release.TrySetResult();
+        await startTask.WaitAsync(TimeSpan.FromSeconds(10));
+        await watch1.WaitAsync(TimeSpan.FromSeconds(10)); // хвост сторожа дожал до сверки
+
+        session.FaultLatched.Should().BeFalse("перезапуск сбрасывает защёлку сторожа под тем же локом");
+        launcher.StartCount.Should().Be(2, "перезапуск мёртвой пары — ровно один");
+        messages.Count(m => m is SessionStartedMessage).Should().Be(2);
+    }
+
+    // ─── RP-2B п.1: сбой хвоста запуска при ЖИВОЙ паре — пара погашена (ноль сирот) ─────────
+    // Доставка SessionStartedMessage и запуск ридера — в том же try, что и создание
+    // родной сессии: throw из OnMessage не оставляет пару и токен хода живыми
+    // (первая версия try покрывала только создание сессии).
+    [Fact]
+    public async Task СбойДоставкиSessionStarted_ПараПогашена()
+    {
+        var (session, _, launcher, _) = await CreateSessionAsync(
+            intercept: m => m is SessionStartedMessage
+                ? throw new InvalidOperationException("имитация сбоя доставки в ленту")
+                : Task.CompletedTask);
+
+        var ex = await Record.ExceptionAsync(() => session.StartAsync());
+
+        ex.Should().BeOfType<InvalidOperationException>();
+        ex!.Message.Should().Contain("имитация сбоя доставки");
+        // Пара погашена: StopAsync пары вызван (отзыв токена хода + остановка) —
+        // ноль сирот после сбоя хвоста запуска.
+        launcher.Sessions.Should().HaveCount(1, "пара запускалась ровно один раз");
+        launcher.Sessions[0].Stopped.Should().BeTrue(
+            "сбой хвоста запуска при живой паре гасит пару (RP-2B п.1)");
+    }
+
+    // ─── RP-2B п.6: смерть пары при провале постановки — сигнал ОДИН, не противоречивый ─────
+    // Постановка заморожена на двойнике (PromptGate), пара умирает: сторож ставит защёлку,
+    // claim'ит терминал (ProcessDied — ход заармлен ArmRun) и эмитит ErrorMessage. Затем
+    // заморозка снята: сервер отвечает 500 без записи, сверка находит 404. Под исправлением
+    // ветка провала завершается ТИХО — терминал смерти единственный сигнал хода; throw
+    // поверх терминала был бы вторым, противоречивым сигналом.
+    [Fact]
+    public async Task СмертьПарыПриПровалеПостановки_СигналОдин()
+    {
+        var (session, server, launcher, messages) = await CreateSessionAsync();
+        await session.StartAsync();
+        await server.WaitForConnectionsAsync(1);
+        server.PromptFail = FakeServer.PromptFailMode.Fail500WithoutRecord;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.PromptGate = gate;
+
+        var send = session.SendMessageAsync("ход");
+        await OpenCodeControlTests.WaitForQueueCountAsync(server.Prompts, 1); // POST дошёл, ответ заморожен
+
+        // Смерть пары при замороженной постановке: сторож доживает полностью (защёлка +
+        // терминал ProcessDied + ErrorMessage в ленте).
+        launcher.Sessions[0].Kill();
+        await OpenCodeControlTests.WaitUntilAsync(
+            () => messages.Count(m => m is ExitedMessage) == 1); // ExitedMessage — после OnProcessDiedAsync
+
+        // Снимаем заморозку: сервер отвечает 500 без записи → сверка 404 → ветка провала.
+        gate.TrySetResult();
+        var ex = await Record.ExceptionAsync(() => send.WaitAsync(TimeSpan.FromSeconds(5)));
+        ex.Should().BeNull(
+            "смерть уже честно завершила ход: throw поверх терминала — второй противоречивый сигнал (RP-2B п.6)");
+        messages.Count(m => m is ErrorMessage).Should().Be(1, "ход оборван честной ошибкой");
+        messages.Count(m => m is ResultMessage).Should().Be(0);
+        server.Prompts.Should().HaveCount(1, "ноль повторов действия");
+        session.FaultLatched.Should().BeTrue();
+    }
+
+    // ─── RP-2B п.9: параллельный StartAsync при мёртвой паре — адаптер сериализует сам ──────
+    // Вызывающие (TurnProcessHost) сериализованы, но адаптер держит single-entry СЕБЯ:
+    // без семафора два параллельных запуска при мёртвой паре прошли бы сверку HasDied
+    // оба и создали бы ДВЕ пары — одна осталась бы сиротой. Цикл из 5 итераций: после
+    // каждого kill — ровно один перезапуск при любом расписании потоков.
+    [Fact]
+    public async Task ПараллельныйСтартМёртвойПары_БезСирот()
+    {
+        var (session, server, launcher, messages) = await CreateSessionAsync();
+        await session.StartAsync();
+        await server.WaitForConnectionsAsync(1);
+
+        for (var i = 1; i <= 5; i++)
+        {
+            launcher.Sessions.Last().Kill();
+            // Смерть доведена до конца (защёлка + ExitedMessage) — перезапуск стартует
+            // при заведомо мёртвой паре.
+            await OpenCodeControlTests.WaitUntilAsync(() => session.FaultLatched);
+            await OpenCodeControlTests.WaitUntilAsync(() => messages.Count(m => m is ExitedMessage) == i);
+            var first = session.StartAsync();
+            var second = session.StartAsync();
+            await Task.WhenAll(first, second);
+        }
+
+        // 1 начальный запуск + 5 перезапусков: каждый перезапуск — РОВНО одна пара.
+        // Без сериализации адаптера параллельные запуски прошли бы сверку HasDied оба:
+        // StartCount вырос бы до 11, а половина пар осталась бы сиротами.
+        launcher.StartCount.Should().Be(6, "каждый перезапуск создаёт ровно одну пару (single-entry StartAsync)");
+        launcher.Sessions.Should().HaveCount(6);
+        for (var i = 0; i < 5; i++)
+            launcher.Sessions[i].Stopped.Should().BeTrue($"пара итерации {i + 1} погашена перезапуском");
+        session.FaultLatched.Should().BeFalse("последний перезапуск сбросил защёлку");
+        launcher.Sessions[5].Stopped.Should().BeFalse("текущая пара жива");
+    }
+
+    // ─── RP-2B п.7: suppressTasksExecute не игнорируется — маркер по ходу ────────────────────
+    // Маркер пишется на постановке хода и сбрасывается в finally SendMessageAsync:
+    // во время хода CurrentTurnSuppressTasksExecute отражает запрос вызывающего,
+    // после хода — false (не «залипает» и не константа).
+    [Fact]
+    public async Task МаркерSuppressTasksExecute_ПишетсяПоХодуISбрасывается()
+    {
+        var (session, server, _, _) = await CreateSessionAsync();
+        await session.StartAsync();
+        await server.WaitForConnectionsAsync(1);
+        var sid = OpenCodeControlTests.NativeId(server);
+
+        // Ход с suppressTasksExecute=true: маркер жив до терминала хода.
+        var turn = session.SendMessageAsync("подавленный ход", suppressTasksExecute: true);
+        await OpenCodeControlTests.WaitForQueueCountAsync(server.Prompts, 1);
+        session.CurrentTurnSuppressTasksExecute.Should().BeTrue(
+            "параметр не игнорируется: маркер пишется на ход (RP-2B п.7)");
+        server.RecordDurable(sid, OpenCodeContract.EvExecutionStarted, new { sessionID = sid });
+        await OpenCodeControlTests.WaitUntilAsync(() => session.HasLiveTurn);
+        session.CurrentTurnSuppressTasksExecute.Should().BeTrue();
+        server.RecordDurable(sid, OpenCodeContract.EvExecutionSucceeded, new { sessionID = sid });
+        await turn;
+        session.CurrentTurnSuppressTasksExecute.Should().BeFalse("сброс в finally хода");
+
+        // Ход без флага: маркер false всё время хода (не «залип» с предыдущего).
+        var turn2 = session.SendMessageAsync("чистый ход");
+        await OpenCodeControlTests.WaitForQueueCountAsync(server.Prompts, 2);
+        session.CurrentTurnSuppressTasksExecute.Should().BeFalse();
+        server.RecordDurable(sid, OpenCodeContract.EvExecutionStarted, new { sessionID = sid });
+        await OpenCodeControlTests.WaitUntilAsync(() => session.HasLiveTurn);
+        server.RecordDurable(sid, OpenCodeContract.EvExecutionSucceeded, new { sessionID = sid });
+        await turn2;
+        session.CurrentTurnSuppressTasksExecute.Should().BeFalse();
     }
 
     // ─── D-OC-2B-2: смена модели — разбор с провайдером пары (claude-agent), не ccs-gw ──────
@@ -511,7 +703,11 @@ public sealed class ClaudeAgentSessionTests : IAsyncLifetime
         session.TrySetModelLive("ccs-gw/qwen3-max").Should().BeFalse("ccs-gw — не провайдер этой пары");
         session.TrySetModelLive("claude-agent/").Should().BeFalse("пустой id модели");
         session.TrySetModelLive("   ").Should().BeFalse("пустая модель");
-        await Task.Delay(250); // окно наблюдения: отказ синхронный, но ноль запросов подтверждаем
+        // Ноль запросов — каузально, не окном времени (RP-2B п.12): все асинхронные
+        // отправители ЗАВЕРШЕНЫ — оба штатных POST встречены счётчиком очереди
+        // (WaitForQueueCountAsync), после записи каждый путь больше ничего не отправляет;
+        // отклонённые входы отбиваются синхронно в ParsePairModelRef ДО Task.Run —
+        // фоновых отправителей у отказов нет вовсе, счётчик стабилен.
         server.ModelSwitches.Should().HaveCount(2, "отклонённые модели — ноль POST к тегу");
     }
 

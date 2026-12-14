@@ -31,9 +31,12 @@ public enum ClaudeAgentHistoryOutcome { Unsupported, Read }
 
 // Явный отказ гейта области: путь мимо EnsureNativeScope-семантики не читает и не пишет
 // (семантика та же, что у NativeScopeRefusedException основной вертикали — InvalidOperationException,
-// REST → 400).
-public sealed class ClaudeAgentHistoryRefusedException(string message) : InvalidOperationException(message)
+// REST → 400). Вторая перегрузка (с внутренней причиной) — для сбоя резолвера канонического
+// корня: fail-closed переводится в отказ области с сохранением причины (RP-2B п.13).
+public sealed class ClaudeAgentHistoryRefusedException : InvalidOperationException
 {
+    public ClaudeAgentHistoryRefusedException(string message) : base(message) { }
+    public ClaudeAgentHistoryRefusedException(string message, Exception inner) : base(message, inner) { }
 }
 
 // Результат чтения: родной ID, путь транскрипта в профиле владельца и его содержимое
@@ -97,9 +100,12 @@ public sealed class ClaudeAgentHistory
     }
 
     // Путь транскрипта в профиле владельца: <ProfilesRoot>/<owner>/projects/<mangled-root>/<id>.jsonl.
-    // Мангл корня — конвенция раскладки профиля Claude (спецсимволы пути → «-»): ID и корень
-    // в путь подставляются ТОЛЬКО после гейта (ID — белый список SessionIdGuard, «..» и
-    // разделители отсеяны; корень — каноническая форма привязки).
+    // Мангл корня — конвенция раскладки профиля Claude (спецсимволы пути → «-»): все три
+    // компонента пути подставляются ТОЛЬКО после гейта (RP-2B п.3): ID — белый список
+    // SessionIdGuard, «..» и разделители отсеяны; владелец — строгий один сегмент пути
+    // (разделители и «.»/«..» отсеяны в EnsureNativeScope); корень — каноническая форма
+    // привязки: мангл оставляет в сегменте пути только ASCII-буквы и цифры (разделители
+    // в путь не переживают мангл).
     private string TranscriptPath(string ownerId, string rootPath, string nativeId)
     {
         var mangled = new string(rootPath.Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-').ToArray());
@@ -128,14 +134,30 @@ public sealed class ClaudeAgentHistory
             throw new ClaudeAgentHistoryRefusedException(
                 "Обращение к истории отклонено: владелец чата не совпадает с владельцем "
                 + "привязки — чужой профиль не читается (U13).");
+        // Путь-инъекция владельца (RP-2B п.3): ownerId попадает в путь транскрипта КАК
+        // каталог профиля — строгий один сегмент пути (образец валидации ClaudeAgentProcess.cs:
+        // 161–165): разделители и «.»/«..» отсеиваются ДО построения пути. Источник ownerId
+        // серверный, но гейт fail-closed по построению — не по доверию к источнику.
+        var boundOwner = binding.OwnerId;
+        if (boundOwner is null
+            || boundOwner.Contains('/') || boundOwner.Contains('\\')
+            || boundOwner is "." or "..")
+            throw new ClaudeAgentHistoryRefusedException(
+                $"Обращение к истории отклонено: владелец привязки «{boundOwner}» — строгий "
+                + "один сегмент пути (каталог профиля): разделители и «.»/«..» в путь "
+                + "транскрипта не подставляются (U13).");
         if (!string.Equals(binding.ProjectId, session.ProjectId, StringComparison.Ordinal))
             throw new ClaudeAgentHistoryRefusedException(
                 "Обращение к истории отклонено: проект чата сменился после привязки — область "
                 + "устарела, родное состояние такого чата не читается.");
-        if (!string.Equals(binding.PersonaId, session.PersonaId, StringComparison.Ordinal))
-            throw new ClaudeAgentHistoryRefusedException(
-                "Обращение к истории отклонено: персона чата сменилась после привязки — область "
-                + "устарела, родное состояние такого чата не читается.");
+        // Порядок пунктов — как в оригинале (RP-2B п.14; SessionStore.cs:1515–1525):
+        // проект → корень → персона. При двойном нарушении (сменились и корень, и персона)
+        // текст отказа — про корень, как и в оригинале.
+        // Обязательность RootPath — ОТКЛОНЕНИЕ ОТ ОРИГИНАЛА, документированное: там пустой
+        // RootPath — «сверять не с чем» (binding.RootPath is { } boundRoot — пункт пропускается,
+        // SessionStore.cs:1518), здесь корень ОБЯЗАТЕЛЕН: путь транскрипта строится из
+        // binding.RootPath (мангл корня — TranscriptPath), без него область не определима —
+        // явный отказ, а не тихий обход гейта.
         if (string.IsNullOrWhiteSpace(binding.RootPath))
             throw new ClaudeAgentHistoryRefusedException(
                 "Обращение к истории отклонено: корень чата не зафиксирован в привязке — путь "
@@ -146,11 +168,29 @@ public sealed class ClaudeAgentHistory
         // родное состояние недостоверно: ОТКАЗ, а не чтение по устаревшему корню. Резолвер,
         // вернувший null (чат вне проекта, проект/корень не резолвятся), — тоже расхождение
         // с зафиксированным корнем (оригинал: null != boundRoot — отказ).
-        if (_canonicalRoot(session) != binding.RootPath)
+        // Сбой РЕЗОЛВЕРА (RP-2B п.13) — не сырое исключение наружу: fail-closed сохранён,
+        // но сбой переводится в отказ области с причиной и внутренней ошибкой.
+        string? canonical;
+        try
+        {
+            canonical = _canonicalRoot(session);
+        }
+        catch (Exception ex)
+        {
+            throw new ClaudeAgentHistoryRefusedException(
+                "Обращение к истории отклонено: канонический корень проекта не резолвится "
+                + "(сбой резолвера: " + ex.Message + ") — область истории недостоверна, "
+                + "транскрипт не читается.", ex);
+        }
+        if (canonical != binding.RootPath)
             throw new ClaudeAgentHistoryRefusedException(
                 "Обращение к истории отклонено: корень проекта сменился с момента привязки "
                 + "(или указывает через симлинк в другое место) — область истории недостоверна, "
                 + "транскрипт не читается.");
+        if (!string.Equals(binding.PersonaId, session.PersonaId, StringComparison.Ordinal))
+            throw new ClaudeAgentHistoryRefusedException(
+                "Обращение к истории отклонено: персона чата сменилась после привязки — область "
+                + "устарела, родное состояние такого чата не читается.");
         if (string.IsNullOrWhiteSpace(binding.NativeSessionId))
             throw new ClaudeAgentHistoryRefusedException(
                 "Обращение к истории отклонено: родной ID сессии в привязке не записан — "

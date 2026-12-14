@@ -55,7 +55,12 @@ public sealed class ClaudeAgentAccounting
     public ClaudeAgentAccounting(ServerTurnGateway? gateway = null) => _gateway = gateway;
 
     // Реестр запусков: launchId → вид. Повторная регистрация того же launchId перезаписывает
-    // вид (перерегистрация — смена решения проводки, не двойной учёт).
+    // вид (перерегистрация — смена решения проводки, не двойной учёт — документированное
+    // поведение). Рост (RP-2B п.5): словарь НЕ чистится — реестр живёт время жизни экземпляра
+    // учёта, число записей ограничено РАЗНЫМИ launchId движка (по одной на запуск: основной,
+    // субагенты, вспомогательные); удаление по завершении запуска — зона живой проводки
+    // (OC-2D/OC-4B), где известен факт завершения запуска. Тихая очистка здесь была бы
+    // хуже роста: незаписанный запуск ушёл бы в бакет «нераспознанный» — отчёт соврал бы.
     public void RegisterLaunch(string launchId, ClaudeAgentLaunchKind kind)
     {
         ArgumentException.ThrowIfNullOrEmpty(launchId);
@@ -69,12 +74,18 @@ public sealed class ClaudeAgentAccounting
     public bool Record(string? launchId, string? turnId, long? inputTokens, long? outputTokens)
     {
         if (_gateway is null || string.IsNullOrWhiteSpace(turnId)) return false;
-        if (_gateway.CurrentRoute(turnId) is null) return false; // маршрут мёртв — расход не шлюзовый
         ClaudeAgentLaunchKind? kind = null;
         if (launchId is not null && _launches.TryGetValue(launchId, out var registered))
             kind = registered;
         lock (_lock)
         {
+            // Сверка маршрута — под ТЕМ ЖЕ локом, что накопление (RP-2B п.4, TOCTOU):
+            // проверка ДО лока оставляла окно «маршрут умрёт между сверкой и записью —
+            // расход спишется на мёртвый маршрут»; в окне успевал и End, и очередь
+            // чужих Record под локом. Под локом сверка и накопление атомарны; остаточный
+            // микросекундный зазор «отзыв внутри самой секции» без синхронизации со
+            // шлюзом не закрывается — принятая цена Minor-правки.
+            if (_gateway.CurrentRoute(turnId) is null) return false; // маршрут мёртв — расход не шлюзовый
             BucketState bucket;
             if (kind is { } registeredKind)
             {

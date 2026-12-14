@@ -248,6 +248,71 @@ public sealed class ClaudeAgentHistoryTests : IAsyncLifetime
         read.Content.Should().Be("транскрипт-A");
     }
 
+    // ─── RP-2B п.3: владелец — строгий один сегмент пути (путь-инъекция) ────────────────────
+    // ownerId попадает в путь транскрипта КАК каталог профиля: разделители и «.»/«..»
+    // отсеиваются гейтом ДО построения пути (та же семантика, что у валидации владельца
+    // ClaudeAgentProcess.cs:161–165). Источник ownerId серверный, но гейт fail-closed
+    // по построению — не по доверию к источнику.
+    [Fact]
+    public async Task ВладелецСРазделителями_ОтказДоПостроенияПути()
+    {
+        var history = NewHistory();
+        foreach (var evil in new[] { "../evil", "a/b", @"a\b", ".", ".." })
+        {
+            // Злонамеренный владелец и в сессии, и в привязке (владельцы совпадают —
+            // дальше вступает сегментная проверка).
+            var session = ValidSession(owner: evil);
+            var ex = await Record.ExceptionAsync(() => history.ReadAsync(session));
+            ex.Should().BeOfType<ClaudeAgentHistoryRefusedException>();
+            ex!.Message.Should().Contain("один сегмент пути", $"владелец «{evil}»");
+        }
+        // Контроль: обычный владелец — гейт проходит (область пуста: Content null, не отказ).
+        var read = await history.ReadAsync(ValidSession());
+        read.Content.Should().BeNull();
+    }
+
+    // ─── RP-2B п.13: сбой резолвера канонического корня — отказ области, не сырое исключение ─
+    [Fact]
+    public async Task СбойРезолвераКорня_ОтказСПричиной()
+    {
+        // Резолвер (шов стора проектов) бросает: fail-closed сохранён, но сбой
+        // ПЕРЕВОДИТСЯ в отказ области с причиной — сырое исключение шва наружу
+        // не выходит, внутренняя ошибка сохранена.
+        var history = new ClaudeAgentHistory(ProfilesRoot,
+            _ => throw new IOException("стор проектов недоступен"));
+        var ex = await Record.ExceptionAsync(() => history.ReadAsync(ValidSession()));
+        ex.Should().BeOfType<ClaudeAgentHistoryRefusedException>();
+        ex!.Message.Should().Contain("сбой резолвера");
+        ex.InnerException.Should().BeOfType<IOException>();
+    }
+
+    // ─── RP-2B п.14: порядок пунктов гейта — как в оригинале (проект → корень → персона) ────
+    [Fact]
+    public async Task ДвойноеНарушение_ТекстОтказаКакВоригинале()
+    {
+        // Двойное нарушение: корень сменился И персона сменилась. Оригинал
+        // SessionStore.cs:1515–1525 проверяет корень РАНЬШЕ персоны — при двойном
+        // нарушении текст отказа про корень. До правки гейт истории проверял персона
+        // раньше корня: наблюдаемое расхождение — только текст отказа при двойном
+        // нарушении; теперь он как в оригинале.
+        var history = NewHistory("/work/projA-moved"); // текущий канонический корень ≠ привязке
+        var both = ValidSession();
+        both.PersonaId = "persona-new"; // персона сессии — новая, в привязке — старая (null)
+        var ex = await Record.ExceptionAsync(() => history.ReadAsync(both));
+        ex.Should().BeOfType<ClaudeAgentHistoryRefusedException>();
+        ex!.Message.Should().Contain("корень проекта сменился",
+            "двойное нарушение: отказ про корень (порядок оригинала), а не про персона");
+
+        // Обязательность RootPath — документированное расхождение с оригиналом: там
+        // пустой корень «сверять не с чем» (пункт пропускается, SessionStore.cs:1518),
+        // здесь путь транскрипта строится из RootPath — без него явный отказ.
+        var noRoot = ValidSession();
+        noRoot.HarnessBinding!.RootPath = null;
+        var exNoRoot = await Record.ExceptionAsync(() => history.ReadAsync(noRoot));
+        exNoRoot.Should().BeOfType<ClaudeAgentHistoryRefusedException>();
+        exNoRoot!.Message.Should().Contain("не зафиксирован");
+    }
+
     // ─── c2: чтение чистое — профили обоих владельцев байтово не меняются ───────────────────
 
     [Fact]

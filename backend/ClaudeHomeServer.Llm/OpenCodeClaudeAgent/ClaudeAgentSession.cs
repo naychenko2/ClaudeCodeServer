@@ -35,7 +35,10 @@ namespace ClaudeHomeServer.Services.Llm.OpenCodeClaudeAgent;
 //    НОВОЙ попытки не трогаются (U12 + гонка);
 //  • отказ операции: обрыв моста, docker exec или SSE гасит пару — ход кончается ERROR, не
 //    finished (OnProcessDiedAsync: ErrorMessage без ResultMessage(success)); исключение
-//    наружу не выходит (ожидатель терминала разрешается, а не падает).
+//    наружу не выходит (ожидатель терминала разрешается, а не падает). Явные отказы
+//    (защёлка U12, битые входы хода) — исключения по контракту; провал постановки хода
+//    при уже заявленном терминале смерти ТИХИЙ выход — второго противоречивого сигнала
+//    нет (PairDeathTerminalClaimed, RP-2B п.6).
 //
 // защёлка (M2B/U12): после обрыва пары автоматический повтор хода ЗАПРЕЩЁН — SendMessage
 // отказывает, пока не будет явный новый запуск (StartAsync новой попытки сбрасывает защёлку).
@@ -63,6 +66,11 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
     private string? _nativeSessionId;
     private string _model = "";
     private int _disposed;
+    // Хвост сторожа смерти ПОСЛЕДНЕЙ попытки (тестовый шов, RP-2B п.12): утверждения
+    // «ноль событий» в ленте ожидаются по событию завершения хвоста, а не по окну
+    // Task.Delay. Перезапуск подменяет поле — тест снимает значение сразу после
+    // StartAsync и держит локальной переменной. В проде не читается.
+    private Task? _deathWatch;
     // Поколение попытки: растёт на КАЖДОМ новом запуске. Асинхронные хвосты старой попытки
     // (сторож смерти) несут снимок и отбрасываются при расхождении (устаревший ответ).
     private long _generation;
@@ -78,6 +86,16 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
     // инкремента (его защёлку тут же сбрасывает перезапуск), либо инкремент уже
     // потреблён — смерть отбрасывается сверкой.
     private readonly object _generationGate = new();
+    // Сериализация StartAsync самим адаптером (RP-2B п.9): вызывающие (TurnProcessHost)
+    // сериализованы, но адаптер держит single-entry сам — два параллельных StartAsync
+    // при мёртвой паре прошли бы сверку HasDied оба и создали бы ДВЕ пары, одна осталась
+    // бы сиротой (второй процесс-сирота). Второй вызывающий ждёт первый, затем видит
+    // живую пару и выходит.
+    private readonly SemaphoreSlim _startGate = new(1, 1);
+    // Маркер подавления tasks-тулзы на ход (RP-2B п.7, образец QwenSession:539–556):
+    // пишется на постановке хода, сбрасывается в finally SendMessageAsync — в следующий
+    // ход и в простой не утекает.
+    private volatile int _currentTurnSuppressTasksExecute;
     private long _submittedTurnSeq;
 
     // Заявки ответов: составной ключ «чат|ход|попытка|requestId» (карточка OC-2B) —
@@ -91,6 +109,12 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
     // в стороже смерти — детерминированная точка разрыва «смерть — перезапуск — поздняя
     // смерть». В проде не подаётся (обычный путь: сверка без задержки).
     internal volatile Func<Task>? DeathWatchDelay;
+
+    // Тестовый шов атомарности (RP-2B п.11, мутация «убрать lock»): точка вытеснения
+    // МЕЖДУ сверкой поколения и защёлкой обрыва — под локом _generationGate. Под
+    // исправлением перезапуск эту точку не вытесняет (ждёт тот же лок): защёлка
+    // сторожа не может лечь на НОВУЮ попытку. В проде не подаётся (null).
+    internal volatile Action? AfterGenerationCheck;
 
     // serverEnv — унаследованное/провайдерное окружение, из которого пара собирает среду
     // внутреннего Claude (allow-list SplitLaunchPolicy отбрасывает секреты — c3);
@@ -150,12 +174,26 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
     public bool HasTrackedCommandBg => false;
     public bool IsContinuationInFlight => false;
     public int CurrentTurnAgentDepth => 0;
-    public bool CurrentTurnSuppressTasksExecute => false;
+    // Идущий ход — реакционный авто-ход постановщика на доклад делегированной задачи
+    // (контракт ILlmSessionAdapter): маркер пишется на КАЖДОМ ходе по параметру
+    // SendMessageAsync (RP-2B п.7 — параметр не игнорируется, свойство не константа).
+    // Пилот tasks-MCP не проводил: фактическое подавление действий — задача бэкенда
+    // (DenyOnDelegatedTurn-семантика), читающего это свойство, проводка — OC-2C.
+    public bool CurrentTurnSuppressTasksExecute => Volatile.Read(ref _currentTurnSuppressTasksExecute) != 0;
     public long SubmittedTurnSeq => Interlocked.Read(ref _submittedTurnSeq);
 
-    // Защёлка видна вызывающему (SessionManager/TurnProcessHost): чат после обрыва пары
-    // не «занят ходом» — он ждёт явного нового запуска.
+    // Защёлка видна вызывающему: чат после обрыва пары не «занят ходом» — он ждёт
+    // явного нового запуска. Продакшен-потребитель (TurnProcessHost снимает entry.Process
+    // при обрыве и перезапускает чат) — проводка OC-2C (RP-2B п.2: до неё у свойства
+    // нет продакшен-потребителей, они есть только в тестах; сам адаптер защёлку
+    // честно держит: ходы отказывают, авто-повтора нет).
     internal bool FaultLatched => Volatile.Read(ref _faultLatched) == 1;
+
+    // Хвост сторожа смерти последней попытки (тестовый шов, RP-2B п.12): ожидается
+    // КАК СОБЫТИЕ, а не окном Task.Delay — утверждения «ноль событий» в ленте
+    // становятся детерминированными после завершения хвоста. Тест снимает значение
+    // сразу после StartAsync (перезапуск подменяет поле — старая ссылка остаётся).
+    internal Task? CurrentDeathWatch => _deathWatch;
 
     // Швы тестов (internal — граница сборки, не публичный контракт):
     //  • IssuedTurnToken — токен хода живой пары (проверка c3: секрета и токена в запросе
@@ -172,6 +210,23 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
         if (Volatile.Read(ref _disposed) == 1)
             throw new ObjectDisposedException(nameof(ClaudeAgentSession));
 
+        // Сериализация адаптером СЕБЯ (RP-2B п.9): без неё два параллельных вызова
+        // при мёртвой паре прошли бы сверку HasDied оба и создали бы ДВЕ пары — одна
+        // осталась бы сиротой. Второй вызывающий ждёт первый, затем видит живую пару
+        // и выходит (смысл перезапуска — «пара жива, делать нечего»).
+        await _startGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await StartCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _startGate.Release();
+        }
+    }
+
+    private async Task StartCoreAsync()
+    {
         // Мёртвая пара — НОВАЯ попытка (явное действие, не авто-повтор): старый ход
         // завершается честной ошибкой (обрыв — не «успех»), потоки событий старой попытки
         // гасятся, claim'ы сбрасываются. Инкремент поколения и сброс защёлки — НЕ здесь:
@@ -270,43 +325,49 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
         // Сторож смерти единственный, и порядок эмиссий детерминирован: сначала события
         // (честный обрыв активного хода), потом ExitedMessage в ленту. Снимок поколения —
         // для отбрасывания смерти СТАРОЙ попытки (переподключение/смена попытки).
-        _ = WatchDeathAsync(process, generation);
+        // Хвост виден тестовому шву (RP-2B п.12): ожидается как событие, не окном времени.
+        var watch = WatchDeathAsync(process, generation);
+        _deathWatch = watch;
 
-        // Родная сессия движка: свой id (идемпотентное создание по id — повтор безопасен),
-        // формат тега «ses» ( голый Guid реальным сервером отклоняется). Resume здесь НЕТ
-        // (OC-3A): привязка не читается, каждая попытка — новая сессия движка.
-        // Провал создания: пара УЖЕ жива — гасим её ПЕРЕД throw (отзыв токена + остановка
-        // пары): ноль запусков — ноль остатков.
+        // Хвост запуска после живой пары: создание родной сессии, доставка
+        // SessionStartedMessage, подписка событий, запуск ридера. ЛЮБОЙ провал здесь
+        // гасит пару и токен ПЕРЕД throw (отзыв токена + остановка пары): ноль запусков
+        // — ноль остатков (RP-2B п.1: первая версия try покрывала только создание
+        // сессии — throw из OnMessage(SessionStartedMessage) оставлял пару и токен
+        // живыми без dispose). Родная сессия движка: свой id (идемпотентное создание
+        // по id — повтор безопасен), формат тега «ses» (голый Guid реальным сервером
+        // отклоняется). Resume здесь НЕТ (OC-3A): привязка не читается, каждая попытка
+        // — новая сессия движка.
         try
         {
             _nativeSessionId = await CreateNativeSessionAsync(process).ConfigureAwait(false);
+
+            await _context.OnMessage(new SessionStartedMessage(
+                _nativeSessionId, false, _model, _info.Mode.ToWireToken(),
+                _context.RootPath, ToolCount: 0, McpServers: null,
+                Provider: ClaudeAgentHarness.Key, Capabilities, TurnWorktree: null,
+                // Факты движка: ключ пилота и версия контракта CCS↔харнесс.
+                HarnessKey: ClaudeAgentHarness.Key, ContractVersion: HarnessContract.Version)).ConfigureAwait(false);
+
+            // Подписка на события — после создания родной сессии: кадры адресуются её id.
+            var events = new OpenCodeEvents(process.Server, _nativeSessionId, _context.OnMessage, UpstreamOfRoute);
+            _events = events;
+
+            // Контрольная плоскость и восстановление — H4B как есть (единственный владелец
+            // провала — OpenCodeRecovery; окно log.synced→SSE закрыто подпиской до чтения).
+            var control = new OpenCodeControl(process.Server, _nativeSessionId);
+            _control = control;
+            var recovery = new OpenCodeRecovery(process.Server, control, events, _context.OnMessage);
+            _recovery = recovery;
+            events.OnStreamGap = () => recovery.ReplayGapAsync(CancellationToken.None);
+
+            await events.StartAsync().ConfigureAwait(false);
         }
         catch
         {
             await DisposeAsync().ConfigureAwait(false);
             throw;
         }
-
-        await _context.OnMessage(new SessionStartedMessage(
-            _nativeSessionId, false, _model, _info.Mode.ToWireToken(),
-            _context.RootPath, ToolCount: 0, McpServers: null,
-            Provider: ClaudeAgentHarness.Key, Capabilities, TurnWorktree: null,
-            // Факты движка: ключ пилота и версия контракта CCS↔харнесс.
-            HarnessKey: ClaudeAgentHarness.Key, ContractVersion: HarnessContract.Version)).ConfigureAwait(false);
-
-        // Подписка на события — после создания родной сессии: кадры адресуются её id.
-        var events = new OpenCodeEvents(process.Server, _nativeSessionId, _context.OnMessage, UpstreamOfRoute);
-        _events = events;
-
-        // Контрольная плоскость и восстановление — H4B как есть (единственный владелец
-        // провала — OpenCodeRecovery; окно log.synced→SSE закрыто подпиской до чтения).
-        var control = new OpenCodeControl(process.Server, _nativeSessionId);
-        _control = control;
-        var recovery = new OpenCodeRecovery(process.Server, control, events, _context.OnMessage);
-        _recovery = recovery;
-        events.OnStreamGap = () => recovery.ReplayGapAsync(CancellationToken.None);
-
-        await events.StartAsync().ConfigureAwait(false);
     }
 
     private async Task WatchDeathAsync(ClaudeAgentProcess process, long generation)
@@ -330,6 +391,11 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
         lock (_generationGate)
         {
             if (Volatile.Read(ref _generation) != generation) return;
+            // Тестовый шов атомарности (RP-2B п.11): точка вытеснения между сверкой
+            // поколения и защёлкой — ВНУТРИ лока. Под исправлением перезапуск эту
+            // точку не вытесняет (ждёт тот же лок _generationGate); без лока —
+            // перезапуск проскакивает, а защёлка сторожа ложится на НОВУЮ попытку.
+            AfterGenerationCheck?.Invoke();
             // Защёлка обрыва: ход автоматически не повторяется — нужен явный новый запуск.
             Interlocked.Exchange(ref _faultLatched, 1);
         }
@@ -341,6 +407,19 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
         // попытки не тронут). Окно «сверка → эмиссия» больше не накрывается перезапуском
         // целиком: инкремент перезапуска заявлен под локом, эмиссия — после повторной
         // сверки.
+        //
+        // Трасса инверсии (RP-2B п.8): между этой повторной сверкой и ПОСТАНОВКОЙ
+        // ExitedMessage в очередь сессии в продакшен-цепочке точек приостановки НЕТ:
+        // сверка и вызов OnMessage — соседние утверждения (между ними нет await);
+        // OnMessage → OnMessageQueuedAsync ставит кадр в очередь сессии синхронно —
+        // EnqueueAsync не содержит await внутри и возвращает ValueTask.CompletedTask
+        // (SessionMessagePipeline.cs:124–177, постановка под локом), разосланный статус
+        // идёт через ту же очередь (TurnCompletion.cs:650–653), резолв ожидателей
+        // синхронен (TurnCompletion.cs:517–539). Перезапуск (инкремент поколения под
+        // локом StartCoreAsync) не может вклиниться между сверкой и постановкой:
+        // await уже завершённой Task продолжается на месте, без уступа. Единственная
+        // точка приостановки — тестовый intercept OnMessage (двойник): гонку там
+        // покрывают ClaudeAgentRace и ПоздняяСмертьСтаройПопытки_НеТрогаетНовуюПопытку.
         if (Volatile.Read(ref _generation) != generation) return;
         try { await _context.OnMessage(new ExitedMessage()).ConfigureAwait(false); }
         catch { /* ExitedMessage клиенту — best-effort */ }
@@ -410,66 +489,101 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
                 "У сессии пары уже идёт ход: повторная отправка во время активного хода "
                 + "отклонена (терминал один на ход/попытку).");
 
-        // Постановка хода — через контрольную плоскость H4B как есть: id сообщения
-        // «msg_» — ключ идемпотентности; неизвестный исход НЕ повторяется действием,
-        // а сверяется по истории (RecoveryRace).
-        var messageId = OpenCodeContract.NewMessageId();
-        var body = new Dictionary<string, object?> { ["id"] = messageId, ["text"] = text };
-        if (attachedPaths is { Count: > 0 })
+        // Маркер suppressTasksExecute пишется ровно на этот ход и сбрасывается в finally
+        // (образец QwenSession:539–556): параметр вызывающего НЕ игнорируется,
+        // CurrentTurnSuppressTasksExecute не константа (RP-2B п.7).
+        Volatile.Write(ref _currentTurnSuppressTasksExecute, suppressTasksExecute ? 1 : 0);
+        try
         {
-            var files = new List<Dictionary<string, string>>();
-            foreach (var path in attachedPaths)
+            // Постановка хода — через контрольную плоскость H4B как есть: id сообщения
+            // «msg_» — ключ идемпотентности; неизвестный исход НЕ повторяется действием,
+            // а сверяется по истории (RecoveryRace).
+            var messageId = OpenCodeContract.NewMessageId();
+            var body = new Dictionary<string, object?> { ["id"] = messageId, ["text"] = text };
+            if (attachedPaths is { Count: > 0 })
             {
-                if (!Uri.TryCreate(path, UriKind.Absolute, out var uri))
-                    throw new InvalidOperationException(
-                        $"Путь вложения не абсолютный: {path} — OpenCode принимает file: URI.");
-                files.Add(new Dictionary<string, string> { ["uri"] = uri.AbsoluteUri });
+                var files = new List<Dictionary<string, string>>();
+                foreach (var path in attachedPaths)
+                {
+                    if (!Uri.TryCreate(path, UriKind.Absolute, out var uri))
+                        throw new InvalidOperationException(
+                            $"Путь вложения не абсолютный: {path} — OpenCode принимает file: URI.");
+                    files.Add(new Dictionary<string, string> { ["uri"] = uri.AbsoluteUri });
+                }
+                body["files"] = files;
             }
-            body["files"] = files;
-        }
 
-        var control = _control
-            ?? throw new InvalidOperationException("Контрольная плоскость пары не создана (StartAsync).");
-        _events.ArmRun();
-        Interlocked.Increment(ref _submittedTurnSeq);
-        var submit = await control
-            .SubmitPromptAsync($"{OpenCodeContract.SessionsPath}/{_nativeSessionId}/prompt",
-                body, CancellationToken.None)
-            .ConfigureAwait(false);
-        if (submit == OpenCodePromptSubmit.Refused)
-        {
-            // Явный отказ сервера (4xx): действие не состоялось — ожидатель не висит вечно.
-            _events.CancelRun();
-            throw new InvalidOperationException(
-                "Сервер OpenCode пары отклонил постановку хода (4xx): ход не отправлен.");
-        }
-        if (submit == OpenCodePromptSubmit.Unknown)
-        {
-            // Исход неизвестен (5xx/обрыв ПОСЛЕ отправки): ПОВТОР ДЕЙСТВИЯ ЗАПРЕЩЁН —
-            // сверка постановки по сохранённому ID с историей (RecoveryRace).
-            var exists = await control.MessageExistsAsync(messageId, CancellationToken.None)
+            var control = _control
+                ?? throw new InvalidOperationException("Контрольная плоскость пары не создана (StartAsync).");
+            _events.ArmRun();
+            Interlocked.Increment(ref _submittedTurnSeq);
+            var submit = await control
+                .SubmitPromptAsync($"{OpenCodeContract.SessionsPath}/{_nativeSessionId}/prompt",
+                    body, CancellationToken.None)
                 .ConfigureAwait(false);
-            if (exists == false)
+            if (submit == OpenCodePromptSubmit.Refused)
             {
+                // Смерть пары уже честно завершила этот ход (терминал ProcessDied):
+                // бросок поверх терминала — второй, ПРОТИВОРЕЧИВЫЙ сигнал (RP-2B п.6).
+                if (PairDeathTerminalClaimed) return;
+                // Явный отказ сервера (4xx): действие не состоялось — ожидатель не висит вечно.
                 _events.CancelRun();
                 throw new InvalidOperationException(
-                    "Постановка хода не состоялась: сервер пары не ответил, и сообщение с этим "
-                    + "id в истории сессии отсутствует.");
+                    "Сервер OpenCode пары отклонил постановку хода (4xx): ход не отправлен.");
             }
-            if (exists is null)
+            if (submit == OpenCodePromptSubmit.Unknown)
             {
-                _events.CancelRun();
-                throw new InvalidOperationException(
-                    "Исход постановки хода неизвестен: сервер пары не ответил, и история "
-                    + "сессии недоступна для сверки — явная остановка вместо повтора действия.");
+                // Исход неизвестен (5xx/обрыв ПОСЛЕ отправки): ПОВТОР ДЕЙСТВИЯ ЗАПРЕЩЁН —
+                // сверка постановки по сохранённому ID с историей (RecoveryRace).
+                var exists = await control.MessageExistsAsync(messageId, CancellationToken.None)
+                    .ConfigureAwait(false);
+                if (exists == false)
+                {
+                    // Тот же противоречивый сигнал, что и у Refused (RP-2B п.6):
+                    // терминал смерти — единственный сигнал этого хода.
+                    if (PairDeathTerminalClaimed) return;
+                    _events.CancelRun();
+                    throw new InvalidOperationException(
+                        "Постановка хода не состоялась: сервер пары не ответил, и сообщение с этим "
+                        + "id в истории сессии отсутствует.");
+                }
+                if (exists is null)
+                {
+                    // И «сверка недоступна» — не второй сигнал поверх терминала смерти.
+                    if (PairDeathTerminalClaimed) return;
+                    _events.CancelRun();
+                    throw new InvalidOperationException(
+                        "Исход постановки хода неизвестен: сервер пары не ответил, и история "
+                        + "сессии недоступна для сверки — явная остановка вместо повтора действия.");
+                }
+                // exists == true: ход принят движком — ждём терминал.
             }
-            // exists == true: ход принят движком — ждём терминал.
+            // Терминал один на ход: успех/отказ/прерывание приходят из потока событий
+            // (durable); смерть пары рвёт ход честной ОШИБКОЙ (OnProcessDiedAsync) —
+            // обрыв не «успех». Исключение наружу при смерти пары НЕ выходит: ожидатель
+            // разрешается терминалом ProcessDied, а ветки провала постановки при уже
+            // заявленном терминале смерти завершаются тихо (PairDeathTerminalClaimed —
+            // RP-2B п.6); явные отказы (защёлка, битый вход) — исключение по контракту.
+            await _events.WaitForTerminalAsync(CancellationToken.None).ConfigureAwait(false);
         }
-        // Терминал один на ход: успех/отказ/прерывание приходят из потока событий
-        // (durable); смерть пары рвёт ход честной ОШИБКОЙ (OnProcessDiedAsync) — обрыв
-        // не «успех», исключение наружу не выходит (ожидатель разрешается терминалом).
-        await _events.WaitForTerminalAsync(CancellationToken.None).ConfigureAwait(false);
+        finally
+        {
+            // Маркер хода гасится на ЛЮБОМ выходе (штатном, отказе, исключении):
+            // в следующий ход и в простой не утекает (образец QwenSession:551–556).
+            Volatile.Write(ref _currentTurnSuppressTasksExecute, 0);
+        }
     }
+
+    // Смерть пары уже claim'ила терминал этого хода (OnProcessDiedAsync: защёлка +
+    // ProcessDied): ветка провала постановки не добавляет ВТОРОЙ, противоречивый
+    // сигнал — throw поверх терминала (RP-2B п.6: ProcessDied-терминал эмитится,
+    // затем SendMessage бросает — два противоречивых сигнала). Ход завершён смертью —
+    // SendMessageAsync заканчивается тихо, сигнал один: ErrorMessage в ленте.
+    // Смерть ДО ArmRun (терминал не claim'лен, LastTerminal=None) — НЕ тихий выход:
+    // хода не было, отказ постановки остаётся исключением.
+    private bool PairDeathTerminalClaimed =>
+        Volatile.Read(ref _faultLatched) == 1
+        && _events?.LastTerminal == OpenCodeRunTerminal.ProcessDied;
 
     // «Стоп»: POST /interrupt БЕЗ resume=true + отмена висящих форм (образец H4B/H4A):
     // best-effort, без исключения в вызывающего (гасим намеренно).
@@ -605,8 +719,14 @@ public sealed class ClaudeAgentSession : ILlmSessionAdapter
     // Режимы прав на лету: живого канала смены режима у пары нет — честный false.
     public bool TrySetPermissionModeLive(ClaudeMode mode) => false;
 
-    // Смена модели (switchModel контрольной плоскости): true — запрос ОТПРАВЛЕН живому
-    // серверу пары. Модель разбирается с провайдером ПАРЫ (ClaudeAgentHarness.ProviderKey
+    // Смена модели (switchModel контрольной плоскости). КОНТРАКТ возврата (RP-2B п.10 —
+    // форма прежняя: так же у H4A и OpenCodeSession, вызывающий результат не ждёт):
+    // true — ЗАЯВКА ПРИНЯТА К ОТПРАВКЕ (поставлена в fire-and-forget Task.Run);
+    // факт отправки и результат HTTP видят только в журнале, вызывающий результат
+    // не получает. Разбор модели — ДО приёмки: чужой провайдер/битый вход — false
+    // СИНХРОННО, ноль запросов к тегу. Сменой на синхронный await этот контракт не
+    // делают: вызывающий висел бы на мёртвом сервере (смерть пары — не редкость U12).
+    // Модель разбирается с провайдером ПАРЫ (ClaudeAgentHarness.ProviderKey
     // «claude-agent» — под этим providerID сессия создана, CreateNativeSessionAsync):
     // контрольная плоскость H4B (ParseModelRef/SwitchModelAsync) зашита на «ccs-gw» —
     // файла ХАРН здесь не правят, а у сервера этой пары провайдера ccs-gw нет (блокер

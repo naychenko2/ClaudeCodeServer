@@ -3590,7 +3590,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // синхронизацию не запускает (сравнение по содержимому в вызывающем).
     private void SyncOpenFinalRequirements(TaskItem epic)
     {
-        var auto = epic.Acceptance.Select(r => new AcceptanceCriterion(r.Id, r.Text, [r.Id])).ToList();
+        var auto = AcceptanceRules.EpicProjection(epic.Acceptance);
         var touched = false;
         foreach (var final in _tasks.Values
                      .Where(t => t.FeatureId == epic.Id && t.Role == TaskRoles.Final

@@ -432,6 +432,57 @@ public class AcceptanceTests : IDisposable
         final.Acceptance[2].Covers.Should().BeNull("ручной критерий трассировку не несёт");
     }
 
+    // Единый источник R-копий (фича «История решений», шаг 1): EpicProjection — единственное
+    // выражение «копия R» (Id, Text, Covers=[свой id]). AssembleFinal (автокритерии финала)
+    // и синхронизация открытых финалов (SyncOpenFinalRequirements через Update эпика) дают
+    // поэлементно тот же список; сверка снимка в FeatureProjector.FinalStaleRequirements
+    // опирается на него — второй копии формулы нет. Мутация: EpicProjection возвращает
+    // Covers=null → R-копия теряет маркер (IsEpicCopy) → этот тест краснеет.
+    [Fact]
+    public void EpicProjection_РавнаКопиямAssembleFinalИСинхронизацией()
+    {
+        var requirements = new List<AcceptanceCriterion> { new("R1", "первое"), new("R2", "второе") };
+
+        // 1. Проекция сама: (Id, Text, Covers=[свой id]), маркер IsEpicCopy, порядок эпика.
+        var projection = AcceptanceRules.EpicProjection(requirements);
+        projection.Select(c => c.Id).Should().Equal("R1", "R2");
+        foreach (var c in projection)
+        {
+            Covers(c).Should().Equal(c.Id);
+            c.IsEpicCopy.Should().BeTrue("R-копия: Covers=[свой id]");
+        }
+
+        // 2. AssembleFinal: R-копии собранного списка поэлементно равны проекции
+        //    (ручной критерий дополняет, R-набор — первые).
+        var assembled = AcceptanceRules.AssembleFinal(requirements, manual: [new("c9", "ручной")]);
+        var copies = assembled.Where(AcceptanceRules.IsEpicCopy).ToList();
+        copies.Select(c => c.Id).Should().Equal("R1", "R2");
+        foreach (var c in copies)
+            Covers(c).Should().Equal(c.Id);
+        AcceptanceRules.SameCriteria(copies, projection).Should().BeTrue("R-копии идентичны проекции");
+
+        // 3. SyncOpenFinalRequirements (через Update эпика): копии открытого финала равны
+        //    проекции НОВЫХ требований эпика (смена текста R1 + добавлен R3).
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var final = FinalOf(epic, manual: [new("c9", "ручной")]);
+        // На создании финала копии равны проекции.
+        final.Acceptance.Where(AcceptanceRules.IsEpicCopy).Select(c => c.Id)
+            .Should().Equal("R1", "R2");
+
+        _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+            [new("R1", "первое, но другой смысл"), new("R2", "второе"), new("R3", "третье")]));
+
+        var afterEpic = _sut.GetById(epic.Id)!;
+        var afterFinal = _sut.GetById(final.Id)!;
+        var afterCopies = afterFinal.Acceptance.Where(AcceptanceRules.IsEpicCopy).ToList();
+        // Синхронизация: R-набор следует за эпиком (порядок — порядок эпика).
+        afterCopies.Select(c => c.Id).Should().Equal("R1", "R2", "R3");
+        foreach (var c in afterCopies)
+            Covers(c).Should().Equal(c.Id);
+        AcceptanceRules.SameCriteria(afterCopies, AcceptanceRules.EpicProjection(afterEpic.Acceptance))
+            .Should().BeTrue("копии после синхронизации = проекция актуальных требований эпика");
+    }
+
     [Fact]
     public void АвтокритерииФинала_СозданиеЗакрытым_ГейтВидитR()
     {

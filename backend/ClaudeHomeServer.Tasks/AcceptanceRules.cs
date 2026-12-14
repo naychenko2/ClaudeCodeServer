@@ -50,6 +50,16 @@ public static class AcceptanceRules
         return cleaned.Count == 0 ? null : cleaned;
     }
 
+    // R-копия одного требования: тот же id, тот же текст, Covers=[свой id]. ЕДИНСТВЕННЫЙ источник
+    // выражения «копия R»: AssembleFinal (автокритерии финала), TaskManager.SyncOpenFinalRequirements
+    // (синхронизация открытых финалов) и сверка снимка в FeatureProjector.FinalStaleRequirements
+    // (устаревание финала, фича «История решений» шаг 1) — второй копии формулы здесь быть не должно.
+    public static AcceptanceCriterion EpicProjection(AcceptanceCriterion r) => new(r.Id, r.Text, [r.Id]);
+
+    // R-копии списка требований (в порядке списка): формула — та же, что у одиночной версии.
+    public static List<AcceptanceCriterion> EpicProjection(IReadOnlyList<AcceptanceCriterion> epicCriteria) =>
+        epicCriteria.Select(EpicProjection).ToList();
+
     // Автокритерии финала (разрез §1): критерии финала = копия требований эпика (id совпадают,
     // Covers=[свой id]) + ручной список, который ДОПОЛНЯЕТ, а не заменяет. Ручные критерии
     // с id требований эпика отбрасываются: R-набор — проекция эпика, его текст и свидетельство
@@ -58,7 +68,7 @@ public static class AcceptanceRules
     public static List<AcceptanceCriterion> AssembleFinal(
         IReadOnlyList<AcceptanceCriterion> epicCriteria, IReadOnlyList<AcceptanceCriterion>? manual)
     {
-        var auto = epicCriteria.Select(r => new AcceptanceCriterion(r.Id, r.Text, [r.Id])).ToList();
+        var auto = EpicProjection(epicCriteria);
         var rest = (manual ?? []).Where(c => !IsEpicCopy(c)
             && !epicCriteria.Any(r => r.Id == (c.Id?.Trim() ?? ""))).ToList();
         return Normalize([.. auto, .. rest]);

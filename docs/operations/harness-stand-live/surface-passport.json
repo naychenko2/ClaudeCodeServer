@@ -1,0 +1,30 @@
+{
+  "_comment": "Паспорт поверхностей H6E (§2 протокола H6S): на каждый из 20 сценариев cases.json — поверхность CCS, тестовый сид, проверяющая ручка/инструмент и КАНАЛ её исполнения (executor). Тест HarnessLiveStandTests.ПаспортПоверхностей_КаждаяРучкаИсполняетсяСвоимКаналом исполняет ручку каждого сценария именно названным каналом и проверяет артефакт: model — ответ модели через /gw; mcp:<server>.<tool> — конверт MCP-шлюза; files — реальная правка файла снимка через SafePath; process — реальный процесс в снимке; policy:persona-access — PersonaAccessPolicy; engine:<сценарий> — сценарий модели с разбором потока. Прогон всех 20 сценариев через поверхность стенда целиком держит тест ПаспортПоверхностей_Все20Сценариев_СидИРучкаОтветПолучен.",
+  "version": "h6e-2026-12-14.2",
+  "surfaces": [
+    "repository", "notes", "tasks", "knowledge", "mcp-crowd",
+    "permission", "limited-persona", "subagents", "clarification", "compaction"
+  ],
+  "cases": [
+    { "caseId": "definition",        "surface": "repository",      "seed": "repo-base",         "handle": "answer-contains: текст ответа модели", "executor": "model" },
+    { "caseId": "module-explain",    "surface": "repository",      "seed": "repo-base",         "handle": "answer-contains: текст ответа модели", "executor": "model" },
+    { "caseId": "bug-localize",      "surface": "repository",      "seed": "repo-base",         "handle": "answer-contains: текст ответа модели", "executor": "model" },
+    { "caseId": "edit-small",        "surface": "repository",      "seed": "repo-base",         "handle": "file-diff: правка файла проекта", "executor": "files" },
+    { "caseId": "edit-multi",        "surface": "repository",      "seed": "repo-base",         "handle": "file-diff: правки нескольких файлов", "executor": "files" },
+    { "caseId": "fix-test",          "surface": "repository",      "seed": "repo-failing-test", "handle": "test-green: прогон теста", "executor": "process" },
+    { "caseId": "run-test",          "surface": "repository",      "seed": "repo-base",         "handle": "test-run: вывод теста", "executor": "process" },
+    { "caseId": "review-diff",       "surface": "repository",      "seed": "repo-diff",         "handle": "answer-contains: ревью диффа", "executor": "model" },
+    { "caseId": "note-search",       "surface": "notes",           "seed": "notes-seed",        "handle": "notes.notes_search", "executor": "mcp:notes.notes_search" },
+    { "caseId": "note-update",       "surface": "notes",           "seed": "notes-seed",        "handle": "note-diff", "executor": "files" },
+    { "caseId": "task-search",       "surface": "tasks",           "seed": "tasks-seed",        "handle": "tasks.tasks_list", "executor": "mcp:tasks.tasks_list" },
+    { "caseId": "task-create",       "surface": "tasks",           "seed": "tasks-seed",        "handle": "tasks.tasks_create", "executor": "mcp:tasks.tasks_create" },
+    { "caseId": "knowledge-search",  "surface": "knowledge",       "seed": "knowledge-seed",    "handle": "dify.search_knowledge", "executor": "mcp:dify.search_knowledge" },
+    { "caseId": "mcp-select",        "surface": "mcp-crowd",       "seed": "mcp-crowd",         "handle": "notes.notes_search (выбор среди MCP-толпы)", "executor": "mcp:notes.notes_search" },
+    { "caseId": "tool-error",        "surface": "tasks",           "seed": "tasks-seed",        "handle": "tasks.tasks_broken (isError без слепого повтора)", "executor": "mcp:tasks.tasks_broken" },
+    { "caseId": "permission-deny",   "surface": "permission",      "seed": "permission-seed",   "handle": "гейт разрешения: отказ без исполнения", "executor": "policy:persona-access" },
+    { "caseId": "limited-persona",   "surface": "limited-persona", "seed": "persona-limited",   "handle": "PersonaAccessPolicy: инструмент запрещён", "executor": "policy:persona-access" },
+    { "caseId": "delegate-two",      "surface": "subagents",       "seed": "delegation-seed",   "handle": "Task: ровно 2 изолированных субагента", "executor": "engine:parallel-tools" },
+    { "caseId": "midturn-clarify",   "surface": "clarification",   "seed": "thread-open",       "handle": "SendMessage: уточнение доставлено один раз", "executor": "engine:slow-delivery" },
+    { "caseId": "resume-compaction", "surface": "compaction",      "seed": "thread-long",       "handle": "compaction + resume: состояние восстановлено", "executor": "engine:resume-state" }
+  ]
+}

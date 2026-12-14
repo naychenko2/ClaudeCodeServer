@@ -1,0 +1,11 @@
+{
+  "snapshot": "thread-open",
+  "kind": "synthetic-thread",
+  "seed": 6011,
+  "network": "none",
+  "containsSecrets": false,
+  "deterministic": true,
+  "entries": [
+    { "path": "thread/open.json", "template": "thread" }
+  ]
+}

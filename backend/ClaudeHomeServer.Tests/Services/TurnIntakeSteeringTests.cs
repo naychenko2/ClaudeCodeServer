@@ -4,6 +4,7 @@ using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Sessions;
+using ClaudeHomeServer.Services.Spend;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -237,6 +238,171 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
             .Which.Kind.Should().Be(PendingKind.User);
         UserMessagesInHistory(entry).Should().Be(historyBefore, "история на отказе адаптера не пишется");
         Sent<UserMessageMessage>().Should().BeEmpty("live-баллона на отказе нет");
+    }
+
+    // ─── C-D-H4B: Unconfirmed — ноль авто-повторов, без очереди, исход явлен ───────────────
+    // Адаптер ответил Unconfirmed (исход постановки не доказан: сверка не доказывает ни
+    // сторону — 404 по непроверенному каналу либо недоступная сверка): текст НЕ ставится в
+    // очередь автоматически — очередь стала бы двойной доставкой (steer мог дойти до
+    // текущего прогона, а очередь — ходом следующего). Исход явится пользователю:
+    // Refused — ни баллона, ни записи реплики в историю, ни прерывания хода; НО карточка
+    // обязательна и в ленте, и в истории (блокер b2af50ef): без неё реплика
+    // исчезает бесследно, а хаб-контракт «в ленте одна карточка отказа» нарушен.
+    // Форма карточки — C-D4-H4B (корень вердикта 0838693c): НЕТЕРМИНАЛЬНАЯ заметка
+    // (work_loop_stopped, reason steer_unconfirmed), а не error-кадр: живой ход карточкой
+    // не рвётся (полный сценарий с кадрами — ниже, SteeringUnconfirmed_LiveTurn_CardDoesNotTearTheRun).
+    [Fact]
+    public async Task SteeringUnconfirmed_NoAutoQueue_OutcomeSurfaced()
+    {
+        var (session, entry, adapter) =
+            await MkSteerChatAsync("unconfirmed-human", outcome: SteerOutcome.Unconfirmed);
+        var historyBefore = UserMessagesInHistory(entry);
+
+        var outcome = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderUserId: TestUserId, allowMidTurnSteering: true);
+
+        outcome.Should().Be(SendUserOutcome.Refused,
+            "исход постановки не доказан — явлен, а не поставлен в очередь (ноль авто-повторов)");
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once,
+            "повтора действия нет: один вызов");
+        AssertModelNotCalled(adapter);
+        _sut.GetPending(session.Id).Should().BeEmpty("текст не поставлен в очередь: риск двойной доставки");
+        UserMessagesInHistory(entry).Should().Be(historyBefore, "история не-принятого уточнения не пишется");
+        Sent<UserMessageMessage>().Should().BeEmpty("live-баллона у неподтверждённой постановки нет");
+        adapter.Verify(a => a.Interrupt(), Times.Never, "неподтверждённый исход ход не прерывает");
+
+        // Присутствие карточки (блокер b2af50ef, п.2): без этих утверждений тест ловил бы
+        // только ОТСУТСТВИЕ (очередь/история/баллон) — молчание (реплика исчезает
+        // бесследно) не краснило бы ничего. С C-D4-H4B карточка больше НЕ идёт через
+        // очередь сессии (терминальный кадр живого хода её рвал): broadcast прямой,
+        // в _sentMessages попадает до возврата приёма — разбор очереди не нужен.
+        var card = Sent<WorkLoopStoppedMessage>().Should()
+            .ContainSingle("отказ — одна нетерминальная заметка в ленте").Subject;
+        card.Reason.Should().Be("steer_unconfirmed");
+        card.Text.Should().Contain("не подтвержд", "причина говорит человеку правду: две подпричины названы");
+        Sent<ErrorMessage>().Should().BeEmpty(
+            "карточка — не терминальный error-кадр: живой ход она не закрывает");
+        var history = await _sut.GetHistoryAsync(session.Id);
+        var stored = history.OfType<StoredWorkLoopStoppedMessage>()
+            .Should().ContainSingle("в истории — та же одна карточка (внеходовая заметка)").Subject;
+        stored.Reason.Should().Be("steer_unconfirmed");
+        stored.Text.Should().Contain("не подтвержд");
+        history.OfType<StoredErrorMessage>().Should().BeEmpty(
+            "в истории нет error-записи: карточка не закрывает ход");
+    }
+
+    // ─── C-D4-H4B (корень вердикта 0838693c, блокеры 1-4): живой ход с кадрами + Unconfirmed ───
+    // Боевой сценарий карточки: живой ход стримит (реплика человека, tool_use, текст
+    // ответа), человек стеерит; в окне сетевой сверки адаптер отвечает Unconfirmed — и
+    // между предикатом и карточкой свежий awaited-ход успел взять ожидатель, а в очередь
+    // встало сообщение (трасса блокера 3 вердикта). Карточка обязана быть НЕТЕРМИНАЛЬНЫМ
+    // явлением ленты: ход закрывается своим result РОВНО ОДИН раз (пары tool_use/result
+    // целы — tool_result пришёл после карточки), entry.RunId не перезаписан (расход
+    // записан Human, защёлка снята штатно), ожидатель свежих awaited-ходов НЕ разрешён
+    // (ложный Succeeded:false), очередь по карточке НЕ разобрана (Interrupt живого
+    // прогона по потолку AwaitPreviousTurnExitAsync не зван).
+    [Fact]
+    public async Task SteeringUnconfirmed_LiveTurn_CardDoesNotTearTheRun()
+    {
+        var (session, entry, adapter) =
+            await MkSteerChatAsync("unconfirmed-live", outcome: SteerOutcome.Unconfirmed);
+        var acc = GetAccumulator(entry);
+        var spend = AttachSpend();
+
+        // Живой ход стримит. Защёлка TurnFromHuman взведена подачей человека — так её
+        // ставит SendDirectAsync боевого хода (здесь подача была до статуса Working).
+        entry.TurnFromHuman = 1;
+        acc.OnAcceptedUserMessage("исходная реплика", [], DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        await InvokeOnMessageAsync(session.Id, acc,
+            new ToolUseMessage("t1", "Bash", new { command = "ls" }), TestRunId);
+        await InvokeOnMessageAsync(session.Id, acc, new TextDeltaMessage("начинаю работу"), TestRunId);
+
+        // Окно сверки: свежий awaited-ход взял ожидатель, в очередь встало сообщение —
+        // трасса вердикта (C-D3-H4B, блокеры 3-4). Предикат допуска отработал ДО
+        // этих побочных эффектов: ожидателя и очереди на момент проверки ещё не было.
+        var waiter = new TaskCompletionSource<TurnResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        adapter.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .Returns<string, string>((_, _) =>
+            {
+                SetTurnWaiter(entry, waiter);
+                EnqueueUser(entry, "встало в окно сверки");
+                return Task.FromResult(SteerOutcome.Unconfirmed);
+            });
+
+        var outcome = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderUserId: TestUserId, allowMidTurnSteering: true);
+
+        outcome.Should().Be(SendUserOutcome.Refused, "исход явлен отправителю — как и прежде");
+        // Карточка в ленте — нетерминальная заметка; error-кадра нет.
+        Sent<WorkLoopStoppedMessage>().Should().ContainSingle();
+        Sent<ErrorMessage>().Should().BeEmpty("карточка — не терминальный error-кадр живого хода");
+        // Блокер 3: ожидатель свежих awaited-ходов карточкой НЕ разрешён — ложный
+        // Succeeded:false при живом ходе исключён.
+        waiter.Task.IsCompleted.Should().BeFalse("карточка не резолвит чужой ожидатель");
+        ((object?)GetTurnWaiter(entry)).Should().NotBeNull("ожидатель жив");
+        // Блокер 4: очередь по карточке НЕ разобрана — сообщение окна сверки ждёт,
+        // живой прогон не Interrupt'ен (убийство по потолку AwaitPreviousTurnExitAsync).
+        _sut.GetPending(session.Id).Should().ContainSingle("карточка не запускает разбор очереди");
+        adapter.Verify(a => a.Interrupt(), Times.Never, "карточка — не повод Interrupt");
+        adapter.Verify(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Never, "доставки очереди по карточке нет");
+        // Блокер 2: RunId живого прогона не перезаписан, метка отказанного прогона не взведена.
+        entry.RunId.Should().Be(TestRunId, "карточка не двигает RunId живого прогона");
+        entry.RefusedRun.Should().Be(0, "карточка — не отказанный прогон");
+
+        // Артефакты сценария сняты (ожидатель и запись окна сверки) — дальше ход
+        // закрывается своим result, штатный разбор очереди к assertion'ам не мешает.
+        SetTurnWaiter(entry, null);
+        lock (entry.PendingLock) entry.Pending.Clear();
+
+        // Ход продолжается после карточки: tool_result ПРИХОДИТ ПОСЛЕ — на прежнем пути
+        // FlushAsync карточки очищал _pendingTools, и пара tool_use/result рвалась бы
+        // (результат терялся бы без карточки).
+        await InvokeOnMessageAsync(session.Id, acc,
+            new ToolResultMessage("t1", "ok", false), TestRunId);
+        await InvokeOnMessageAsync(session.Id, acc, new TextDeltaMessage("продолжаю"), TestRunId);
+        await InvokeOnMessageAsync(session.Id, acc,
+            new ResultMessage("success", 100, 1, new UsageInfo(1000, 200, 0, 0), 0.01), TestRunId);
+
+        // История — ОДИН ход: прогон закрыт своим result ровно один раз, пары целы,
+        // карточка — внеходовая заметка, error-записи нет.
+        var history = acc.GetAll();
+        history.OfType<StoredResultMessage>().Should().ContainSingle(
+            "прогон закрыт ровно один раз — карточка не рвала ход на две записи");
+        history.OfType<StoredErrorMessage>().Should().BeEmpty("error-записи от карточки нет");
+        var tool = history.OfType<StoredToolUseMessage>().Single(t => t.Id == "t1");
+        tool.Result.Should().NotBeNull("пара tool_use/result целы: результат пришёл после карточки");
+        history.OfType<StoredWorkLoopStoppedMessage>()
+            .Should().ContainSingle(w => w.Reason == "steer_unconfirmed", "карточка — внеходовая заметка");
+        // Расход записан HUMAN: RunId не перезаписан, result живого прогона снял защёлку
+        // (блокер 2: на прежнем пути currentRun=false → запись уходила Agent).
+        spend.Records.Should().ContainSingle();
+        spend.Records[0].Initiator.Should().Be(SpendInitiators.Human);
+        entry.TurnFromHuman.Should().Be(0, "защёлка снята штатно — своим result");
+    }
+
+    // ─── C-D4-H4B: учёт расхода хода (RecordingSpend в _spend журнала цен) ────────────────
+    // Образец — SessionManagerHierarchyTests.TurnSpendActor.AttachSpend: счётчик подставной
+    // в то же поле TurnCostLedger._spend, которое читает боевой путь (TurnCompletion).
+    private sealed class RecordingSpend : ISpendCollector
+    {
+        public List<SpendRecord> Records { get; } = [];
+        public void Record(SpendRecord record) => Records.Add(record);
+    }
+
+    private RecordingSpend AttachSpend()
+    {
+        var rec = new RecordingSpend();
+        var completion = typeof(SessionManager).GetField("_completion",
+                BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(_sut)!;
+        var costs = typeof(TurnCompletion).GetField("_costs",
+                BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(completion)!;
+        typeof(TurnCostLedger).GetField("_spend",
+                BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(costs, rec);
+        return rec;
     }
 
     // ─── Компакция: устаревшая метка допускает, активная — нет ──────────────────────
@@ -863,6 +1029,33 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         AssertTrySteerNever(adapter);
         _sut.GetPending(session.Id).Should().ContainSingle(p => p.Kind == PendingKind.Agent);
         adapter.Verify(a => a.Interrupt(), Times.Never);
+        ((object?)GetTurnWaiter(entry)).Should().BeNull();
+    }
+
+    // C-D-H4B (агентский путь): fenced-уточнение с исходом Unconfirmed — явный отказ
+    // SendAndWaitResult.Refused с причиной: текст НЕ ставится в очередь (риск двойной
+    // доставки — steer мог дойти до текущего прогона), повторная подача — решение
+    // вызывающего, а не авто-повтор ядра.
+    [Fact]
+    public async Task TaskExecutorAutoSteer_Unconfirmed_RefusedWithoutQueue()
+    {
+        var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("auto-unconfirmed");
+        fenced.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
+            .ReturnsAsync(SteerOutcome.Unconfirmed);
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
+            agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
+            allowFencedSteer: true);
+
+        var refused = result.Should().BeOfType<SendAndWaitResult.Refused>().Subject;
+        refused.Reason.Should().Contain("не подтвержд", "причина говорит отправителю правду");
+        fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
+            Times.Once, "повтора действия нет: один вызов");
+        AssertTrySteerNever(adapter);
+        _sut.GetPending(session.Id).Should().BeEmpty("текст не поставлен в очередь: риск двойной доставки");
+        adapter.Verify(a => a.Interrupt(), Times.Never);
+        UserMessagesInHistory(entry).Should().Be(0);
+        Sent<UserMessageMessage>().Should().BeEmpty();
         ((object?)GetTurnWaiter(entry)).Should().BeNull();
     }
 

@@ -1,0 +1,4 @@
+# Живой strace 6.8 (14.12.2026, вне репозитория, /tmp/h6e-samples/gen.py).
+# Команда: strace -f -s 200 -yy -e trace=connect,sendto,sendmsg,sendmmsg,write,writev,sendfile -o strace.log -- python3 -I gen.py
+# Смешанный sendmmsg: 127.0.0.1 и 93.184.216.34 в ОДНОЙ строке (весь массив mmsghdr).
+2293538 sendmmsg(3<UDP:[127.0.0.1:53352]>, [{msg_hdr={msg_name={sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}, msg_namelen=16, msg_iov=[{iov_base="one", iov_len=3}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, msg_len=3}, {msg_hdr={msg_name={sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("93.184.216.34")}, msg_namelen=16, msg_iov=[{iov_base="two", iov_len=3}], msg_iovlen=1, msg_controllen=0, msg_flags=0}}], 2, 0) = 1

@@ -432,6 +432,57 @@ public class AcceptanceTests : IDisposable
         final.Acceptance[2].Covers.Should().BeNull("ручной критерий трассировку не несёт");
     }
 
+    // Единый источник R-копий (фича «История решений», шаг 1): EpicProjection — единственное
+    // выражение «копия R» (Id, Text, Covers=[свой id]). AssembleFinal (автокритерии финала)
+    // и синхронизация открытых финалов (SyncOpenFinalRequirements через Update эпика) дают
+    // поэлементно тот же список; сверка снимка в FeatureProjector.FinalStaleRequirements
+    // опирается на него — второй копии формулы нет. Мутация: EpicProjection возвращает
+    // Covers=null → R-копия теряет маркер (IsEpicCopy) → этот тест краснеет.
+    [Fact]
+    public void EpicProjection_РавнаКопиямAssembleFinalИСинхронизацией()
+    {
+        var requirements = new List<AcceptanceCriterion> { new("R1", "первое"), new("R2", "второе") };
+
+        // 1. Проекция сама: (Id, Text, Covers=[свой id]), маркер IsEpicCopy, порядок эпика.
+        var projection = AcceptanceRules.EpicProjection(requirements);
+        projection.Select(c => c.Id).Should().Equal("R1", "R2");
+        foreach (var c in projection)
+        {
+            Covers(c).Should().Equal(c.Id);
+            c.IsEpicCopy.Should().BeTrue("R-копия: Covers=[свой id]");
+        }
+
+        // 2. AssembleFinal: R-копии собранного списка поэлементно равны проекции
+        //    (ручной критерий дополняет, R-набор — первые).
+        var assembled = AcceptanceRules.AssembleFinal(requirements, manual: [new("c9", "ручной")]);
+        var copies = assembled.Where(AcceptanceRules.IsEpicCopy).ToList();
+        copies.Select(c => c.Id).Should().Equal("R1", "R2");
+        foreach (var c in copies)
+            Covers(c).Should().Equal(c.Id);
+        AcceptanceRules.SameCriteria(copies, projection).Should().BeTrue("R-копии идентичны проекции");
+
+        // 3. SyncOpenFinalRequirements (через Update эпика): копии открытого финала равны
+        //    проекции НОВЫХ требований эпика (смена текста R1 + добавлен R3).
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var final = FinalOf(epic, manual: [new("c9", "ручной")]);
+        // На создании финала копии равны проекции.
+        final.Acceptance.Where(AcceptanceRules.IsEpicCopy).Select(c => c.Id)
+            .Should().Equal("R1", "R2");
+
+        _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+            [new("R1", "первое, но другой смысл"), new("R2", "второе"), new("R3", "третье")]));
+
+        var afterEpic = _sut.GetById(epic.Id)!;
+        var afterFinal = _sut.GetById(final.Id)!;
+        var afterCopies = afterFinal.Acceptance.Where(AcceptanceRules.IsEpicCopy).ToList();
+        // Синхронизация: R-набор следует за эпиком (порядок — порядок эпика).
+        afterCopies.Select(c => c.Id).Should().Equal("R1", "R2", "R3");
+        foreach (var c in afterCopies)
+            Covers(c).Should().Equal(c.Id);
+        AcceptanceRules.SameCriteria(afterCopies, AcceptanceRules.EpicProjection(afterEpic.Acceptance))
+            .Should().BeTrue("копии после синхронизации = проекция актуальных требований эпика");
+    }
+
     [Fact]
     public void АвтокритерииФинала_СозданиеЗакрытым_ГейтВидитR()
     {
@@ -633,12 +684,14 @@ public class AcceptanceTests : IDisposable
         frozen.Acceptance.Select(c => c.Id).Should().Equal("R1", "R2", "c9");
         frozen.Evidence.Select(e => e.CriterionId).Should().Equal("R1", "R2", "c9");
 
-        // Переоткрытие: снимок не перезаписан, но устаревшее свидетельство сброшено (fail-closed
-        // — та же семантика, что у синхронизации открытых финалов: смена текста при прежнем id).
+        // Переоткрытие: карточка пересобрана актуальной проекцией (блокер Б-1 финального
+        // ревью e6191f98 — снимок несёт и добавленный R3), устаревшее свидетельство сброшено
+        // (fail-closed — та же семантика, что у синхронизации открытых финалов: смена текста
+        // при прежнем id).
         _sut.Update(final.Id, new UpdateTaskRequest(Status: TaskItemStatus.InProgress));
         var reopened = _sut.GetById(final.Id)!;
         reopened.Status.Should().Be(TaskItemStatus.InProgress);
-        reopened.Acceptance.Select(c => c.Id).Should().Equal("R1", "R2", "c9");
+        reopened.Acceptance.Select(c => c.Id).Should().Equal("R1", "R2", "R3", "c9");
         reopened.Evidence.Select(e => e.CriterionId).Should().Equal("R2", "c9");
 
         // Второй вызов закрытия без свидетельств по R1 (текст изменён) и R3 (новый) — отказ.
@@ -655,6 +708,44 @@ public class AcceptanceTests : IDisposable
         done.Acceptance.Select(c => c.Id).Should().Equal("R1", "R2", "R3", "c9");
         done.Acceptance[0].Text.Should().Be("первое, но другой смысл");
         done.Evidence.Select(e => e.CriterionId).Should().Contain("c9");
+    }
+
+    [Fact]
+    public void ПереоткрытиеФинала_КарточкаНесетТекущийТекстИзменённогоR_ИДобавленныйR()
+    {
+        // Блокер Б-1 (финальное ревью e6191f98; пробы 2 и 10): перепринятие обязано идти от
+        // ТЕКУЩИХ требований. До фикса переоткрытый финал держал старый снимок: карточка
+        // показывала прежний текст R1 и не содержала добавленный R3, а постановка
+        // перепринятия называла R из снимка (TaskExecutionService читает IsEpicCopy-копии
+        // Acceptance карточки) — приёмка изменённого текста проходила бы впустую. После
+        // пересборки при переоткрытии карточка и постановка несут актуальные R и тексты,
+        // сброшенные свидетельства показывают, что именно перепринимать.
+        var epic = EpicWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var final = FinalOf(epic, manual: [new("c9", "ручной")]);
+        _sut.Update(final.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Evidence: [Ev("R1"), Ev("R2"), Ev("c9")]));
+
+        // Правка эпика: текст R1 изменён (тот же id), добавлен R3.
+        _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+            [new("R1", "первое, но другой смысл"), new("R2", "второе"), new("R3", "третье")]));
+
+        // Переоткрытие: карточка пересобрана — текущий текст изменённого R, добавленный R,
+        // ручной критерий на месте; R-копии (то, что называет постановка) — все актуальные.
+        _sut.Update(final.Id, new UpdateTaskRequest(Status: TaskItemStatus.InProgress));
+        var reopened = _sut.GetById(final.Id)!;
+        reopened.Status.Should().Be(TaskItemStatus.InProgress);
+        reopened.Acceptance.Select(c => (c.Id, c.Text)).Should().Equal(
+            ("R1", "первое, но другой смысл"), ("R2", "второе"), ("R3", "третье"), ("c9", "ручной"));
+        reopened.Acceptance.Where(c => c.IsEpicCopy).Select(c => c.Id).Should().Equal("R1", "R2", "R3");
+        reopened.Evidence.Select(e => e.CriterionId).Should().Equal("R2", "c9");
+
+        // Перепринимающий видит текущую формулировку: свидетельства по R1, R3 закрывают,
+        // снимок закрытия несёт те же актуальные требования.
+        var done = _sut.Update(final.Id, new UpdateTaskRequest(
+            Status: TaskItemStatus.Done, Evidence: [Ev("R1"), Ev("R3")]))!;
+        done.Status.Should().Be(TaskItemStatus.Done);
+        done.Acceptance.Select(c => (c.Id, c.Text)).Should().Equal(
+            ("R1", "первое, но другой смысл"), ("R2", "второе"), ("R3", "третье"), ("c9", "ручной"));
     }
 
     [Fact]

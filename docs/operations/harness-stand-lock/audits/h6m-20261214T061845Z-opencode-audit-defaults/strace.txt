@@ -1,0 +1,98 @@
+2265061 connect(13, {sa_family=AF_INET, sin_port=htons(38479), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2265061 sendto(13, "GET /api/location?location%5Bdirectory%5D=%2Ftmp%2Fh6m-audit-oc2.d4vj%2Fwork HTTP/1.1\r\nAuthorization: Basic <stub-redacted>"..., 325, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 325
+2263684 sendto(14, [{nlmsg_len=20, nlmsg_type=RTM_GETADDR, nlmsg_flags=NLM_F_REQUEST|NLM_F_DUMP, nlmsg_seq=1797229131, nlmsg_pid=0}, {ifa_family=AF_UNSPEC, ...}], 20, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 20
+2263684 connect(15, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+2263684 connect(14, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+2263684 connect(14, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 0
+2263684 connect(14, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.11.66")}, 16) = 0
+2263684 connect(14, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2263684 connect(14, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.10.66")}, 16) = 0
+2265156 connect(14, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.11.66")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2265156 connect(20, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.18.10.66")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2265156 sendto(14, "\26\3\1\5\340\1\0\5\334\3\3\200ZqiQ]\246o\353\334\253\31/\342\315i\204\342\230\271@`\331\31\203~\267KU\v\f\226 \217\262\236\247\311\261\364o*\307H\225\357\232\271w\2\22+\351\361\36\331\362\200\311>\324\34\3M\365\0\"\23\1\23\2\23\3\300+\300/\300,\3000\314\251\314\250\300\t\300\23\300\n\300\24\0\234\0\235\0/\0005\1\0\5q\0\0\0\27\0\25\0\0\22models.opencode.ai\0\27\0\0\377\1\0\1\0\0\n\0\n\0\10\21\354"..., 1509, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 1509
+2263652 sendto(11, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 190\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:51 GMT\r\nConnection: keep-alive"..., 377, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 377
+2265061 sendto(13, "POST /api/session HTTP/1.1\r\nAuthorization: Basic <stub-redacted>\r\nContent-Type: application/json\r\nConne"..., 375, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 375
+2263652 sendto(11, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 300\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:51 GMT\r\nConnection: keep-alive"..., 487, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 487
+2265061 sendto(13, "GET /api/event HTTP/1.1\r\nAuthorization: Basic <stub-redacted>\r\nConnection: keep-alive\r\nUser-Agent: open"..., 263, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 263
+2263652 sendto(11, "HTTP/1.1 200 OK\r\ncache-control: no-cache, no-transform\r\nx-accel-buffering: no\r\nx-content-type-options: nosniff\r\ncontent-type: text/event-stream\r\nvary: Origin\r\nD"..., 409, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 409
+2263652 sendto(11, "d\r\n: heartbeat\n\n\r\n", 18, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 18
+2265061 connect(14, {sa_family=AF_INET, sin_port=htons(38479), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2265061 sendto(14, "POST /api/session/ses_d8ccbc916ffeWVrjQweC3OUFm2/prompt HTTP/1.1\r\nAuthorization: Basic <stub-redacted>\r"..., 450, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 450
+2265156 sendto(14, "\24\3\3\0\1\1\27\3\3\0005\0l\246\226\177r~\202\6\1\225\0\343b5\367\25\35>l'\21\245\36\341\22Z\313\2662\\\6jw\33\363\236,=\2k$\16\320\231\271\225\370An\345\354B\27\3\3\1\301\36\271\377\177}^b\227i\260\312\363\312;\25\370\377\221\3\7\253]\302\355*C\25\3443\356\361Y\274\3259\36\274tI\272\n\266\277A=d\220{\205\267\7\250cOL\v\300\372\0\353Xy\345\333Y+\204\211\23\275\236!z\271Y7\177!\237e\211\235\232H$\364\215\277M\237="..., 518, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 518
+2265156 connect(20, {sa_family=AF_INET, sin_port=htons(1234), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2265156 connect(20, {sa_family=AF_INET, sin_port=htons(11434), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2265156 connect(20, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2263652 sendto(19, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 207\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:52 GMT\r\nConnection: keep-alive"..., 394, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 394
+2265061 sendto(14, "GET /api/session/ses_d8ccbc916ffeWVrjQweC3OUFm2/permission HTTP/1.1\r\nAuthorization: Basic <stub-redacted>"..., 307, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 307
+2265061 connect(15, {sa_family=AF_INET, sin_port=htons(38479), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2265061 connect(16, {sa_family=AF_INET, sin_port=htons(38479), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2265061 sendto(15, "GET /api/session/ses_d8ccbc916ffeWVrjQweC3OUFm2/form HTTP/1.1\r\nAuthorization: Basic <stub-redacted>\r\nCo"..., 301, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 301
+2265061 sendto(16, "GET /api/form?location%5Bdirectory%5D=%2Ftmp%2Fh6m-audit-oc2.d4vj%2Fwork HTTP/1.1\r\nAuthorization: Basic <stub-redacted>"..., 321, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 321
+2265156 connect(20, {sa_family=AF_INET, sin_port=htons(18022), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2265156 sendto(20, "POST /v1/messages HTTP/1.1\r\nContent-Type: application/json\r\nUser-Agent: opencode/latest/2.5.1/cli\r\nanthropic-beta: interleaved-thinking-2025-05-14\r\nanthropic-ve"..., 2986, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 2986
+2263652 sendto(11, "800\r\ndata: {\"id\":\"evt_2733439b10019nuyPvoDV57pkC\",\"created\":1797229132209,\"type\":\"integration.updated\",\"location\":{\"directory\":\"/tmp/h6m-audit-oc2.d4vj/work\"},\""..., 2055, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0 <unfinished ...>
+2265156 connect(21, {sa_family=AF_INET, sin_port=htons(18022), sin_addr=inet_addr("127.0.0.1")}, 16 <unfinished ...>
+2263652 <... sendto resumed>)           = 2055
+2265156 <... connect resumed>)          = -1 EINPROGRESS (Operation now in progress)
+2265156 sendto(21, "POST /v1/messages HTTP/1.1\r\nContent-Type: application/json\r\nUser-Agent: opencode/latest/2.5.1/cli\r\nanthropic-beta: interleaved-thinking-2025-05-14\r\nanthropic-ve"..., 20989, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 20989
+2263652 sendto(19, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:52 GMT\r\nConnection: keep-alive\r"..., 197, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 197
+2263652 sendto(22, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:52 GMT\r\nConnection: keep-alive\r"..., 197, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 197
+2263652 sendto(23, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 67\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:52 GMT\r\nConnection: keep-alive\r"..., 253, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 253
+2265061 sendto(14, "POST /api/experimental/session/ses_d8ccbc916ffeWVrjQweC3OUFm2/wait HTTP/1.1\r\nAuthorization: Basic <stub-redacted>"..., 334, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 334
+2263652 sendto(11, "4f1\r\ndata: {\"id\":\"evt_273343a1c001DCaEYSC4r5JthU\",\"created\":1797229132316,\"type\":\"session.execution.started\",\"data\":{\"sessionID\":\"ses_d8ccbc916ffeWVrjQweC3OUFm2"..., 1272, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 1272
+2263652 sendto(19, "HTTP/1.1 204 No Content\r\nvary: Origin\r\nDate: Mon, 14 Dec 2026 06:18:53 GMT\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n", 125, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 125
+2265061 sendto(14, "GET /api/session/ses_d8ccbc916ffeWVrjQweC3OUFm2/message?limit=200&order=desc HTTP/1.1\r\nAuthorization: Basic <stub-redacted>"..., 325, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 325
+2263652 sendto(11, "c20\r\ndata: {\"id\":\"evt_273343f3e0015AaXNzXyFusDTY\",\"created\":1797229133630,\"type\":\"session.step.started\",\"location\":{\"directory\":\"/tmp/h6m-audit-oc2.d4vj/work\"},"..., 3111, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 3111
+2263652 sendto(19, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 890\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:53 GMT\r\nConnection: keep-alive"..., 1077, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 1077
+2265061 sendto(14, "GET /api/experimental/job?sessionID=ses_d8ccbc916ffeWVrjQweC3OUFm2&descendants=true HTTP/1.1\r\nAuthorization: Basic <stub-redacted>"..., 332, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 332
+2263652 sendto(19, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:53 GMT\r\nConnection: keep-alive\r"..., 197, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 197
+2265061 sendto(14, "GET /api/session/ses_d8ccbc916ffeWVrjQweC3OUFm2/inbox HTTP/1.1\r\nAuthorization: Basic <stub-redacted>\r\nC"..., 302, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 302
+2263652 sendto(11, "232\r\ndata: {\"id\":\"evt_273343f7c001j329sl1p2EoQhG\",\"created\":1797229133692,\"type\":\"session.usage.updated\",\"data\":{\"sessionID\":\"ses_d8ccbc916ffeWVrjQweC3OUFm2\",\"c"..., 569, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 569
+2263652 sendto(19, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:53 GMT\r\nConnection: keep-alive\r"..., 197, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 197
+2265061 sendto(14, "GET /api/session/active HTTP/1.1\r\nAuthorization: Basic <stub-redacted>\r\nConnection: keep-alive\r\nUser-Ag"..., 272, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 272
+2263652 sendto(19, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:53 GMT\r\nConnection: keep-alive\r"..., 197, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 197
+2263652 --- SIGTERM {si_signo=SIGTERM, si_code=SI_USER, si_pid=2263636, si_uid=1000} ---
+2265218 +++ exited with 0 +++
+2265217 +++ exited with 0 +++
+2265222 +++ exited with 143 +++
+2265156 +++ exited with 143 +++
+2263693 +++ exited with 143 +++
+2263692 +++ exited with 143 +++
+2263691 +++ exited with 143 +++
+2263690 +++ exited with 143 +++
+2263689 +++ exited with 143 +++
+2263688 +++ exited with 143 +++
+2263687 +++ exited with 143 +++
+2263686 +++ exited with 143 +++
+2263684 +++ exited with 143 +++
+2263663 +++ exited with 143 +++
+2263662 +++ exited with 143 +++
+2263661 +++ exited with 143 +++
+2263660 +++ exited with 143 +++
+2263657 +++ exited with 143 +++
+2263656 +++ exited with 143 +++
+2263655 +++ exited with 143 +++
+2263653 +++ exited with 143 +++
+2263654 +++ exited with 143 +++
+2263652 +++ exited with 143 +++
+2263636 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2263652, si_uid=1000, si_status=143, si_utime=503 /* 5.03 s */, si_stime=203 /* 2.03 s */} ---
+2263704 +++ exited with 0 +++
+2263703 +++ exited with 0 +++
+2265061 +++ exited with 0 +++
+2263705 +++ exited with 0 +++
+2263702 +++ exited with 0 +++
+2263701 +++ exited with 0 +++
+2263700 +++ exited with 0 +++
+2263699 +++ exited with 0 +++
+2263651 +++ exited with 0 +++
+2263650 +++ exited with 0 +++
+2263649 +++ exited with 0 +++
+2263648 +++ exited with 0 +++
+2263647 +++ exited with 0 +++
+2263646 +++ exited with 0 +++
+2263645 +++ exited with 0 +++
+2263644 +++ exited with 0 +++
+2263643 +++ exited with 0 +++
+2263636 +++ exited with 0 +++
+2263629 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2263636, si_uid=1000, si_status=0, si_utime=34 /* 0.34 s */, si_stime=27 /* 0.27 s */} ---
+2263629 +++ exited with 0 +++

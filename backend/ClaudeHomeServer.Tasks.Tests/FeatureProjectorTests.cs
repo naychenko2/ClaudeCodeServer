@@ -5117,4 +5117,286 @@ public class FeatureProjectorTests
         run.Attention!.Kind.Should().Be("wait");
         run.Attention.MergeRisks.Should().BeEmpty();
     }
+
+    // ─── Устаревание финала (фича «История решений», шаг 1) ────────────────────────────────
+    // Мерж разрешён, когда финал принят И его снимок (final.Acceptance, R-копии) содержит
+    // каждое требование эпика с тем же текстом. IsFinalAccepted не меняется — «снимок актуален»
+    // отдельная ось. Потребители: ready (BuildCore), тревога «мерж», merge_pending (ComputeState);
+    // терминальная фича (merged/closed) поля не несёт. Пустого списка не бывает.
+
+    // Хелпер: принятый финал (Done + accepted) с заданным снимком (Acceptance).
+    private static TaskItem StaleFinal(string epicId, params AcceptanceCriterion[] snapshot) => new()
+    {
+        Id = "f1", FeatureId = epicId, Role = TaskRoles.Final,
+        Status = TaskItemStatus.Done,
+        CompletedAt = new DateTime(2026, 10, 17, 12, 0, 0),
+        Verification = new TaskVerification { Verdict = TaskVerdicts.Accepted },
+        Acceptance = snapshot.ToList(),
+    };
+
+    // Хелпер: R-копия снимка (то, что было в эпике на момент принятия).
+    private static AcceptanceCriterion RCopy(string id, string text) => new(id, text, [id]);
+
+    // Хелпер: эпик с требованиями (Acceptance = R1…Rn).
+    private static TaskItem StaleEpic(string epicId, params (string Id, string Text)[] r) => new()
+    {
+        Id = epicId, Role = TaskRoles.Feature,
+        Acceptance = r.Select(x => new AcceptanceCriterion(x.Id, x.Text)).ToList(),
+    };
+
+    // Добавили R после принятия: снимок отстаёт — фича НЕ готова к мержу: ready=false, поле несёт
+    // отставшее R (текст — актуальный у эпика, порядок — порядок эпика), merge_pending и тревога
+    // «мерж» не поднимаются. Мутация (M1): вернуть ready = IsFinalAccepted(final) → краснеет.
+    [Fact]
+    public void Build_ФиналПринят_ДобавилиR_НеГотовКМержу_ПолеУстаревания()
+    {
+        var epic = StaleEpic("epic-stale-added", ("R1", "первое"), ("R2", "второе"), ("R3", "третье"));
+        var final = StaleFinal(epic.Id, RCopy("R1", "первое"), RCopy("R2", "второе"));
+
+        var run = FeatureProjector.Build(epic, [epic, final]);
+
+        run.Ready.Should().BeFalse("снимок финала отстаёт от эпика — мерж не разрешён");
+        run.FinalStaleRequirements.Should().Equal(new FeatureStaleRequirement("R3", "третье", "added"));
+        run.State.Should().NotBe(FeatureStates.MergePending, "устаревший финал не входит в merge_pending");
+        run.Attention.Should().BeNull("устаревший финал тревогу «мерж» не поднимает");
+        FeatureProjector.IsReadyToMerge(epic, final).Should().BeFalse();
+    }
+
+    // Изменили текст R после принятия: поле несёт changed с ТЕКУЩИМ текстом требования эпика.
+    // Подмена Covers при том же тексте (SameCriteria сверяет всю тройку Id/Text/Covers) — тоже
+    // changed. Мутация (M2): сравнение → true → этот тест краснеет.
+    [Fact]
+    public void Build_ФиналПринят_ИзменилиТекстR_ПолеУстаревания()
+    {
+        var epic = StaleEpic("epic-stale-changed", ("R1", "первое, но другой смысл"), ("R2", "второе"));
+        var final = StaleFinal(epic.Id, RCopy("R1", "первое"), RCopy("R2", "второе"));
+
+        var run = FeatureProjector.Build(epic, [epic, final]);
+
+        run.Ready.Should().BeFalse();
+        run.FinalStaleRequirements.Should().Equal(
+            new FeatureStaleRequirement("R1", "первое, но другой смысл", "changed"));
+        run.State.Should().NotBe(FeatureStates.MergePending);
+
+        // Тот же текст, но Covers подменены ([R1,R2] вместо [R1]): устаревание видно —
+        // снимок больше не равен проекции требования.
+        var tampered = StaleFinal(epic.Id,
+            new AcceptanceCriterion("R1", "первое, но другой смысл", ["R1", "R2"]), RCopy("R2", "второе"));
+        var runTampered = FeatureProjector.Build(epic, [epic, tampered]);
+        runTampered.FinalStaleRequirements.Should().Equal(
+            new FeatureStaleRequirement("R1", "первое, но другой смысл", "changed"));
+    }
+
+    // Снимок актуален (все R-копии с тем же текстом): как раньше — ready, merge_pending, тревога
+    // «мерж»; поля нет (в JSON ключа нет).
+    [Fact]
+    public void Build_ФиналПринят_СнимокАктуален_КакРаньше()
+    {
+        var epic = StaleEpic("epic-stale-current", ("R1", "первое"), ("R2", "второе"));
+        var final = StaleFinal(epic.Id, RCopy("R1", "первое"), RCopy("R2", "второе"));
+
+        var run = FeatureProjector.Build(epic, [epic, final]);
+
+        run.Ready.Should().BeTrue();
+        run.FinalStaleRequirements.Should().BeNull("снимок актуален — устаревания нет");
+        run.State.Should().Be(FeatureStates.MergePending);
+        run.Attention!.Kind.Should().Be("merge");
+        run.Attention.Reason.Should().Be("мерж");
+        FeatureProjector.IsReadyToMerge(epic, final).Should().BeTrue();
+    }
+
+    // R удалён из эпика после принятия: снимок — НАДМНОЖЕСТВО актуальных требований (все R эпика
+    // с тем же текстом, плюс устаревшая копия удалённого R1 и ручной критерий) — не устаревание:
+    // гард мержу важно «все ли актуальные R на месте», лишнее в снимке его не блокирует.
+    [Fact]
+    public void Build_ФиналПринят_УдалилиR_СнимокНадмножество_Готов()
+    {
+        var epic = StaleEpic("epic-stale-super", ("R2", "второе"));
+        var final = StaleFinal(epic.Id, RCopy("R1", "первое"), RCopy("R2", "второе"),
+            new AcceptanceCriterion("c9", "ручной"));
+
+        var run = FeatureProjector.Build(epic, [epic, final]);
+
+        run.Ready.Should().BeTrue("снимок содержит все требования эпика — устаревания нет");
+        run.FinalStaleRequirements.Should().BeNull();
+        run.State.Should().Be(FeatureStates.MergePending);
+    }
+
+    // Принятый финал без R-копий (легаси-карточка, только ручная часть) — эпик с требованиями
+    // устарел: все R помечены added, в порядке эпика.
+    [Fact]
+    public void Build_ФиналБезКопий_ЭпикСТребованиями_Устарел()
+    {
+        var epic = StaleEpic("epic-stale-nocopy", ("R1", "первое"), ("R2", "второе"));
+        var final = StaleFinal(epic.Id, new AcceptanceCriterion("c9", "ручной"));
+
+        var run = FeatureProjector.Build(epic, [epic, final]);
+
+        // Каждый R эпика без копии в снимке — added, в порядке эпика.
+        run.Ready.Should().BeFalse();
+        run.FinalStaleRequirements.Should().Equal(
+            new FeatureStaleRequirement("R1", "первое", "added"),
+            new FeatureStaleRequirement("R2", "второе", "added"));
+        run.State.Should().NotBe(FeatureStates.MergePending);
+        run.Attention.Should().BeNull();
+    }
+
+    // Финал не принят (Todo / финала нет): поля устаревания нет при любом снимке — устаревание
+    // свойство ПРИНЯТОГО финала.
+    [Fact]
+    public void Build_ФиналНеПринят_ПоляУстареванияНет()
+    {
+        var epic = StaleEpic("epic-stale-open", ("R1", "первое"));
+        var notAccepted = new TaskItem
+        {
+            Id = "f1", FeatureId = epic.Id, Role = TaskRoles.Final,
+            Status = TaskItemStatus.Todo,
+            Verification = new TaskVerification { Verdict = TaskVerdicts.Accepted },
+            Acceptance = [],
+        };
+
+        var runTodo = FeatureProjector.Build(epic, [epic, notAccepted]);
+        runTodo.FinalStaleRequirements.Should().BeNull();
+        runTodo.Ready.Should().BeFalse();
+
+        var runNoFinal = FeatureProjector.Build(epic, [epic]);
+        runNoFinal.FinalStaleRequirements.Should().BeNull();
+
+        FeatureProjector.FinalStaleRequirements(epic, notAccepted).Should().BeNull();
+        FeatureProjector.FinalStaleRequirements(epic, null).Should().BeNull();
+        FeatureProjector.IsReadyToMerge(epic, notAccepted).Should().BeFalse();
+    }
+
+    // Снятие признака: тот же финал переоткрыт и принят заново со свежим снимком — или пришёл
+    // новый финал (проектор берёт ПОСЛЕДНИЙ role=final): признак уходит, merge_pending как прежде.
+    [Fact]
+    public void Build_ПовторныйФинал_СнимаетПризнак()
+    {
+        var epic = StaleEpic("epic-stale-refix", ("R1", "первое"), ("R2", "второе"), ("R3", "третье"));
+
+        // 1. Устаревший: принят до добавления R3.
+        var final = StaleFinal(epic.Id, RCopy("R1", "первое"), RCopy("R2", "второе"));
+        FeatureProjector.Build(epic, [epic, final]).FinalStaleRequirements!
+            .Should().Equal(new FeatureStaleRequirement("R3", "третье", "added"));
+
+        // 2. Тот же финал переоткрыт (Todo, снимок синхронизирован): нет принятия — нет поля.
+        final.Status = TaskItemStatus.Todo;
+        final.Acceptance = [RCopy("R1", "первое"), RCopy("R2", "второе"), RCopy("R3", "третье")];
+        var reopened = FeatureProjector.Build(epic, [epic, final]);
+        reopened.FinalStaleRequirements.Should().BeNull("переоткрытый финал — не принят");
+        reopened.Ready.Should().BeFalse();
+
+        // 3. Принят заново (Done + accepted): снимок актуален — признак снят.
+        final.Status = TaskItemStatus.Done;
+        var reaccepted = FeatureProjector.Build(epic, [epic, final]);
+        reaccepted.FinalStaleRequirements.Should().BeNull("перепринятый финал — снимок актуален");
+        reaccepted.Ready.Should().BeTrue();
+        reaccepted.State.Should().Be(FeatureStates.MergePending);
+
+        // 4. Новый финал поверх старого устаревшего: проектор берёт ПОСЛЕДНИЙ — поля нет.
+        var oldStale = new TaskItem
+        {
+            Id = "f0", FeatureId = epic.Id, Role = TaskRoles.Final,
+            Status = TaskItemStatus.Done,
+            CompletedAt = new DateTime(2026, 10, 17, 12, 0, 0),
+            Verification = new TaskVerification { Verdict = TaskVerdicts.Accepted },
+            Acceptance = [RCopy("R1", "первое"), RCopy("R2", "второе")],
+        };
+        var fresh = StaleFinal(epic.Id,
+            RCopy("R1", "первое"), RCopy("R2", "второе"), RCopy("R3", "третье"));
+        var run = FeatureProjector.Build(epic, [epic, oldStale, fresh]);
+        run.Final!.Id.Should().Be("f1", "проектор берёт последний финал");
+        run.FinalStaleRequirements.Should().BeNull("свежий финал актуален — признак снят");
+        run.Ready.Should().BeTrue();
+        run.State.Should().Be(FeatureStates.MergePending);
+    }
+
+    // Поле переживает облегчение (SlimRun): JSON несёт ключ «finalStaleRequirements» с
+    // {id,text,change} в порядке эпика; без устаревания ключа нет (WhenWritingNull).
+    // Мутация: убрать перенос из SlimRun → ключ исчезает → тест краснеет.
+    [Fact]
+    public void Build_SlimRun_ПереноситFinalStaleRequirements()
+    {
+        var epic = StaleEpic("epic-stale-slim",
+            ("R1", "первое"), ("R2", "второе"), ("R3", "третие"), ("R4", "четвёртое"));
+        var final = StaleFinal(epic.Id, RCopy("R1", "первое"), RCopy("R2", "второе"));
+        // UnsafeRelaxedJsonEscaping — чтобы кириллица в JSON оставалась кириллицей,
+        // а не \uXXXX (сверка подстроки — по-русски).
+        var options = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        };
+
+        var json = System.Text.Json.JsonSerializer.Serialize(
+            FeatureProjector.Build(epic, [epic, final]), options);
+        json.Should().Contain(
+            "\"finalStaleRequirements\":["
+            + "{\"id\":\"R3\",\"text\":\"третие\",\"change\":\"added\"},"
+            + "{\"id\":\"R4\",\"text\":\"четвёртое\",\"change\":\"added\"}]",
+            "облегчённый run несёт устаревание: ключ + {id,text,change} в порядке эпика");
+
+        var current = StaleFinal(epic.Id, [.. AcceptanceRules.EpicProjection(epic.Acceptance)]);
+        var jsonCurrent = System.Text.Json.JsonSerializer.Serialize(
+            FeatureProjector.Build(epic, [epic, current]), options);
+        jsonCurrent.Should().NotContain("finalStaleRequirements", "нет устаревания — нет ключа в JSON");
+    }
+
+    // Текст отказа (шаг 2 — гард мержа): дословно по критерию приёмки; свыше 8 Id — первые 8
+    // и «и ещё N».
+    [Fact]
+    public void FinalStaleText_ТекстДословно_ДоВосьмиId()
+    {
+        FeatureProjector.FinalStaleText(
+            [new FeatureStaleRequirement("R3", "t", "added"), new FeatureStaleRequirement("R4", "t", "changed")])
+            .Should().Be("Финал устарел: финальное ревью принято по другим требованиям — R3, R4 "
+                + "в его приёмке нет или их текст изменился. Переоткройте финал и примите его "
+                + "заново по текущим требованиям либо уберите лишнее из эпика.");
+
+        var ten = Enumerable.Range(1, 10)
+            .Select(i => new FeatureStaleRequirement($"R{i}", "t", "added")).ToList();
+        var text = FeatureProjector.FinalStaleText(ten);
+        text.Should().Contain("R1, R2, R3, R4, R5, R6, R7, R8, и ещё 2",
+            "свыше 8 — первые 8 Id и счётчик «и ещё N»");
+        text.Should().NotContain("R9").And.NotContain("R10");
+    }
+
+    // Терминальная фича поля не несёт (критерий c4): смержена — история не переоценивается,
+    // правка требований не «размердживает» фичу (готовность к НОВОМУ мержу — IsReadyToMerge).
+    // Мутация (M3): в TerminalState передать ready вместо finalAccepted → тест краснеет
+    // (ровно этот из пары c4).
+    [Fact]
+    public void Build_СмерженнаяФича_ПравкаТребований_ОстаётсяMerged_ПоляНет()
+    {
+        var epic = StaleEpic("epic-stale-merged",
+            ("R1", "первое, но другой смысл"), ("R2", "второе"), ("R3", "третье"));
+        var final = StaleFinal(epic.Id, RCopy("R1", "первое"), RCopy("R2", "второе"));
+        var merge = new TaskItem
+        {
+            Id = "m1", FeatureId = epic.Id, Role = TaskRoles.Merge,
+            Status = TaskItemStatus.Done, CompletedAt = new DateTime(2026, 10, 17, 15, 0, 0),
+        };
+
+        var run = FeatureProjector.Build(epic, [epic, final, merge]);
+
+        run.State.Should().Be(FeatureStates.Merged, "правка требований не переводит смерженную фичу");
+        run.FinalStaleRequirements.Should().BeNull("терминальная фича поля не несёт");
+        run.Ready.Should().BeTrue("Ready у merged = IsFinalAccepted (история не переоценивается)");
+    }
+
+    // Эпик Done (closed): так же — поля нет, state closed, тревоги нет.
+    [Fact]
+    public void Build_ЭпикDone_ПравкаТребований_ОстаётсяClosed_ПоляНет()
+    {
+        var epic = new TaskItem
+        {
+            Id = "epic-stale-closed", Role = TaskRoles.Feature, Status = TaskItemStatus.Done,
+            Acceptance = [new AcceptanceCriterion("R1", "первое, но другой смысл")],
+        };
+        var final = StaleFinal(epic.Id, RCopy("R1", "первое"));
+
+        var run = FeatureProjector.Build(epic, [epic, final]);
+
+        run.State.Should().Be(FeatureStates.Closed);
+        run.FinalStaleRequirements.Should().BeNull("терминальная фича поля не несёт");
+    }
 }

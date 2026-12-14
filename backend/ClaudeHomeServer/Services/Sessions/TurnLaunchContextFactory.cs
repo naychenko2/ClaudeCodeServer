@@ -186,6 +186,45 @@ internal sealed class TurnLaunchContextFactory
         // ребёнок в ленте чата.
         if (_builtin.ChildGate.LaunchLimitRefusal(ownerId, session, DateTimeOffset.UtcNow) is { } refusal)
             throw new InvalidOperationException(refusal);
+
+        // H2E TurnFence (запуск/реюз): повторный допуск движка — ДО материалов запуска. H2D
+        // закрепил ключ за чатом при создании (ChatCreation.AdmitHarness / TryBindHarness);
+        // здесь допуск пересчитывается на каждом старте и переподключении процесса: отзыв
+        // флага, смена области доступа, отсутствие изоляции и отказ политики блокируют запуск
+        // ДО побочного эффекта — адаптер не создан, процесс не запущен (StartAsync ниже не
+        // звался), запись стора не выполнялась. Эталон (привязки нет / claude-code) проходит
+        // политику без гейта — путь Claude не изменён.
+        //
+        // Изоляция (D-H2E, вердикт C-H2E блокер 1) — ПО ТИПУ среды, а не по non-nullness
+        // лаунчера: ForProject/ForOwner не возвращают null (для не-Container-владельца —
+        // LocalProcessRunner.Instance), и старое `launcher is not null` было всегда true —
+        // ветка «Изоляция запуска невозможна» недостижима, хост-раннер пилоту проходил.
+        // Изолированная среда — маркер IIsolatedProcessLauncher (контейнерная песочница
+        // DockerProcessRunner): ключи провайдера и токен хода /gw едут в ProcessSpec адаптера,
+        // а не в ядре сессий, и запасного старта на хосте у пилота нет. Local (хост) и
+        // Remote (устройство) раннеры изоляцией не считаются — пилоту не-изолированного
+        // владельца отказ ДО запуска; null (нарушение контракта фабрики) — тоже не изоляция
+        // (fail-closed).
+        var launcher = project is { } launchProject
+            ? _launchers.ForProject(launchProject)
+            : _launchers.ForOwner(ownerId);
+        var harnessKey = SessionStore.EffectiveHarnessKey(session);
+        var harnessRefusal = HarnessLaunchPolicy.RefuseLaunch(
+            session.HarnessBinding,
+            // Корень области — КОРЕНЬ ПРОЕКТА (якорь привязки: та же формула, что пишет
+            // MakeHarnessBinding — Canonical(project.RootPath)), а не эффективный корень хода:
+            // рабочая папка чата (EffectiveRoot = WorktreePath ?? root) — рабочая копия внутри
+            // проекта, подвязка worktree смену области НЕ даёт (D-H2E, вердикт C-H2E блокер 2:
+            // прежняя scope-сверка с EffectiveRoot отклоняла каждый запуск пилота с worktree
+            // текстом «перенос или симлинк»). Чат вне проекта — null: сверять нечего, проверка
+            // корня пропускается, как и раньше.
+            new HarnessLaunchScope(ownerId, session.ProjectId, project?.RootPath, session.PersonaId),
+            ownerId, _store.HarnessGate, session.Mode,
+            isolationAvailable: launcher is Execution.IIsolatedProcessLauncher,
+            childRoute: _builtin.ChildGate.PolicyFor(ownerId ?? "") is not null);
+        if (harnessRefusal is not null)
+            throw new HarnessNotAvailableException(harnessRefusal);
+
         // И1 п.10: детскому владельцу объявляются только серверы с парами в детском allow-list.
         // Решение зависит от владельца, не от хода — состав tools/list не мерцает.
         var childGate = _builtin.ChildGate;
@@ -241,11 +280,8 @@ internal sealed class TurnLaunchContextFactory
         // и не пересчитывает его — директива ⇔ гейт, одно значение.
         var orchestratorRole = featureCoordinator
             || (session.PersonaId is not null && session.TeamImplement is not null);
-        // Материалы контекста и проверка локальности — по проекту, который нашёл вызывающий:
-        // тот же GetById по session.ProjectId, что делал фасад (null — когда id нет или проекта нет).
-        var launcher = project is { } launchProject
-            ? _launchers.ForProject(launchProject)
-            : _launchers.ForOwner(ownerId);
+        // (Среда исполнения (launcher) резолвится выше — до TurnFence запуска: изоляция
+        // пилота проверяется ДО материалов контекста, а не после их сборки.)
         return new LlmSessionContext(rootPath,
             msg => _messageSink.Value.OnMessageQueuedAsync(session.Id, accumulator, msg, runId),
             rawSystemPrompt, ProjectManager.BuiltInSystemPrompt, permissionRules,
@@ -332,6 +368,19 @@ internal sealed class TurnLaunchContextFactory
             ChildPolicyProvider: !string.IsNullOrEmpty(ownerId)
                 ? () => childGate.PolicyFor(ownerId)
                 : null,
+            // Движок запуска (H2E): ключ принятой привязки из TurnFence выше. Эталон —
+            // "claude-code" (FactoryRoute трактует его как прежний путь: null/claude-code —
+            // ClaudeSession с фолбэком); пилот дошёл сюда уже допущенным — реестр и гейт
+            // фабрики (H2C) добьют свой конец маршрута.
+            HarnessKey: harnessKey,
+            // Привязка родного ID движка (D-H5B-2): пилотный адаптер пишет родной ID
+            // созданной сессии через ту же семантику стора, что H2D (TryBindHarness:
+            // per-chat лок, допуск флагом, белый список ID, attempt/версия) — ключ
+            // берётся из принятой привязки (harnessKey выше, TurnFence). Без шва адаптер
+            // ID не сохраняет, и после рестарта сервера чат молча получал НОВУЮ родную
+            // сессию движка — контекст переписки терялся без ошибки (блокер C-H5B-2).
+            BindNativeSession: (nativeId, attempt, expectedVersion) =>
+                _store.TryBindHarness(session.Id, harnessKey, nativeId, attempt, expectedVersion),
             // Шов восстановления уточнения (W2-INTAKE): сессию замыкает хост процесса —
             // здесь только проброс готового колбэка.
             RestoreSteer: restoreSteer);

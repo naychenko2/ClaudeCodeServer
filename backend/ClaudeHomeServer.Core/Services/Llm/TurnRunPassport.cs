@@ -242,6 +242,19 @@ public sealed record TurnRunPassport(
 
     /// <summary>Суммарное время DrainAsync (немедленный скан транскрипта сабагента), мс; null — не замерено.</summary>
     public long? DrainMsTotal { get; init; }
+
+    /// <summary>
+    /// Фактический движок хода (H5B, фича «Сменные харнессы CCS»): ключ харнесса
+    /// (HarnessContract — claude-code | qwen-code | opencode-v2). null — паспорт записан
+    /// адаптером без факта движка (старые записи журнала), а не «эталон по умолчанию».
+    /// </summary>
+    public string? HarnessKey { get; init; }
+
+    /// <summary>
+    /// Версия контракта CCS↔харнесс адаптера (HarnessContract.Version, член
+    /// ILlmSessionAdapter.ContractVersion). null — факт не заявлен (см. HarnessKey).
+    /// </summary>
+    public string? ContractVersion { get; init; }
 }
 
 /// <summary>

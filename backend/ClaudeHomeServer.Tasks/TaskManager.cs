@@ -2522,8 +2522,12 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                         + "шаги плана — состав артефакта согласованной версии.");
             }
 
-            // role=merge: фича обязана быть Ready — финал принят (тот же хелпер, что в проекторе).
-            // Гард Ready — для СОЗДАНИЯ и СМЕНЫ роли на merge (roleBefore != merge).
+            // role=merge: фича обязана быть Ready — FeatureProjector.IsReadyToMerge: финал принят
+            // (Done + accepted/awr, тот же хелпер, что в проекторе) И его снимок (final.Acceptance,
+            // R-копии) актуален. Устаревший финал (требования эпика отредактированы после приёмки —
+            // R добавлен или текст изменился; фича «История решений», шаг 2) отказывает FinalStaleText
+            // (называет, каких R нет в приёмке или чей текст изменился), иначе прежний текст
+            // «финал не принят». Гард Ready — для СОЗДАНИЯ и СМЕНЫ роли на merge (roleBefore != merge).
             // Перенос уже существующей merge-задачи в другую фичу запрещён целиком: Done-merge
             // из A в Ready-фичу B объявлял бы B смерженной чужой задачей (MergedAt чужой), а перенос
             // в смерженную тихо открывал её (merged → merge_pending); штатных сценариев переноса нет.
@@ -2537,11 +2541,21 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 throw new InvalidOperationException(
                     "Роль merge привязана к своей фиче: перенос merge-задачи в другую фичу запрещён. "
                     + "Завершённый или частичный мерж оформляйте новой задачей (без роли для куска работы) в нужной фиче.");
-            if (role == TaskRoles.Merge && becameMerge
-                && !FeatureProjector.IsFinalAccepted(FeatureFinal(featureId, ownerId)))
-                throw new InvalidOperationException(
-                    "Фича ещё не готова к мержу: финал не принят. Кусок работы (частичный мерж, выкатка части) "
-                    + "заводите без роли, с featureId эпика. Закрыть фичу без финала может человек — закрытием эпика.");
+            if (role == TaskRoles.Merge && becameMerge)
+            {
+                var mergeFinal = FeatureFinal(featureId, ownerId);
+                if (!FeatureProjector.IsReadyToMerge(epic, mergeFinal))
+                {
+                    // Устаревший снимок → FinalStaleText (единственный текст отказа об устаревании,
+                    // шаг 2 — тот же, что у гейта запуска и диалога мержа); иначе — прежний текст
+                    // «финал не принят» (финала нет / не Done / вердикт не accepted).
+                    var staleRequirements = FeatureProjector.FinalStaleRequirements(epic, mergeFinal);
+                    throw new InvalidOperationException(staleRequirements is not null
+                        ? FeatureProjector.FinalStaleText(staleRequirements)
+                        : "Фича ещё не готова к мержу: финал не принят. Кусок работы (частичный мерж, выкатка части) "
+                          + "заводите без роли, с featureId эпика. Закрыть фичу без финала может человек — закрытием эпика.");
+                }
+            }
         }
 
         // P2-4 (доработка): plan-артефакт штаб-фичи привязан к своей фиче. Перенос plan-задачи,
@@ -3330,15 +3344,21 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // — его операция, UpdateInternal), параллельную синхронизацию не откатывает.
         // Закрытый финал ДО переоткрытия так не перезаписывается: синхронизация его не
         // трогает — исторический снимок остаётся неизменным.
+        // ПЕРЕОТКРЫТИЕ финала (reopeningFinal; блокер Б-1 финального ревью e6191f98) пишет
+        // проекцию тоже: иначе карточка переоткрытого финала держит СТАРЫЕ R-копии и старые
+        // тексты, а постановка перепринятия называет R из снимка (TaskExecutionService
+        // читает IsEpicCopy-копии Acceptance карточки) — приёмка изменённого текста
+        // проходила бы впустую. Свидетельства при переоткрытии сбрасываются тем же
+        // reopeningFinal (DropStaleEvidence): сброшенные показывают, что именно перепринимать.
         // Шов AcceptanceWriteBackInterleaveHook срабатывает ровно на этом пути (см. свойство).
         // Иммутабельная закрытая карточка (major 1, дельта-ревью b1b03fcd): снимок НЕ
         // перезаписывается даже при incoming acceptance — эхо R-копий клиента не применяет
-        // к закрытой карточке свежую проекцию эпика. Пересборка снимка — только closingFinal
-        // и incoming acceptance открытой/переоткрываемой карточки. Записи у иммутабельной
+        // к закрытой карточке свежую проекцию эпика. Пересборка снимка — только closingFinal,
+        // reopeningFinal и incoming acceptance открытой карточки. Записи у иммутабельной
         // пары нет — окно шва на этом пути не возникает.
         if (!immutableClosedPair)
         {
-            if (newAcceptance is not null || closingFinal) task.Acceptance = effAcceptance;
+            if (newAcceptance is not null || closingFinal || reopeningFinal) task.Acceptance = effAcceptance;
             else AcceptanceWriteBackInterleaveHook?.Invoke();
         }
         // Свидетельства пишутся только когда апдейт их реально меняет (доработка 5,
@@ -3590,7 +3610,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // синхронизацию не запускает (сравнение по содержимому в вызывающем).
     private void SyncOpenFinalRequirements(TaskItem epic)
     {
-        var auto = epic.Acceptance.Select(r => new AcceptanceCriterion(r.Id, r.Text, [r.Id])).ToList();
+        var auto = AcceptanceRules.EpicProjection(epic.Acceptance);
         var touched = false;
         foreach (var final in _tasks.Values
                      .Where(t => t.FeatureId == epic.Id && t.Role == TaskRoles.Final
@@ -4448,6 +4468,28 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         return FeatureProjector.IsPaused(epic)
             ? "Фича на паузе, снимите паузу на странице фичи."
             : "Фича — черновик, запустите её на странице фичи.";
+    }
+
+    // Гейт запуска мержа (фича «История решений», шаг 2; инвариант И-М: ни один путь не запускает
+    // мерж, пока финал не принят по текущим требованиям): merge-задача запускается, только когда
+    // фича Ready к мержу — FeatureProjector.IsReadyToMerge (финал принят И его снимок, R-копии,
+    // содержит все требования эпика с тем же текстом). Устаревший финал (требования эпика
+    // отредактированы после приёмки) отказывает FinalStaleText — единственный текст об устаревании;
+    // финал не принят → «Финал не принят: мерж преждевременно». Эпик и финал читаются в момент
+    // вызова (стор перечитывается): правка требований между первым гейтом и claim видна на повторе
+    // в TaskExecutionService. Не merge-задача или нет эпика (висячий FeatureId, чужой эпик —
+    // FeatureEpicOf) → null: гейт не мешает остальным. Возвращает null — запуск разрешён.
+    public string? FeatureMergeLaunchRefusal(TaskItem task)
+    {
+        if (task.Role != TaskRoles.Merge) return null;
+        var epic = FeatureEpicOf(task);
+        if (epic is null) return null;
+        var final = FeatureFinal(epic.Id, epic.OwnerId ?? task.OwnerId ?? "");
+        if (FeatureProjector.IsReadyToMerge(epic, final)) return null;
+        var stale = FeatureProjector.FinalStaleRequirements(epic, final);
+        return stale is not null
+            ? FeatureProjector.FinalStaleText(stale)
+            : "Финал не принят: мерж преждевременно";
     }
 
     // Роли и вид, которым гейт слияния не мешает (разрез 2 §1.8, одним списком): ревью идёт

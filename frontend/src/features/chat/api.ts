@@ -117,10 +117,15 @@ export const chatsApi = {
     // смене состояния — открывший список позже старта иначе о нём не узнает
     agentsPresence: () => request<{ agents: string[]; commands: string[] }>('/chats/agents-presence'),
     get: (id: string) => request<Session>(`/chats/${id}`, { chatScope: id }),
-    create: (mode?: string, resumeSessionId?: string, name?: string, model?: string, effort?: string) =>
+    // harnessKey (H5F, фича «Сменные харнессы CCS»): ось движка при создании, ОТДЕЛЬНО от
+    // модели (контракт H5B — CreateChatRequest.HarnessKey). Без аргумента поле в тело не
+    // попадает вовсе — тело байт в байт прежнее (условный spread, не undefined-значение).
+    // Допуск пилотного ключа (флаг alternate-harnesses, белый список) решает сервер
+    // (EntryGate); фронт ключ не валидирует заново, отказ 400 доезжает тостом.
+    create: (mode?: string, resumeSessionId?: string, name?: string, model?: string, effort?: string, harnessKey?: string) =>
       request<Session>('/chats', {
         method: 'POST',
-        body: JSON.stringify({ mode, resumeSessionId, name, model, effort }),
+        body: JSON.stringify({ mode, resumeSessionId, name, model, effort, ...(harnessKey ? { harnessKey } : {}) }),
       }),
     update: (id: string, data: { name?: string | null; model?: string | null; effort?: string | null; pinned?: boolean; expiresAfterMinutes?: number | null; notificationsMuted?: boolean; voiceMode?: boolean; voiceStyle?: string }) =>
       request<Session>(`/chats/${id}`, {

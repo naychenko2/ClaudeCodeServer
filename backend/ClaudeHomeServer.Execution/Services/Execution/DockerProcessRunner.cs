@@ -5,7 +5,10 @@ namespace ClaudeHomeServer.Services.Execution;
 // Среда «песочница»: процессы пользователя исполняются внутри общего docker-контейнера
 // (docker exec -i). Клиентский процесс docker на хосте — лишь пайп stdio; настоящий
 // процесс живёт в контейнере и убивается изнутри по метке хода (run-turn.sh + pid-файл).
-public sealed class DockerProcessRunner : IProcessLauncher
+// Единственная ИЗОЛИРОВАННАЯ среда запуска (IIsolatedProcessLauncher): гейт пилотного
+// харнесса (HarnessLaunchPolicy.RefuseLaunch) пускает пилота только в неё — local-раннер
+// (хост) и device-раннер изоляцией не считаются (D-H2E, вердикт C-H2E блокер 1).
+public sealed class DockerProcessRunner : IProcessLauncher, IIsolatedProcessLauncher
 {
     private readonly SandboxManager _sandbox;
     private readonly string _ownerId;

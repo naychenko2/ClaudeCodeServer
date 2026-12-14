@@ -29,6 +29,12 @@ namespace ClaudeHomeServer.Services.Tasks;
 // мерж (null — мержа нет), ClosedTailKeys — ключи того же учёта (FeatureStepAccounting): своего
 // предиката «что такое хвост» здесь нет. После снятия ключи пусты — повод гаснет сам. Форма числа —
 // как у 409 о хвосте (TasksController.cs:1643): родительный падеж без склонения.
+//
+// Шаг 4 (фича «История решений»): четвёртый повод в том же хвосте — финал принят, но снимок
+// требований отстаёт от эпика (run.FinalStaleRequirements — непустой список, порядок — порядок
+// эпика). Строка называет отставшие Id и предлагает выход (переоткрытие финала, перепринятие
+// или правка эпика) — оркестратор знает причину простоя мержа. Текст свой, не FinalStaleText:
+// там — отказ на дверях мержа. Закрытая и смерженная фича строку не получают — отсев выше.
 
 // ISessionDirectory (SessionManager) берётся лениво из IServiceProvider: контрибьюторов собирает
 // шина Turn, которую строит сам SessionManager, — прямая зависимость в конструкторе даёт цикл
@@ -38,7 +44,8 @@ public sealed class FeatureVoiceReminderContributor(
 {
     public const string SectionKey = "feature-voice-reminder";
     // Больше трёх фич на один ключевой чат — аномалия; хвост держим коротким. Счёт — по фичам,
-    // не по строкам: на фичу их теперь до трёх (голос, сверка трекера, закрытый хвост).
+    // не по строкам: на фичу их теперь до четырёх (голос, сверка трекера, закрытый хвост,
+    // устаревший финал).
     private const int MaxFeatures = 3;
 
     public string Key => SectionKey;
@@ -101,6 +108,11 @@ public sealed class FeatureVoiceReminderContributor(
             // ключи закрытого хвоста из учёта. Текст — одна строка, форма числа — как у 409 о хвосте.
             if (run.Ready && run.Merge is null && run.ClosedTailKeys.Count > 0)
                 lines.Add($"У фичи «{title}» {run.ClosedTailKeys.Count} закрытых непринятых шагов: заведи ревью или сними с причиной.");
+            // Четвёртый повод (фича «История решений», шаг 4): финал принят, но снимок отстаёт
+            // от требований эпика — двери мержа отказывают. Условия только из run:
+            // FinalStaleRequirements — непустой список, Id через запятую в порядке run.
+            if (run.FinalStaleRequirements is { Count: > 0 } staleFinal)
+                lines.Add($"Финал фичи «{title}» устарел: требования {string.Join(", ", staleFinal.Select(s => s.Id))} финал не принимал — мерж закрыт. Переоткрой финал (tasks_update: status inProgress), запусти его принятие заново (tasks_run_executor) или приведи эпик в соответствие с тем, что финал проверял.");
             if (lines.Count > before) shown++;
         }
         return lines.Count == 0 ? null : string.Join("\n", lines);

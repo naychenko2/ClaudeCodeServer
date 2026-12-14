@@ -10,7 +10,7 @@ import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { FeaturePageAlert, FeaturePageToolbar, FeaturePageWorkflowConfirm } from './FeaturePageHeader';
+import { FeaturePageAlert, FeaturePageToolbar, FeaturePageWorkflowConfirm, featurePageStatusTag } from './FeaturePageHeader';
 import { alarmView } from '../chat/feature/featureTruthModel';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../chat/__tests__/fakeDom';
 import type { FeatureAttention, FeatureRun } from '../../types/featureRun';
@@ -642,5 +642,60 @@ describe('FeaturePageWorkflowConfirm: строка «Маршрут» с мет�
       workflowChangeRequest: { id: 'r1', requestedAt: '2026-12-12T12:15:00Z', templateId: 'parallel', scope: 'global', skipped: [], reason: '', baseFingerprint: '', fingerprint: '', state: 'rejected' },
     });
     expect(t).not.toContain('агент');
+  });
+});
+
+// ── b8e4874c, шаг 3: «Финал устарел» — тег страницы и отсутствие «Мерж…» ──────────
+// Тег страницы (featurePageStatusTag — модуль тега, шапка его реэкспортирует; страница
+// зовёт отсюда) при непустом run.finalStaleRequirements говорит «финал устарел»
+// вместо «не начата» (тон wait с точкой — ждём решения человека). Кнопки мержа в этом
+// состоянии нет: устаревший финал не merge_pending (ready = принят И снимок актуален).
+// Мутации (в отчёте): убрать ветку finalStale из featurePageStatusTag → красный тест
+// тега; убрать подмену у idle в FeaturePage → красный тест страницы (FeaturePage.test.ts).
+describe('b8e4874c: тег «финал устарел» и мерж при устаревшем финале', () => {
+  afterEach(() => {
+    uninstallFakeDom();
+  });
+
+  function mountToolbar(run: FeatureRun) {
+    installFakeDom();
+    const win = globalThis as any;
+    if (!win.window.addEventListener) {
+      const listeners: Record<string, Set<Function>> = {};
+      win.window.addEventListener = (t: string, f: Function) => { (listeners[t] ??= new Set()).add(f); };
+      win.window.removeEventListener = (t: string, f: Function) => { listeners[t]?.delete(f); };
+      win.window.dispatchEvent = (e: { type: string }) => { listeners[e.type]?.forEach(f => f(e)); return true; };
+    }
+    if (!win.document.querySelector) win.document.querySelector = () => null;
+    if (!win.getComputedStyle) win.getComputedStyle = () => ({ overflowY: 'visible' });
+    const { container } = mount(createElement(FeaturePageToolbar, { run, feature: null, isMobile: false }));
+    return container;
+  }
+
+  const staleReq = { id: 'R1', text: 'Один новый', change: 'added' as const };
+
+  it('тег страницы: непустой список — «финал устарел» вместо «не начата»; пустой — прежний', () => {
+    expect(featurePageStatusTag('idle', undefined, true)).toEqual({ label: 'финал устарел', tone: 'wait', dot: true });
+    expect(featurePageStatusTag('not_started', undefined, true)).toEqual({ label: 'финал устарел', tone: 'wait', dot: true });
+    // Без признака и с false — тег прежний, побайтно.
+    expect(featurePageStatusTag('idle')).toEqual({ label: 'не начата', tone: 'notStarted' });
+    expect(featurePageStatusTag('idle', undefined, false)).toEqual({ label: 'не начата', tone: 'notStarted' });
+    // Подмена не задевает остальные состояния: у каждого своё слово, об устаревании
+    // говорит плашка (FeatureFinalStaleNotice).
+    expect(featurePageStatusTag('running', undefined, true)).toEqual({ label: 'идёт', tone: 'run' });
+    expect(featurePageStatusTag('merge_pending', undefined, true)).toEqual({ label: 'ждёт согласия на мерж', tone: 'merge', dot: true });
+  });
+
+  it('тулбар: state=idle и непустой список — «Мерж…» нет (мерж закрыт до повторной приёмки)', () => {
+    const c = mountToolbar(mkRun({ state: 'idle', finalStaleRequirements: [staleReq] }));
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-main-action'), 'главного действия нет').toBeNull();
+    expect(textNodes(c).join(' '), '«Мерж…» нет нигде в тулбаре').not.toContain('Мерж…');
+  });
+
+  it('тулбар: state=idle без списка — как раньше (главного действия нет, следов устаревания нет)', () => {
+    const c = mountToolbar(mkRun({ state: 'idle' }));
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-main-action'), 'главного действия нет').toBeNull();
+    expect(textNodes(c).join(' ')).not.toContain('Мерж…');
+    expect(textNodes(c).join(' ')).not.toContain('финал устарел');
   });
 });

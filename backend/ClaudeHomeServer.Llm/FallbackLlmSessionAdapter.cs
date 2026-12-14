@@ -1983,6 +1983,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                         // (0, 0) — настоящий ноль ход без drain'а, доезжает в паспорт.
                         DrainCalls = drain?.Calls,
                         DrainMsTotal = drain?.MsTotal,
+                        // Факты движка (H5B): фолбэк-оркестратор оборачивает ТОЛЬКО эталон
+                        // claude-code — пилотные адаптеры реестр возвращает как есть, без
+                        // фолбэка (H2C), поэтому ключ здесь константный, не выводу из состояния.
+                        HarnessKey = HarnessContract.ClaudeCode,
+                        ContractVersion = HarnessContract.Version,
                     };
                 }
                 catch (Exception ex)
@@ -2815,12 +2820,17 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     // на попытку. primary без хвоста — как есть (обычный исход).
     private static ResultMessage AggregateWithTail(ResultMessage? primary, SteerTailResult? tail)
     {
+        // Факты движка (H5B): фолбек оборачивает ТОЛЬКО эталон claude-code (пилоты без
+        // фолбэка и без Claude-JSONL — H2C), поэтому синтезируемые ветки несут ключ
+        // эталона, а агрегат наследует факты primary (хвост уточнения их не меняет).
         if (primary is null)
             return tail is null
-                ? new ResultMessage("error", 0, 0, null, null)
+                ? new ResultMessage("error", 0, 0, null, null,
+                    HarnessKey: HarnessContract.ClaudeCode, ContractVersion: HarnessContract.Version)
                 : new ResultMessage(tail.Subtype, tail.DurationMs, tail.NumTurns, tail.Usage,
                     tail.TotalCostUsd, tail.ApiErrorStatus, null, tail.ContextTokens, tail.UsageModel,
-                    tail.DurationApiMs, null, tail.UpstreamProvider, tail.UpstreamModel);
+                    tail.DurationApiMs, null, tail.UpstreamProvider, tail.UpstreamModel,
+                    HarnessKey: HarnessContract.ClaudeCode, ContractVersion: HarnessContract.Version);
         if (tail is null) return primary;
         return new ResultMessage(
             primary.Subtype,
@@ -2835,7 +2845,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
             AddApiMs(primary.DurationApiMs, tail.DurationApiMs),
             primary.PromptCache,
             tail.UpstreamProvider ?? primary.UpstreamProvider,
-            tail.UpstreamModel ?? primary.UpstreamModel);
+            tail.UpstreamModel ?? primary.UpstreamModel,
+            HarnessKey: primary.HarnessKey ?? HarnessContract.ClaudeCode,
+            ContractVersion: primary.ContractVersion ?? HarnessContract.Version);
     }
 
     private static UsageInfo? AddUsage(UsageInfo? a, UsageInfo? b)

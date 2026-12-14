@@ -206,16 +206,43 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             if (allowMidTurnSteering
                 && SteeringAdapterFor(entry, SteerSource.Human, auto, systemDirective, senderPersonaId,
                     agentDepth, attachedPaths, statusSnapshot, loopActive, entry.Process) is { } steerAdapter
-                && await SteeringRefusalAsync(sessionId, entry, senderUserId) is null
+                && await SteeringRefusalAsync(sessionId, entry, senderUserId) is null)
+            {
+                // Исход приёма — трёхзначный (C-D-H4B): Accepted — текст в идущем ходе (Started,
+                // ни очереди, ни прерывания); Queue — адаптер отказал — прежний путь ниже
+                // (потолок, разморозка, EnqueuePendingAsync); Unconfirmed — исход постановки не
+                // доказан: текст НЕ ставится в очередь (если исходная доставка на самом деле
+                // состоялась, очередь стала бы двойной доставкой: steer дошёл до текущего
+                // прогона, а очередь — ходом следующего), исход явится пользователю Refused:
+                // ни баллона, ни записи реплики в историю, нетерминальная карточка в ленте и
+                // истории, причина — в лог сервера.
                 // Имена человека на этой ветке гарантированно пустые (их отрезает предикат
                 // допуска) — нули явные, чтобы общий приём не доставал их из воздуха.
-                && await TrySteerIntakeAsync(sessionId, entry, SteerSource.Human, steerAdapter, text,
+                var intake = await TrySteerIntakeAsync(sessionId, entry, SteerSource.Human, steerAdapter, text,
                     attachedPaths, senderPersonaId: null, senderOrigin, senderChatName: null,
-                    staffNote, senderUserId, agentDepth, senderConnectionId))
-            {
-                // Тот же явный блок, что в агентской ветке: при принятом уточнении дальше
-                // не идёт ничего — ни очереди, ни прерывания.
-                return SendUserOutcome.Started;
+                    staffNote, senderUserId, agentDepth, senderConnectionId);
+                if (intake == SteerIntakeResult.Accepted) return SendUserOutcome.Started;
+                if (intake == SteerIntakeResult.Unconfirmed)
+                {
+                    // C-D-H4B-3 (блокер b2af50ef): карточка отказа обязана быть написана ДО возврата
+                    // Refused — хаб-контракт «в ленте одна карточка отказа» (SessionHub.cs:303-307),
+                    // иначе реплика исчезает бесследно. ФОРМА карточки — C-D4-H4B (корень вердикта
+                    // 0838693c): здесь она НЕ Терминальный ErrorMessage. Человеческий путь Unconfirmed
+                    // проходит при ЖИВОМ ходе (предикат допускает только Working), и прежний
+                    // RefuseTurnAsync слал этот ErrorMessage в аккумулятор идущего прогона: один прогон
+                    // рвался в истории на две записи (FlushAsync закрывал ход посреди стрима),
+                    // entry.RunId перезаписывался (расход хода терял инициатора Human, защёлка
+                    // TurnFromHuman врала), чужой терминал резолвил ожидатель свежих awaited-ходов,
+                    // а карточный кадр взводил разбор очереди — тот через AwaitPreviousTurnExitAsync
+                    // вызывал Interrupt живого прогона по потолку. Карточка пишется отдельным
+                    // нетерминальным путём (WriteSteerUnconfirmedNoticeAsync): внеходовая заметка в
+                    // историю + прямой broadcast в ленту; RunId, защёлка, LoopTurnFailed, ожидатели
+                    // и разбор очереди не трогаются. Причина — тот же текст, что в агентском ответе
+                    // и в логе (SteerUnconfirmedReason).
+                    await WriteSteerUnconfirmedNoticeAsync(sessionId, entry);
+                    return SendUserOutcome.Refused;
+                }
+                // Queue — падение в прежний путь (очередь) ниже по методу.
             }
 
             // Живой ожидатель awaited-хода агента (REST SendMessageAndWaitAsync / chats_send) —
@@ -408,6 +435,70 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         await _completion.OnMessageQueuedAsync(sessionId, acc, new ExitedMessage(), runId);
     }
 
+    // Причина карточки Unconfirmed (C-D4-H4B): внеходовая заметка того же типа, что и остальные
+    // системные карточки ленты (work_loop_stopped). Значение следует прецеденту
+    // steer_lost (RepairSteerAsync): server_restart/pending_expired/steer_lost уже живут вне
+    // перечня limit|error|manual, фронт неизвестные причины рендерит нейтральной плашкой
+    // с серверным текстом (ChatItemView.tsx, case 'work_loop_stopped' — default-ветка).
+    private const string SteerUnconfirmedNoticeReason = "steer_unconfirmed";
+
+    // C-D4-H4B (блокер 1-2, 4, вердикт 0838693c): карточка Unconfirmed — НЕТЕРМИНАЛЬНОЕ
+    // явление ленты, отдельный путь, НЕ проходящий через OnErrorAsync/FlushBuffers живого
+    // прогона и не закрывающий его:
+    //  • история — отдельная внеходовая запись (TurnAccumulator.Append: ложится в _history,
+    //    текущий ход не рвётся — прогон продолжает копить _currentTurn и закрывается своим
+    //    result ровно один раз); снимок после записи карточку фиксирует на диске (переживает
+    //    F5), но ход не закрывает (в отличие от FlushAsync внутри OnErrorAsync);
+    //  • лента — прямой broadcast заметки: карточка видна сразу, не зависит от очереди
+    //    сессии и не проходит разбором кадров живого хода;
+    //  • entry.RunId/RefusedRun, защёлка TurnFromHuman, LoopTurnFailed, резолв ожидателей и
+    //    разбор очереди (drain/Interrupt) НЕ трогаются: карточка не терминал ни одного прогона
+    //    и не повод прерывать живой ход.
+    // Порядок «сначала история, потом лента» — тот же, что у AddWorkLoopStoppedNoticeAsync и
+    // принятого уточнения (F5 не должен разъезжаться с лентой).
+    // П.4 направления (блокер 7 вердикта): сбой записи не возвращает исходное «реплика
+    // исчезла» молча — у каждого канала свой лог, а если ни лента, ни история карточку не
+    // получили, в лог идёт явная ошибка; исход для отправителя (Refused) остаётся явным
+    // отказом во всех случаях.
+    private async Task WriteSteerUnconfirmedNoticeAsync(string sessionId, SessionEntry entry)
+    {
+        _log.LogWarning("Ход чата {Session} отклонён (стеер не подтверждён): {Reason}",
+            sessionId, SteerUnconfirmedReason);
+        var feedOk = false;
+        var historyOk = false;
+        try
+        {
+            // Аккумулятор поднят до карточки: у живого прогона он уже есть (EnsureAccumulatorAsync
+            // идемпотентна), но карточка не должна зависеть от того, успел ли прогон её поднять.
+            await _process.EnsureAccumulatorAsync(entry);
+            if (entry.Accumulator is { } acc)
+            {
+                acc.Append(new StoredWorkLoopStoppedMessage(SteerUnconfirmedNoticeReason, SteerUnconfirmedReason));
+                await _process.SaveAccumulatorSnapshotAsync(entry);
+                historyOk = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Карточка Unconfirmed ({Session}) не записана в историю", sessionId);
+        }
+        try
+        {
+            await _store.BroadcastAsync(sessionId,
+                new WorkLoopStoppedMessage(SteerUnconfirmedNoticeReason, SteerUnconfirmedReason));
+            feedOk = true;
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Карточка Unconfirmed ({Session}) не доставлена в ленту", sessionId);
+        }
+        if (!feedOk && !historyOk)
+            _log.LogError(
+                "Карточка Unconfirmed ({Session}) не попала ни в ленту, ни в историю: реплика не "
+                + "доставлена, отправитель получил явный отказ — следа в чате не осталось, разбор по логам",
+                sessionId);
+    }
+
     // Подъём процесса с отказом вместо исключения из Compose (И1-бис, TurnLaunchContextFactory.cs:165):
     // true — процесс готов, ход идёт; false — приём закончился штатным отказом хода (текст в ленту,
     // процесс не тронут). До правки исключение доезжало до хаба: вызов падال «An unexpected error
@@ -559,6 +650,28 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         return null;
     }
 
+    // Исход приёма уточнения идущего хода (вызывающий → путь доставки; C-D-H4B):
+    // Accepted — текст в идущем ходе (история/live дописываются приёмом, исход вызывающего —
+    // Started / Steered); Queue — адаптер отказал (Unsupported/TurnEnded/WriteFailed), прежний
+    // путь (очередь): состояние отказа снято, ключ ClaimedSteerIds занят; Unconfirmed — исход
+    // постановки не доказан и сверка не доказывает ни сторону: ноль авто-повторов, текст НЕ
+    // ставится в очередь (риск двойной доставки — постановка могла уже состояться), исход
+    // явится отправителю (Refused у человека, SendAndWaitResult.Refused у агента).
+    private enum SteerIntakeResult { Accepted, Queue, Unconfirmed }
+
+    // C-D-H4B-3 (п.4 замечаний b2af50ef): единая причина Unconfirmed — её несут карточка
+    // отказа человека, агентский ответ (SendAndWaitResult.Refused) и лог. Текст различает
+    // ДВЕ подпричины, которые различает и адаптер (OpenCodeControl.SteerAsync): либо тег
+    // ответил 404 по каналу, не сверенному с тегом, либо сервер не ответил и на саму
+    // сверку. Названы обе явно: SteerOutcome.Unconfirmed — один член на обе ветки (сценарии
+    // B/C двойника прибиты к нему), потребитель не знает, какая сработала, — текст не
+    // вправе утверждать одну вместо другой.
+    private const string SteerUnconfirmedReason =
+        "Исход доставки уточнения не подтверждён: сверка не доказывает ни сторону — либо тег "
+        + "ответил 404 по каналу, не сверенному с тегом, либо сервер не ответил и на саму "
+        + "сверку; исходная доставка могла состояться. Текст не поставлен в очередь — авто-повтора "
+        + "ноль. Повторная подача — решение отправителя.";
+
     // W2-INTAKE + AG-3: общий приём уточнения ИДУЩЕГО хода для обоих источников. Всё общее
     // здесь: состояние приёма под PendingLock, вердикт адаптера, запись в текущий ход с одной
     // меткой (userTs) на историю и live, завершение состояния через CompleteSteerIntakeAsync.
@@ -566,10 +679,9 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // соединении — ему идёт Except-канал; агент своей картинки в композере не рисует, его
     // реплика уходит всем, с его подписью (тот же порядок, что у прямой подачи
     // SendMessageAndWaitAsync: запись → её live-копия).
-    // Возвращает true, когда уточнение ПРИНЯТО текущим ходом (исход вызывающего — Started /
-    // Steered); false — прежний путь (очередь): состояние отказа снято, ключ ClaimedSteerIds
-    // занят, исключения наружу нет.
-    private async Task<bool> TrySteerIntakeAsync(string sessionId, SessionEntry entry,
+    // Исход — SteerIntakeResult (см. выше): Accepted / Queue (прежний путь) / Unconfirmed
+    // (ни очереди, ни повтора — исход являет вызывающий); исключения наружу нет.
+    private async Task<SteerIntakeResult> TrySteerIntakeAsync(string sessionId, SessionEntry entry,
         SteerSource source, ILlmSessionAdapter steerAdapter, string text,
         IReadOnlyList<string> attachedPaths, string? senderPersonaId, string? senderOrigin,
         string? senderChatName, string? staffNote, string? senderUserId, int agentDepth,
@@ -609,6 +721,39 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             outcome = SteerOutcome.WriteFailed;
         }
 
+        // Блокер C-D-H4B: исход постановки не доказан (адаптер ответил Unconfirmed — постановка
+        // могла состояться, а сверка не доказывает ни сторону: 404 — не доказательство
+        // «не состоялась», недоступная сверка — не доказательство «состоялась»).
+        // Ноль авто-повторов: текст НЕ ставится в очередь — очередь стала бы двойной доставкой
+        // (steer дошёл до текущего прогона, а очередь — ходом следующего).
+        // Исход явится отправителю (вызывающий отвечает Refused); приём завершается не принятым:
+        // CompleteSteerIntakeAsync(accepted: false) занимает id в ClaimedSteerIds и убирает
+        // состояние из реестра — поздний restore видит состояние пустым и отсекается CAS-ом
+        // занятых ключей (TurnProcessHost.EnqueueOrUpgradeSteerAsync: ClaimedSteerIds.Contains
+        // → true, без второй доставки), поздний вердикт вторую доставку не создаст. Ветка
+        // «restore по Failed возвращает false» (RestoreSteerCoreAsync) срабатывает только на
+        // restore, пришедшем ДО завершения приёма (ожидание Completed → Failed:true → false).
+        if (outcome == SteerOutcome.Unconfirmed)
+        {
+            // C-D-H4B-3 (п.4 замечаний b2af50ef): лог различает ДВЕ подпричины недоказанной
+            // сверки так же, как их различает адаптер (OpenCodeControl.SteerAsync): 404 по
+            // непроверенному каналу либо недоступная сверка. Названы обе — исход отвечает
+            // один член Unconfirmed, какая сработала, потребителю не известно (см.
+            // SteerUnconfirmedReason: тот же текст у карточки и агентского ответа).
+            _log.LogWarning(
+                "Уточнение хода {Session} (steer {Steer}, {Source}): исход постановки не доказан — "
+                + "доставка могла состояться, сверка не доказывает ни сторону (либо тег ответил 404 "
+                + "по каналу, не сверенному с тегом, либо сервер не ответил и на саму сверку); "
+                + "текст не ставится в очередь, исход явится отправителю",
+                sessionId, steerId, source);
+            // C-D-H4B-3 (п.3 замечаний b2af50ef): попытка с неподтверждённым исходом
+            // учитывается — иначе «никуда не доставлено» неотличимо от «попытки не было».
+            ServerMetrics.RecordMidTurnSteer(ServerMetrics.MidTurnSteerOutcome.Unconfirmed);
+            await _process.CompleteSteerIntakeAsync(sessionId, entry, steerId,
+                recorded: false, livePublished: false, accepted: false);
+            return SteerIntakeResult.Unconfirmed;
+        }
+
         if (outcome != SteerOutcome.Accepted)
         {
             // Адаптер отказал (Unsupported/TurnEnded/WriteFailed) — прежний путь: приём
@@ -619,7 +764,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             ServerMetrics.RecordMidTurnSteer(ServerMetrics.MidTurnSteerOutcome.FallbackQueue);
             await _process.CompleteSteerIntakeAsync(sessionId, entry, steerId,
                 recorded: false, livePublished: false, accepted: false);
-            return false;
+            return SteerIntakeResult.Queue;
         }
 
         // W4-DOCS: accepted — исход попытки: текст принят адаптером. Это НЕ запись
@@ -684,7 +829,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             await _process.CompleteSteerIntakeAsync(sessionId, entry, steerId,
                 recorded: recorded, livePublished: livePublished, accepted: true);
         }
-        return true;
+        return SteerIntakeResult.Accepted;
     }
 
     // W2-INTAKE: запись принятого уточнения в историю текущего хода. Accepted значит «строка
@@ -1159,18 +1304,20 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // Маркер реплики человека (шаг 1 сжатия): только на прозу человека (ShouldMarkHumanText) —
         // не на слэш-команды/скиллы (разворот скилла важнее) и не на не-человеческие ходы (auto,
         // systemDirective, реплики персон). Непосредственно перед СЫРЫМ текстом, до любой обвязки
-        // ниже и до вложений (AttachmentInliner в ClaudeSession.SendMessageAsync) — N и sha
+        // ниже и до вложений (AttachmentInliner в SendMessageAsync адаптера) — N и sha
         // относятся только к тому, что человек ввёл. Магслова ниже ищем по сырому text.
         // Только в текст для CLI: история, лента и превью берут text без маркера (SendDirectAsync).
-        var result = ClaudeHomeServer.Services.Llm.Claude.ClaudeSession.ShouldMarkHumanText(text, auto, systemDirective, senderPersonaId)
-            ? ClaudeHomeServer.Services.Llm.Claude.ClaudeSession.WithHumanTextMarker(text)
+        // H2E: маркер и разбор команд — HarnessLaunchPolicy (Llm-корень), а не Claude-вертикаль:
+        // текст хода нужен любому движку, прямая зависимость ядра приёма от Claude снята.
+        var result = HarnessLaunchPolicy.ShouldMarkHumanText(text, auto, systemDirective, senderPersonaId)
+            ? HarnessLaunchPolicy.WithHumanTextMarker(text)
             : text;
 
         // Слэш-команда (/compact, /скилл): всё, что приклеено ПЕРЕД ней, ломает её распознавание
         // в CLI. Префиксные пометки (обрыв фонового агента, «Стоп», сводка голосовых ходов)
         // для неё не ставим и флаги не снимаем: пометки одноразовые и по смыслу про «следующую
         // работу», поэтому уедут со следующей прозой. Суффиксы ниже ведущий «/» не трогают.
-        var isSlash = ClaudeHomeServer.Services.Llm.Claude.ClaudeSession.IsSlashCommand(text);
+        var isSlash = HarnessLaunchPolicy.IsSlashCommand(text);
 
         // Обрыв фонового агента (см. NoteTruncatedBgAgent): CLI объявил его прогон
         // завершённым и отдал координатору последнюю реплику как результат. Пометка едет
@@ -1339,16 +1486,29 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                     loopActive: entry.Info.WorkLoop is not null,
                     process: processSnapshot, fencedSteer: fencedSteer,
                     senderUserId: senderUserId) is { } steerAdapter
-                && await SteeringRefusalAsync(sessionId, entry, senderUserId) is null
-                && await TrySteerIntakeAsync(sessionId, entry, SteerSource.Agent, steerAdapter, text,
+                && await SteeringRefusalAsync(sessionId, entry, senderUserId) is null)
+            {
+                var intake = await TrySteerIntakeAsync(sessionId, entry, SteerSource.Agent, steerAdapter, text,
                     [], senderPersonaId, senderOrigin, senderChatName, staffNote: null, senderUserId,
                     agentDepth, senderConnectionId: null,
-                    fencedExpectedTurnSeq: fencedSteer ? fencedTurnSeq : null))
-            {
-                // Блок явный: у if с многострочным условием одно предложение тела — любая
-                // вставленная позже строка сделала бы return безусловным (проверено на
-                // мутации). Здесь тела больше нет: приём уже всё сделал.
-                return new SendAndWaitResult.Steered();
+                    fencedExpectedTurnSeq: fencedSteer ? fencedTurnSeq : null);
+                if (intake == SteerIntakeResult.Accepted)
+                {
+                    // Блок явный: приём уже всё сделал — ни очереди, ни прерывания, ни нового
+                    // ожидателя.
+                    return new SendAndWaitResult.Steered();
+                }
+                // C-D-H4B: исход постановки не доказан, и сверка не доказывает ни сторону —
+                // ноль авто-повторов: текст НЕ ставится в очередь (очередь стала бы двойной
+                // доставкой: steer мог дойти до текущего прогона, а очередь — ходом следующего),
+                // отправителю идёт явный отказ с причиной; повторная подача — решение вызывающего.
+                // C-D-H4B-3 (п.4 замечаний b2af50ef): причина — единый текст с карточкой отказа
+                // человека и логом (SteerUnconfirmedReason): две подпричины Unconfirmed (404 по
+                // непроверенному каналу либо недоступная сверка) названы обе, ни одна не
+                // утверждена вместо другой.
+                if (intake == SteerIntakeResult.Unconfirmed)
+                    return new SendAndWaitResult.Refused(SteerUnconfirmedReason);
+                // Queue — прежний путь (EnqueuePendingAsync) ниже.
             }
 
             var queued = await _pending.EnqueuePendingAsync(sessionId, entry, text, senderPersonaId, senderOrigin, agentDepth,

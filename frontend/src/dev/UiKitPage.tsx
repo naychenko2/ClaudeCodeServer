@@ -26,7 +26,7 @@ import {
   Calendar, Share2, MessageCircle,
   Network, FileText, AlertCircle, Loader2,
 } from 'lucide-react';
-import { Rows3, Pin, FolderOpen, Bell, List, ListTree, ArrowRightToLine, Unplug, ImageIcon, Info, Mic, Music, SlidersHorizontal, Link2 } from 'lucide-react';
+import { Rows3, Pin, FolderOpen, Bell, List, ListTree, ArrowRightToLine, Unplug, ImageIcon, Info, Mic, Music, SlidersHorizontal, Link2, Cpu } from 'lucide-react';
 import { GenerationPanel } from '../components/generation/GenerationPanel';
 import type { GenerationFoot } from '../components/generation/GenerationPanel';
 import { C, FONT, FS, SP, R, SHADOW, ISLAND, MODAL_W, GROUP_COLORS } from '../lib/design';
@@ -39,6 +39,9 @@ import { MarkdownContent } from '../components/chat/MarkdownContent';
 import { PlanScheme } from '../components/plan/PlanScheme';
 import { PersonaAvatar } from '../features/personas/PersonaAvatar';
 import { useThemeMode, setThemeMode, type ThemeMode } from '../lib/themeMode';
+// Витрина H5F: секция «Движок» включает флаг пилотов, чтобы показать HarnessPicker
+import { FLAGS, setFlagLocal } from '../lib/featureFlags';
+import { HarnessPicker } from '../components/chat/HarnessPicker';
 import { useIsMobile, MOBILE_MAX, TABLET_MAX } from '../lib/breakpoints';
 import { CanvasBackdrop } from '../components/ui/CanvasBackdrop';
 import {
@@ -150,6 +153,7 @@ const TOC_SECTIONS: { id: string; label: string }[] = [
   { id: 'sec-visual-plan',label: 'Визуальный план'    },
   { id: 'sec-headers',    label: 'Шапки'              },
   { id: 'sec-section-chip', label: 'Чип «Раздел»' },
+  { id: 'sec-harness-picker', label: 'Движок (H5F)' },
   { id: 'sec-ring-pill',  label: 'Пилюля «кольца»'    },
   { id: 'sec-tool-progress', label: 'Прогресс инструмента' },
   { id: 'sec-local-gpu-queue', label: 'Очередь локальной GPU' },
@@ -351,6 +355,11 @@ export function UiKitPage() {
             {/* Секция «Чип «Раздел»» (W7, Заметки+Вики) — чип закрепленного слота шапки панели */}
             <div id="sec-section-chip" style={{ scrollMarginTop: STICKY_OFFSET }}>
               <SectionChipKitSection />
+            </div>
+
+            {/* Секция «Движок» (H5F, сменные харнессы) — выбор движка при создании чата */}
+            <div id="sec-harness-picker" style={{ scrollMarginTop: STICKY_OFFSET }}>
+              <HarnessPickerKitSection />
             </div>
 
             {/* Секция «Пилюля «кольца» шапки чата» — все состояния RingPillBadge */}
@@ -3812,6 +3821,41 @@ function SectionChipKitSection() {
           accentMuted, текст accent. Меню: «Следовать за открытой страницей» (галка
           при follow), разделитель, «Все разделы», затем разделы. В продукте ставится
           в PanelHeaderSlot pinned шапки панели (W3).
+        </p>
+      </div>
+    </Island>
+  );
+}
+
+// === Секция «Движок» (H5F) =========================================
+// HarnessPicker — выбор движка (харнесса) при создании нового чата: ось, отделённая
+// от модели (фича «Сменные харнессы CCS», эпик c4946503). Контрол за per-user флагом
+// 'alternate-harnesses' — витрина (dev-only, в прод-бандл не попадает) включает его
+// при монтировании, иначе показывать нечего. Факты ДВИЖКА (ключ, версия
+// контракта, модель, поставщик) рисуются в ленте чата на session_started (ChatItemView) —
+// здесь описаны под контролом, не дублируются отдельной секцией
+function HarnessPickerKitSection() {
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- включение флага один раз на монтирование витрины
+  useEffect(() => { setFlagLocal(FLAGS.alternateHarnesses, true); }, []);
+  return (
+    <Island
+      rootProps={{ id: 'sec-harness-picker-inner' }}
+    >
+      <IslandHeader
+        icon={<Cpu size={ICON_SIZE.md} strokeWidth={ICON_STROKE} style={{ color: C.accent, flexShrink: 0 }} />}
+        title="Движок при создании чата"
+        badge="H5F · сменные харнессы"
+      />
+      <div style={{ padding: ISLAND.pad, display: 'flex', flexDirection: 'column', gap: ISLAND.gap }}>
+        <SubBlock label="HarnessPicker — ось движка (за флагом 'alternate-harnesses')">
+          <HarnessPicker />
+        </SubBlock>
+        <p style={{ margin: 0, fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.mono, lineHeight: 1.5 }}>
+          Движок — отдельная ось от модели: выбранный черновик (владелец/проект,
+          localStorage 'cc_harness_draft') уходит в запрос создания полем harnessKey
+          (контракт H5B). История не переносится; существующим чатам движок не меняется.
+          Факты движка (ключ, версия контракта, модель, поставщик) рисуются в ленте
+          чата при старте сессии — только для не-эталонного ключа.
         </p>
       </div>
     </Island>

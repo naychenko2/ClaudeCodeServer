@@ -1,0 +1,13 @@
+{
+  "snapshot": "delegation-seed",
+  "kind": "synthetic-repo",
+  "seed": 6010,
+  "network": "none",
+  "containsSecrets": false,
+  "deterministic": true,
+  "entries": [
+    { "path": "src/harness/contract.ts", "template": "repo-file" },
+    { "path": "src/harness/registry.ts", "template": "repo-file" },
+    { "path": "delegation-script.json", "template": "delegation-script" }
+  ]
+}

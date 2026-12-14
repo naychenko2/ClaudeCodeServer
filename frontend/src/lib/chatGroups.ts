@@ -432,6 +432,13 @@ export function formatDuration(minutes: number): string {
 // чтобы не разъезжалась (ревью фронта 1, major 1).
 export const MERGE_PENDING_STATUS = 'ждёт согласия на мерж';
 
+// Единая формулировка состояния «финал устарел» (фича b8e4874c, шаг 3): принятый финал
+// принят по другому списку требований эпика — мерж закрыт, пока финал не примут заново.
+// Читают тег страницы (FeatureStatusTag.featurePageStatusTag) и тост мержа
+// (FeaturePage.confirmMerge), чтобы слово не разъезжалось; короткая форма 360 —
+// «устарел» (shortRunTagLabel).
+export const FINAL_STALE_STATUS = 'финал устарел';
+
 // Единая подпись закрытия фичи без мержа (Ш1d, замена дефекта dac211b4, решена с Майей):
 // строка индекса (featureDisplayState) и фолбэк страницы (featureStatusTag) — одна строка;
 // тег страницы (FeatureStatusTag.tsx:67) даёт побайтно ту же (тест FeatureStatusTag.test.ts).

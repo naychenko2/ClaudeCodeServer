@@ -1,0 +1,100 @@
+2224022 +++ exited with 0 +++
+2224104 +++ exited with 0 +++
+2223931 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2224104, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2224105 +++ exited with 0 +++
+2223930 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2224105, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2224037 sendto(22, [{nlmsg_len=20, nlmsg_type=RTM_GETADDR, nlmsg_flags=NLM_F_REQUEST|NLM_F_DUMP, nlmsg_seq=1797228910, nlmsg_pid=0}, {ifa_family=AF_UNSPEC, ...}], 20, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 20
+2224037 connect(26, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+2224037 connect(22, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+2224037 connect(22, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 0
+2224037 connect(22, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("104.21.51.36")}, 16) = 0
+2224037 connect(22, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(22, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("172.67.220.122")}, 16) = 0
+2223930 connect(22, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("104.21.51.36")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2224037 sendto(23, [{nlmsg_len=20, nlmsg_type=RTM_GETADDR, nlmsg_flags=NLM_F_REQUEST|NLM_F_DUMP, nlmsg_seq=1797228910, nlmsg_pid=0}, {ifa_family=AF_UNSPEC, ...}], 20, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 20
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.37")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.35")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.33")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("47.88.128.3")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.216")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.182")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.94")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.72")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.44")}, 16) = 0
+2223930 connect(23, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("161.117.125.37")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2224037 sendto(23, [{nlmsg_len=20, nlmsg_type=RTM_GETADDR, nlmsg_flags=NLM_F_REQUEST|NLM_F_DUMP, nlmsg_seq=1797228911, nlmsg_pid=0}, {ifa_family=AF_UNSPEC, ...}], 20, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 20
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.216")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.35")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.37")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.72")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.94")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.44")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("47.88.128.3")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.182")}, 16) = 0
+2224037 connect(23, {sa_family=AF_UNSPEC, sa_data="\0\0\0\0\0\0\0\0\0\0\0\0\0\0"}, 16) = 0
+2224037 connect(23, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("161.117.125.33")}, 16) = 0
+2223930 connect(23, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("161.117.125.216")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2224343 +++ exited with 128 +++
+2223931 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2224343, si_uid=1000, si_status=128, si_utime=0, si_stime=0} ---
+2224345 +++ exited with 128 +++
+2223930 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2224345, si_uid=1000, si_status=128, si_utime=0, si_stime=0} ---
+2224346 +++ exited with 0 +++
+2223930 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2224346, si_uid=1000, si_status=0, si_utime=0, si_stime=1 /* 0.01 s */} ---
+2223930 connect(24, {sa_family=AF_INET, sin_port=htons(18022), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2224349 connect(3, {sa_family=AF_UNIX, sun_path="/run/dbus/system_bus_socket"}, 30) = 0
+2224349 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="\0AUTH EXTERNAL\r\nDATA\r\n", iov_len=22}, {iov_base="NEGOTIATE_UNIX_FD\r\n", iov_len=19}, {iov_base="BEGIN\r\n", iov_len=7}], msg_iovlen=3, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 48
+2224349 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1\0\0\0\0\1\0\0\0m\0\0\0\1\1o\0\25\0\0\0/org/freedesktop/DBus\0\0\0\3\1s\0\5\0\0\0Hello\0\0\0\2\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0\6\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0", iov_len=128}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 128
+2224349 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1R\0\0\0\2\0\0\0\202\0\0\0\1\1o\0\27\0\0\0/org/freedesktop/login1\0\3\1s\0\7\0\0\0Inhibit\0\2\1s\0\36\0\0\0org.freedesktop.login1.Manager\0\0\6\1s\0\26\0\0\0org.freedesktop.login1\0\0\10\1g\0\4ssss\0\0\0\0\0\0\0", iov_len=152}, {iov_base="\5\0\0\0sleep\0\0\0\t\0\0\0Qwen Code\0\0\0'\0\0\0Qwen Code is streaming a model response\0\5\0\0\0block\0", iov_len=82}], msg_iovlen=2, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 234
+2224349 +++ exited with 1 +++
+2223930 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2224349, si_uid=1000, si_status=1, si_utime=0, si_stime=1 /* 0.01 s */} ---
+2224819 connect(3, {sa_family=AF_UNIX, sun_path="/run/dbus/system_bus_socket"}, 30) = 0
+2224819 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="\0AUTH EXTERNAL\r\nDATA\r\n", iov_len=22}, {iov_base="NEGOTIATE_UNIX_FD\r\n", iov_len=19}, {iov_base="BEGIN\r\n", iov_len=7}], msg_iovlen=3, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 48
+2224819 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1\0\0\0\0\1\0\0\0m\0\0\0\1\1o\0\25\0\0\0/org/freedesktop/DBus\0\0\0\3\1s\0\5\0\0\0Hello\0\0\0\2\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0\6\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0", iov_len=128}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 128
+2224819 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1R\0\0\0\2\0\0\0\202\0\0\0\1\1o\0\27\0\0\0/org/freedesktop/login1\0\3\1s\0\7\0\0\0Inhibit\0\2\1s\0\36\0\0\0org.freedesktop.login1.Manager\0\0\6\1s\0\26\0\0\0org.freedesktop.login1\0\0\10\1g\0\4ssss\0\0\0\0\0\0\0", iov_len=152}, {iov_base="\5\0\0\0sleep\0\0\0\t\0\0\0Qwen Code\0\0\0%\0\0\0Qwen Code is executing tool read_file\0\0\0\5\0\0\0block\0", iov_len=82}], msg_iovlen=2, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 234
+2224819 --- SIGTERM {si_signo=SIGTERM, si_code=SI_USER, si_pid=2223930, si_uid=1000} ---
+2224819 +++ killed by SIGTERM +++
+2223930 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_KILLED, si_pid=2224819, si_uid=1000, si_status=SIGTERM, si_utime=0, si_stime=1 /* 0.01 s */} ---
+2224821 connect(3, {sa_family=AF_UNIX, sun_path="/run/dbus/system_bus_socket"}, 30) = 0
+2224821 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="\0AUTH EXTERNAL\r\nDATA\r\n", iov_len=22}, {iov_base="NEGOTIATE_UNIX_FD\r\n", iov_len=19}, {iov_base="BEGIN\r\n", iov_len=7}], msg_iovlen=3, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 48
+2224821 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1\0\0\0\0\1\0\0\0m\0\0\0\1\1o\0\25\0\0\0/org/freedesktop/DBus\0\0\0\3\1s\0\5\0\0\0Hello\0\0\0\2\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0\6\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0", iov_len=128}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 128
+2224821 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1R\0\0\0\2\0\0\0\202\0\0\0\1\1o\0\27\0\0\0/org/freedesktop/login1\0\3\1s\0\7\0\0\0Inhibit\0\2\1s\0\36\0\0\0org.freedesktop.login1.Manager\0\0\6\1s\0\26\0\0\0org.freedesktop.login1\0\0\10\1g\0\4ssss\0\0\0\0\0\0\0", iov_len=152}, {iov_base="\5\0\0\0sleep\0\0\0\t\0\0\0Qwen Code\0\0\0'\0\0\0Qwen Code is streaming a model response\0\5\0\0\0block\0", iov_len=82}], msg_iovlen=2, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 234
+2224822 +++ exited with 128 +++
+2223930 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2224822, si_uid=1000, si_status=128, si_utime=0, si_stime=1 /* 0.01 s */} ---
+2224821 +++ exited with 1 +++
+2223930 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2224821, si_uid=1000, si_status=1, si_utime=0, si_stime=1 /* 0.01 s */} ---
+2224833 connect(3, {sa_family=AF_UNIX, sun_path="/run/dbus/system_bus_socket"}, 30) = 0
+2224833 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="\0AUTH EXTERNAL\r\nDATA\r\n", iov_len=22}, {iov_base="NEGOTIATE_UNIX_FD\r\n", iov_len=19}, {iov_base="BEGIN\r\n", iov_len=7}], msg_iovlen=3, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 48
+2224833 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1\0\0\0\0\1\0\0\0m\0\0\0\1\1o\0\25\0\0\0/org/freedesktop/DBus\0\0\0\3\1s\0\5\0\0\0Hello\0\0\0\2\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0\6\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0", iov_len=128}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 128
+2224833 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1R\0\0\0\2\0\0\0\202\0\0\0\1\1o\0\27\0\0\0/org/freedesktop/login1\0\3\1s\0\7\0\0\0Inhibit\0\2\1s\0\36\0\0\0org.freedesktop.login1.Manager\0\0\6\1s\0\26\0\0\0org.freedesktop.login1\0\0\10\1g\0\4ssss\0\0\0\0\0\0\0", iov_len=152}, {iov_base="\5\0\0\0sleep\0\0\0\t\0\0\0Qwen Code\0\0\0'\0\0\0Qwen Code is streaming a model response\0\5\0\0\0block\0", iov_len=82}], msg_iovlen=2, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 234
+2224833 +++ exited with 1 +++
+2223930 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2224833, si_uid=1000, si_status=1, si_utime=0, si_stime=1 /* 0.01 s */} ---
+2224040 +++ exited with 0 +++
+2224037 +++ exited with 0 +++
+2224039 +++ exited with 0 +++
+2224038 +++ exited with 0 +++
+2223935 +++ exited with 0 +++
+2223932 +++ exited with 0 +++
+2223933 +++ exited with 0 +++
+2223934 +++ exited with 0 +++
+2223931 +++ exited with 0 +++
+2223936 +++ exited with 0 +++
+2223930 +++ exited with 0 +++
+2223929 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2223930, si_uid=1000, si_status=0, si_utime=307 /* 3.07 s */, si_stime=115 /* 1.15 s */} ---
+2223929 +++ exited with 0 +++

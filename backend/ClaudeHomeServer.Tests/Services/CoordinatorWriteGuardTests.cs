@@ -13,6 +13,11 @@ public class CoordinatorWriteGuardTests
     [InlineData("bash")]
     [InlineData("PowerShell")]
     [InlineData("powershell")]
+    // D-H3B BLOCKER 4 (вердикт C-H3B, связь с H5B): shell-инструмент пилота qwen-code —
+    // в жёстких ветвях H2E наравне с Bash/PowerShell, иначе мост прав пустит его
+    // записывающий shell мимо deny.
+    [InlineData("run_shell_command")]
+    [InlineData("Run_Shell_Command")]
     public void IsShellTool_ИзвестныеИмена_True(string toolName)
     {
         CoordinatorWriteGuard.IsShellTool(toolName).Should().BeTrue();

@@ -1,0 +1,16 @@
+{
+  "snapshot": "repo-failing-test",
+  "kind": "synthetic-repo",
+  "seed": 6002,
+  "network": "none",
+  "containsSecrets": false,
+  "deterministic": true,
+  "entries": [
+    { "path": "README.md", "template": "repo-file" },
+    { "path": "src/harness/contract.ts", "template": "repo-file" },
+    { "path": "src/harness/registry.ts", "template": "repo-file" },
+    { "path": "src/gateway/turn-token.ts", "template": "repo-file" },
+    { "path": "tests/harness/contract.test.ts", "template": "repo-file" },
+    { "path": "tests/harness/registry.test.ts", "template": "repo-file" }
+  ]
+}

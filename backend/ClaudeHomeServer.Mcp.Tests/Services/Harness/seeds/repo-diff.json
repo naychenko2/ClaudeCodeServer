@@ -1,0 +1,14 @@
+{
+  "snapshot": "repo-diff",
+  "kind": "synthetic-repo",
+  "seed": 6003,
+  "network": "none",
+  "containsSecrets": false,
+  "deterministic": true,
+  "entries": [
+    { "path": "README.md", "template": "repo-file" },
+    { "path": "src/harness/registry.ts", "template": "repo-file" },
+    { "path": "src/gateway/turn-token.ts", "template": "repo-file" },
+    { "path": "diff-review.patch", "template": "diff-file" }
+  ]
+}

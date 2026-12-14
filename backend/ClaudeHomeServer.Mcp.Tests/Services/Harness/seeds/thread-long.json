@@ -1,0 +1,12 @@
+{
+  "snapshot": "thread-long",
+  "kind": "synthetic-thread",
+  "seed": 6012,
+  "network": "none",
+  "containsSecrets": false,
+  "deterministic": true,
+  "entries": [
+    { "path": "thread/long.json", "template": "thread" },
+    { "path": "thread/compacted.json", "template": "thread" }
+  ]
+}

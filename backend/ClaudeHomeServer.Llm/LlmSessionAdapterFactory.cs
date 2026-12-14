@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Turn;
 using Microsoft.Extensions.Options;
 
@@ -16,6 +18,88 @@ public interface ILlmSessionAdapterFactory
     // из session.Model) подключается env-оверрайдами процесса
     ILlmSessionAdapter Create(Session session, LlmSessionContext context);
 }
+
+// Факты маршрута запуска, посчитанные фабрикой ДО создания адаптера пилота (H5B): движок,
+// пара «модель × провайдер» и допуск возможностей. Адаптеру подаётся ЭФФЕКТИВНАЯ модель
+// (резолв назначения владельца хода), а не «модель сервера по умолчанию»: пустая модель —
+// отказ запуска, а не тихая подмена маршрута (инвариант OpenCodeSession/QwenSession).
+public readonly record struct HarnessRouteFacts(
+    string HarnessKey,
+    string? ProviderKey,
+    string? Model,
+    LlmCapabilities Capabilities);
+
+// Фабрика адаптера пилота (H2C, контракт HarnessRegistry): создаёт адаптер для известного
+// ключа харнесса. Контекст подаётся КАК ЕСТЬ: пилот не получает ни обёртку фолбэка, ни
+// перехват Claude-JSONL (перехват OnMessage — забота фолбэка claude-ветки). Запуск
+// (StartAsync) выполняет TurnProcessHost после того, как Create вернул адаптер.
+public delegate ILlmSessionAdapter HarnessAdapterFactory(Session session, LlmSessionContext context,
+    HarnessRouteFacts route);
+
+// Реестр харнессов (фича «Сменные харнессы CCS», шаг H2C): ключ → фабрика адаптера пилота.
+// В проде зарегистрирован с H5B (LlmSubsystem): qwen-code (QwenSession.WithGateway) и
+// opencode-v2 (OpenCodeSession). Доступность по-прежнему решает флаг alternate-harnesses
+// (выключен по умолчанию): реестр «подключён», но при OFF FactoryRoute даёт явный отказ.
+// Тесты наполняют его двойниками. Потокобезопасен: FactoryRace гоняет конкурентные ходы
+// разных владельцев через один и тот же реестр.
+public sealed class HarnessRegistry
+{
+    private readonly ConcurrentDictionary<string, HarnessAdapterFactory> _factories = new(StringComparer.Ordinal);
+
+    public void Register(string key, HarnessAdapterFactory factory)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+        _factories[key] = factory;
+    }
+
+    public bool TryGet(string key, out HarnessAdapterFactory factory) =>
+        _factories.TryGetValue(key, out factory!);
+}
+
+// Гейт доступности харнессов (рубильник пилотов, H5B-проводка): владелец + ключ движка →
+// доступен. Прод-реализация читает флаг alternate-harnesses (per-user override через
+// FeatureFlagGateAdapter); гейт не подан (тесты без DI) — флаг ВЫКЛЮЧЕН по умолчанию:
+// FactoryRoute даёт явный отказ, а не тихую подмену Claude. Шов интерфейсный (а не
+// Func<owner,key,bool>) ради DI: прод-контейнер резолвит FeatureFlagHarnessGate сам.
+public interface IHarnessGate
+{
+    bool IsEnabled(string ownerId, string harnessKey);
+}
+
+public sealed class FeatureFlagHarnessGate(IFeatureFlagGate? flags = null) : IHarnessGate
+{
+    // Умолчание fail-closed: нет стора флагов — флаг выключен, пилоты недоступны.
+    public bool IsEnabled(string ownerId, string harnessKey) =>
+        flags?.IsEnabled(ownerId ?? "", FeatureFlagKeys.AlternateHarnesses) == true;
+}
+
+// Явный отказ ключа харнесса (H2C): неизвестный ключ, не зарегистрированный, флаг выключен,
+// детский маршрут или реестр вернул чужой движок — всё ДО запуска (StartAsync не звался,
+// ноль запусков). Не маскируется под Claude: на явно запрошенный неподдерживаемый выбор —
+// отказ, а незаметная подмена.
+public sealed class HarnessNotAvailableException(string message) : InvalidOperationException(message)
+{
+}
+
+// Несовместимость до запуска (H2C): сессия требует возможность, которой нет в допуске
+// (маршрут ∩ адаптер). Возвращается до запуска — ноль запусков, без тихого понижения
+// режима и без подмены «похожим» харнессом.
+public sealed class HarnessIncompatibleException(string message) : InvalidOperationException(message)
+{
+}
+
+// Маршрут запуска (результат FactoryRoute, H2C): движок, пара модели, допуск возможностей
+// и — для пилотов — уже созданный адаптер (возвращается КАК ЕСТЬ, без фолбэка и без
+// ClaudeSession/Claude-JSONL). По состоянию не зависит: каждый вызов считает свой снимок —
+// конкурентные ходы разных владельцев (FactoryRace) общего состояния не делят. В стор не
+// пишется: ключ за чатом закрепит H2D, допуск запуска посчитает H2E.
+internal sealed record HarnessRoute(
+    string HarnessKey,
+    bool UseFallback,                     // claude-code → true (FallbackLlmSessionAdapter); пилот → false
+    string? ProviderKey,                  // пара модели: ключ провайдера (null — подписка/пул claude)
+    string? Model,                        // эффективная модель по назначению владельца хода
+    LlmCapabilities Capabilities,         // допуск: пилот → маршрут ∩ адаптер; claude → возможности маршрута
+    ILlmSessionAdapter? PilotAdapter);    // пилот: адаптер из реестра (у claude — null)
 
 // Фабрика адаптеров: провайдеро-специфичные зависимости (MCP-конфиг, скиллы,
 // реестр провайдеров) живут здесь, а не в SessionManager —
@@ -94,6 +178,15 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
     // B1): IsAllowedInProject по ключу провайдера. Нужен Create() для замыкания projectPolicy,
     // которое получает фолбэк-адаптер (шаг B2). null (тесты без DI) — проверок допуска нет.
     private readonly LlmProviderAvailability? _availability;
+    // Реестр харнессов (фича «Сменные харнессы CCS», шаг H2C): ключ → фабрика адаптера
+    // пилота. В проде с H5B регистрируется (LlmSubsystem: qwen-code, opencode-v2); null —
+    // пилоты недоступны (явный отказ в FactoryRoute).
+    private readonly HarnessRegistry? _harnesses;
+    // Гейт доступности харнессов (рубильник пилотов, H2C): владелец + ключ → доступен.
+    // null — флаг ВЫКЛЮЧЕН (умолчание): любой ключ кроме claude-code недоступен. Флаг
+    // alternate-harnesses заводит H2D (FeatureFlag.cs), прод-проводку делает H5B
+    // (FeatureFlagHarnessGate в DI — по владельцу хода, тот же источник, что у стора).
+    private readonly IHarnessGate? _harnessGate;
 
     public LlmSessionAdapterFactory(IConfiguration config, IAgentPromptSource agentPrompt,
         IWorkspaceDatasetLookup workspaceStore, LlmProviderRegistry providers,
@@ -112,9 +205,13 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
         Gateway.ServerTurnGateway? serverGateway = null,
         IOptionsMonitor<LocalModelStatsOptions>? localModelStats = null,
         Lazy<IToolCallLeakSink>? leakSink = null,
-        LlmProviderAvailability? availability = null)
+        LlmProviderAvailability? availability = null,
+        HarnessRegistry? harnesses = null,
+        IHarnessGate? harnessGate = null)
     {
         _availability = availability;
+        _harnesses = harnesses;
+        _harnessGate = harnessGate;
         _serverGateway = serverGateway;
         _localModelStats = localModelStats;
         _leakSink = leakSink;
@@ -154,6 +251,25 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
     }
 
     public ILlmSessionAdapter Create(Session session, LlmSessionContext context)
+    {
+        // Полный маршрут запуска (H2C): пара модели×провайдер прежним резолвом по владельцу
+        // хода, затем движок по выбранному ключу (context.HarnessKey). Пилотный адаптер
+        // из реестра возвращается КАК ЕСТЬ — без обёртки фолбэка и без ClaudeSession
+        // (Claude-JSONL); допуск и требования возможностей проверены в FactoryRoute
+        // (несовместимость возвращена до запуска — ноль запусков).
+        var route = FactoryRoute(session, context);
+        if (route.PilotAdapter is { } pilot)
+            return pilot;
+        return CreateClaudeWithFallback(session, context);
+    }
+
+    // Маршрут запуска (H2C): ось модели (прежний резолв пары по владельцу хода, guard
+    // рассогласования и self-heal) + ось движка (ключ харнесса, реестр, гейт-флаг,
+    // допуск возможностей). Оси независимы: смена ключа при одном назначении не меняет
+    // пару/effort/аккаунт — резолв модели ниже ключа харнесса не читает. Метод
+    // бессостоятелен: каждый вызов (в т.ч. конкурентные ходы разных владельцев,
+    // FactoryRace) считает свой снимок контекста и маршрута.
+    internal HarnessRoute FactoryRoute(Session session, LlmSessionContext context)
     {
         // Провайдер по явному полю Provider (приоритет), затем по Model — по ЭФФЕКТИВНОЙ:
         // пустая session.Model означает «по назначению места», и если назначение указывает
@@ -202,6 +318,81 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
             throw new ProviderNotConfiguredException(
                 $"Провайдер «{provider.DisplayName}» не настроен: задай LlmProviders:{provider.Key}:ApiKey в appsettings.Local.json");
 
+        // --- Ось движка (харнесса), H2C: ключ из контекста приходит готовым (H2D закрепит
+        // его за чатом в сторе, H2E посчитает допуск запуска). Движок НЕ участвует в
+        // резолве модели: пара выше от ключа не зависит — при одном назначении смена
+        // ключа не меняет ни пару, ни effort/аккаунт: они резолвятся ниже (ClaudeSession,
+        // пул подписок) тем же вводом (usageKey, модель, владелец хода), в котором
+        // ключа харнесса нет.
+        var harnessKey = string.IsNullOrWhiteSpace(context.HarnessKey)
+            ? HarnessContract.ClaudeCode
+            : context.HarnessKey.Trim();
+        var routedModel = ResolveModel();
+        var routeCaps = _providers.CapabilitiesFor(routedModel);
+        if (harnessKey == HarnessContract.ClaudeCode)
+            // Прежний путь: ClaudeSession со своим фолбэком (возврат ниже, в Create).
+            // Возможности маршрута = то, что вернёт адаптер (ClaudeSession.Capabilities
+            // = CapabilitiesFor(модель)) — каталог claude-возможностей потолок.
+            return new HarnessRoute(
+                HarnessKey: HarnessContract.ClaudeCode,
+                UseFallback: true,
+                ProviderKey: provider?.Key,
+                Model: routedModel,
+                Capabilities: routeCaps,
+                PilotAdapter: null);
+
+        if (!HarnessContract.IsKnown(harnessKey))
+            throw new HarnessNotAvailableException(
+                $"Неизвестный ключ харнесса «{harnessKey}»: известные — claude-code, qwen-code, " +
+                "opencode-v2. Неподдерживаемый выбор не подменяется молча Claude.");
+        if (childSnapshot is not null)
+            throw new HarnessNotAvailableException(
+                $"Харнесс «{harnessKey}» недоступен на детском маршруте: детский чат идёт только " +
+                "эталонным движком (допуск запуска — H2E).");
+        // Гейт спрашивается по владельцу хода (тот же ключ владельца, что у резолва пары):
+        // флаг alternate-harnesses — ось владельца, per-user override читается FeatureFlagService.
+        if (_harnessGate is null || !_harnessGate.IsEnabled(turnOwnerId ?? "", harnessKey))
+            throw new HarnessNotAvailableException(
+                $"Харнесс «{harnessKey}» недоступен: флаг выключен (умолчание). Пилоты включаются " +
+                "флагом alternate-harnesses (H2D/H5B).");
+        if (_harnesses is null || !_harnesses.TryGet(harnessKey, out var pilotFactory) || pilotFactory is null)
+            throw new HarnessNotAvailableException(
+                $"Харнесс «{harnessKey}» недоступен: адаптер не зарегистрирован (реестр не подан " +
+                "фабрике — явный отказ до запуска).");
+
+        // Адаптер пилота из реестра: контекст подан КАК ЕСТЬ — без обёртки фолбэка, без
+        // ClaudeSession и Claude-JSONL; facts маршрута (эффективная модель, пара, допуск) —
+        // отдельным аргументом (H5B): пилот не резолвит назначения сам. Создание экземпляра —
+        // не запуск: StartAsync зовёт TurnProcessHost после возврата Create, а при отказе
+        // ниже — ноль запусков.
+        var adapter = pilotFactory(session, context,
+            new HarnessRouteFacts(harnessKey, provider?.Key, routedModel, routeCaps));
+        if (!string.Equals(adapter.HarnessKey, harnessKey, StringComparison.Ordinal))
+            throw new HarnessNotAvailableException(
+                $"Реестр по ключу «{harnessKey}» вернул движок «{adapter.HarnessKey}» — " +
+                "несоответствие ключа движка: запуск отклонён.");
+        // Допуск: маршрут ∩ адаптер (политика — H2E, здесь не подаётся): неподдерживаемое
+        // никогда не объявляется доступным.
+        var admitted = LlmCapabilitiesAdmission.Admit(routeCaps, adapter.Capabilities);
+        // Несовместимость до запуска: сессия требует возможность, которой нет в допуске —
+        // тихого понижения режима нет.
+        if (session.Mode == ClaudeMode.Plan && !admitted.SupportsPlanMode)
+            throw new HarnessIncompatibleException(
+                $"Харнесс «{harnessKey}» не поддерживает режим плана, а сессия в режиме Plan: " +
+                "несовместимо — запуск отклонён до старта.");
+        return new HarnessRoute(
+            HarnessKey: harnessKey,
+            UseFallback: false,
+            ProviderKey: provider?.Key,
+            Model: routedModel,
+            Capabilities: admitted,
+            PilotAdapter: adapter);
+    }
+
+    // Ветка claude с фолбэком — тело прежнего Create (после резолва пары в FactoryRoute).
+    // Изменения H2C не касается: оркестрация, перехват OnMessage и замыкания те же.
+    private ILlmSessionAdapter CreateClaudeWithFallback(Session session, LlmSessionContext context)
+    {
         // Фолбэк при рантайм-ошибках доставки (ADR «Порядок резолва модели…»): адаптер
         // оборачивается оркестратором, который видит все события хода через перехват
         // OnMessage и перезапускает ход на другой паре «модель × подписка» (уровень 1 —

@@ -698,7 +698,10 @@ public class PersonasController(
                 // Приватность ставится в объект чата ДО его регистрации (W4-B1b): окна, в котором
                 // чат был бы общим, нет по построению; приватный с рождения исключён и из
                 // «Истории решений» — это ставит фабрика (ChatCreation.cs:519)
-                privateToUserId: req.Private ? UserId : null);
+                privateToUserId: req.Private ? UserId : null,
+                // Ось движка (H5B) — отдельная от модели; допуск пилотного ключа до создания
+                // сессии (ChatCreation → SessionStore.AdmitHarness), отказ — 400 в catch ниже.
+                harnessKey: req.HarnessKey);
             return Ok(chat);
         }
         catch (KeyNotFoundException ex) { return BadRequest(new { error = ex.Message }); }
@@ -2603,8 +2606,10 @@ public record UpdatePersonaRequest(
 
 // Private: чат создаётся приватным сразу (W4-B1b) — только для общего проекта, иначе 409
 // not_shared_project; тот же смысл и тот же отказ, что у тумблера и у POST /api/projects/{pid}/sessions
+// HarnessKey (H5B) — ось движка (модель чата с персоной резолвится из персоны, не из запроса):
+// см. комментарий CreateChatRequest (ChatsController.cs).
 public record CreatePersonaChatRequest(string? Mode = null, string? ResumeSessionId = null, string? Name = null,
-    string? ProjectId = null, bool Private = false);
+    string? ProjectId = null, bool Private = false, string? HarnessKey = null);
 
 public record ConnectPantheonRequest(List<string>? Keys = null);
 public record MatchPersonaRequest(string? Task = null, string? ProjectId = null, string? RequiredTool = null);

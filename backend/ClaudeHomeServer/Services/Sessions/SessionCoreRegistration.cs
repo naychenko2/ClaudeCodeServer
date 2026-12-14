@@ -23,7 +23,17 @@ public static class SessionCoreRegistration
         // единственная его сборка — здесь, из контейнера. ITaskLookup (адаптер TaskLookupAdapter
         // над TaskManager) уже в DI — регистрация в Program.cs для Spend; второй регистрации
         // того же адаптера не заводим: её ловит DuplicateSingletonRegistrationTests.
-        services.AddSingleton<SessionStore>();
+        // Боевая проводка гейта харнессов (H5B, фича «Сменные харнессы CCS»): сборка та же
+        // (ActivatorUtilities — тот же конструктор из контейнера), плюс прод-источник флага
+        // alternate-harnesses (IFeatureFlagGate → FeatureFlagGateAdapter, CoreSeamsGlue).
+        // Гейт не зарегистрирован (сборки тестов без DI) — null: пилоты выключены по умолчанию,
+        // явный отказ (SessionStore.AdmitHarness / HarnessLaunchPolicy.RefuseLaunch).
+        services.AddSingleton(sp =>
+        {
+            var store = Microsoft.Extensions.DependencyInjection.ActivatorUtilities.CreateInstance<SessionStore>(sp);
+            store.HarnessGate = sp.GetService<ClaudeHomeServer.Services.Composition.IFeatureFlagGate>();
+            return store;
+        });
 
         // --- Роли ядра (S3-2) ---
         // Шов «очередь → приём хода»: ленивый — прямая зависимость дала бы цикл

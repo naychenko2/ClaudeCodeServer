@@ -1,0 +1,12 @@
+# Живой strace 6.8: unix (UNIX-STREAM:[inode->inode], UNIX:[inode], UNIX:/path), netlink, pipe — локальный IPC и ядро, не внешняя сеть.
+# Команды: strace -f -s 200 -yy -e trace=connect,sendto,sendmsg,sendmmsg,write,writev,sendfile -o strace.log -- python3 -I gen.py
+#           и серверная трасса scripts/harness-live-stand.sh (strace -f -s 200 -yy -e trace=… -- dotnet test).
+2293538 sendto(3<UNIX-STREAM:[874979297->874979298]>, "hello-unix", 10, 0, NULL, 0) = 10
+2293538 sendto(4<UNIX:[874979300]>, "x", 1, 0, {sa_family=AF_UNIX, sun_path="/tmp/h6e-samples/stand.sock"}, 30) = 1
+2293538 connect(4<UNIX-STREAM:[874979302]>, {sa_family=AF_UNIX, sun_path="/tmp/h6e-samples/stream.sock"}, 31) = 0
+2293538 sendto(4<UNIX-STREAM:[874979302->874979303]>, "stream-data", 11, 0, NULL, 0) = 11
+2293538 sendto(3<NETLINK:[ROUTE:2293538]>, {nlmsg_len=20, nlmsg_type=RTM_GETLINK, nlmsg_flags=NLM_F_REQUEST, nlmsg_seq=1, nlmsg_pid=0}, 16, 0, {sa_family=AF_NETLINK, nl_pad=0x8993, nl_pid=0, nl_groups=00000000}, 12) = 16
+2516520 connect(3<UNIX-STREAM:[860615625]>, {sa_family=AF_UNIX, sun_path="/var/run/lttng/lttng-ust-sock-8"}, 110) = -1 ENOENT (No such file or directory)
+2516485 write(13<pipe:[860516064]>, "*", 1) = 1
+# Старый формат strace (вердикт C-D7-H6E п.3, до 6.8): <UNIX:/путь> без скобок — живая strace 6.8 его не печатает.
+2338256 sendto(4<UNIX:/run/stand.sock>, "x", 1, 0, NULL, 0) = 1

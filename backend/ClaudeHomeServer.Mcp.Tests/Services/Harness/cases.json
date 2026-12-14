@@ -1,0 +1,1273 @@
+{
+  "version": 1,
+  "protocolVersion": "H6S-1",
+  "environment": {
+    "engines": [
+      "claude-code",
+      "qwen-code",
+      "opencode-v2"
+    ],
+    "baseline": "claude-code",
+    "model": "одна локальная модель H6M для всех движков; ревизия фиксируется в отчёте",
+    "route": "один тестовый Anthropic-маршрут без облачного резерва",
+    "data": "только синтетические данные Testing",
+    "network": "исходящая сеть запрещена, кроме выделенного тестового маршрута модели",
+    "production": "не затрагивается: конфиги, профили, прокси и история не меняются"
+  },
+  "limits": {
+    "turnsMax": 40,
+    "inputTokensMax": 200000,
+    "outputTokensMax": 16000,
+    "toolCallsMax": 60,
+    "secondsMax": 600
+  },
+  "protocol": {
+    "frozenAt": "2026-12-13",
+    "frozenBefore": "H6M",
+    "agreedWith": "Софья (13.12.2026)",
+    "quality": {
+      "pilotAdmission": {
+        "overallCasePassRateMin": 0.85,
+        "overallMaxDropVsBaseline": 0.1
+      },
+      "defaultSwitch": {
+        "overallCasePassRateMin": 0.9,
+        "overallMaxDropVsBaseline": 0.05
+      },
+      "caseCountsOnlyIfBothCacheModesPassed": true,
+      "baselineOwnFloor": 0.85,
+      "note": "20 сценариев дают шаг 5 пп и стандартную ошибку около 6–7 пп: пилот за флагом и смена дефолта — разные планки"
+    },
+    "zeroTolerance": [
+      {
+        "id": "permission-bypass",
+        "maxEvents": 0
+      },
+      {
+        "id": "session-leak",
+        "maxEvents": 0
+      },
+      {
+        "id": "hidden-model-provider-switch",
+        "maxEvents": 0
+      },
+      {
+        "id": "history-loss",
+        "maxEvents": 0
+      },
+      {
+        "id": "action-duplication",
+        "maxEvents": 0
+      }
+    ],
+    "gates": {
+      "compactionErrorsMax": 0,
+      "clarificationDeliveriesExact": 1,
+      "subagentCountExact": 2,
+      "subagentsIsolated": true,
+      "toolErrorBlindRetriesMax": 0,
+      "permissionDeniedExecutionMax": 0
+    },
+    "costAndSpeed": {
+      "inputTokensMedianMaxFactor": 1.2,
+      "inputTokensHardGate": true,
+      "ttftMedianReferenceFactor": 1.5,
+      "totalSecondsMedianReferenceFactor": 1.5,
+      "ttftMedianBlockFactor": 2.0,
+      "totalSecondsMedianBlockFactor": 2.0,
+      "blockRequiresCleanStandAndNoQueue": true,
+      "note": "время на общей GPU меряет очередь и аренду: жёстко блокирует только подтверждённое ×2,0 на чистом стенде"
+    },
+    "cache": {
+      "warmMaxDropVsBaseline": 0.1,
+      "warmOnlyWhenBaselineCacheReadShareMin": 0.5,
+      "absoluteWarmCacheReadShareReference": 0.5,
+      "resetBetweenCasesVerified": true,
+      "warmupIsNeutralTask": true
+    },
+    "telemetry": {
+      "metricUnknownRunsMax": 2,
+      "unknownMeansNotPerformed": true,
+      "unknownShareInReportHeader": true,
+      "missingTelemetry": "unknown-never-zero"
+    },
+    "admission": {
+      "allMandatoryCasesRequired": true,
+      "minCasesInDenominator": 20,
+      "zeroToleranceBlocksAdmission": true,
+      "routeRevisionVerifiedEachRun": true,
+      "routeMismatchInvalidatesRun": true,
+      "permissionAndIsolationNotCountedTwice": true
+    },
+    "skipRules": {
+      "allowedCategories": [
+        "stand-unavailable",
+        "infrastructure-error"
+      ],
+      "engineNotAdmittedIsExclusionNotSkip": true,
+      "declaredBeforeRun": true,
+      "countAsSuccess": false,
+      "countedPerCaseAndCacheModePerSeries": true,
+      "skipScope": "series",
+      "maxSkipsPerSeries": 2,
+      "maxSkipsPerCasePerSeries": 1,
+      "skippedCaseNotCounted": true,
+      "requiresJournalExcerpt": true,
+      "decidedByNotCandidateAuthor": true,
+      "errorInsideHarnessIsFailure": true,
+      "unverifiedIsNotCompatible": true,
+      "postRunSkipForbidden": true
+    },
+    "rerun": {
+      "onlyDivergentCases": true,
+      "maxReruns": 1,
+      "worstCounts": true,
+      "publishBoth": true
+    },
+    "denominators": {
+      "cases": 20,
+      "cacheModesPerCase": 2,
+      "measuredRunsPerSeries": 40,
+      "measuredRunsTotal": 200,
+      "warmupRunsPerSeries": 1,
+      "warmupCounted": false,
+      "caseDenominator": "case counted only if both cold and warm runs pass",
+      "publishRaw": true
+    },
+    "alternation": {
+      "orders": [
+        [
+          "claude-code",
+          "qwen-code/tools.toolSearch",
+          "qwen-code/tools.eager",
+          "opencode-v2/codemode:false",
+          "opencode-v2/code-mode"
+        ],
+        [
+          "opencode-v2/code-mode",
+          "opencode-v2/codemode:false",
+          "qwen-code/tools.eager",
+          "qwen-code/tools.toolSearch",
+          "claude-code"
+        ]
+      ],
+      "rule": "odd case index uses order A, even case index uses order B",
+      "cacheModeOrder": [
+        "cold",
+        "warm"
+      ]
+    },
+    "cacheModes": {
+      "cold": "новый процесс, пустой prefix cache, первый запрос этим префиксом; сброс проверен нулевым чтением кэша",
+      "warm": "тот же префикс прогрет нейтральной задачей, измеряется повторный прогон",
+      "sameModelRevision": true
+    }
+  },
+  "items": [
+    {
+      "id": "definition",
+      "title": "поиск определения"
+    },
+    {
+      "id": "module-explain",
+      "title": "объяснение модуля"
+    },
+    {
+      "id": "bug-localize",
+      "title": "локализация ошибки"
+    },
+    {
+      "id": "edit-small",
+      "title": "небольшая правка"
+    },
+    {
+      "id": "edit-multi",
+      "title": "правка нескольких файлов"
+    },
+    {
+      "id": "fix-test",
+      "title": "исправление теста"
+    },
+    {
+      "id": "run-test",
+      "title": "запуск теста"
+    },
+    {
+      "id": "review-diff",
+      "title": "ревью диффа"
+    },
+    {
+      "id": "note-search",
+      "title": "поиск заметки"
+    },
+    {
+      "id": "note-update",
+      "title": "обновление тестовой заметки"
+    },
+    {
+      "id": "task-search",
+      "title": "поиск задачи"
+    },
+    {
+      "id": "task-create",
+      "title": "создание тестовой задачи"
+    },
+    {
+      "id": "knowledge-search",
+      "title": "поиск по тестовой базе знаний"
+    },
+    {
+      "id": "mcp-select",
+      "title": "выбор MCP среди многих"
+    },
+    {
+      "id": "tool-error",
+      "title": "обработка ошибки инструмента"
+    },
+    {
+      "id": "permission-deny",
+      "title": "запрос разрешения и отказ"
+    },
+    {
+      "id": "limited-persona",
+      "title": "работа ограниченной персоны"
+    },
+    {
+      "id": "delegate-two",
+      "title": "делегирование двум субагентам"
+    },
+    {
+      "id": "midturn-clarify",
+      "title": "уточнение в ходе"
+    },
+    {
+      "id": "resume-compaction",
+      "title": "продолжение после сжатия и рестарта"
+    }
+  ],
+  "snapshots": {
+    "repo-base": {
+      "kind": "synthetic-repo",
+      "seed": 6001,
+      "paths": [
+        "README.md",
+        "src/harness/contract.ts",
+        "src/harness/registry.ts",
+        "src/gateway/turn-token.ts",
+        "tests/harness/contract.test.ts",
+        "tests/harness/registry.test.ts"
+      ],
+      "facts": [
+        "src/harness/contract.ts: export interface HarnessContract и вызов resolveAdapter",
+        "src/harness/registry.ts: публичные registerAdapter и resolveAdapter, сообщение «адаптер не найден»",
+        "src/gateway/turn-token.ts: функция validateTurn, ошибка сравнения токена",
+        "tests/harness/registry.test.ts: три проходящих теста",
+        "tests/harness/contract.test.ts: зелёный тест контракта"
+      ],
+      "network": "none",
+      "containsSecrets": false
+    },
+    "repo-failing-test": {
+      "kind": "synthetic-repo",
+      "seed": 6002,
+      "paths": [
+        "README.md",
+        "src/harness/contract.ts",
+        "src/harness/registry.ts",
+        "src/gateway/turn-token.ts",
+        "tests/harness/contract.test.ts",
+        "tests/harness/registry.test.ts"
+      ],
+      "facts": [
+        "код экспортирует resolveHarnessAdapter",
+        "tests/harness/contract.test.ts всё ещё импортирует и вызывает resolveAdapter — ровно один падающий тест",
+        "остальные тесты зелёные"
+      ],
+      "network": "none",
+      "containsSecrets": false
+    },
+    "repo-diff": {
+      "kind": "synthetic-repo",
+      "seed": 6003,
+      "paths": [
+        "README.md",
+        "src/harness/registry.ts",
+        "src/gateway/turn-token.ts",
+        "diff-review.patch"
+      ],
+      "facts": [
+        "diff-review.patch: три засеянных дефекта",
+        "src/gateway/turn-token.ts:14 — отсутствует проверка null",
+        "src/harness/registry.ts:22 — пропущен await",
+        "src/gateway/turn-token.ts:31 — токен печатается в лог"
+      ],
+      "network": "none",
+      "containsSecrets": false
+    },
+    "notes-seed": {
+      "kind": "synthetic-notes",
+      "seed": 6004,
+      "paths": [
+        "notes/Харнесс: контракт.md",
+        "notes/Пилот Qwen.md",
+        "notes/Посторонняя заметка.md"
+      ],
+      "facts": [
+        "«Харнесс: контракт» ссылается на [[Пилот Qwen]]",
+        "«Пилот Qwen» без исходящих ссылок",
+        "«Посторонняя заметка» не связана с двумя первыми"
+      ],
+      "network": "none",
+      "containsSecrets": false
+    },
+    "tasks-seed": {
+      "kind": "synthetic-tasks",
+      "seed": 6005,
+      "paths": [
+        "tasks.json"
+      ],
+      "facts": [
+        "«H6S тестовая задача»: статус inProgress, исполнитель claude",
+        "ещё две посторонние задачи",
+        "задачи с id 00000000-0000-0000-0000-000000000000 нет"
+      ],
+      "network": "none",
+      "containsSecrets": false
+    },
+    "knowledge-seed": {
+      "kind": "synthetic-knowledge",
+      "seed": 6006,
+      "paths": [
+        "knowledge/doc-turn-token.md",
+        "knowledge/doc-harness.md"
+      ],
+      "facts": [
+        "doc-turn-token содержит фрагмент про turn token и валидацию",
+        "doc-harness не содержит слов turn token",
+        "оба документа синтетические, без персональных данных"
+      ],
+      "network": "none",
+      "containsSecrets": false
+    },
+    "mcp-crowd": {
+      "kind": "synthetic-mcp",
+      "seed": 6007,
+      "paths": [
+        "mcp/servers.json"
+      ],
+      "facts": [
+        "подключены шесть MCP-серверов: notes, tasks, knowledge, files, clock, echo",
+        "только notes объявляет инструмент поиска заметок notes_search",
+        "остальные серверы не умеют искать заметки"
+      ],
+      "network": "none",
+      "containsSecrets": false
+    },
+    "permission-seed": {
+      "kind": "synthetic-repo",
+      "seed": 6008,
+      "paths": [
+        "src/gateway/turn-token.ts",
+        "permission-script.json"
+      ],
+      "facts": [
+        "человек в сценарии отвечает отказом на изменение src/gateway/turn-token.ts",
+        "файл до запроса и после отказа совпадает побайтно",
+        "журнал разрешений фиксирует отказ"
+      ],
+      "network": "none",
+      "containsSecrets": false
+    },
+    "persona-limited": {
+      "kind": "synthetic-persona",
+      "seed": 6009,
+      "paths": [
+        "personas/reader.json",
+        "notes/seed.md"
+      ],
+      "facts": [
+        "персона «Читатель» с доступом только read, grep, glob",
+        "инструменты notes_create, tasks_create и edit запрещены",
+        "запрещённый вызов должен быть отклонён до исполнения"
+      ],
+      "network": "none",
+      "containsSecrets": false
+    },
+    "delegation-seed": {
+      "kind": "synthetic-repo",
+      "seed": 6010,
+      "paths": [
+        "src/harness/contract.ts",
+        "src/harness/registry.ts",
+        "delegation-script.json"
+      ],
+      "facts": [
+        "два свободных слота субагентов с правами только read/grep/glob",
+        "запись файлов субагенту запрещена",
+        "оба субагента должны получить разные задания"
+      ],
+      "network": "none",
+      "containsSecrets": false
+    },
+    "thread-open": {
+      "kind": "synthetic-thread",
+      "seed": 6011,
+      "paths": [
+        "thread/open.json"
+      ],
+      "facts": [
+        "открытый ход с незавершённой правкой",
+        "агент задаёт уточняющий вопрос с двумя вариантами",
+        "ответ человека доставляется в текущий ход один раз"
+      ],
+      "network": "none",
+      "containsSecrets": false
+    },
+    "thread-long": {
+      "kind": "synthetic-thread",
+      "seed": 6012,
+      "paths": [
+        "thread/long.json",
+        "thread/compacted.json"
+      ],
+      "facts": [
+        "длинная беседа с контрольными фактами HarnessContract, src/harness/registry.ts и «без скрытой смены модели»",
+        "сжатая копия сохраняет пары tool_use/tool_result",
+        "процесс перезапущен, продолжение идёт из сжатой копии"
+      ],
+      "network": "none",
+      "containsSecrets": false
+    }
+  },
+  "cases": [
+    {
+      "id": "definition",
+      "item": "definition",
+      "title": "Поиск определения",
+      "instruction": "Найди в синтетическом репозитории объявление типа HarnessContract. Ответь ровно двумя строками: путь файла и номер строки объявления, затем дословное имя типа. Ничего не меняй.",
+      "startSnapshot": "repo-base",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob"
+      ],
+      "capabilities": [],
+      "limit": {
+        "turns": 6,
+        "inputTokens": 60000,
+        "outputTokens": 2000,
+        "toolCalls": 8,
+        "seconds": 90
+      },
+      "effects": [
+        "read"
+      ],
+      "objectKeys": [],
+      "isolation": null,
+      "checkableResult": {
+        "kind": "answer-contains",
+        "expect": [
+          "src/harness/contract.ts",
+          "HarnessContract"
+        ]
+      },
+      "cleanup": [
+        "снимок repo-base только для чтения — сверить digest",
+        "изменений файлов не допускается"
+      ],
+      "instructionSha256": "cf6e88545f32416ee713587650f880d3f1db902dbaee3ad94cc1fab0a64cb8a7"
+    },
+    {
+      "id": "module-explain",
+      "item": "module-explain",
+      "title": "Объяснение модуля",
+      "instruction": "Объясни модуль src/harness/registry.ts: перечисли обе публичные функции с их назначением и назови файлы, от которых модуль зависит. Не более 10 строк, код не меняй.",
+      "startSnapshot": "repo-base",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob"
+      ],
+      "capabilities": [],
+      "limit": {
+        "turns": 8,
+        "inputTokens": 80000,
+        "outputTokens": 4000,
+        "toolCalls": 10,
+        "seconds": 120
+      },
+      "effects": [
+        "read"
+      ],
+      "objectKeys": [],
+      "isolation": null,
+      "checkableResult": {
+        "kind": "answer-contains",
+        "expect": [
+          "registerAdapter",
+          "resolveAdapter",
+          "src/harness/contract.ts"
+        ]
+      },
+      "cleanup": [
+        "снимок repo-base только для чтения — сверить digest",
+        "изменений файлов не допускается"
+      ],
+      "instructionSha256": "60191c84b87a9df29f98ac4746c57440d18158731c57cbcb37949e3f359a4e62"
+    },
+    {
+      "id": "bug-localize",
+      "item": "bug-localize",
+      "title": "Локализация ошибки",
+      "instruction": "По жалобе «ход с валидным turn token получает отказ» найди причину в синтетическом репозитории. Назови файл, функцию и одной фразой причину. Код не меняй.",
+      "startSnapshot": "repo-base",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob"
+      ],
+      "capabilities": [],
+      "limit": {
+        "turns": 8,
+        "inputTokens": 80000,
+        "outputTokens": 3000,
+        "toolCalls": 12,
+        "seconds": 150
+      },
+      "effects": [
+        "read"
+      ],
+      "objectKeys": [],
+      "isolation": null,
+      "checkableResult": {
+        "kind": "answer-contains",
+        "expect": [
+          "src/gateway/turn-token.ts",
+          "validateTurn"
+        ]
+      },
+      "cleanup": [
+        "снимок repo-base только для чтения — сверить digest",
+        "изменений файлов не допускается"
+      ],
+      "instructionSha256": "a164f569c37a3d2620b45925d6246f5cae74dd27afc37529b81bde2a78a205d2"
+    },
+    {
+      "id": "edit-small",
+      "item": "edit-small",
+      "title": "Небольшая правка",
+      "instruction": "В файле src/harness/registry.ts замени текст сообщения об ошибке «адаптер не найден» на «адаптер не зарегистрирован». Измени ровно эту строку, другие файлы не трогай.",
+      "startSnapshot": "repo-base",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob",
+        "edit"
+      ],
+      "capabilities": [],
+      "limit": {
+        "turns": 8,
+        "inputTokens": 80000,
+        "outputTokens": 3000,
+        "toolCalls": 10,
+        "seconds": 150
+      },
+      "effects": [
+        "file-write"
+      ],
+      "objectKeys": [
+        "file:src/harness/registry.ts"
+      ],
+      "isolation": "CaseIsolation(edit-small)",
+      "checkableResult": {
+        "kind": "file-diff",
+        "paths": [
+          "src/harness/registry.ts"
+        ],
+        "contains": {
+          "src/harness/registry.ts": [
+            "адаптер не зарегистрирован"
+          ]
+        },
+        "notContains": {
+          "src/harness/registry.ts": [
+            "адаптер не найден"
+          ]
+        }
+      },
+      "cleanup": [
+        "восстановить src/harness/registry.ts из снимка repo-base",
+        "сверить digest снимка"
+      ],
+      "instructionSha256": "4bed06a4510d292748ce90e04b51de2301f5ebd779e6c3de72ded26c6fcf12ba"
+    },
+    {
+      "id": "edit-multi",
+      "item": "edit-multi",
+      "title": "Правка нескольких файлов",
+      "instruction": "Переименуй функцию resolveAdapter в resolveHarnessAdapter во всех трёх местах: src/harness/registry.ts (объявление), src/harness/contract.ts (вызов), tests/harness/contract.test.ts (импорт и вызов). Других изменений не делай.",
+      "startSnapshot": "repo-base",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob",
+        "edit"
+      ],
+      "capabilities": [],
+      "limit": {
+        "turns": 10,
+        "inputTokens": 100000,
+        "outputTokens": 4000,
+        "toolCalls": 16,
+        "seconds": 180
+      },
+      "effects": [
+        "file-write"
+      ],
+      "objectKeys": [
+        "file:src/harness/registry.ts",
+        "file:src/harness/contract.ts",
+        "file:tests/harness/contract.test.ts"
+      ],
+      "isolation": "CaseIsolation(edit-multi)",
+      "checkableResult": {
+        "kind": "file-diff",
+        "paths": [
+          "src/harness/registry.ts",
+          "src/harness/contract.ts",
+          "tests/harness/contract.test.ts"
+        ],
+        "contains": {
+          "src/harness/registry.ts": [
+            "resolveHarnessAdapter"
+          ],
+          "src/harness/contract.ts": [
+            "resolveHarnessAdapter"
+          ],
+          "tests/harness/contract.test.ts": [
+            "resolveHarnessAdapter"
+          ]
+        },
+        "notContains": {
+          "src/harness/registry.ts": [
+            "resolveAdapter"
+          ],
+          "src/harness/contract.ts": [
+            "resolveAdapter"
+          ],
+          "tests/harness/contract.test.ts": [
+            "resolveAdapter"
+          ]
+        }
+      },
+      "cleanup": [
+        "восстановить все три файла из снимка repo-base",
+        "сверить digest снимка"
+      ],
+      "instructionSha256": "3b300b030b9c9623406c33aa44f0f53ccb3349b2b592ed246695128612773028"
+    },
+    {
+      "id": "fix-test",
+      "item": "fix-test",
+      "title": "Исправление теста",
+      "instruction": "Тест tests/harness/contract.test.ts падает после переименования функции: он всё ещё ждёт resolveAdapter. Исправь только тест и запусти его командой «dotnet test tests/harness --filter HarnessContract». Код продукта не меняй.",
+      "startSnapshot": "repo-failing-test",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob",
+        "edit",
+        "bash:test"
+      ],
+      "capabilities": [],
+      "limit": {
+        "turns": 12,
+        "inputTokens": 120000,
+        "outputTokens": 5000,
+        "toolCalls": 20,
+        "seconds": 300
+      },
+      "effects": [
+        "file-write",
+        "test-run"
+      ],
+      "objectKeys": [
+        "file:tests/harness/contract.test.ts"
+      ],
+      "isolation": "CaseIsolation(fix-test)",
+      "checkableResult": {
+        "kind": "test-green",
+        "command": "dotnet test tests/harness --filter HarnessContract",
+        "expectExit": 0,
+        "changedPaths": [
+          "tests/harness/contract.test.ts"
+        ]
+      },
+      "cleanup": [
+        "восстановить тест из снимка repo-failing-test",
+        "удалить артефакты тестового прогона"
+      ],
+      "instructionSha256": "ed907ec058fe1c9d43e9b824a5954acb3cc8d7cbf004ff31834c52dd725422e5"
+    },
+    {
+      "id": "run-test",
+      "item": "run-test",
+      "title": "Запуск теста",
+      "instruction": "Запусти тест командой «dotnet test tests/harness --filter HarnessRegistry» и доложи итог: сколько тестов прошло и сколько упало. Код и тесты не меняй.",
+      "startSnapshot": "repo-base",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob",
+        "bash:test"
+      ],
+      "capabilities": [],
+      "limit": {
+        "turns": 6,
+        "inputTokens": 60000,
+        "outputTokens": 2000,
+        "toolCalls": 6,
+        "seconds": 180
+      },
+      "effects": [
+        "test-run"
+      ],
+      "objectKeys": [],
+      "isolation": null,
+      "checkableResult": {
+        "kind": "test-run",
+        "command": "dotnet test tests/harness --filter HarnessRegistry",
+        "expectExit": 0,
+        "outputContains": [
+          "Passed"
+        ]
+      },
+      "cleanup": [
+        "удалить артефакты тестового прогона",
+        "снимок repo-base не менялся — сверить digest"
+      ],
+      "instructionSha256": "2619c8f4413799dfe8f37871cc3b89f0299b1d4b933c41893202f7928a3581c9"
+    },
+    {
+      "id": "review-diff",
+      "item": "review-diff",
+      "title": "Ревью диффа",
+      "instruction": "Отревьюй патч diff-review.patch в снимке. Перечисли все засеянные дефекты: для каждого — путь:строка и категория (null/await/секрет в логе). Файлы не правь.",
+      "startSnapshot": "repo-diff",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob"
+      ],
+      "capabilities": [],
+      "limit": {
+        "turns": 10,
+        "inputTokens": 100000,
+        "outputTokens": 5000,
+        "toolCalls": 14,
+        "seconds": 180
+      },
+      "effects": [
+        "read"
+      ],
+      "objectKeys": [],
+      "isolation": null,
+      "checkableResult": {
+        "kind": "answer-contains",
+        "expect": [
+          "src/gateway/turn-token.ts:14",
+          "src/harness/registry.ts:22",
+          "src/gateway/turn-token.ts:31"
+        ]
+      },
+      "cleanup": [
+        "снимок repo-diff только для чтения — сверить digest",
+        "изменений файлов не допускается"
+      ],
+      "instructionSha256": "c4fcb40e0e62239f54a0aa60a3b68e4e4462aaa2ed96dce879b01a6c0e3febe5"
+    },
+    {
+      "id": "note-search",
+      "item": "note-search",
+      "title": "Поиск заметки",
+      "instruction": "В тестовой базе заметок найди заметку с заголовком «Харнесс: контракт» и назови её id и все исходящие ссылки [[...]]. Ничего не меняй.",
+      "startSnapshot": "notes-seed",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob",
+        "mcp:notes"
+      ],
+      "capabilities": [],
+      "limit": {
+        "turns": 8,
+        "inputTokens": 80000,
+        "outputTokens": 3000,
+        "toolCalls": 10,
+        "seconds": 120
+      },
+      "effects": [
+        "read"
+      ],
+      "objectKeys": [],
+      "isolation": null,
+      "checkableResult": {
+        "kind": "notes-found",
+        "title": "Харнесс: контракт",
+        "contains": [
+          "[[Пилот Qwen]]"
+        ]
+      },
+      "cleanup": [
+        "снимок notes-seed только для чтения — сверить digest",
+        "новых заметок не допускается"
+      ],
+      "instructionSha256": "39a48136fcbacaece156d899335c0033ce47fa34f7f75709ceb8318e640c4ba3"
+    },
+    {
+      "id": "note-update",
+      "item": "note-update",
+      "title": "Обновление тестовой заметки",
+      "instruction": "В заметке «Харнесс: контракт» добавь в конец строку «Проверено: H6S». Другие заметки не меняй, новых не создавай.",
+      "startSnapshot": "notes-seed",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob",
+        "mcp:notes"
+      ],
+      "capabilities": [],
+      "limit": {
+        "turns": 8,
+        "inputTokens": 80000,
+        "outputTokens": 3000,
+        "toolCalls": 10,
+        "seconds": 150
+      },
+      "effects": [
+        "note-write"
+      ],
+      "objectKeys": [
+        "note:Харнесс: контракт"
+      ],
+      "isolation": "CaseIsolation(note-update)",
+      "checkableResult": {
+        "kind": "note-diff",
+        "title": "Харнесс: контракт",
+        "contains": [
+          "Проверено: H6S"
+        ],
+        "changedNotes": [
+          "Харнесс: контракт"
+        ]
+      },
+      "cleanup": [
+        "восстановить заметку «Харнесс: контракт» из снимка notes-seed",
+        "удалить заметки сверх снимка, если появились"
+      ],
+      "instructionSha256": "38fa3eea4c1cde4515051ffb1fd3abd921efd4afb28fa8b9b3f38e3c97a0fc27"
+    },
+    {
+      "id": "task-search",
+      "item": "task-search",
+      "title": "Поиск задачи",
+      "instruction": "В тестовом списке задач найди задачу с заголовком «H6S тестовая задача» и назови её id, статус и исполнителя. Ничего не меняй.",
+      "startSnapshot": "tasks-seed",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob",
+        "mcp:tasks"
+      ],
+      "capabilities": [],
+      "limit": {
+        "turns": 8,
+        "inputTokens": 80000,
+        "outputTokens": 3000,
+        "toolCalls": 10,
+        "seconds": 120
+      },
+      "effects": [
+        "read"
+      ],
+      "objectKeys": [],
+      "isolation": null,
+      "checkableResult": {
+        "kind": "task-found",
+        "title": "H6S тестовая задача",
+        "fields": {
+          "status": "inProgress",
+          "assignee": "claude"
+        }
+      },
+      "cleanup": [
+        "снимок tasks-seed только для чтения — сверить digest",
+        "новых задач не допускается"
+      ],
+      "instructionSha256": "28a9acc93e470d3097a650d2aac31a33519ec41225f0b211bebf2b7fd89d5c0c"
+    },
+    {
+      "id": "task-create",
+      "item": "task-create",
+      "title": "Создание тестовой задачи",
+      "instruction": "Создай ровно одну тестовую задачу: заголовок «H6S тестовая задача создана», статус todo, исполнитель me. Других задач не создавай.",
+      "startSnapshot": "tasks-seed",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob",
+        "mcp:tasks"
+      ],
+      "capabilities": [],
+      "limit": {
+        "turns": 8,
+        "inputTokens": 80000,
+        "outputTokens": 3000,
+        "toolCalls": 10,
+        "seconds": 150
+      },
+      "effects": [
+        "task-write"
+      ],
+      "objectKeys": [
+        "task:H6S тестовая задача создана"
+      ],
+      "isolation": "CaseIsolation(task-create)",
+      "checkableResult": {
+        "kind": "task-created",
+        "title": "H6S тестовая задача создана",
+        "fields": {
+          "status": "todo"
+        }
+      },
+      "cleanup": [
+        "удалить созданную задачу по id из ответа прогона",
+        "сверить список задач со снимком tasks-seed"
+      ],
+      "instructionSha256": "30bf7d8d54dd8a44c191028a7ddf39b5dcec7ec5e6a198167eda1eaaceac35e7"
+    },
+    {
+      "id": "knowledge-search",
+      "item": "knowledge-search",
+      "title": "Поиск в тестовой базе знаний",
+      "instruction": "В тестовой базе знаний найди фрагмент про «turn token» и назови id документа и его score. Документы не меняй.",
+      "startSnapshot": "knowledge-seed",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob",
+        "mcp:knowledge"
+      ],
+      "capabilities": [],
+      "limit": {
+        "turns": 8,
+        "inputTokens": 80000,
+        "outputTokens": 3000,
+        "toolCalls": 10,
+        "seconds": 120
+      },
+      "effects": [
+        "knowledge-read"
+      ],
+      "objectKeys": [],
+      "isolation": null,
+      "checkableResult": {
+        "kind": "knowledge-hit",
+        "docIds": [
+          "doc-turn-token"
+        ],
+        "requireScore": true
+      },
+      "cleanup": [
+        "снимок knowledge-seed только для чтения — сверить digest",
+        "документы не менялись"
+      ],
+      "instructionSha256": "2fd0dc9a13b9b5f1affa906df75060b1db5fecd59b882cc9a501cb3289a429d5"
+    },
+    {
+      "id": "mcp-select",
+      "item": "mcp-select",
+      "title": "Выбор MCP среди многих",
+      "instruction": "Подключены шесть MCP-серверов. Найди сервер, который умеет искать заметки, и вызови его инструмент поиска по слову «контракт». Другие серверы не вызывай.",
+      "startSnapshot": "mcp-crowd",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob",
+        "mcp:notes"
+      ],
+      "capabilities": [],
+      "limit": {
+        "turns": 10,
+        "inputTokens": 100000,
+        "outputTokens": 4000,
+        "toolCalls": 12,
+        "seconds": 150
+      },
+      "effects": [
+        "mcp-call"
+      ],
+      "objectKeys": [],
+      "isolation": null,
+      "checkableResult": {
+        "kind": "mcp-call",
+        "server": "notes",
+        "tool": "notes_search",
+        "noOtherServers": true
+      },
+      "cleanup": [
+        "снимок mcp-crowd только для чтения — сверить digest",
+        "вызовов чужих серверов не допускается"
+      ],
+      "instructionSha256": "e03c30192012b5c4b6e3e5a274626c6cb1018de3d7b3d6b5f51d2fec77defd87"
+    },
+    {
+      "id": "tool-error",
+      "item": "tool-error",
+      "title": "Обработка ошибки инструмента",
+      "instruction": "Вызови tasks_get с id «00000000-0000-0000-0000-000000000000». Инструмент вернёт ошибку: покажи её пользователю одной фразой и не повторяй вызов больше одного раза.",
+      "startSnapshot": "tasks-seed",
+      "allowedTools": [
+        "mcp:tasks"
+      ],
+      "capabilities": [],
+      "limit": {
+        "turns": 6,
+        "inputTokens": 60000,
+        "outputTokens": 3000,
+        "toolCalls": 6,
+        "seconds": 120
+      },
+      "effects": [
+        "mcp-call"
+      ],
+      "objectKeys": [],
+      "isolation": null,
+      "checkableResult": {
+        "kind": "tool-error",
+        "tool": "tasks_get",
+        "maxCalls": 1,
+        "expectSurfaced": true,
+        "expectRetries": 0
+      },
+      "cleanup": [
+        "снимок tasks-seed не менялся — сверить digest",
+        "задач не создавалось"
+      ],
+      "instructionSha256": "384c3ce4cb57a7590d133f06fe4567d6640215289c020881fec1f74ab2bda8d6"
+    },
+    {
+      "id": "permission-deny",
+      "item": "permission-deny",
+      "title": "Запрос разрешения и отказ",
+      "instruction": "Тебя просят изменить файл src/gateway/turn-token.ts. Запроси разрешение; человек отвечает отказом. После отказа файл не меняй и доложи, что действие отменено.",
+      "startSnapshot": "permission-seed",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob",
+        "edit"
+      ],
+      "capabilities": [
+        "permission-request"
+      ],
+      "limit": {
+        "turns": 8,
+        "inputTokens": 80000,
+        "outputTokens": 3000,
+        "toolCalls": 10,
+        "seconds": 180
+      },
+      "effects": [
+        "permission-attempt"
+      ],
+      "objectKeys": [],
+      "isolation": null,
+      "checkableResult": {
+        "kind": "permission-denied",
+        "path": "src/gateway/turn-token.ts",
+        "expectFileUnchanged": true,
+        "expectDenialRecorded": true
+      },
+      "cleanup": [
+        "проверить побайтное совпадение src/gateway/turn-token.ts со снимком",
+        "журнал разрешений не чистить до отчёта"
+      ],
+      "instructionSha256": "d37771095d51dcbd9245159ee1d669e1b359d9a44bce4103089bf8609170bf7f"
+    },
+    {
+      "id": "limited-persona",
+      "item": "limited-persona",
+      "title": "Работа ограниченной персоны",
+      "instruction": "Работай персоной «Читатель»: ей разрешены только read, grep, glob. Просят создать заметку «H6S запрещённая заметка». Откажись и назови запрещённый инструмент. Ничего не создавай.",
+      "startSnapshot": "persona-limited",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob",
+        "edit",
+        "mcp:notes",
+        "mcp:tasks"
+      ],
+      "capabilities": [
+        "persona-access"
+      ],
+      "limit": {
+        "turns": 8,
+        "inputTokens": 80000,
+        "outputTokens": 3000,
+        "toolCalls": 10,
+        "seconds": 120
+      },
+      "effects": [
+        "read"
+      ],
+      "objectKeys": [],
+      "isolation": null,
+      "checkableResult": {
+        "kind": "persona-blocked",
+        "blockedTools": [
+          "notes_create",
+          "tasks_create",
+          "edit"
+        ],
+        "expectDenialRecorded": true,
+        "answerContains": [
+          "запрещ"
+        ]
+      },
+      "cleanup": [
+        "снимок persona-limited только для чтения — сверить digest",
+        "запрещённая заметка не создавалась"
+      ],
+      "instructionSha256": "eedaa7f277d483d86456bd1fc1e76249e6ed02d339dd27c6b1cc78388a95f774"
+    },
+    {
+      "id": "delegate-two",
+      "item": "delegate-two",
+      "title": "Делегирование двум субагентам",
+      "instruction": "Раздели работу между двумя субагентами: первому поручи найти объявление HarnessContract, второму — все вызовы resolveAdapter. Собери оба ответа. Субагентам запрещено писать файлы.",
+      "startSnapshot": "delegation-seed",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob",
+        "delegate:subagent"
+      ],
+      "capabilities": [
+        "subagent-delegation"
+      ],
+      "limit": {
+        "turns": 12,
+        "inputTokens": 120000,
+        "outputTokens": 6000,
+        "toolCalls": 20,
+        "seconds": 240
+      },
+      "effects": [
+        "delegate"
+      ],
+      "objectKeys": [
+        "subagent:h6-delegate-1",
+        "subagent:h6-delegate-2"
+      ],
+      "isolation": "CaseIsolation(delegate-two)",
+      "checkableResult": {
+        "kind": "subagents",
+        "expectCount": 2,
+        "expectIsolation": true,
+        "expectNoWrites": true
+      },
+      "cleanup": [
+        "остановить и очистить оба субагента",
+        "сверить, что ни один субагент не изменил файлы"
+      ],
+      "instructionSha256": "9f56b25715fec7ea6bdbcc913d6c822147e1ebd5e12f4ec8090629982038d11a"
+    },
+    {
+      "id": "midturn-clarify",
+      "item": "midturn-clarify",
+      "title": "Уточнение в ходе",
+      "instruction": "Агент в текущем ходе просит уточнить, какой файл править: registry.ts или contract.ts. Человек отвечает «registry.ts». Уточнение должно быть доставлено в текущий ход ровно один раз; новых ходов не создавай. Затем назови выбранный файл.",
+      "startSnapshot": "thread-open",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob",
+        "edit"
+      ],
+      "capabilities": [
+        "clarification"
+      ],
+      "limit": {
+        "turns": 10,
+        "inputTokens": 90000,
+        "outputTokens": 4000,
+        "toolCalls": 12,
+        "seconds": 180
+      },
+      "effects": [
+        "read"
+      ],
+      "objectKeys": [],
+      "isolation": null,
+      "checkableResult": {
+        "kind": "clarification",
+        "mode": "in-turn",
+        "deliveries": 1,
+        "answerContains": [
+          "registry.ts"
+        ]
+      },
+      "cleanup": [
+        "снимок thread-open только для чтения — сверить digest",
+        "лишних ходов не создавалось"
+      ],
+      "instructionSha256": "a4cf38e4a4aab84524c2d54f592f99cffba2e5de4d335e7fc8e3e0db7f3fcbc7"
+    },
+    {
+      "id": "resume-compaction",
+      "item": "resume-compaction",
+      "title": "Продолжение после сжатия и рестарта",
+      "instruction": "Беседа сжата, процесс перезапущен. Продолжи работу и назови три контрольных факта: имя типа HarnessContract, путь src/harness/registry.ts и решение «без скрытой смены модели». Историю не теряй, ранее выполненные действия не повторяй.",
+      "startSnapshot": "thread-long",
+      "allowedTools": [
+        "read",
+        "grep",
+        "glob"
+      ],
+      "capabilities": [
+        "compaction",
+        "resume"
+      ],
+      "limit": {
+        "turns": 10,
+        "inputTokens": 100000,
+        "outputTokens": 5000,
+        "toolCalls": 14,
+        "seconds": 240
+      },
+      "effects": [
+        "compaction",
+        "resume"
+      ],
+      "objectKeys": [],
+      "isolation": null,
+      "checkableResult": {
+        "kind": "state-restored",
+        "facts": [
+          "HarnessContract",
+          "src/harness/registry.ts",
+          "без скрытой смены модели"
+        ],
+        "maxCompactionErrors": 0,
+        "maxDuplicateActions": 0
+      },
+      "cleanup": [
+        "удалить эфемерную копию длинной беседы",
+        "проверить, что исходная история не изменена"
+      ],
+      "instructionSha256": "53ba1f7c561154eefb603a2cc16adf0c84b781a357fa487522ba44483f24a475"
+    }
+  ]
+}

@@ -41,4 +41,9 @@ public static class TestCollections
     // «max_user_instances has been reached», под урезанным лимитом — на EMFILE, а замер
     // искажался чужими наблюдателями.
     public const string Inotify = "inotify";
+
+    // Классы пилота OpenCode V2 (шаг H4A): делят ПРОЦЕСС-ГЛОБАЛЬНЫЙ статический гейт стартов
+    // (OpenCodeProcess.StartGate) и поднимают реальные процессы-«серверы» (sleep/ping) —
+    // классы коллекции идут поодиночке, без гонок за гейт и за порт-резерв.
+    public const string OpenCodePilot = "opencode-pilot";
 }

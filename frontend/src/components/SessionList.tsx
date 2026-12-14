@@ -31,6 +31,10 @@ import {
 } from '../lib/chatSubjects';
 import { usePersonas, usePersonasVersion } from '../lib/personas';
 import { createChatWithContextPersona, useMe } from '../lib/defaultPersona';
+// Выбор движка при создании (H5F): область черновика владелец/проект, single-flight и
+// сверка позднего ответа; контрол — components/chat/HarnessPicker
+import { harnessScopeKey, isHarnessScopeCurrent, pickHarnessRequestKey, singleFlightCreate, useHarnessPickVisible } from '../lib/harnessChoice';
+import { HarnessPicker } from './chat/HarnessPicker';
 import { showToast } from '../lib/toast';
 import { useSubsystem } from '../lib/subsystems';
 import { ChatFilterResetActions } from './FilterBar';
@@ -207,6 +211,9 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // ссылку SummaryNoteId (часть пункта меню «Сохранить в заметки» в ChatCard).
   const notesOn = useSubsystem('notes');
   const online = useOnline();
+  // Видимость выбора движка (H5F): per-user флаг 'alternate-harnesses' — ряд под
+  // тулбаром и ключ в запросе создания появляются только у тестовых пользователей
+  const harnessPickVisible = useHarnessPickVisible();
   // История чата под курсором едет до клика — открытие обходится без спиннера
   const warmHover = useHoverWarm();
   // Подписка на стор персон — перерисоваться, когда список подгрузится (аватары сессий персон)
@@ -540,18 +547,33 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // (canCreateChats). Читателю «Новый» скрыт и так (hideNew), в обычном проекте — нет
   const privateAllowed = isSharedProject(project) && canCreateChats(project);
 
+  // Реф id текущего проекта (H5F, ChoiceRace): поздний ответ создания после переключения
+  // на другой проект не должен открывать чат ушедшего проекта
+  const projectIdRef = useRef(project.id);
+  projectIdRef.current = project.id;
+
   // opts.private (W4-FB3): приватный чат общего проекта — тот же путь создания (W4-FB1),
   // тот же путь обновления списка и открытия.
   // Блок на время запроса (R-W4-FB3): повторный вызов, пока creating=true, ничего не
   // создаёт (null); ответ или отказ снимают блок в finally — текст отказа уходит
   // вызывающему через reportNewChatError. Ответ после размонтирования — setState на
   // несмонтированном дереве в React no-op, наружу ничего не летит.
+  // Движок (H5F): ось отдельно от модели — выбранный черновик области, только при
+  // включённом флаге 'alternate-harnesses' (иначе ключа в запросе нет вовсе)
   const createNew = async (opts?: { private?: boolean }): Promise<Session | null> => {
     if (creating) return null;
     setCreating(true);
+    const scopeKey = harnessScopeKey(project.id);
     try {
-      // Чат создаётся от лица дефолт-персоны проекта; режим не передаём — серверное умолчание (AcceptEdits)
-      const s = await createChatWithContextPersona(project, { private: opts?.private });
+      // Чат создаётся от лица дефолт-персоны проекта; режим не передаём — серверное
+      // умолчание (AcceptEdits). Ключ движка (H5F) в opts попадает только когда есть:
+      // без флага pickHarnessRequestKey даёт null — форма вызова прежняя (образец W4-FB1:
+      // «без флага поля нет вовсе»)
+      const harnessKey = pickHarnessRequestKey(project.id);
+      const s = await singleFlightCreate(scopeKey, () =>
+        createChatWithContextPersona(project, { private: opts?.private, ...(harnessKey ? { harnessKey } : {}) }));
+      // Сверка черновика и текущего проекта: поздний ответ после переключения — отбрасываем
+      if (!isHarnessScopeCurrent(scopeKey) || projectIdRef.current !== project.id) return null;
       // Чужую (глобальную) сессию в список этого проекта не добавляем — поллинг сам синхронит
       if (s.projectId === project.id) setSessions(prev => [s, ...prev]);
       onSelect(s);
@@ -1770,6 +1792,14 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
         searchOpen={searchOpen}
         onToggleSearch={() => { if (searchOpen) closeSearch(); else setSearchOpen(true); }}
       />
+      {/* Выбор движка при создании (H5F): ряд ПОД тулбаром, область — владелец/проект.
+          Без флага 'alternate-harnesses' ряда нет вовсе (внутри пилюля всё равно null,
+          но пустую строку с паддингом показывать нечего) */}
+      {harnessPickVisible && (
+        <div style={{ padding: `${SP.xs}px ${SP.sm}px 0`, display: 'flex', justifyContent: 'center', minWidth: 0 }}>
+          <HarnessPicker projectId={project.id} />
+        </div>
+      )}
       {subjectsMode && <SubjectRunBar run={subjectRun} />}
 
       {/* Открытый поиск занимает место списка целиком: поле и охват зафиксированы под

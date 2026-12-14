@@ -13,6 +13,8 @@ import { useReadStateVersion, hasUnread } from '../lib/chatReadState';
 import { usePersonas, usePersonasVersion } from '../lib/personas';
 import { ChatFilterResetActions } from './FilterBar';
 import { ChatListToolbar } from './ChatListToolbar';
+import { HarnessPicker } from './chat/HarnessPicker';
+import { useHarnessPickVisible } from '../lib/harnessChoice';
 import { EmptyState } from './ui';
 import { Chip } from './ui';
 import { SkeletonRow } from './ui';
@@ -456,6 +458,17 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
     />
   );
 
+  // === Выбор движка (H5F, «Сменные харнессы CCS») ===
+  // Ряд под тулбаром — симметрично SessionList: тест-пользователь с флагом видит
+  // ось движка и в глобальном хабе (сайдбар, PanelShell, мобильная ветка), без
+  // флага — null во всех трёх вставках. Хук до ранних return (isMobile, 656)
+  const harnessPickVisible = useHarnessPickVisible();
+  const harnessRow = harnessPickVisible ? (
+    <div style={{ flexShrink: 0, padding: '4px 10px 0' }}>
+      <HarnessPicker />
+    </div>
+  ) : null;
+
   // === Общие части обоих режимов (bare и PanelShell) ===
   // Собраны по одному разу: иначе тулбар, список и модалки пришлось бы держать
   // продублированными в двух ветках return.
@@ -698,6 +711,13 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
             onShowPreview={setShowPreview}
           />
         </div>
+        {/* Выбор движка (H5F): ряд под верхним тулбаром — единственный вход в ось
+            на телефоне (FAB «Новый чат» на странице, пикера в заставке нет) */}
+        {harnessPickVisible && (
+          <div style={{ flexShrink: 0, padding: '2px 12px 6px' }}>
+            <HarnessPicker />
+          </div>
+        )}
         {/* Вид списка: три сегмента на всю ширину — на 360 видны без прокрутки.
             Смена вида не трогает фильтры (поиск, чипы, архив) и сохраняет прокрутку. */}
         <div style={{ padding: '0 12px 4px', flexShrink: 0 }}>
@@ -866,6 +886,9 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
           </div>
         )}
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bgWhite }}>
+          {/* Ряд движка виден и в inHeader-раскладке (тулбар там порталом в шапке),
+              поэтому стоит в теле, а не в полосе тулбара */}
+          {harnessRow}
           {searchOpen ? searchArea : scrollArea}
         </div>
         {dialogs}
@@ -894,6 +917,7 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
             уедут порталом сами, и полоса под заголовком не останется пустой.
             Мобильная ступень порталу не подлежит и рисуется здесь же, в теле. */}
         {toolbar}
+        {harnessRow}
         {searchOpen ? searchArea : scrollArea}
       </PanelShell>
       {dialogs}

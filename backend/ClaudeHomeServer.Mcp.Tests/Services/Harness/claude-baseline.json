@@ -1,0 +1,4221 @@
+{
+ "schemaVersion": 1,
+ "claudeCode": {
+  "version": "2.1.345",
+  "sha256": "ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6",
+  "buildIdSha1": "559e71cb5d1f566d49366b11da2b22ce1c665ed9",
+  "path": "/home/an/.local/share/claude/versions/2.1.345",
+  "repoCommit": "5c5fdda9e529417c0b576d6679ed209b2ece9c0a",
+  "worktreeBranch": "feat/harness-pilots"
+ },
+ "stand": {
+  "admission": "H2A, отдельное решение 1: офлайн-стенд допущен для синтетических сценариев (H2B, H2R на заглушках, подготовка адаптеров); условие — Testing, пустой временный DataPath, локальные заглушки, ноль исходящей сети",
+  "environment": "вне CCS: отдельный пустой HOME и CLAUDE_CONFIG_DIR на каждый прогон",
+  "dataPath": "отдельный временный корень на прогон; после прогона удаляется",
+  "network": "Linux network namespace: только loopback; внешнего маршрута нет",
+  "credentials": "искусственный ключ стенда; реальные профили, OAuth, прокси и боевые конфиги не читаются",
+  "ccsRestarts": 0,
+  "history": "нет"
+ },
+ "reproduction": {
+  "stub": "Anthropic Messages/SSE-заглушка на 127.0.0.1: сценарии success, interrupt (поток без message_stop) и ask (tool_use AskUserQuestion); журнал — имена полей, категории и события без значений",
+  "isolation": "unshare -n; ip link set lo up; затем CLI от имени пользователя в этом namespace",
+  "env": {
+   "HOME": "<run-root>/home",
+   "CLAUDE_CONFIG_DIR": "<run-root>/home/.claude",
+   "ANTHROPIC_BASE_URL": "http://127.0.0.1:<port>",
+   "ANTHROPIC_API_KEY": "<stand-dummy>",
+   "ANTHROPIC_MODEL": "stub-model",
+   "NO_PROXY": "127.0.0.1",
+   "DISABLE_TELEMETRY": "1",
+   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+  },
+  "invocation": [
+   "claude",
+   "--print",
+   "--output-format",
+   "stream-json",
+   "--input-format",
+   "stream-json",
+   "--include-partial-messages",
+   "--verbose",
+   "--permission-prompt-tool",
+   "stdio",
+   "--replay-user-messages",
+   "--model",
+   "stub-model",
+   "<extraArgs>"
+  ],
+  "steps": [
+   "1. Проверить артефакт: /home/an/.local/share/claude/versions/2.1.345, sha256 ae700e8e…, BuildID 559e71cb…",
+   "2. Создать отдельный временный корень на прогон: <root>/home и <root>/proj.",
+   "3. В network namespace с поднятым loopback запустить SSE-заглушку на 127.0.0.1:<port> с нужным сценарием.",
+   "4. Запустить CLI с env из блока env и аргументами из invocation; stdin — stream-json с одним user-сообщением.",
+   "5. Для question-interrupt дождаться control_request(can_use_tool AskUserQuestion) и послать SIGINT.",
+   "6. Записать stdout (stream-json), stderr, журнал заглушки, код выхода и список потомков; EOF — конец stdout процесса.",
+   "7. Повторить в НОВОМ временном корне и на НОВОМ порту; нормализовать ID/время/путь и сверить последовательности и счётчики.",
+   "8. Опубликовать только завершённые пары: временный файл в каталоге цели, fsync, атомарная замена; ревизия — version+sha256; чужую ревизию отклонить, при сбое оставить прежний эталон."
+  ]
+ },
+ "normalization": {
+  "volatileKeys": [
+   "session_id",
+   "uuid",
+   "parent_tool_use_id",
+   "written_at",
+   "timestamp",
+   "request_id",
+   "duration_ms",
+   "duration_api_ms",
+   "ttft_ms",
+   "ttft_stream_ms",
+   "time_to_request_ms",
+   "first_content_frame_ms",
+   "retry_delay_ms",
+   "total_cost_usd",
+   "costUSD",
+   "duration",
+   "cwd",
+   "original_cwd",
+   "memory_paths",
+   "messaging_socket_path",
+   "api_message_id",
+   "started_at",
+   "ended_at"
+  ],
+  "replacements": [
+   "UUID → <id>",
+   "ISO-время → <time>",
+   "корень прогона → <root>"
+  ],
+  "guarantee": "две трассы каждого кейса после замены переменных ID/времени дают одинаковые последовательности нормализованных событий и одинаковые числа действий"
+ },
+ "cases": {
+  "delta-total": {
+   "invariant": "дельта/итог",
+   "prompt": "Тестовое задание: ответь одним предложением.",
+   "extraArgs": [],
+   "runs": [
+    {
+     "root": "/tmp/h2r/capture/delta-total/run1",
+     "scenario": "success",
+     "stdoutSha256": "020bebebb0f0744943cf94e7e2fd1519640d3eee1d31f1eee6234609059f97cc",
+     "exitCode": 0,
+     "resultSeen": true,
+     "interruptSent": false,
+     "controlRequests": [],
+     "descendantsSeen": [],
+     "descendantsAliveAtExit": [],
+     "stderrLines": [
+      "[claude-code:unrecognized_model] {\"model\":\"stub-model\",\"query_source\":\"sdk\"}"
+     ],
+     "events": [
+      {
+       "type": "system",
+       "subtype": "init",
+       "cwd": "/tmp/h2r/capture/delta-total/run1/proj",
+       "session_id": "50c382fe-0343-4252-8c84-121905337891",
+       "tools": [
+        "Task",
+        "AskUserQuestion",
+        "Bash",
+        "CronCreate",
+        "CronDelete",
+        "CronList",
+        "Edit",
+        "EnterPlanMode",
+        "EnterWorktree",
+        "ExitPlanMode",
+        "ExitWorktree",
+        "ListAgents",
+        "Monitor",
+        "NotebookEdit",
+        "Read",
+        "ReportFindings",
+        "ScheduleWakeup",
+        "SendMessage",
+        "Skill",
+        "TaskStop",
+        "ToolSearch",
+        "WebFetch",
+        "WebSearch",
+        "Workflow",
+        "Write"
+       ],
+       "mcp_servers": [],
+       "model": "stub-model",
+       "permissionMode": "default",
+       "slash_commands": [
+        "deep-research",
+        "dataviz",
+        "update-config",
+        "verify",
+        "debug",
+        "code-review",
+        "simplify",
+        "batch",
+        "fewer-permission-prompts",
+        "doctor",
+        "loop",
+        "claude-api",
+        "workflow-authoring",
+        "run",
+        "run-skill-generator",
+        "plugin-authoring",
+        "agents",
+        "auto-mode-setup",
+        "autocompact",
+        "clear",
+        "color",
+        "compact",
+        "config",
+        "output-style",
+        "context",
+        "effort",
+        "fast",
+        "focus",
+        "heapdump",
+        "init",
+        "mcp",
+        "model",
+        "__remote-workflow",
+        "workflow-launch-exec",
+        "reload-plugins",
+        "reload-skills",
+        "rename",
+        "security-review",
+        "usage",
+        "insights",
+        "recap",
+        "goal",
+        "list-agents",
+        "team-onboarding"
+       ],
+       "terminal_slash_commands": [
+        "doctor",
+        "color",
+        "focus",
+        "reload-plugins"
+       ],
+       "apiKeySource": "ANTHROPIC_API_KEY",
+       "claude_code_version": "2.1.345",
+       "output_style": "default",
+       "agents": [
+        "claude",
+        "Explore",
+        "general-purpose",
+        "Plan",
+        "statusline-setup"
+       ],
+       "skills": [
+        "deep-research",
+        "dataviz",
+        "update-config",
+        "verify",
+        "debug",
+        "code-review",
+        "simplify",
+        "batch",
+        "fewer-permission-prompts",
+        "doctor",
+        "loop",
+        "claude-api",
+        "workflow-authoring",
+        "run",
+        "run-skill-generator",
+        "plugin-authoring"
+       ],
+       "plugins": [
+        {
+         "name": "cc-plugin-agents-md",
+         "path": "builtin",
+         "source": "cc-plugin-agents-md@builtin"
+        },
+        {
+         "name": "cc-plugin-privacy",
+         "path": "builtin",
+         "source": "cc-plugin-privacy@builtin"
+        },
+        {
+         "name": "cc-plugin-plugin-authoring",
+         "path": "builtin",
+         "source": "cc-plugin-plugin-authoring@builtin"
+        },
+        {
+         "name": "cc-plugin-verbs",
+         "path": "builtin",
+         "source": "cc-plugin-verbs@builtin"
+        }
+       ],
+       "capabilities": [
+        "interrupt_receipt_v1",
+        "interrupt_cancel_queued_v1",
+        "interrupt_send_now_v1",
+        "interrupt_requeue_taken_v1",
+        "msg_lifecycle_v1",
+        "request_marker_lists_v1",
+        "ask_user_question_unanswered_v1",
+        "lifecycle_wakeup_source_v1",
+        "sdk_mcp_tools_list_changed",
+        "sdk_mcp_manifests",
+        "mcp_read_resource_v1",
+        "mcp_tool_ui_meta_v1",
+        "ui_surface_v1",
+        "mcp_call_result_not_for_model_v1",
+        "mcp_call_soft_error_result_v1",
+        "mcp_call_check_permissions_v1",
+        "voice_call_talk_line_v1",
+        "withdrawn_files_note_v2",
+        "withdrawn_tools_v1",
+        "file_attachments_keep_existing_v1",
+        "ui_pane_widget_v1",
+        "reload_plugins_refuse_if_busy_v1",
+        "get_usage_detached_v1",
+        "rewind_replaces_restart_v1",
+        "draft_activity_no_model_request_v1",
+        "lifecycle_idle_v1",
+        "comment_images_v1"
+       ],
+       "analytics_disabled": true,
+       "product_feedback_disabled": true,
+       "served_by_anthropic": false,
+       "uuid": "0f9e535f-a8a7-43e7-82e9-e53bc92e13e9",
+       "sandbox_enabled": false,
+       "memory_paths": {
+        "auto": "/tmp/h2r/capture/delta-total/run1/home/.claude/projects/-tmp-h2r-capture-delta-total-run1-proj/memory/"
+       },
+       "original_cwd": "/tmp/h2r/capture/delta-total/run1/proj",
+       "additional_directories": [],
+       "messaging_socket_path": "/tmp/cc-socks/965831.sock",
+       "fast_mode_state": "off",
+       "fast_mode_disabled_reason": "sdk_opt_in_required",
+       "per_turn_effort_active": false,
+       "ultrathink_available": false,
+       "ultrathink_typed_raises": false,
+       "view_mode": "default",
+       "written_at": "2026-12-13T18:48:26.065Z"
+      },
+      {
+       "type": "system",
+       "subtype": "status",
+       "status": "requesting",
+       "session_id": "50c382fe-0343-4252-8c84-121905337891",
+       "uuid": "4da223dc-db62-44ad-8345-e4b3314f995c",
+       "written_at": "2026-12-13T18:48:26.068Z"
+      },
+      {
+       "type": "user",
+       "message": {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "Тестовое задание: ответь одним предложением."
+         }
+        ]
+       },
+       "session_id": "50c382fe-0343-4252-8c84-121905337891",
+       "parent_tool_use_id": null,
+       "uuid": "ab583837-e8ef-472a-8a72-b7b2fb7698cd",
+       "timestamp": "2026-12-13T18:48:26.057Z",
+       "isReplay": true
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_start",
+        "message": {
+         "id": "msg_h2r",
+         "type": "message",
+         "role": "assistant",
+         "model": "stub-model",
+         "content": [],
+         "stop_reason": null,
+         "stop_sequence": null,
+         "usage": {
+          "input_tokens": 12,
+          "output_tokens": 1
+         }
+        }
+       },
+       "session_id": "50c382fe-0343-4252-8c84-121905337891",
+       "parent_tool_use_id": null,
+       "uuid": "d3d9a9e5-80e2-4a72-a2b4-7e7308f5f498",
+       "ttft_ms": 7,
+       "thinking_display": "updates",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+         "type": "text",
+         "text": ""
+        }
+       },
+       "session_id": "50c382fe-0343-4252-8c84-121905337891",
+       "parent_tool_use_id": null,
+       "uuid": "c3542a3b-4683-44d8-b0d5-c48631964381",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+         "type": "text_delta",
+         "text": "Эталонная трасса: ответ одним предложением."
+        }
+       },
+       "session_id": "50c382fe-0343-4252-8c84-121905337891",
+       "parent_tool_use_id": null,
+       "uuid": "1344d2ae-97af-49fe-859b-cf4827ed5646",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "assistant",
+       "message": {
+        "id": "msg_h2r",
+        "type": "message",
+        "role": "assistant",
+        "model": "stub-model",
+        "content": [
+         {
+          "type": "text",
+          "text": "Эталонная трасса: ответ одним предложением."
+         }
+        ],
+        "stop_reason": null,
+        "stop_sequence": null,
+        "usage": {
+         "input_tokens": 12,
+         "output_tokens": 1
+        },
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "session_id": "50c382fe-0343-4252-8c84-121905337891",
+       "uuid": "f6b6687d-8fd7-45c5-bdc7-1a788cb77362",
+       "timestamp": "2026-12-13T18:48:26.090Z"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_stop",
+        "index": 0
+       },
+       "session_id": "50c382fe-0343-4252-8c84-121905337891",
+       "parent_tool_use_id": null,
+       "uuid": "9015acb8-3b4d-4a5b-8894-e5cf917e1275",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_delta",
+        "delta": {
+         "stop_reason": "end_turn",
+         "stop_sequence": null
+        },
+        "usage": {
+         "output_tokens": 7
+        }
+       },
+       "session_id": "50c382fe-0343-4252-8c84-121905337891",
+       "parent_tool_use_id": null,
+       "uuid": "1b2c289b-19be-49ef-808e-30f9155627e6",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_stop"
+       },
+       "session_id": "50c382fe-0343-4252-8c84-121905337891",
+       "parent_tool_use_id": null,
+       "uuid": "5b9e7f60-ba37-4e29-933b-921016adefa0",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "duration_api_ms": 12,
+       "stop_reason": "end_turn",
+       "session_id": "50c382fe-0343-4252-8c84-121905337891",
+       "total_cost_usd": 0.000188,
+       "usage": {
+        "input_tokens": 12,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 7,
+        "output_tokens_details": {
+         "thinking_tokens": 0
+        },
+        "server_tool_use": {
+         "web_search_requests": 0,
+         "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+         "ephemeral_1h_input_tokens": 0,
+         "ephemeral_5m_input_tokens": 0
+        },
+        "inference_geo": "",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+       },
+       "modelUsage": {
+        "stub-model": {
+         "inputTokens": 12,
+         "outputTokens": 7,
+         "cacheReadInputTokens": 0,
+         "cacheCreationInputTokens": 0,
+         "webSearchRequests": 0,
+         "costUSD": 0.000188,
+         "contextWindow": 1000000,
+         "maxOutputTokens": 32000,
+         "thinkingTokens": 0,
+         "cacheCreationEphemeral5mInputTokens": 0,
+         "cacheCreationEphemeral1hInputTokens": 0,
+         "canonicalModel": "stub-model",
+         "provider": "firstParty",
+         "costBasis": "unknown"
+        }
+       },
+       "permission_denials": [],
+       "terminal_reason": "completed",
+       "fast_mode_state": "off",
+       "fast_mode_disabled_reason": "sdk_opt_in_required",
+       "subagent_stats": {
+        "spawned": 0,
+        "requested": {
+         "background": 0,
+         "foreground": 0,
+         "unset": 0
+        },
+        "started_in_background": 0,
+        "max_depth": 0,
+        "spawned_by_subagents": 0,
+        "completed": 0,
+        "failed": 0,
+        "killed": {
+         "parent": 0,
+         "user": 0,
+         "system": 0
+        },
+        "refused": {
+         "depth_limit": 0,
+         "concurrency_limit": 0,
+         "budget": 0
+        },
+        "by_type": {}
+       },
+       "safety_stops": 0,
+       "is_error": false,
+       "num_turns": 1,
+       "subtype": "success",
+       "api_error_status": null,
+       "result": "Эталонная трасса: ответ одним предложением.",
+       "ttft_ms": 53,
+       "type": "result",
+       "duration_ms": 58,
+       "uuid": "791c7af1-49b6-471f-bb5a-b68b65b14160",
+       "begun_message_ids": [
+        "msg_h2r"
+       ],
+       "ttft_stream_ms": 52,
+       "time_to_request_ms": 46,
+       "first_content_frame_ms": 53,
+       "queued_turn_count": 0,
+       "result_index": 0,
+       "model_usage_since_last_result": {
+        "stub-model": {
+         "inputTokens": 12,
+         "outputTokens": 7,
+         "cacheReadInputTokens": 0,
+         "cacheCreationInputTokens": 0,
+         "webSearchRequests": 0,
+         "costUSD": 0.000188,
+         "contextWindow": 1000000,
+         "maxOutputTokens": 32000,
+         "thinkingTokens": 0,
+         "cacheCreationEphemeral5mInputTokens": 0,
+         "cacheCreationEphemeral1hInputTokens": 0,
+         "canonicalModel": "stub-model",
+         "provider": "firstParty",
+         "costBasis": "unknown"
+        }
+       },
+       "written_at": "2026-12-13T18:48:26.106Z"
+      }
+     ],
+     "journal": [
+      {
+       "kind": "request",
+       "path": "/v1/messages",
+       "headers": [
+        "accept",
+        "accept-encoding",
+        "anthropic-beta",
+        "anthropic-dangerous-direct-browser-access",
+        "anthropic-version",
+        "connection",
+        "content-length",
+        "content-type",
+        "host",
+        "user-agent",
+        "x-api-key",
+        "x-app",
+        "x-claude-code-session-id",
+        "x-stainless-arch",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-package-version",
+        "x-stainless-retry-count",
+        "x-stainless-runtime",
+        "x-stainless-runtime-version",
+        "x-stainless-timeout"
+       ],
+       "body_fields": [
+        "context_management",
+        "max_tokens",
+        "messages",
+        "metadata",
+        "model",
+        "output_config",
+        "stream",
+        "system",
+        "thinking",
+        "tools"
+       ],
+       "stream": true,
+       "model": "stub-model",
+       "blocks": [
+        null
+       ]
+      },
+      {
+       "kind": "frame",
+       "event": "message_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_delta"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_stop"
+      },
+      {
+       "kind": "frame",
+       "event": "message_delta"
+      },
+      {
+       "kind": "frame",
+       "event": "message_stop"
+      },
+      {
+       "kind": "complete"
+      }
+     ]
+    },
+    {
+     "root": "/tmp/h2r/capture/delta-total/run2",
+     "scenario": "success",
+     "stdoutSha256": "712f8157653f94946d00c4f1f8a4ce4e86418d5c5d1e1c7838661994b1639fdd",
+     "exitCode": 0,
+     "resultSeen": true,
+     "interruptSent": false,
+     "controlRequests": [],
+     "descendantsSeen": [],
+     "descendantsAliveAtExit": [],
+     "stderrLines": [
+      "[claude-code:unrecognized_model] {\"model\":\"stub-model\",\"query_source\":\"sdk\"}"
+     ],
+     "events": [
+      {
+       "type": "system",
+       "subtype": "init",
+       "cwd": "/tmp/h2r/capture/delta-total/run2/proj",
+       "session_id": "40416b95-3b99-468d-a045-3b1320afcebc",
+       "tools": [
+        "Task",
+        "AskUserQuestion",
+        "Bash",
+        "CronCreate",
+        "CronDelete",
+        "CronList",
+        "Edit",
+        "EnterPlanMode",
+        "EnterWorktree",
+        "ExitPlanMode",
+        "ExitWorktree",
+        "ListAgents",
+        "Monitor",
+        "NotebookEdit",
+        "Read",
+        "ReportFindings",
+        "ScheduleWakeup",
+        "SendMessage",
+        "Skill",
+        "TaskStop",
+        "ToolSearch",
+        "WebFetch",
+        "WebSearch",
+        "Workflow",
+        "Write"
+       ],
+       "mcp_servers": [],
+       "model": "stub-model",
+       "permissionMode": "default",
+       "slash_commands": [
+        "deep-research",
+        "dataviz",
+        "update-config",
+        "verify",
+        "debug",
+        "code-review",
+        "simplify",
+        "batch",
+        "fewer-permission-prompts",
+        "doctor",
+        "loop",
+        "claude-api",
+        "workflow-authoring",
+        "run",
+        "run-skill-generator",
+        "plugin-authoring",
+        "agents",
+        "auto-mode-setup",
+        "autocompact",
+        "clear",
+        "color",
+        "compact",
+        "config",
+        "output-style",
+        "context",
+        "effort",
+        "fast",
+        "focus",
+        "heapdump",
+        "init",
+        "mcp",
+        "model",
+        "__remote-workflow",
+        "workflow-launch-exec",
+        "reload-plugins",
+        "reload-skills",
+        "rename",
+        "security-review",
+        "usage",
+        "insights",
+        "recap",
+        "goal",
+        "list-agents",
+        "team-onboarding"
+       ],
+       "terminal_slash_commands": [
+        "doctor",
+        "color",
+        "focus",
+        "reload-plugins"
+       ],
+       "apiKeySource": "ANTHROPIC_API_KEY",
+       "claude_code_version": "2.1.345",
+       "output_style": "default",
+       "agents": [
+        "claude",
+        "Explore",
+        "general-purpose",
+        "Plan",
+        "statusline-setup"
+       ],
+       "skills": [
+        "deep-research",
+        "dataviz",
+        "update-config",
+        "verify",
+        "debug",
+        "code-review",
+        "simplify",
+        "batch",
+        "fewer-permission-prompts",
+        "doctor",
+        "loop",
+        "claude-api",
+        "workflow-authoring",
+        "run",
+        "run-skill-generator",
+        "plugin-authoring"
+       ],
+       "plugins": [
+        {
+         "name": "cc-plugin-agents-md",
+         "path": "builtin",
+         "source": "cc-plugin-agents-md@builtin"
+        },
+        {
+         "name": "cc-plugin-privacy",
+         "path": "builtin",
+         "source": "cc-plugin-privacy@builtin"
+        },
+        {
+         "name": "cc-plugin-plugin-authoring",
+         "path": "builtin",
+         "source": "cc-plugin-plugin-authoring@builtin"
+        },
+        {
+         "name": "cc-plugin-verbs",
+         "path": "builtin",
+         "source": "cc-plugin-verbs@builtin"
+        }
+       ],
+       "capabilities": [
+        "interrupt_receipt_v1",
+        "interrupt_cancel_queued_v1",
+        "interrupt_send_now_v1",
+        "interrupt_requeue_taken_v1",
+        "msg_lifecycle_v1",
+        "request_marker_lists_v1",
+        "ask_user_question_unanswered_v1",
+        "lifecycle_wakeup_source_v1",
+        "sdk_mcp_tools_list_changed",
+        "sdk_mcp_manifests",
+        "mcp_read_resource_v1",
+        "mcp_tool_ui_meta_v1",
+        "ui_surface_v1",
+        "mcp_call_result_not_for_model_v1",
+        "mcp_call_soft_error_result_v1",
+        "mcp_call_check_permissions_v1",
+        "voice_call_talk_line_v1",
+        "withdrawn_files_note_v2",
+        "withdrawn_tools_v1",
+        "file_attachments_keep_existing_v1",
+        "ui_pane_widget_v1",
+        "reload_plugins_refuse_if_busy_v1",
+        "get_usage_detached_v1",
+        "rewind_replaces_restart_v1",
+        "draft_activity_no_model_request_v1",
+        "lifecycle_idle_v1",
+        "comment_images_v1"
+       ],
+       "analytics_disabled": true,
+       "product_feedback_disabled": true,
+       "served_by_anthropic": false,
+       "uuid": "3cf3b3fc-3aa7-404b-afb7-9815021348e8",
+       "sandbox_enabled": false,
+       "memory_paths": {
+        "auto": "/tmp/h2r/capture/delta-total/run2/home/.claude/projects/-tmp-h2r-capture-delta-total-run2-proj/memory/"
+       },
+       "original_cwd": "/tmp/h2r/capture/delta-total/run2/proj",
+       "additional_directories": [],
+       "messaging_socket_path": "/tmp/cc-socks/967027.sock",
+       "fast_mode_state": "off",
+       "fast_mode_disabled_reason": "sdk_opt_in_required",
+       "per_turn_effort_active": false,
+       "ultrathink_available": false,
+       "ultrathink_typed_raises": false,
+       "view_mode": "default",
+       "written_at": "2026-12-13T18:48:30.970Z"
+      },
+      {
+       "type": "system",
+       "subtype": "status",
+       "status": "requesting",
+       "session_id": "40416b95-3b99-468d-a045-3b1320afcebc",
+       "uuid": "10f918e0-0248-4d95-a50f-546f5227b196",
+       "written_at": "2026-12-13T18:48:30.972Z"
+      },
+      {
+       "type": "user",
+       "message": {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "Тестовое задание: ответь одним предложением."
+         }
+        ]
+       },
+       "session_id": "40416b95-3b99-468d-a045-3b1320afcebc",
+       "parent_tool_use_id": null,
+       "uuid": "f4ee94d0-e808-49f6-a2d2-c9343fe79896",
+       "timestamp": "2026-12-13T18:48:30.963Z",
+       "isReplay": true
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_start",
+        "message": {
+         "id": "msg_h2r",
+         "type": "message",
+         "role": "assistant",
+         "model": "stub-model",
+         "content": [],
+         "stop_reason": null,
+         "stop_sequence": null,
+         "usage": {
+          "input_tokens": 12,
+          "output_tokens": 1
+         }
+        }
+       },
+       "session_id": "40416b95-3b99-468d-a045-3b1320afcebc",
+       "parent_tool_use_id": null,
+       "uuid": "976b2b49-bc77-4490-98b4-920cb060f556",
+       "ttft_ms": 42,
+       "thinking_display": "updates",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+         "type": "text",
+         "text": ""
+        }
+       },
+       "session_id": "40416b95-3b99-468d-a045-3b1320afcebc",
+       "parent_tool_use_id": null,
+       "uuid": "b5489f13-84a9-4d3e-bac8-8ef74e768417",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+         "type": "text_delta",
+         "text": "Эталонная трасса: ответ одним предложением."
+        }
+       },
+       "session_id": "40416b95-3b99-468d-a045-3b1320afcebc",
+       "parent_tool_use_id": null,
+       "uuid": "4bc9e1aa-868b-4a3f-90f0-2c5bd4cb13d8",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "assistant",
+       "message": {
+        "id": "msg_h2r",
+        "type": "message",
+        "role": "assistant",
+        "model": "stub-model",
+        "content": [
+         {
+          "type": "text",
+          "text": "Эталонная трасса: ответ одним предложением."
+         }
+        ],
+        "stop_reason": null,
+        "stop_sequence": null,
+        "usage": {
+         "input_tokens": 12,
+         "output_tokens": 1
+        },
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "session_id": "40416b95-3b99-468d-a045-3b1320afcebc",
+       "uuid": "33a3cbc8-ca04-467f-b12a-84afc2a66a68",
+       "timestamp": "2026-12-13T18:48:31.030Z"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_stop",
+        "index": 0
+       },
+       "session_id": "40416b95-3b99-468d-a045-3b1320afcebc",
+       "parent_tool_use_id": null,
+       "uuid": "e87c4b8a-0352-4f1c-818b-d1357f376683",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_delta",
+        "delta": {
+         "stop_reason": "end_turn",
+         "stop_sequence": null
+        },
+        "usage": {
+         "output_tokens": 7
+        }
+       },
+       "session_id": "40416b95-3b99-468d-a045-3b1320afcebc",
+       "parent_tool_use_id": null,
+       "uuid": "e23d275f-d2da-4020-be7b-f8f78f6ec964",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_stop"
+       },
+       "session_id": "40416b95-3b99-468d-a045-3b1320afcebc",
+       "parent_tool_use_id": null,
+       "uuid": "3a441bf6-cc7e-43fa-a2f4-9745839f0940",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "duration_api_ms": 48,
+       "stop_reason": "end_turn",
+       "session_id": "40416b95-3b99-468d-a045-3b1320afcebc",
+       "total_cost_usd": 0.000188,
+       "usage": {
+        "input_tokens": 12,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 7,
+        "output_tokens_details": {
+         "thinking_tokens": 0
+        },
+        "server_tool_use": {
+         "web_search_requests": 0,
+         "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+         "ephemeral_1h_input_tokens": 0,
+         "ephemeral_5m_input_tokens": 0
+        },
+        "inference_geo": "",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+       },
+       "modelUsage": {
+        "stub-model": {
+         "inputTokens": 12,
+         "outputTokens": 7,
+         "cacheReadInputTokens": 0,
+         "cacheCreationInputTokens": 0,
+         "webSearchRequests": 0,
+         "costUSD": 0.000188,
+         "contextWindow": 1000000,
+         "maxOutputTokens": 32000,
+         "thinkingTokens": 0,
+         "cacheCreationEphemeral5mInputTokens": 0,
+         "cacheCreationEphemeral1hInputTokens": 0,
+         "canonicalModel": "stub-model",
+         "provider": "firstParty",
+         "costBasis": "unknown"
+        }
+       },
+       "permission_denials": [],
+       "terminal_reason": "completed",
+       "fast_mode_state": "off",
+       "fast_mode_disabled_reason": "sdk_opt_in_required",
+       "subagent_stats": {
+        "spawned": 0,
+        "requested": {
+         "background": 0,
+         "foreground": 0,
+         "unset": 0
+        },
+        "started_in_background": 0,
+        "max_depth": 0,
+        "spawned_by_subagents": 0,
+        "completed": 0,
+        "failed": 0,
+        "killed": {
+         "parent": 0,
+         "user": 0,
+         "system": 0
+        },
+        "refused": {
+         "depth_limit": 0,
+         "concurrency_limit": 0,
+         "budget": 0
+        },
+        "by_type": {}
+       },
+       "safety_stops": 0,
+       "is_error": false,
+       "num_turns": 1,
+       "subtype": "success",
+       "api_error_status": null,
+       "result": "Эталонная трасса: ответ одним предложением.",
+       "ttft_ms": 88,
+       "type": "result",
+       "duration_ms": 95,
+       "uuid": "2b442125-357e-45ee-a204-7758b0d0cffe",
+       "begun_message_ids": [
+        "msg_h2r"
+       ],
+       "ttft_stream_ms": 87,
+       "time_to_request_ms": 46,
+       "first_content_frame_ms": 88,
+       "queued_turn_count": 0,
+       "result_index": 0,
+       "model_usage_since_last_result": {
+        "stub-model": {
+         "inputTokens": 12,
+         "outputTokens": 7,
+         "cacheReadInputTokens": 0,
+         "cacheCreationInputTokens": 0,
+         "webSearchRequests": 0,
+         "costUSD": 0.000188,
+         "contextWindow": 1000000,
+         "maxOutputTokens": 32000,
+         "thinkingTokens": 0,
+         "cacheCreationEphemeral5mInputTokens": 0,
+         "cacheCreationEphemeral1hInputTokens": 0,
+         "canonicalModel": "stub-model",
+         "provider": "firstParty",
+         "costBasis": "unknown"
+        }
+       },
+       "written_at": "2026-12-13T18:48:31.041Z"
+      }
+     ],
+     "journal": [
+      {
+       "kind": "request",
+       "path": "/v1/messages",
+       "headers": [
+        "accept",
+        "accept-encoding",
+        "anthropic-beta",
+        "anthropic-dangerous-direct-browser-access",
+        "anthropic-version",
+        "connection",
+        "content-length",
+        "content-type",
+        "host",
+        "user-agent",
+        "x-api-key",
+        "x-app",
+        "x-claude-code-session-id",
+        "x-stainless-arch",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-package-version",
+        "x-stainless-retry-count",
+        "x-stainless-runtime",
+        "x-stainless-runtime-version",
+        "x-stainless-timeout"
+       ],
+       "body_fields": [
+        "context_management",
+        "max_tokens",
+        "messages",
+        "metadata",
+        "model",
+        "output_config",
+        "stream",
+        "system",
+        "thinking",
+        "tools"
+       ],
+       "stream": true,
+       "model": "stub-model",
+       "blocks": [
+        null
+       ]
+      },
+      {
+       "kind": "frame",
+       "event": "message_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_delta"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_stop"
+      },
+      {
+       "kind": "frame",
+       "event": "message_delta"
+      },
+      {
+       "kind": "frame",
+       "event": "message_stop"
+      },
+      {
+       "kind": "complete"
+      }
+     ]
+    }
+   ]
+  },
+  "result-eof": {
+   "invariant": "результат/EOF",
+   "prompt": "Тестовое задание: ответь одним предложением.",
+   "extraArgs": [],
+   "runs": [
+    {
+     "root": "/tmp/h2r/capture/result-eof/run1",
+     "scenario": "interrupt",
+     "stdoutSha256": "0ce713f9306ac9c06b2cb622544471b639555771d06166876894b0a12124e831",
+     "exitCode": 0,
+     "resultSeen": true,
+     "interruptSent": false,
+     "controlRequests": [],
+     "descendantsSeen": [],
+     "descendantsAliveAtExit": [],
+     "stderrLines": [
+      "[claude-code:unrecognized_model] {\"model\":\"stub-model\",\"query_source\":\"sdk\"}"
+     ],
+     "events": [
+      {
+       "type": "system",
+       "subtype": "init",
+       "cwd": "/tmp/h2r/capture/result-eof/run1/proj",
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "tools": [
+        "Task",
+        "AskUserQuestion",
+        "Bash",
+        "CronCreate",
+        "CronDelete",
+        "CronList",
+        "Edit",
+        "EnterPlanMode",
+        "EnterWorktree",
+        "ExitPlanMode",
+        "ExitWorktree",
+        "ListAgents",
+        "Monitor",
+        "NotebookEdit",
+        "Read",
+        "ReportFindings",
+        "ScheduleWakeup",
+        "SendMessage",
+        "Skill",
+        "TaskStop",
+        "ToolSearch",
+        "WebFetch",
+        "WebSearch",
+        "Workflow",
+        "Write"
+       ],
+       "mcp_servers": [],
+       "model": "stub-model",
+       "permissionMode": "default",
+       "slash_commands": [
+        "deep-research",
+        "dataviz",
+        "update-config",
+        "verify",
+        "debug",
+        "code-review",
+        "simplify",
+        "batch",
+        "fewer-permission-prompts",
+        "doctor",
+        "loop",
+        "claude-api",
+        "workflow-authoring",
+        "run",
+        "run-skill-generator",
+        "plugin-authoring",
+        "agents",
+        "auto-mode-setup",
+        "autocompact",
+        "clear",
+        "color",
+        "compact",
+        "config",
+        "output-style",
+        "context",
+        "effort",
+        "fast",
+        "focus",
+        "heapdump",
+        "init",
+        "mcp",
+        "model",
+        "__remote-workflow",
+        "workflow-launch-exec",
+        "reload-plugins",
+        "reload-skills",
+        "rename",
+        "security-review",
+        "usage",
+        "insights",
+        "recap",
+        "goal",
+        "list-agents",
+        "team-onboarding"
+       ],
+       "terminal_slash_commands": [
+        "doctor",
+        "color",
+        "focus",
+        "reload-plugins"
+       ],
+       "apiKeySource": "ANTHROPIC_API_KEY",
+       "claude_code_version": "2.1.345",
+       "output_style": "default",
+       "agents": [
+        "claude",
+        "Explore",
+        "general-purpose",
+        "Plan",
+        "statusline-setup"
+       ],
+       "skills": [
+        "deep-research",
+        "dataviz",
+        "update-config",
+        "verify",
+        "debug",
+        "code-review",
+        "simplify",
+        "batch",
+        "fewer-permission-prompts",
+        "doctor",
+        "loop",
+        "claude-api",
+        "workflow-authoring",
+        "run",
+        "run-skill-generator",
+        "plugin-authoring"
+       ],
+       "plugins": [
+        {
+         "name": "cc-plugin-agents-md",
+         "path": "builtin",
+         "source": "cc-plugin-agents-md@builtin"
+        },
+        {
+         "name": "cc-plugin-privacy",
+         "path": "builtin",
+         "source": "cc-plugin-privacy@builtin"
+        },
+        {
+         "name": "cc-plugin-plugin-authoring",
+         "path": "builtin",
+         "source": "cc-plugin-plugin-authoring@builtin"
+        },
+        {
+         "name": "cc-plugin-verbs",
+         "path": "builtin",
+         "source": "cc-plugin-verbs@builtin"
+        }
+       ],
+       "capabilities": [
+        "interrupt_receipt_v1",
+        "interrupt_cancel_queued_v1",
+        "interrupt_send_now_v1",
+        "interrupt_requeue_taken_v1",
+        "msg_lifecycle_v1",
+        "request_marker_lists_v1",
+        "ask_user_question_unanswered_v1",
+        "lifecycle_wakeup_source_v1",
+        "sdk_mcp_tools_list_changed",
+        "sdk_mcp_manifests",
+        "mcp_read_resource_v1",
+        "mcp_tool_ui_meta_v1",
+        "ui_surface_v1",
+        "mcp_call_result_not_for_model_v1",
+        "mcp_call_soft_error_result_v1",
+        "mcp_call_check_permissions_v1",
+        "voice_call_talk_line_v1",
+        "withdrawn_files_note_v2",
+        "withdrawn_tools_v1",
+        "file_attachments_keep_existing_v1",
+        "ui_pane_widget_v1",
+        "reload_plugins_refuse_if_busy_v1",
+        "get_usage_detached_v1",
+        "rewind_replaces_restart_v1",
+        "draft_activity_no_model_request_v1",
+        "lifecycle_idle_v1",
+        "comment_images_v1"
+       ],
+       "analytics_disabled": true,
+       "product_feedback_disabled": true,
+       "served_by_anthropic": false,
+       "uuid": "2b5c74d0-d769-4f19-a5b0-2e74c5b79dc2",
+       "sandbox_enabled": false,
+       "memory_paths": {
+        "auto": "/tmp/h2r/capture/result-eof/run1/home/.claude/projects/-tmp-h2r-capture-result-eof-run1-proj/memory/"
+       },
+       "original_cwd": "/tmp/h2r/capture/result-eof/run1/proj",
+       "additional_directories": [],
+       "messaging_socket_path": "/tmp/cc-socks/968626.sock",
+       "fast_mode_state": "off",
+       "fast_mode_disabled_reason": "sdk_opt_in_required",
+       "per_turn_effort_active": false,
+       "ultrathink_available": false,
+       "ultrathink_typed_raises": false,
+       "view_mode": "default",
+       "written_at": "2026-12-13T18:48:34.379Z"
+      },
+      {
+       "type": "system",
+       "subtype": "status",
+       "status": "requesting",
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "uuid": "c7b26207-77ce-4670-a0e8-814cae5db43a",
+       "written_at": "2026-12-13T18:48:34.381Z"
+      },
+      {
+       "type": "user",
+       "message": {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "Тестовое задание: ответь одним предложением."
+         }
+        ]
+       },
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "parent_tool_use_id": null,
+       "uuid": "7d17b974-7b8f-47fd-9d0d-e84a55f19614",
+       "timestamp": "2026-12-13T18:48:34.374Z",
+       "isReplay": true
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_start",
+        "message": {
+         "id": "msg_h2r",
+         "type": "message",
+         "role": "assistant",
+         "model": "stub-model",
+         "content": [],
+         "stop_reason": null,
+         "stop_sequence": null,
+         "usage": {
+          "input_tokens": 9,
+          "output_tokens": 1
+         }
+        }
+       },
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "parent_tool_use_id": null,
+       "uuid": "c5fb1999-2496-452e-8ccf-4da30460e862",
+       "ttft_ms": 8,
+       "thinking_display": "updates",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+         "type": "text",
+         "text": ""
+        }
+       },
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "parent_tool_use_id": null,
+       "uuid": "10b893cf-1204-4d10-82ce-69806a6486da",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+         "type": "text_delta",
+         "text": "Обрыв на середине ответа."
+        }
+       },
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "parent_tool_use_id": null,
+       "uuid": "be3ebcde-a3d6-4005-a631-10273ebbacf2",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_stop",
+        "index": 0
+       },
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "parent_tool_use_id": null,
+       "uuid": "5a3f6ab1-b504-4c98-a400-673295180ee0",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_stop"
+       },
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "parent_tool_use_id": null,
+       "uuid": "fdc5d1e0-2ad4-462e-a62d-fe8a475793ae",
+       "api_message_id": "msg_h2r",
+       "abandoned_blocks": {
+        "api_message_id": "msg_h2r",
+        "from_block_index": 0
+       }
+      },
+      {
+       "type": "system",
+       "subtype": "api_retry",
+       "attempt": 1,
+       "max_retries": 10,
+       "retry_delay_ms": 511,
+       "error_status": null,
+       "error": "unknown",
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "uuid": "36de91a0-e782-455e-b5f2-9232f77cd505",
+       "written_at": "2026-12-13T18:48:34.402Z"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_start",
+        "message": {
+         "id": "msg_h2r",
+         "type": "message",
+         "role": "assistant",
+         "model": "stub-model",
+         "content": [],
+         "stop_reason": null,
+         "stop_sequence": null,
+         "usage": {
+          "input_tokens": 12,
+          "output_tokens": 1
+         }
+        }
+       },
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "parent_tool_use_id": null,
+       "uuid": "4d2eaf6d-3f53-4a91-a993-955c24483aa8",
+       "ttft_ms": 6,
+       "thinking_display": "updates",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+         "type": "text",
+         "text": ""
+        }
+       },
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "parent_tool_use_id": null,
+       "uuid": "2cddb77f-dae6-4af2-ac3b-22d2f596a4be",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+         "type": "text_delta",
+         "text": "Эталонная трасса: ответ одним предложением."
+        }
+       },
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "parent_tool_use_id": null,
+       "uuid": "acb3d2fa-e09b-42dc-965e-65e3e8267546",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "assistant",
+       "message": {
+        "id": "msg_h2r",
+        "type": "message",
+        "role": "assistant",
+        "model": "stub-model",
+        "content": [
+         {
+          "type": "text",
+          "text": "Эталонная трасса: ответ одним предложением."
+         }
+        ],
+        "stop_reason": null,
+        "stop_sequence": null,
+        "usage": {
+         "input_tokens": 12,
+         "output_tokens": 1
+        },
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "uuid": "530fab65-4f58-4472-bb24-73850560ab8d",
+       "timestamp": "2026-12-13T18:48:34.925Z"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_stop",
+        "index": 0
+       },
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "parent_tool_use_id": null,
+       "uuid": "a70a7e0d-ebe7-4528-af12-c53dc474f893",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_delta",
+        "delta": {
+         "stop_reason": "end_turn",
+         "stop_sequence": null
+        },
+        "usage": {
+         "output_tokens": 7
+        }
+       },
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "parent_tool_use_id": null,
+       "uuid": "bf40e849-903b-4a36-9c8c-2079b5eb90df",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_stop"
+       },
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "parent_tool_use_id": null,
+       "uuid": "9eb1e559-ac5d-4823-91e3-6ac703a64ee9",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "duration_api_ms": 538,
+       "stop_reason": "end_turn",
+       "session_id": "e015a697-7985-46a1-b064-df226f4c853c",
+       "total_cost_usd": 0.000384,
+       "usage": {
+        "input_tokens": 21,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 8,
+        "output_tokens_details": {
+         "thinking_tokens": 0
+        },
+        "server_tool_use": {
+         "web_search_requests": 0,
+         "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+         "ephemeral_1h_input_tokens": 0,
+         "ephemeral_5m_input_tokens": 0
+        },
+        "inference_geo": "",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+       },
+       "modelUsage": {
+        "stub-model": {
+         "inputTokens": 21,
+         "outputTokens": 15,
+         "cacheReadInputTokens": 0,
+         "cacheCreationInputTokens": 0,
+         "webSearchRequests": 0,
+         "costUSD": 0.000384,
+         "contextWindow": 1000000,
+         "maxOutputTokens": 32000,
+         "thinkingTokens": 0,
+         "cacheCreationEphemeral5mInputTokens": 0,
+         "cacheCreationEphemeral1hInputTokens": 0,
+         "canonicalModel": "stub-model",
+         "provider": "firstParty",
+         "costBasis": "unknown"
+        }
+       },
+       "permission_denials": [],
+       "terminal_reason": "completed",
+       "fast_mode_state": "off",
+       "fast_mode_disabled_reason": "sdk_opt_in_required",
+       "subagent_stats": {
+        "spawned": 0,
+        "requested": {
+         "background": 0,
+         "foreground": 0,
+         "unset": 0
+        },
+        "started_in_background": 0,
+        "max_depth": 0,
+        "spawned_by_subagents": 0,
+        "completed": 0,
+        "failed": 0,
+        "killed": {
+         "parent": 0,
+         "user": 0,
+         "system": 0
+        },
+        "refused": {
+         "depth_limit": 0,
+         "concurrency_limit": 0,
+         "budget": 0
+        },
+        "by_type": {}
+       },
+       "safety_stops": 0,
+       "is_error": false,
+       "num_turns": 1,
+       "subtype": "success",
+       "api_error_status": null,
+       "result": "Эталонная трасса: ответ одним предложением.",
+       "ttft_ms": 568,
+       "type": "result",
+       "duration_ms": 573,
+       "uuid": "0f5b72f4-b6a3-4f3e-91ae-59677fa77a6a",
+       "begun_message_ids": [
+        "msg_h2r"
+       ],
+       "ttft_stream_ms": 43,
+       "time_to_request_ms": 35,
+       "first_content_frame_ms": 43,
+       "queued_turn_count": 0,
+       "result_index": 0,
+       "model_usage_since_last_result": {
+        "stub-model": {
+         "inputTokens": 21,
+         "outputTokens": 15,
+         "cacheReadInputTokens": 0,
+         "cacheCreationInputTokens": 0,
+         "webSearchRequests": 0,
+         "costUSD": 0.000384,
+         "contextWindow": 1000000,
+         "maxOutputTokens": 32000,
+         "thinkingTokens": 0,
+         "cacheCreationEphemeral5mInputTokens": 0,
+         "cacheCreationEphemeral1hInputTokens": 0,
+         "canonicalModel": "stub-model",
+         "provider": "firstParty",
+         "costBasis": "unknown"
+        }
+       },
+       "written_at": "2026-12-13T18:48:34.934Z"
+      }
+     ],
+     "journal": [
+      {
+       "kind": "request",
+       "path": "/v1/messages",
+       "headers": [
+        "accept",
+        "accept-encoding",
+        "anthropic-beta",
+        "anthropic-dangerous-direct-browser-access",
+        "anthropic-version",
+        "connection",
+        "content-length",
+        "content-type",
+        "host",
+        "user-agent",
+        "x-api-key",
+        "x-app",
+        "x-claude-code-session-id",
+        "x-stainless-arch",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-package-version",
+        "x-stainless-retry-count",
+        "x-stainless-runtime",
+        "x-stainless-runtime-version",
+        "x-stainless-timeout"
+       ],
+       "body_fields": [
+        "context_management",
+        "max_tokens",
+        "messages",
+        "metadata",
+        "model",
+        "output_config",
+        "stream",
+        "system",
+        "thinking",
+        "tools"
+       ],
+       "stream": true,
+       "model": "stub-model",
+       "blocks": [
+        null
+       ]
+      },
+      {
+       "kind": "frame",
+       "event": "message_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_delta"
+      },
+      {
+       "kind": "complete"
+      },
+      {
+       "kind": "request",
+       "path": "/v1/messages",
+       "headers": [
+        "accept",
+        "accept-encoding",
+        "anthropic-beta",
+        "anthropic-dangerous-direct-browser-access",
+        "anthropic-version",
+        "connection",
+        "content-length",
+        "content-type",
+        "host",
+        "user-agent",
+        "x-api-key",
+        "x-app",
+        "x-claude-code-session-id",
+        "x-stainless-arch",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-package-version",
+        "x-stainless-retry-count",
+        "x-stainless-runtime",
+        "x-stainless-runtime-version",
+        "x-stainless-timeout"
+       ],
+       "body_fields": [
+        "context_management",
+        "max_tokens",
+        "messages",
+        "metadata",
+        "model",
+        "output_config",
+        "stream",
+        "system",
+        "thinking",
+        "tools"
+       ],
+       "stream": true,
+       "model": "stub-model",
+       "blocks": [
+        null
+       ]
+      },
+      {
+       "kind": "frame",
+       "event": "message_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_delta"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_stop"
+      },
+      {
+       "kind": "frame",
+       "event": "message_delta"
+      },
+      {
+       "kind": "frame",
+       "event": "message_stop"
+      },
+      {
+       "kind": "complete"
+      }
+     ]
+    },
+    {
+     "root": "/tmp/h2r/capture/result-eof/run2",
+     "scenario": "interrupt",
+     "stdoutSha256": "8922a79e95ef9b2ec0252c64e96a0224d7403ddee105d78dfd31e3573c215302",
+     "exitCode": 0,
+     "resultSeen": true,
+     "interruptSent": false,
+     "controlRequests": [],
+     "descendantsSeen": [],
+     "descendantsAliveAtExit": [],
+     "stderrLines": [
+      "[claude-code:unrecognized_model] {\"model\":\"stub-model\",\"query_source\":\"sdk\"}"
+     ],
+     "events": [
+      {
+       "type": "system",
+       "subtype": "init",
+       "cwd": "/tmp/h2r/capture/result-eof/run2/proj",
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "tools": [
+        "Task",
+        "AskUserQuestion",
+        "Bash",
+        "CronCreate",
+        "CronDelete",
+        "CronList",
+        "Edit",
+        "EnterPlanMode",
+        "EnterWorktree",
+        "ExitPlanMode",
+        "ExitWorktree",
+        "ListAgents",
+        "Monitor",
+        "NotebookEdit",
+        "Read",
+        "ReportFindings",
+        "ScheduleWakeup",
+        "SendMessage",
+        "Skill",
+        "TaskStop",
+        "ToolSearch",
+        "WebFetch",
+        "WebSearch",
+        "Workflow",
+        "Write"
+       ],
+       "mcp_servers": [],
+       "model": "stub-model",
+       "permissionMode": "default",
+       "slash_commands": [
+        "deep-research",
+        "dataviz",
+        "update-config",
+        "verify",
+        "debug",
+        "code-review",
+        "simplify",
+        "batch",
+        "fewer-permission-prompts",
+        "doctor",
+        "loop",
+        "claude-api",
+        "workflow-authoring",
+        "run",
+        "run-skill-generator",
+        "plugin-authoring",
+        "agents",
+        "auto-mode-setup",
+        "autocompact",
+        "clear",
+        "color",
+        "compact",
+        "config",
+        "output-style",
+        "context",
+        "effort",
+        "fast",
+        "focus",
+        "heapdump",
+        "init",
+        "mcp",
+        "model",
+        "__remote-workflow",
+        "workflow-launch-exec",
+        "reload-plugins",
+        "reload-skills",
+        "rename",
+        "security-review",
+        "usage",
+        "insights",
+        "recap",
+        "goal",
+        "list-agents",
+        "team-onboarding"
+       ],
+       "terminal_slash_commands": [
+        "doctor",
+        "color",
+        "focus",
+        "reload-plugins"
+       ],
+       "apiKeySource": "ANTHROPIC_API_KEY",
+       "claude_code_version": "2.1.345",
+       "output_style": "default",
+       "agents": [
+        "claude",
+        "Explore",
+        "general-purpose",
+        "Plan",
+        "statusline-setup"
+       ],
+       "skills": [
+        "deep-research",
+        "dataviz",
+        "update-config",
+        "verify",
+        "debug",
+        "code-review",
+        "simplify",
+        "batch",
+        "fewer-permission-prompts",
+        "doctor",
+        "loop",
+        "claude-api",
+        "workflow-authoring",
+        "run",
+        "run-skill-generator",
+        "plugin-authoring"
+       ],
+       "plugins": [
+        {
+         "name": "cc-plugin-agents-md",
+         "path": "builtin",
+         "source": "cc-plugin-agents-md@builtin"
+        },
+        {
+         "name": "cc-plugin-privacy",
+         "path": "builtin",
+         "source": "cc-plugin-privacy@builtin"
+        },
+        {
+         "name": "cc-plugin-plugin-authoring",
+         "path": "builtin",
+         "source": "cc-plugin-plugin-authoring@builtin"
+        },
+        {
+         "name": "cc-plugin-verbs",
+         "path": "builtin",
+         "source": "cc-plugin-verbs@builtin"
+        }
+       ],
+       "capabilities": [
+        "interrupt_receipt_v1",
+        "interrupt_cancel_queued_v1",
+        "interrupt_send_now_v1",
+        "interrupt_requeue_taken_v1",
+        "msg_lifecycle_v1",
+        "request_marker_lists_v1",
+        "ask_user_question_unanswered_v1",
+        "lifecycle_wakeup_source_v1",
+        "sdk_mcp_tools_list_changed",
+        "sdk_mcp_manifests",
+        "mcp_read_resource_v1",
+        "mcp_tool_ui_meta_v1",
+        "ui_surface_v1",
+        "mcp_call_result_not_for_model_v1",
+        "mcp_call_soft_error_result_v1",
+        "mcp_call_check_permissions_v1",
+        "voice_call_talk_line_v1",
+        "withdrawn_files_note_v2",
+        "withdrawn_tools_v1",
+        "file_attachments_keep_existing_v1",
+        "ui_pane_widget_v1",
+        "reload_plugins_refuse_if_busy_v1",
+        "get_usage_detached_v1",
+        "rewind_replaces_restart_v1",
+        "draft_activity_no_model_request_v1",
+        "lifecycle_idle_v1",
+        "comment_images_v1"
+       ],
+       "analytics_disabled": true,
+       "product_feedback_disabled": true,
+       "served_by_anthropic": false,
+       "uuid": "c27dc0d8-9986-45c8-ae24-0939e0cac280",
+       "sandbox_enabled": false,
+       "memory_paths": {
+        "auto": "/tmp/h2r/capture/result-eof/run2/home/.claude/projects/-tmp-h2r-capture-result-eof-run2-proj/memory/"
+       },
+       "original_cwd": "/tmp/h2r/capture/result-eof/run2/proj",
+       "additional_directories": [],
+       "messaging_socket_path": "/tmp/cc-socks/969832.sock",
+       "fast_mode_state": "off",
+       "fast_mode_disabled_reason": "sdk_opt_in_required",
+       "per_turn_effort_active": false,
+       "ultrathink_available": false,
+       "ultrathink_typed_raises": false,
+       "view_mode": "default",
+       "written_at": "2026-12-13T18:48:39.122Z"
+      },
+      {
+       "type": "system",
+       "subtype": "status",
+       "status": "requesting",
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "uuid": "154800b0-ce09-41e9-9156-38410cf13f08",
+       "written_at": "2026-12-13T18:48:39.123Z"
+      },
+      {
+       "type": "user",
+       "message": {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "Тестовое задание: ответь одним предложением."
+         }
+        ]
+       },
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "parent_tool_use_id": null,
+       "uuid": "66b68f53-63d5-451a-b68a-8e9629ca0906",
+       "timestamp": "2026-12-13T18:48:39.116Z",
+       "isReplay": true
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_start",
+        "message": {
+         "id": "msg_h2r",
+         "type": "message",
+         "role": "assistant",
+         "model": "stub-model",
+         "content": [],
+         "stop_reason": null,
+         "stop_sequence": null,
+         "usage": {
+          "input_tokens": 9,
+          "output_tokens": 1
+         }
+        }
+       },
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "parent_tool_use_id": null,
+       "uuid": "d09d3ae3-25ea-4891-8286-b41bbd5ea00b",
+       "ttft_ms": 6,
+       "thinking_display": "updates",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+         "type": "text",
+         "text": ""
+        }
+       },
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "parent_tool_use_id": null,
+       "uuid": "c106f44a-270a-4c3b-861e-4bb33c2ba130",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+         "type": "text_delta",
+         "text": "Обрыв на середине ответа."
+        }
+       },
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "parent_tool_use_id": null,
+       "uuid": "361240f2-ea56-4b64-b53e-e1b62d331f6b",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_stop",
+        "index": 0
+       },
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "parent_tool_use_id": null,
+       "uuid": "e29d2b2b-43d0-45c8-88bd-3f82c39a7e4e",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_stop"
+       },
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "parent_tool_use_id": null,
+       "uuid": "f6123906-7268-4d15-96fa-f59b978406aa",
+       "api_message_id": "msg_h2r",
+       "abandoned_blocks": {
+        "api_message_id": "msg_h2r",
+        "from_block_index": 0
+       }
+      },
+      {
+       "type": "system",
+       "subtype": "api_retry",
+       "attempt": 1,
+       "max_retries": 10,
+       "retry_delay_ms": 623,
+       "error_status": null,
+       "error": "unknown",
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "uuid": "d976af7c-05a4-4d43-8dfd-470ca15fc537",
+       "written_at": "2026-12-13T18:48:39.143Z"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_start",
+        "message": {
+         "id": "msg_h2r",
+         "type": "message",
+         "role": "assistant",
+         "model": "stub-model",
+         "content": [],
+         "stop_reason": null,
+         "stop_sequence": null,
+         "usage": {
+          "input_tokens": 12,
+          "output_tokens": 1
+         }
+        }
+       },
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "parent_tool_use_id": null,
+       "uuid": "9dce5b55-e0c4-40e0-849f-30ce00ae0c11",
+       "ttft_ms": 6,
+       "thinking_display": "updates",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+         "type": "text",
+         "text": ""
+        }
+       },
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "parent_tool_use_id": null,
+       "uuid": "5eb7199e-12ba-4fea-86de-e00105ac6e29",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+         "type": "text_delta",
+         "text": "Эталонная трасса: ответ одним предложением."
+        }
+       },
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "parent_tool_use_id": null,
+       "uuid": "ce4e3c39-ecdb-4dfe-be7b-18645595f124",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "assistant",
+       "message": {
+        "id": "msg_h2r",
+        "type": "message",
+        "role": "assistant",
+        "model": "stub-model",
+        "content": [
+         {
+          "type": "text",
+          "text": "Эталонная трасса: ответ одним предложением."
+         }
+        ],
+        "stop_reason": null,
+        "stop_sequence": null,
+        "usage": {
+         "input_tokens": 12,
+         "output_tokens": 1
+        },
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "uuid": "3888935d-6f6b-4e7d-a4e6-e1d55961afaa",
+       "timestamp": "2026-12-13T18:48:39.778Z"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_stop",
+        "index": 0
+       },
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "parent_tool_use_id": null,
+       "uuid": "31c06b5e-417e-4456-bfe9-2eba13447cd3",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_delta",
+        "delta": {
+         "stop_reason": "end_turn",
+         "stop_sequence": null
+        },
+        "usage": {
+         "output_tokens": 7
+        }
+       },
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "parent_tool_use_id": null,
+       "uuid": "39a6569c-9939-45e0-900e-40a583ae2aaa",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_stop"
+       },
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "parent_tool_use_id": null,
+       "uuid": "cde810fe-d3cf-4729-ad28-b622e1919fd4",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "duration_api_ms": 649,
+       "stop_reason": "end_turn",
+       "session_id": "428259cc-ae28-48b8-9463-73ca467957ad",
+       "total_cost_usd": 0.000384,
+       "usage": {
+        "input_tokens": 21,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 8,
+        "output_tokens_details": {
+         "thinking_tokens": 0
+        },
+        "server_tool_use": {
+         "web_search_requests": 0,
+         "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+         "ephemeral_1h_input_tokens": 0,
+         "ephemeral_5m_input_tokens": 0
+        },
+        "inference_geo": "",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+       },
+       "modelUsage": {
+        "stub-model": {
+         "inputTokens": 21,
+         "outputTokens": 15,
+         "cacheReadInputTokens": 0,
+         "cacheCreationInputTokens": 0,
+         "webSearchRequests": 0,
+         "costUSD": 0.000384,
+         "contextWindow": 1000000,
+         "maxOutputTokens": 32000,
+         "thinkingTokens": 0,
+         "cacheCreationEphemeral5mInputTokens": 0,
+         "cacheCreationEphemeral1hInputTokens": 0,
+         "canonicalModel": "stub-model",
+         "provider": "firstParty",
+         "costBasis": "unknown"
+        }
+       },
+       "permission_denials": [],
+       "terminal_reason": "completed",
+       "fast_mode_state": "off",
+       "fast_mode_disabled_reason": "sdk_opt_in_required",
+       "subagent_stats": {
+        "spawned": 0,
+        "requested": {
+         "background": 0,
+         "foreground": 0,
+         "unset": 0
+        },
+        "started_in_background": 0,
+        "max_depth": 0,
+        "spawned_by_subagents": 0,
+        "completed": 0,
+        "failed": 0,
+        "killed": {
+         "parent": 0,
+         "user": 0,
+         "system": 0
+        },
+        "refused": {
+         "depth_limit": 0,
+         "concurrency_limit": 0,
+         "budget": 0
+        },
+        "by_type": {}
+       },
+       "safety_stops": 0,
+       "is_error": false,
+       "num_turns": 1,
+       "subtype": "success",
+       "api_error_status": null,
+       "result": "Эталонная трасса: ответ одним предложением.",
+       "ttft_ms": 678,
+       "type": "result",
+       "duration_ms": 683,
+       "uuid": "90990b74-49be-45fe-a2c8-b99145c5ba84",
+       "begun_message_ids": [
+        "msg_h2r"
+       ],
+       "ttft_stream_ms": 40,
+       "time_to_request_ms": 34,
+       "first_content_frame_ms": 41,
+       "queued_turn_count": 0,
+       "result_index": 0,
+       "model_usage_since_last_result": {
+        "stub-model": {
+         "inputTokens": 21,
+         "outputTokens": 15,
+         "cacheReadInputTokens": 0,
+         "cacheCreationInputTokens": 0,
+         "webSearchRequests": 0,
+         "costUSD": 0.000384,
+         "contextWindow": 1000000,
+         "maxOutputTokens": 32000,
+         "thinkingTokens": 0,
+         "cacheCreationEphemeral5mInputTokens": 0,
+         "cacheCreationEphemeral1hInputTokens": 0,
+         "canonicalModel": "stub-model",
+         "provider": "firstParty",
+         "costBasis": "unknown"
+        }
+       },
+       "written_at": "2026-12-13T18:48:39.787Z"
+      }
+     ],
+     "journal": [
+      {
+       "kind": "request",
+       "path": "/v1/messages",
+       "headers": [
+        "accept",
+        "accept-encoding",
+        "anthropic-beta",
+        "anthropic-dangerous-direct-browser-access",
+        "anthropic-version",
+        "connection",
+        "content-length",
+        "content-type",
+        "host",
+        "user-agent",
+        "x-api-key",
+        "x-app",
+        "x-claude-code-session-id",
+        "x-stainless-arch",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-package-version",
+        "x-stainless-retry-count",
+        "x-stainless-runtime",
+        "x-stainless-runtime-version",
+        "x-stainless-timeout"
+       ],
+       "body_fields": [
+        "context_management",
+        "max_tokens",
+        "messages",
+        "metadata",
+        "model",
+        "output_config",
+        "stream",
+        "system",
+        "thinking",
+        "tools"
+       ],
+       "stream": true,
+       "model": "stub-model",
+       "blocks": [
+        null
+       ]
+      },
+      {
+       "kind": "frame",
+       "event": "message_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_delta"
+      },
+      {
+       "kind": "complete"
+      },
+      {
+       "kind": "request",
+       "path": "/v1/messages",
+       "headers": [
+        "accept",
+        "accept-encoding",
+        "anthropic-beta",
+        "anthropic-dangerous-direct-browser-access",
+        "anthropic-version",
+        "connection",
+        "content-length",
+        "content-type",
+        "host",
+        "user-agent",
+        "x-api-key",
+        "x-app",
+        "x-claude-code-session-id",
+        "x-stainless-arch",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-package-version",
+        "x-stainless-retry-count",
+        "x-stainless-runtime",
+        "x-stainless-runtime-version",
+        "x-stainless-timeout"
+       ],
+       "body_fields": [
+        "context_management",
+        "max_tokens",
+        "messages",
+        "metadata",
+        "model",
+        "output_config",
+        "stream",
+        "system",
+        "thinking",
+        "tools"
+       ],
+       "stream": true,
+       "model": "stub-model",
+       "blocks": [
+        null
+       ]
+      },
+      {
+       "kind": "frame",
+       "event": "message_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_delta"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_stop"
+      },
+      {
+       "kind": "frame",
+       "event": "message_delta"
+      },
+      {
+       "kind": "frame",
+       "event": "message_stop"
+      },
+      {
+       "kind": "complete"
+      }
+     ]
+    }
+   ]
+  },
+  "question-interrupt": {
+   "invariant": "вопрос/прерывание",
+   "prompt": "Тестовое задание: задай вопрос через AskUserQuestion.",
+   "extraArgs": [],
+   "runs": [
+    {
+     "root": "/tmp/h2r/capture/question-interrupt/run1",
+     "scenario": "ask",
+     "stdoutSha256": "dae606a7625de6d6ba83c9f10cf8cdaa43bf713f949cc5fcfde22798c4e81789",
+     "exitCode": 0,
+     "resultSeen": true,
+     "interruptSent": true,
+     "controlRequests": [
+      {
+       "subtype": "can_use_tool",
+       "tool_name": "AskUserQuestion",
+       "input_fields": [
+        "questions"
+       ],
+       "permission_suggestions": false
+      }
+     ],
+     "descendantsSeen": [],
+     "descendantsAliveAtExit": [],
+     "stderrLines": [
+      "[claude-code:unrecognized_model] {\"model\":\"stub-model\",\"query_source\":\"sdk\"}"
+     ],
+     "events": [
+      {
+       "type": "system",
+       "subtype": "init",
+       "cwd": "/tmp/h2r/capture/question-interrupt/run1/proj",
+       "session_id": "55091df7-a02b-4dd3-a9fc-6922ace6977a",
+       "tools": [
+        "Task",
+        "AskUserQuestion",
+        "Bash",
+        "CronCreate",
+        "CronDelete",
+        "CronList",
+        "Edit",
+        "EnterPlanMode",
+        "EnterWorktree",
+        "ExitPlanMode",
+        "ExitWorktree",
+        "ListAgents",
+        "Monitor",
+        "NotebookEdit",
+        "Read",
+        "ReportFindings",
+        "ScheduleWakeup",
+        "SendMessage",
+        "Skill",
+        "TaskStop",
+        "ToolSearch",
+        "WebFetch",
+        "WebSearch",
+        "Workflow",
+        "Write"
+       ],
+       "mcp_servers": [],
+       "model": "stub-model",
+       "permissionMode": "default",
+       "slash_commands": [
+        "deep-research",
+        "dataviz",
+        "update-config",
+        "verify",
+        "debug",
+        "code-review",
+        "simplify",
+        "batch",
+        "fewer-permission-prompts",
+        "doctor",
+        "loop",
+        "claude-api",
+        "workflow-authoring",
+        "run",
+        "run-skill-generator",
+        "plugin-authoring",
+        "agents",
+        "auto-mode-setup",
+        "autocompact",
+        "clear",
+        "color",
+        "compact",
+        "config",
+        "output-style",
+        "context",
+        "effort",
+        "fast",
+        "focus",
+        "heapdump",
+        "init",
+        "mcp",
+        "model",
+        "__remote-workflow",
+        "workflow-launch-exec",
+        "reload-plugins",
+        "reload-skills",
+        "rename",
+        "security-review",
+        "usage",
+        "insights",
+        "recap",
+        "goal",
+        "list-agents",
+        "team-onboarding"
+       ],
+       "terminal_slash_commands": [
+        "doctor",
+        "color",
+        "focus",
+        "reload-plugins"
+       ],
+       "apiKeySource": "ANTHROPIC_API_KEY",
+       "claude_code_version": "2.1.345",
+       "output_style": "default",
+       "agents": [
+        "claude",
+        "Explore",
+        "general-purpose",
+        "Plan",
+        "statusline-setup"
+       ],
+       "skills": [
+        "deep-research",
+        "dataviz",
+        "update-config",
+        "verify",
+        "debug",
+        "code-review",
+        "simplify",
+        "batch",
+        "fewer-permission-prompts",
+        "doctor",
+        "loop",
+        "claude-api",
+        "workflow-authoring",
+        "run",
+        "run-skill-generator",
+        "plugin-authoring"
+       ],
+       "plugins": [
+        {
+         "name": "cc-plugin-agents-md",
+         "path": "builtin",
+         "source": "cc-plugin-agents-md@builtin"
+        },
+        {
+         "name": "cc-plugin-privacy",
+         "path": "builtin",
+         "source": "cc-plugin-privacy@builtin"
+        },
+        {
+         "name": "cc-plugin-plugin-authoring",
+         "path": "builtin",
+         "source": "cc-plugin-plugin-authoring@builtin"
+        },
+        {
+         "name": "cc-plugin-verbs",
+         "path": "builtin",
+         "source": "cc-plugin-verbs@builtin"
+        }
+       ],
+       "capabilities": [
+        "interrupt_receipt_v1",
+        "interrupt_cancel_queued_v1",
+        "interrupt_send_now_v1",
+        "interrupt_requeue_taken_v1",
+        "msg_lifecycle_v1",
+        "request_marker_lists_v1",
+        "ask_user_question_unanswered_v1",
+        "lifecycle_wakeup_source_v1",
+        "sdk_mcp_tools_list_changed",
+        "sdk_mcp_manifests",
+        "mcp_read_resource_v1",
+        "mcp_tool_ui_meta_v1",
+        "ui_surface_v1",
+        "mcp_call_result_not_for_model_v1",
+        "mcp_call_soft_error_result_v1",
+        "mcp_call_check_permissions_v1",
+        "voice_call_talk_line_v1",
+        "withdrawn_files_note_v2",
+        "withdrawn_tools_v1",
+        "file_attachments_keep_existing_v1",
+        "ui_pane_widget_v1",
+        "reload_plugins_refuse_if_busy_v1",
+        "get_usage_detached_v1",
+        "rewind_replaces_restart_v1",
+        "draft_activity_no_model_request_v1",
+        "lifecycle_idle_v1",
+        "comment_images_v1"
+       ],
+       "analytics_disabled": true,
+       "product_feedback_disabled": true,
+       "served_by_anthropic": false,
+       "uuid": "a33d4ac9-8c4e-47c9-8b16-67a7b1266a09",
+       "sandbox_enabled": false,
+       "memory_paths": {
+        "auto": "/tmp/h2r/capture/question-interrupt/run1/home/.claude/projects/-tmp-h2r-capture-question-interrupt-run1-proj/memory/"
+       },
+       "original_cwd": "/tmp/h2r/capture/question-interrupt/run1/proj",
+       "additional_directories": [],
+       "messaging_socket_path": "/tmp/cc-socks/971857.sock",
+       "fast_mode_state": "off",
+       "fast_mode_disabled_reason": "sdk_opt_in_required",
+       "per_turn_effort_active": false,
+       "ultrathink_available": false,
+       "ultrathink_typed_raises": false,
+       "view_mode": "default",
+       "written_at": "2026-12-13T18:48:43.845Z"
+      },
+      {
+       "type": "system",
+       "subtype": "status",
+       "status": "requesting",
+       "session_id": "55091df7-a02b-4dd3-a9fc-6922ace6977a",
+       "uuid": "82360a7b-9e59-4cbf-873e-0452a47c79a4",
+       "written_at": "2026-12-13T18:48:43.847Z"
+      },
+      {
+       "type": "user",
+       "message": {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "Тестовое задание: задай вопрос через AskUserQuestion."
+         }
+        ]
+       },
+       "session_id": "55091df7-a02b-4dd3-a9fc-6922ace6977a",
+       "parent_tool_use_id": null,
+       "uuid": "8b7494f7-a84d-4582-9bd1-9ba93f5d5500",
+       "timestamp": "2026-12-13T18:48:43.838Z",
+       "isReplay": true
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_start",
+        "message": {
+         "id": "msg_h2r",
+         "type": "message",
+         "role": "assistant",
+         "model": "stub-model",
+         "content": [],
+         "stop_reason": null,
+         "stop_sequence": null,
+         "usage": {
+          "input_tokens": 15,
+          "output_tokens": 1
+         }
+        }
+       },
+       "session_id": "55091df7-a02b-4dd3-a9fc-6922ace6977a",
+       "parent_tool_use_id": null,
+       "uuid": "01e4f578-fa0a-41d8-8d6f-cdd391abfa4b",
+       "ttft_ms": 7,
+       "thinking_display": "updates",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+         "type": "tool_use",
+         "id": "toolu_h2r_ask",
+         "name": "AskUserQuestion",
+         "input": {}
+        }
+       },
+       "session_id": "55091df7-a02b-4dd3-a9fc-6922ace6977a",
+       "parent_tool_use_id": null,
+       "uuid": "6ab6500b-3e87-4bad-8c74-445cbd113de8",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+         "type": "input_json_delta",
+         "partial_json": "{\"questions\": [{\"question\": \"Продолжать проверку?\", \"header\": \"Проверка\", \"options\": [{\"label\": \"Да\", \"description\": \"Продолжить\"}, {\"label\": \"Нет\", \"description\": \"Остановить\"}], \"multiSelect\": false}]}"
+        }
+       },
+       "session_id": "55091df7-a02b-4dd3-a9fc-6922ace6977a",
+       "parent_tool_use_id": null,
+       "uuid": "8f2319f8-5669-4f70-a20c-11a3d597643e",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "assistant",
+       "message": {
+        "id": "msg_h2r",
+        "type": "message",
+        "role": "assistant",
+        "model": "stub-model",
+        "content": [
+         {
+          "type": "tool_use",
+          "id": "toolu_h2r_ask",
+          "name": "AskUserQuestion",
+          "input": {
+           "questions": [
+            {
+             "question": "Продолжать проверку?",
+             "header": "Проверка",
+             "options": [
+              {
+               "label": "Да",
+               "description": "Продолжить"
+              },
+              {
+               "label": "Нет",
+               "description": "Остановить"
+              }
+             ],
+             "multiSelect": false
+            }
+           ]
+          }
+         }
+        ],
+        "stop_reason": null,
+        "stop_sequence": null,
+        "usage": {
+         "input_tokens": 15,
+         "output_tokens": 1
+        },
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "session_id": "55091df7-a02b-4dd3-a9fc-6922ace6977a",
+       "uuid": "5c2afbf1-04ce-4bd5-a8ac-75bfa872940e",
+       "timestamp": "2026-12-13T18:48:43.866Z"
+      },
+      {
+       "type": "control_request",
+       "request_id": "02b9dc8f-d82c-4ad0-a3bf-28fa469d252e",
+       "request": {
+        "subtype": "can_use_tool",
+        "tool_name": "AskUserQuestion",
+        "display_name": "AskUserQuestion",
+        "input": {
+         "questions": [
+          {
+           "question": "Продолжать проверку?",
+           "header": "Проверка",
+           "options": [
+            {
+             "label": "Да",
+             "description": "Продолжить"
+            },
+            {
+             "label": "Нет",
+             "description": "Остановить"
+            }
+           ],
+           "multiSelect": false
+          }
+         ]
+        },
+        "tool_use_id": "toolu_h2r_ask",
+        "requires_user_interaction": true
+       }
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_stop",
+        "index": 0
+       },
+       "session_id": "55091df7-a02b-4dd3-a9fc-6922ace6977a",
+       "parent_tool_use_id": null,
+       "uuid": "92e9fc24-7b2e-42f5-ab2b-301efbfcaedb",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_delta",
+        "delta": {
+         "stop_reason": "tool_use",
+         "stop_sequence": null
+        },
+        "usage": {
+         "output_tokens": 20
+        }
+       },
+       "session_id": "55091df7-a02b-4dd3-a9fc-6922ace6977a",
+       "parent_tool_use_id": null,
+       "uuid": "2523a7a2-0db7-4190-8eec-8870b33e98f7",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_stop"
+       },
+       "session_id": "55091df7-a02b-4dd3-a9fc-6922ace6977a",
+       "parent_tool_use_id": null,
+       "uuid": "77d9d463-068b-4efb-9850-6f6097c8f0b4",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "control_cancel_request",
+       "request_id": "02b9dc8f-d82c-4ad0-a3bf-28fa469d252e"
+      },
+      {
+       "type": "user",
+       "message": {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "content": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.",
+          "is_error": true,
+          "tool_use_id": "toolu_h2r_ask"
+         }
+        ]
+       },
+       "parent_tool_use_id": null,
+       "session_id": "55091df7-a02b-4dd3-a9fc-6922ace6977a",
+       "uuid": "e705e73d-0922-4a9f-82be-7aede93d4fab",
+       "timestamp": "2026-12-13T18:48:46.691Z",
+       "tool_use_result": "User rejected tool use",
+       "tool_result_meta": [
+        {
+         "id": "toolu_h2r_ask",
+         "non_execution_kind": "user-rejected",
+         "call_ended": "stopped_before_run"
+        }
+       ]
+      },
+      {
+       "type": "user",
+       "message": {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "[Request interrupted by user for tool use]"
+         }
+        ]
+       },
+       "parent_tool_use_id": null,
+       "session_id": "55091df7-a02b-4dd3-a9fc-6922ace6977a",
+       "uuid": "b7c3188e-8858-475e-a729-bc84ef0342d1",
+       "timestamp": "2026-12-13T18:48:46.693Z"
+      },
+      {
+       "duration_api_ms": 18,
+       "stop_reason": "tool_use",
+       "session_id": "55091df7-a02b-4dd3-a9fc-6922ace6977a",
+       "total_cost_usd": 0.00046,
+       "usage": {
+        "input_tokens": 15,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 20,
+        "output_tokens_details": {
+         "thinking_tokens": 0
+        },
+        "server_tool_use": {
+         "web_search_requests": 0,
+         "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+         "ephemeral_1h_input_tokens": 0,
+         "ephemeral_5m_input_tokens": 0
+        },
+        "inference_geo": "",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+       },
+       "modelUsage": {
+        "stub-model": {
+         "inputTokens": 15,
+         "outputTokens": 20,
+         "cacheReadInputTokens": 0,
+         "cacheCreationInputTokens": 0,
+         "webSearchRequests": 0,
+         "costUSD": 0.00046,
+         "contextWindow": 1000000,
+         "maxOutputTokens": 32000,
+         "thinkingTokens": 0,
+         "cacheCreationEphemeral5mInputTokens": 0,
+         "cacheCreationEphemeral1hInputTokens": 0,
+         "canonicalModel": "stub-model",
+         "provider": "firstParty",
+         "costBasis": "unknown"
+        }
+       },
+       "permission_denials": [
+        {
+         "tool_name": "AskUserQuestion",
+         "tool_use_id": "toolu_h2r_ask",
+         "tool_input": {
+          "questions": [
+           {
+            "question": "Продолжать проверку?",
+            "header": "Проверка",
+            "options": [
+             {
+              "label": "Да",
+              "description": "Продолжить"
+             },
+             {
+              "label": "Нет",
+              "description": "Остановить"
+             }
+            ],
+            "multiSelect": false
+           }
+          ]
+         }
+        }
+       ],
+       "terminal_reason": "aborted_tools",
+       "fast_mode_state": "off",
+       "fast_mode_disabled_reason": "sdk_opt_in_required",
+       "subagent_stats": {
+        "spawned": 0,
+        "requested": {
+         "background": 0,
+         "foreground": 0,
+         "unset": 0
+        },
+        "started_in_background": 0,
+        "max_depth": 0,
+        "spawned_by_subagents": 0,
+        "completed": 0,
+        "failed": 0,
+        "killed": {
+         "parent": 0,
+         "user": 0,
+         "system": 0
+        },
+        "refused": {
+         "depth_limit": 0,
+         "concurrency_limit": 0,
+         "budget": 0
+        },
+        "by_type": {}
+       },
+       "safety_stops": 0,
+       "is_error": true,
+       "num_turns": 3,
+       "subtype": "error_during_execution",
+       "errors": [
+        "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"
+       ],
+       "type": "result",
+       "duration_ms": 2874,
+       "uuid": "6fd247c7-0af4-4f8a-8500-8e148eaca5b2",
+       "begun_message_ids": [
+        "msg_h2r"
+       ],
+       "queued_turn_count": 0,
+       "result_index": 0,
+       "model_usage_since_last_result": {
+        "stub-model": {
+         "inputTokens": 15,
+         "outputTokens": 20,
+         "cacheReadInputTokens": 0,
+         "cacheCreationInputTokens": 0,
+         "webSearchRequests": 0,
+         "costUSD": 0.00046,
+         "contextWindow": 1000000,
+         "maxOutputTokens": 32000,
+         "thinkingTokens": 0,
+         "cacheCreationEphemeral5mInputTokens": 0,
+         "cacheCreationEphemeral1hInputTokens": 0,
+         "canonicalModel": "stub-model",
+         "provider": "firstParty",
+         "costBasis": "unknown"
+        }
+       },
+       "written_at": "2026-12-13T18:48:46.700Z"
+      }
+     ],
+     "journal": [
+      {
+       "kind": "request",
+       "path": "/v1/messages",
+       "headers": [
+        "accept",
+        "accept-encoding",
+        "anthropic-beta",
+        "anthropic-dangerous-direct-browser-access",
+        "anthropic-version",
+        "connection",
+        "content-length",
+        "content-type",
+        "host",
+        "user-agent",
+        "x-api-key",
+        "x-app",
+        "x-claude-code-session-id",
+        "x-stainless-arch",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-package-version",
+        "x-stainless-retry-count",
+        "x-stainless-runtime",
+        "x-stainless-runtime-version",
+        "x-stainless-timeout"
+       ],
+       "body_fields": [
+        "context_management",
+        "max_tokens",
+        "messages",
+        "metadata",
+        "model",
+        "output_config",
+        "stream",
+        "system",
+        "thinking",
+        "tools"
+       ],
+       "stream": true,
+       "model": "stub-model",
+       "blocks": [
+        null
+       ]
+      },
+      {
+       "kind": "frame",
+       "event": "message_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_delta"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_stop"
+      },
+      {
+       "kind": "frame",
+       "event": "message_delta"
+      },
+      {
+       "kind": "frame",
+       "event": "message_stop"
+      },
+      {
+       "kind": "complete"
+      }
+     ]
+    },
+    {
+     "root": "/tmp/h2r/capture/question-interrupt/run2",
+     "scenario": "ask",
+     "stdoutSha256": "8155f243eb6cb489bdc1ad0685d1ead08e3152db0ae82aa9e251dfdeae207804",
+     "exitCode": 0,
+     "resultSeen": true,
+     "interruptSent": true,
+     "controlRequests": [
+      {
+       "subtype": "can_use_tool",
+       "tool_name": "AskUserQuestion",
+       "input_fields": [
+        "questions"
+       ],
+       "permission_suggestions": false
+      }
+     ],
+     "descendantsSeen": [],
+     "descendantsAliveAtExit": [],
+     "stderrLines": [
+      "[claude-code:unrecognized_model] {\"model\":\"stub-model\",\"query_source\":\"sdk\"}"
+     ],
+     "events": [
+      {
+       "type": "system",
+       "subtype": "init",
+       "cwd": "/tmp/h2r/capture/question-interrupt/run2/proj",
+       "session_id": "4364d80e-032a-4132-a520-abb197bad692",
+       "tools": [
+        "Task",
+        "AskUserQuestion",
+        "Bash",
+        "CronCreate",
+        "CronDelete",
+        "CronList",
+        "Edit",
+        "EnterPlanMode",
+        "EnterWorktree",
+        "ExitPlanMode",
+        "ExitWorktree",
+        "ListAgents",
+        "Monitor",
+        "NotebookEdit",
+        "Read",
+        "ReportFindings",
+        "ScheduleWakeup",
+        "SendMessage",
+        "Skill",
+        "TaskStop",
+        "ToolSearch",
+        "WebFetch",
+        "WebSearch",
+        "Workflow",
+        "Write"
+       ],
+       "mcp_servers": [],
+       "model": "stub-model",
+       "permissionMode": "default",
+       "slash_commands": [
+        "deep-research",
+        "dataviz",
+        "update-config",
+        "verify",
+        "debug",
+        "code-review",
+        "simplify",
+        "batch",
+        "fewer-permission-prompts",
+        "doctor",
+        "loop",
+        "claude-api",
+        "workflow-authoring",
+        "run",
+        "run-skill-generator",
+        "plugin-authoring",
+        "agents",
+        "auto-mode-setup",
+        "autocompact",
+        "clear",
+        "color",
+        "compact",
+        "config",
+        "output-style",
+        "context",
+        "effort",
+        "fast",
+        "focus",
+        "heapdump",
+        "init",
+        "mcp",
+        "model",
+        "__remote-workflow",
+        "workflow-launch-exec",
+        "reload-plugins",
+        "reload-skills",
+        "rename",
+        "security-review",
+        "usage",
+        "insights",
+        "recap",
+        "goal",
+        "list-agents",
+        "team-onboarding"
+       ],
+       "terminal_slash_commands": [
+        "doctor",
+        "color",
+        "focus",
+        "reload-plugins"
+       ],
+       "apiKeySource": "ANTHROPIC_API_KEY",
+       "claude_code_version": "2.1.345",
+       "output_style": "default",
+       "agents": [
+        "claude",
+        "Explore",
+        "general-purpose",
+        "Plan",
+        "statusline-setup"
+       ],
+       "skills": [
+        "deep-research",
+        "dataviz",
+        "update-config",
+        "verify",
+        "debug",
+        "code-review",
+        "simplify",
+        "batch",
+        "fewer-permission-prompts",
+        "doctor",
+        "loop",
+        "claude-api",
+        "workflow-authoring",
+        "run",
+        "run-skill-generator",
+        "plugin-authoring"
+       ],
+       "plugins": [
+        {
+         "name": "cc-plugin-agents-md",
+         "path": "builtin",
+         "source": "cc-plugin-agents-md@builtin"
+        },
+        {
+         "name": "cc-plugin-privacy",
+         "path": "builtin",
+         "source": "cc-plugin-privacy@builtin"
+        },
+        {
+         "name": "cc-plugin-plugin-authoring",
+         "path": "builtin",
+         "source": "cc-plugin-plugin-authoring@builtin"
+        },
+        {
+         "name": "cc-plugin-verbs",
+         "path": "builtin",
+         "source": "cc-plugin-verbs@builtin"
+        }
+       ],
+       "capabilities": [
+        "interrupt_receipt_v1",
+        "interrupt_cancel_queued_v1",
+        "interrupt_send_now_v1",
+        "interrupt_requeue_taken_v1",
+        "msg_lifecycle_v1",
+        "request_marker_lists_v1",
+        "ask_user_question_unanswered_v1",
+        "lifecycle_wakeup_source_v1",
+        "sdk_mcp_tools_list_changed",
+        "sdk_mcp_manifests",
+        "mcp_read_resource_v1",
+        "mcp_tool_ui_meta_v1",
+        "ui_surface_v1",
+        "mcp_call_result_not_for_model_v1",
+        "mcp_call_soft_error_result_v1",
+        "mcp_call_check_permissions_v1",
+        "voice_call_talk_line_v1",
+        "withdrawn_files_note_v2",
+        "withdrawn_tools_v1",
+        "file_attachments_keep_existing_v1",
+        "ui_pane_widget_v1",
+        "reload_plugins_refuse_if_busy_v1",
+        "get_usage_detached_v1",
+        "rewind_replaces_restart_v1",
+        "draft_activity_no_model_request_v1",
+        "lifecycle_idle_v1",
+        "comment_images_v1"
+       ],
+       "analytics_disabled": true,
+       "product_feedback_disabled": true,
+       "served_by_anthropic": false,
+       "uuid": "4c283962-560b-4f56-950f-674a8e606d03",
+       "sandbox_enabled": false,
+       "memory_paths": {
+        "auto": "/tmp/h2r/capture/question-interrupt/run2/home/.claude/projects/-tmp-h2r-capture-question-interrupt-run2-proj/memory/"
+       },
+       "original_cwd": "/tmp/h2r/capture/question-interrupt/run2/proj",
+       "additional_directories": [],
+       "messaging_socket_path": "/tmp/cc-socks/973938.sock",
+       "fast_mode_state": "off",
+       "fast_mode_disabled_reason": "sdk_opt_in_required",
+       "per_turn_effort_active": false,
+       "ultrathink_available": false,
+       "ultrathink_typed_raises": false,
+       "view_mode": "default",
+       "written_at": "2026-12-13T18:48:49.123Z"
+      },
+      {
+       "type": "system",
+       "subtype": "status",
+       "status": "requesting",
+       "session_id": "4364d80e-032a-4132-a520-abb197bad692",
+       "uuid": "22f8f01d-2581-4ca3-a437-7def186a4fed",
+       "written_at": "2026-12-13T18:48:49.125Z"
+      },
+      {
+       "type": "user",
+       "message": {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "Тестовое задание: задай вопрос через AskUserQuestion."
+         }
+        ]
+       },
+       "session_id": "4364d80e-032a-4132-a520-abb197bad692",
+       "parent_tool_use_id": null,
+       "uuid": "2b8c9f40-34a9-44d1-acd2-cb6d7fcda5ae",
+       "timestamp": "2026-12-13T18:48:49.116Z",
+       "isReplay": true
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_start",
+        "message": {
+         "id": "msg_h2r",
+         "type": "message",
+         "role": "assistant",
+         "model": "stub-model",
+         "content": [],
+         "stop_reason": null,
+         "stop_sequence": null,
+         "usage": {
+          "input_tokens": 15,
+          "output_tokens": 1
+         }
+        }
+       },
+       "session_id": "4364d80e-032a-4132-a520-abb197bad692",
+       "parent_tool_use_id": null,
+       "uuid": "c5ce8f2d-3f44-4ed7-8a50-844cb610f542",
+       "ttft_ms": 7,
+       "thinking_display": "updates",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+         "type": "tool_use",
+         "id": "toolu_h2r_ask",
+         "name": "AskUserQuestion",
+         "input": {}
+        }
+       },
+       "session_id": "4364d80e-032a-4132-a520-abb197bad692",
+       "parent_tool_use_id": null,
+       "uuid": "0ef68e25-5ba4-4517-bbe7-11af191654b2",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+         "type": "input_json_delta",
+         "partial_json": "{\"questions\": [{\"question\": \"Продолжать проверку?\", \"header\": \"Проверка\", \"options\": [{\"label\": \"Да\", \"description\": \"Продолжить\"}, {\"label\": \"Нет\", \"description\": \"Остановить\"}], \"multiSelect\": false}]}"
+        }
+       },
+       "session_id": "4364d80e-032a-4132-a520-abb197bad692",
+       "parent_tool_use_id": null,
+       "uuid": "1beb539a-427f-4cc5-91eb-78c064f6be13",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "assistant",
+       "message": {
+        "id": "msg_h2r",
+        "type": "message",
+        "role": "assistant",
+        "model": "stub-model",
+        "content": [
+         {
+          "type": "tool_use",
+          "id": "toolu_h2r_ask",
+          "name": "AskUserQuestion",
+          "input": {
+           "questions": [
+            {
+             "question": "Продолжать проверку?",
+             "header": "Проверка",
+             "options": [
+              {
+               "label": "Да",
+               "description": "Продолжить"
+              },
+              {
+               "label": "Нет",
+               "description": "Остановить"
+              }
+             ],
+             "multiSelect": false
+            }
+           ]
+          }
+         }
+        ],
+        "stop_reason": null,
+        "stop_sequence": null,
+        "usage": {
+         "input_tokens": 15,
+         "output_tokens": 1
+        },
+        "context_management": null
+       },
+       "parent_tool_use_id": null,
+       "session_id": "4364d80e-032a-4132-a520-abb197bad692",
+       "uuid": "78917139-9fec-4900-a7bc-e566269ef89b",
+       "timestamp": "2026-12-13T18:48:49.146Z"
+      },
+      {
+       "type": "control_request",
+       "request_id": "cf2f88ab-71d0-458d-82b9-b4604f4c5232",
+       "request": {
+        "subtype": "can_use_tool",
+        "tool_name": "AskUserQuestion",
+        "display_name": "AskUserQuestion",
+        "input": {
+         "questions": [
+          {
+           "question": "Продолжать проверку?",
+           "header": "Проверка",
+           "options": [
+            {
+             "label": "Да",
+             "description": "Продолжить"
+            },
+            {
+             "label": "Нет",
+             "description": "Остановить"
+            }
+           ],
+           "multiSelect": false
+          }
+         ]
+        },
+        "tool_use_id": "toolu_h2r_ask",
+        "requires_user_interaction": true
+       }
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "content_block_stop",
+        "index": 0
+       },
+       "session_id": "4364d80e-032a-4132-a520-abb197bad692",
+       "parent_tool_use_id": null,
+       "uuid": "b44f24fc-20da-44d8-b97d-0079a0b78a31",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_delta",
+        "delta": {
+         "stop_reason": "tool_use",
+         "stop_sequence": null
+        },
+        "usage": {
+         "output_tokens": 20
+        }
+       },
+       "session_id": "4364d80e-032a-4132-a520-abb197bad692",
+       "parent_tool_use_id": null,
+       "uuid": "ca5f17c0-7e1d-40a9-90cd-dcc9c0aa6ece",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "stream_event",
+       "event": {
+        "type": "message_stop"
+       },
+       "session_id": "4364d80e-032a-4132-a520-abb197bad692",
+       "parent_tool_use_id": null,
+       "uuid": "1b96a3d3-e89b-41de-830a-f14910488aad",
+       "api_message_id": "msg_h2r"
+      },
+      {
+       "type": "control_cancel_request",
+       "request_id": "cf2f88ab-71d0-458d-82b9-b4604f4c5232"
+      },
+      {
+       "type": "user",
+       "message": {
+        "role": "user",
+        "content": [
+         {
+          "type": "tool_result",
+          "content": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.",
+          "is_error": true,
+          "tool_use_id": "toolu_h2r_ask"
+         }
+        ]
+       },
+       "parent_tool_use_id": null,
+       "session_id": "4364d80e-032a-4132-a520-abb197bad692",
+       "uuid": "c91846a3-51e2-4789-a823-95741aa1e0c0",
+       "timestamp": "2026-12-13T18:48:51.906Z",
+       "tool_use_result": "User rejected tool use",
+       "tool_result_meta": [
+        {
+         "id": "toolu_h2r_ask",
+         "non_execution_kind": "user-rejected",
+         "call_ended": "stopped_before_run"
+        }
+       ]
+      },
+      {
+       "type": "user",
+       "message": {
+        "role": "user",
+        "content": [
+         {
+          "type": "text",
+          "text": "[Request interrupted by user for tool use]"
+         }
+        ]
+       },
+       "parent_tool_use_id": null,
+       "session_id": "4364d80e-032a-4132-a520-abb197bad692",
+       "uuid": "9d52a540-7c6d-4cf4-a4e2-71716048b19e",
+       "timestamp": "2026-12-13T18:48:51.908Z"
+      },
+      {
+       "duration_api_ms": 19,
+       "stop_reason": "tool_use",
+       "session_id": "4364d80e-032a-4132-a520-abb197bad692",
+       "total_cost_usd": 0.00046,
+       "usage": {
+        "input_tokens": 15,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 20,
+        "output_tokens_details": {
+         "thinking_tokens": 0
+        },
+        "server_tool_use": {
+         "web_search_requests": 0,
+         "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+         "ephemeral_1h_input_tokens": 0,
+         "ephemeral_5m_input_tokens": 0
+        },
+        "inference_geo": "",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+       },
+       "modelUsage": {
+        "stub-model": {
+         "inputTokens": 15,
+         "outputTokens": 20,
+         "cacheReadInputTokens": 0,
+         "cacheCreationInputTokens": 0,
+         "webSearchRequests": 0,
+         "costUSD": 0.00046,
+         "contextWindow": 1000000,
+         "maxOutputTokens": 32000,
+         "thinkingTokens": 0,
+         "cacheCreationEphemeral5mInputTokens": 0,
+         "cacheCreationEphemeral1hInputTokens": 0,
+         "canonicalModel": "stub-model",
+         "provider": "firstParty",
+         "costBasis": "unknown"
+        }
+       },
+       "permission_denials": [
+        {
+         "tool_name": "AskUserQuestion",
+         "tool_use_id": "toolu_h2r_ask",
+         "tool_input": {
+          "questions": [
+           {
+            "question": "Продолжать проверку?",
+            "header": "Проверка",
+            "options": [
+             {
+              "label": "Да",
+              "description": "Продолжить"
+             },
+             {
+              "label": "Нет",
+              "description": "Остановить"
+             }
+            ],
+            "multiSelect": false
+           }
+          ]
+         }
+        }
+       ],
+       "terminal_reason": "aborted_tools",
+       "fast_mode_state": "off",
+       "fast_mode_disabled_reason": "sdk_opt_in_required",
+       "subagent_stats": {
+        "spawned": 0,
+        "requested": {
+         "background": 0,
+         "foreground": 0,
+         "unset": 0
+        },
+        "started_in_background": 0,
+        "max_depth": 0,
+        "spawned_by_subagents": 0,
+        "completed": 0,
+        "failed": 0,
+        "killed": {
+         "parent": 0,
+         "user": 0,
+         "system": 0
+        },
+        "refused": {
+         "depth_limit": 0,
+         "concurrency_limit": 0,
+         "budget": 0
+        },
+        "by_type": {}
+       },
+       "safety_stops": 0,
+       "is_error": true,
+       "num_turns": 3,
+       "subtype": "error_during_execution",
+       "errors": [
+        "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"
+       ],
+       "type": "result",
+       "duration_ms": 2811,
+       "uuid": "9bd4636c-dd77-4c2e-81d5-4a79f5116a10",
+       "begun_message_ids": [
+        "msg_h2r"
+       ],
+       "queued_turn_count": 0,
+       "result_index": 0,
+       "model_usage_since_last_result": {
+        "stub-model": {
+         "inputTokens": 15,
+         "outputTokens": 20,
+         "cacheReadInputTokens": 0,
+         "cacheCreationInputTokens": 0,
+         "webSearchRequests": 0,
+         "costUSD": 0.00046,
+         "contextWindow": 1000000,
+         "maxOutputTokens": 32000,
+         "thinkingTokens": 0,
+         "cacheCreationEphemeral5mInputTokens": 0,
+         "cacheCreationEphemeral1hInputTokens": 0,
+         "canonicalModel": "stub-model",
+         "provider": "firstParty",
+         "costBasis": "unknown"
+        }
+       },
+       "written_at": "2026-12-13T18:48:51.914Z"
+      }
+     ],
+     "journal": [
+      {
+       "kind": "request",
+       "path": "/v1/messages",
+       "headers": [
+        "accept",
+        "accept-encoding",
+        "anthropic-beta",
+        "anthropic-dangerous-direct-browser-access",
+        "anthropic-version",
+        "connection",
+        "content-length",
+        "content-type",
+        "host",
+        "user-agent",
+        "x-api-key",
+        "x-app",
+        "x-claude-code-session-id",
+        "x-stainless-arch",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-package-version",
+        "x-stainless-retry-count",
+        "x-stainless-runtime",
+        "x-stainless-runtime-version",
+        "x-stainless-timeout"
+       ],
+       "body_fields": [
+        "context_management",
+        "max_tokens",
+        "messages",
+        "metadata",
+        "model",
+        "output_config",
+        "stream",
+        "system",
+        "thinking",
+        "tools"
+       ],
+       "stream": true,
+       "model": "stub-model",
+       "blocks": [
+        null
+       ]
+      },
+      {
+       "kind": "frame",
+       "event": "message_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_start"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_delta"
+      },
+      {
+       "kind": "frame",
+       "event": "content_block_stop"
+      },
+      {
+       "kind": "frame",
+       "event": "message_delta"
+      },
+      {
+       "kind": "frame",
+       "event": "message_stop"
+      },
+      {
+       "kind": "complete"
+      }
+     ]
+    }
+   ]
+  },
+  "resume-unknown-id": {
+   "invariant": "resume/неизвестный ID",
+   "prompt": "Тестовое задание: продолжай.",
+   "extraArgs": [
+    "--resume",
+    "00000000-0000-4000-8000-000000000000"
+   ],
+   "runs": [
+    {
+     "root": "/tmp/h2r/capture/resume-unknown-id/run1",
+     "scenario": "success",
+     "stdoutSha256": "bcf082c1fedf45c98e85c2e166337ccec3895184eab4bae0442ac752b3efc186",
+     "exitCode": 1,
+     "resultSeen": true,
+     "interruptSent": false,
+     "controlRequests": [],
+     "descendantsSeen": [],
+     "descendantsAliveAtExit": [],
+     "stderrLines": [
+      "No conversation found with session ID: 00000000-0000-4000-8000-000000000000"
+     ],
+     "events": [
+      {
+       "type": "result",
+       "subtype": "error_during_execution",
+       "duration_ms": 0,
+       "duration_api_ms": 0,
+       "is_error": true,
+       "num_turns": 0,
+       "stop_reason": null,
+       "session_id": "00000000-0000-4000-8000-000000000000",
+       "total_cost_usd": 0,
+       "usage": {
+        "output_tokens_details": {
+         "thinking_tokens": 0
+        },
+        "input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 0,
+        "server_tool_use": {
+         "web_search_requests": 0,
+         "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+         "ephemeral_1h_input_tokens": 0,
+         "ephemeral_5m_input_tokens": 0
+        },
+        "inference_geo": "",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+       },
+       "modelUsage": {},
+       "permission_denials": [],
+       "uuid": "0fc22260-aa54-4334-b26c-cdb4d8276d61",
+       "errors": [
+        "No conversation found with session ID: 00000000-0000-4000-8000-000000000000"
+       ],
+       "startup_failure_reason": "resume_target_not_found",
+       "result_index": 0
+      }
+     ],
+     "journal": []
+    },
+    {
+     "root": "/tmp/h2r/capture/resume-unknown-id/run2",
+     "scenario": "success",
+     "stdoutSha256": "f6d95b7f57ed2897d989c106d0733d9bac9a337906e367b2d50dc54c92f72b38",
+     "exitCode": 1,
+     "resultSeen": true,
+     "interruptSent": false,
+     "controlRequests": [],
+     "descendantsSeen": [],
+     "descendantsAliveAtExit": [],
+     "stderrLines": [
+      "No conversation found with session ID: 00000000-0000-4000-8000-000000000000"
+     ],
+     "events": [
+      {
+       "type": "result",
+       "subtype": "error_during_execution",
+       "duration_ms": 0,
+       "duration_api_ms": 0,
+       "is_error": true,
+       "num_turns": 0,
+       "stop_reason": null,
+       "session_id": "00000000-0000-4000-8000-000000000000",
+       "total_cost_usd": 0,
+       "usage": {
+        "output_tokens_details": {
+         "thinking_tokens": 0
+        },
+        "input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 0,
+        "server_tool_use": {
+         "web_search_requests": 0,
+         "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+         "ephemeral_1h_input_tokens": 0,
+         "ephemeral_5m_input_tokens": 0
+        },
+        "inference_geo": "",
+        "iterations": [],
+        "speed": "standard",
+        "fallback_credit": null
+       },
+       "modelUsage": {},
+       "permission_denials": [],
+       "uuid": "19144890-82c9-4907-b783-35bcc53017cf",
+       "errors": [
+        "No conversation found with session ID: 00000000-0000-4000-8000-000000000000"
+       ],
+       "startup_failure_reason": "resume_target_not_found",
+       "result_index": 0
+      }
+     ],
+     "journal": []
+    }
+   ]
+  }
+ },
+ "matrix": {
+  "source": "§5 заметки «Сменные харнессы CCS — исследование и план пилота Qwen Code и OpenCode V2» (12 пунктов)",
+  "points": [
+   {
+    "id": 1,
+    "title": "Старт, завершение, аварийный выход, очистка дочерних процессов",
+    "status": "не проверено",
+    "evidence": "cases/*: system/init и result во всех 8 прогонах; коды выхода 0 (7 прогонов) и 1 (resume-unknown); descendantsAliveAtExit=[] везде",
+    "gap": "аварийный выход (SIGKILL/авария) и уборка потомков при нём не снимались — это H5T и живое наблюдение H2B",
+    "h5t": "H5T §5.1 × Claude Code 2.1.345"
+   },
+   {
+    "id": 2,
+    "title": "Поток текста и частичные события без дублирования, обрыв потока и корректный финал",
+    "status": "пройдено",
+    "evidence": "cases/delta-total: 6 stream_event, один TextDeltaMessage; cases/result-eof: обрыв без message_stop → system/api_retry → повтор → один result, дублей нет",
+    "gap": null,
+    "h5t": "H5T §5.2 × Claude Code 2.1.345"
+   },
+   {
+    "id": 3,
+    "title": "MCP: обнаружение, аргументы, результат, ошибка, параллельные вызовы и карточки в ленте",
+    "status": "не проверено",
+    "evidence": "system/init.mcp_servers=[] — MCP в эталонных прогонах не подключался",
+    "gap": "нужен сценарий MCP (H2B/H5T); в H2R MCP не поднимался",
+    "h5t": "H5T §5.3 × Claude Code 2.1.345"
+   },
+   {
+    "id": 4,
+    "title": "Разрешить один раз, отказать, дождаться тайм-аута; запрещённое действие не выполняется, в том числе после повторного подключения",
+    "status": "не проверено",
+    "evidence": "cases/question-interrupt: can_use_tool(AskUserQuestion) → control_cancel_request; разрешение, отказ и тайм-аут не снимались",
+    "gap": "сценарий разрешения/отказа/тайм-аута — H5T",
+    "h5t": "H5T §5.4 × Claude Code 2.1.345"
+   },
+   {
+    "id": 5,
+    "title": "Вопрос с вариантами, ответ человека, отмена и возврат к работе",
+    "status": "не проверено",
+    "evidence": "cases/question-interrupt: вопрос AskUserQuestion дошёл control_request, отмена — control_cancel_request",
+    "gap": "ответ человека и возврат к работе не снимались",
+    "h5t": "H5T §5.5 × Claude Code 2.1.345"
+   },
+   {
+    "id": 6,
+    "title": "Прерывание на генерации, на инструменте и при ожидании разрешения",
+    "status": "не проверено",
+    "evidence": "cases/question-interrupt: прерывание при ожидании разрешения (SIGINT → control_cancel_request → result error_during_execution)",
+    "gap": "прерывание на генерации и на инструменте не снималось",
+    "h5t": "H5T §5.6 × Claude Code 2.1.345"
+   },
+   {
+    "id": 7,
+    "title": "Уточнение в текущий ход против очереди следующего хода, доставка ровно один раз",
+    "status": "не проверено",
+    "evidence": "ни одна трасса не подаёт второе сообщение в идущий ход",
+    "gap": "сценарий очереди и уточнения — H5T",
+    "h5t": "H5T §5.7 × Claude Code 2.1.345"
+   },
+   {
+    "id": 8,
+    "title": "Resume после перезапуска, неизвестный ID, отсутствие смешения истории между пользователями, проектами и персонами",
+    "status": "не проверено",
+    "evidence": "cases/resume-unknown-id: «No conversation found with session ID» → result error_during_execution + ErrorMessage(ResumeTranscriptMissing), exit=1",
+    "gap": "resume после перезапуска и изоляция истории между пользователями/проектами/персонами не снимались",
+    "h5t": "H5T §5.8 × Claude Code 2.1.345"
+   },
+   {
+    "id": 9,
+    "title": "Субагенты и параллельная работа с ограниченными правами; Skills, Hooks, инструкции проекта и память",
+    "status": "не проверено",
+    "evidence": "system/init перечисляет tools/skills/agents; запусков субагентов и Skill в трассах нет",
+    "gap": "сценарии субагента, Skills, Hooks и памяти — H5T",
+    "h5t": "H5T §5.9 × Claude Code 2.1.345"
+   },
+   {
+    "id": 10,
+    "title": "Сжатие длинной беседы: контрольные факты, порядок tool_use/tool_result, отсутствие повторного действия",
+    "status": "не проверено",
+    "evidence": "ни один прогон не сжимал контекст: compact_boundary в трассах отсутствует",
+    "gap": "сжатие — отдельный сценарий H5T",
+    "h5t": "H5T §5.10 × Claude Code 2.1.345"
+   },
+   {
+    "id": 11,
+    "title": "Смена модели, несовместимый effort, отказ провайдера, сверка маршрута главного агента, субагентов и сжатия",
+    "status": "не проверено",
+    "evidence": "cases/result-eof: обрыв провайдера → system/api_retry (attempt 1, max_retries 10) → повтор; отказ провайдера виден частично",
+    "gap": "смена модели, effort и маршрут субагентов/сжатия не проверялись",
+    "h5t": "H5T §5.11 × Claude Code 2.1.345"
+   },
+   {
+    "id": 12,
+    "title": "Токены, кэш, стоимость, ошибки и служебные запросы: сверка счётчиков с контрольным журналом; недоступное значение не считать нулём",
+    "status": "не проверено",
+    "evidence": "BaselineCounters: usage 12/7 и modelUsage сходятся с кадрами журнала (1 запрос, 6 кадров); resume-unknown: num_turns=0, usage нулевой — это действительный ноль; unknown-usage H2B даёт UsageUnknown/null, не 0",
+    "gap": "кэш (cache_read/creation) и служебные запросы (updates/analytics) живьём не наблюдались — H5T/H6M",
+    "h5t": "H5T §5.12 × Claude Code 2.1.345"
+   }
+  ]
+ },
+ "claudeCodeProfile": {
+  "source": "§3–4 заметки «ХАРН — аудит исходящих соединений и работа Qwen Code без входа в Claude»",
+  "rule": "наблюдение отсутствует → статус только «не проверено»/«заблокировано»; отсутствие режима или наблюдения успехом не считается",
+  "scenarios": [
+   {
+    "id": "cold-start-idle",
+    "title": "Холодный запуск и простой",
+    "default": "Продукт по умолчанию тянет обновления, каталог плагинов и телеметрию (документировано).",
+    "privateMode": "--bare/CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1/DISABLE_TELEMETRY=1; init: analytics_disabled=true, product_feedback_disabled=true.",
+    "observed": true,
+    "status": "пройдено",
+    "evidence": "cases/*/system/init: version 2.1.345, analytics_disabled=true; до первого сообщения запросов к модели нет (journal)",
+    "gap": null
+   },
+   {
+    "id": "request",
+    "title": "Запрос",
+    "default": "Один POST /v1/messages на вызов модели (документировано).",
+    "privateMode": "Тот же путь к локальной заглушке; ANTHROPIC_BASE_URL → 127.0.0.1.",
+    "observed": true,
+    "status": "пройдено",
+    "evidence": "cases/delta-total и cases/result-eof: journal — только /v1/messages, 1 и 2 запроса соответственно",
+    "gap": null
+   },
+   {
+    "id": "mcp",
+    "title": "MCP",
+    "default": "MCP-серверы проекта подключаются по конфигу (документировано).",
+    "privateMode": "--strict-mcp-config; в прогоне mcp_servers=[].",
+    "observed": false,
+    "status": "не проверено",
+    "evidence": "system/init.mcp_servers=[]",
+    "gap": "MCP в H2R не подключался; содержимое неизвестно, успехом не засчитано"
+   },
+   {
+    "id": "skills",
+    "title": "Skills",
+    "default": "Skills доступны автоматически (документировано).",
+    "privateMode": "Skills перечислены в init, но не вызывались.",
+    "observed": false,
+    "status": "не проверено",
+    "evidence": "system/init.skills",
+    "gap": "вызов Skill не снимался"
+   },
+   {
+    "id": "subagent",
+    "title": "Субагент",
+    "default": "Субагенты запускаются инструментом Task (документировано).",
+    "privateMode": "Запусков нет.",
+    "observed": false,
+    "status": "не проверено",
+    "evidence": "system/init.agents",
+    "gap": "запуск субагента не снимался"
+   },
+   {
+    "id": "compression",
+    "title": "Сжатие",
+    "default": "Автосжатие контекста (документировано).",
+    "privateMode": "Порог не достигался.",
+    "observed": false,
+    "status": "не проверено",
+    "evidence": "compact_boundary отсутствует",
+    "gap": "сжатие не снималось"
+   },
+   {
+    "id": "failure",
+    "title": "Сбой",
+    "default": "Повтор при обрыве потока (документировано).",
+    "privateMode": "system/api_retry с attempt=1/max_retries=10, затем повтор.",
+    "observed": true,
+    "status": "пройдено",
+    "evidence": "cases/result-eof",
+    "gap": null
+   },
+   {
+    "id": "termination-resume",
+    "title": "Завершение/возобновление",
+    "default": "--resume продолжает разговор; неизвестный ID — ошибка (документировано).",
+    "privateMode": "Неизвестный ID: No conversation found, exit=1; успешный resume не снимался.",
+    "observed": false,
+    "status": "не проверено",
+    "evidence": "cases/resume-unknown-id",
+    "gap": "успешное возобновление после перезапуска не снималось"
+   }
+  ],
+  "classifications": [
+   {
+    "id": "auth",
+    "title": "Авторизация",
+    "default": "OAuth подписки/вход claude.ai (документировано).",
+    "privateMode": "ANTHROPIC_API_KEY; OAuth и keychain не читаются (--bare).",
+    "observed": true,
+    "status": "пройдено",
+    "evidence": "system/init.apiKeySource=ANTHROPIC_API_KEY"
+   },
+   {
+    "id": "updates",
+    "title": "Обновления",
+    "default": "Проверка обновлений (документировано).",
+    "privateMode": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1.",
+    "observed": false,
+    "status": "не проверено",
+    "evidence": "в journal только /v1/messages; внешние попытки не наблюдались — netns блокирует, состав неизвестен"
+   },
+   {
+    "id": "catalogs",
+    "title": "Каталоги/плагины",
+    "default": "Каталог плагинов (документировано).",
+    "privateMode": "plugins=[]; сеть изолирована.",
+    "observed": false,
+    "status": "не проверено",
+    "evidence": "system/init.plugins=[]; запросов каталога нет, но отсутствие наблюдения не успех"
+   },
+   {
+    "id": "analytics",
+    "title": "Аналитика",
+    "default": "Телеметрия/аналитика по умолчанию (документировано).",
+    "privateMode": "DISABLE_TELEMETRY=1, analytics_disabled=true.",
+    "observed": true,
+    "status": "не проверено",
+    "evidence": "флаг analytics_disabled=true виден в init; живые попытки не наблюдались"
+   },
+   {
+    "id": "error-reports",
+    "title": "Отчёты об ошибках",
+    "default": "Отчёты об ошибках (документировано).",
+    "privateMode": "product_feedback_disabled=true.",
+    "observed": false,
+    "status": "не проверено",
+    "evidence": "флаг виден, внешние попытки не наблюдались"
+   },
+   {
+    "id": "user-network-tools",
+    "title": "Пользовательские сетевые инструменты",
+    "default": "WebFetch/WebSearch доступны агенту (документировано).",
+    "privateMode": "В трассах не вызывались.",
+    "observed": false,
+    "status": "не проверено",
+    "evidence": "system/init.tools содержит WebFetch/WebSearch; вызовов нет"
+   }
+  ],
+  "destinations": {
+   "observed": "только 127.0.0.1:<port> (локальная SSE-заглушка): попытки и успехи по кейсам — в journal каждого прогона",
+   "external": "внешние попытки не наблюдались: сеть изолирована network namespace, внешнего маршрута нет; состав заблокированного неизвестен и успехом не засчитан"
+  }
+ }
+}

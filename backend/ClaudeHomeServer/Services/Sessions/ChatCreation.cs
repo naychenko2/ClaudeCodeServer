@@ -89,6 +89,12 @@ public sealed class ChatCreation
             || !_sessions.TryGetValue(sessionId, out var entry))
             throw new KeyNotFoundException("Чат не найден");
 
+        // Граница родного состояния (H2D): ветвление читает родной транскрипт, режет префикс
+        // и копирует его. Движок пилот операцию не поддерживает — честный отказ ДО всякого
+        // чтения (истории и транскрипта) и до создания чата-преемника: новый чат не родится.
+        // Эталонный движок (привязки нет) — путь прежний.
+        _store.EnsureNativeScope(source, NativeOperation.Branch, source.ClaudeSessionId, ownerId);
+
         // §9.1 — идёт ход или живут фоновые агенты (копируем файл, в который пишет CLI)
         if (SessionStore.HasTurnInFlight(entry))
             throw new InvalidOperationException(
@@ -386,15 +392,26 @@ public sealed class ChatCreation
     // зовётся (И2′: поставщик урока — ровно записанный у предмета, ребёнок не переезжает между
     // аккаунтами молча) — как в CreateChatAsync ниже. Ставит их единственная точка создания
     // урока — POST /api/child/spaces/{space}/chat.
+    // harnessKey (H2D): ключ движка, за которым чат закрепится при создании. null/пусто/
+    // "claude-code" — эталонный движок (привязки нет, путь прежний); пилотные ключи
+    // (qwen-code/opencode-v2) проходят общий допуск создания и восстановления
+    // (SessionStore.AdmitHarness) ДО побочных эффектов: без допуска — ни сессии, ни записи.
+    // Входы REST/MCP, подающие выбор в фабрику, — H5B; внутренние вызовы ключ не подают.
     internal async Task<Session> CreateAsync(string projectId, ClaudeMode mode,
         string? resumeSessionId = null, string? name = null, string? model = null, string? agentName = null,
         string? effort = null, string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? createdByUserId = null, string? privateToUserId = null,
         string? childSpace = null, string? childSubject = null, string? providerKey = null,
-        bool inheritPair = false, string? sessionId = null, string? personaRouteModel = null)
+        bool inheritPair = false, string? sessionId = null, string? personaRouteModel = null,
+        string? harnessKey = null)
     {
         var project = _projects.GetById(projectId)
             ?? throw new KeyNotFoundException($"Проект не найден: {projectId}");
+
+        // Допуск движка (H2D): общий предикат создания и восстановления — до создания сессии
+        // и до запуска процесса (порядок: допуск до диска). Владелец допуска — владелец
+        // проекта: override флага alternate-harnesses per-user уточнит H5B вместе с входом.
+        _store.AdmitHarness(project.OwnerId, harnessKey, resumeSessionId);
 
         // B3: явный выбор модели/поставщика спрашивает предикат допуска B1 ДО побочных
         // эффектов — сессия не создаётся, процесс не стартует (REST → 400, chats_create →
@@ -463,6 +480,10 @@ public sealed class ChatCreation
             // Метка детского урока (Б9b) — до старта: её читает И1-бис в StartNewSessionAsync
             ChildSpace = childSpace,
             ChildSubject = childSubject,
+            // Привязка движка (H2D): пилот — с областью (владелец/проект/корень/персона),
+            // эталон — null. Допуск выше уже проверил ключ; ClaudeSessionId не перезаписывается.
+            HarnessBinding = MakeHarnessBinding(project.OwnerId, projectId, project.RootPath,
+                personaId, harnessKey),
         };
 
         await _process.StartNewSessionAsync(session, project.RootPath, project.SystemPrompt,
@@ -472,12 +493,20 @@ public sealed class ChatCreation
 
     // Создание чата вне проекта: рабочая папка — {домашняя папка владельца}/Chats,
     // системный промпт — только встроенная часть (rawSystemPrompt=null), без проектных правил.
+    // harnessKey — ключ движка (H2D): допуск и привязка те же, что у CreateAsync
+    // (см. комментарий там); входы REST/MCP — H5B.
     internal async Task<Session> CreateChatAsync(string ownerId, ClaudeMode mode,
         string? resumeSessionId = null, string? name = null, string? model = null, string? effort = null,
         string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? childSpace = null, string? providerKey = null,
-        bool inheritPair = false, string? childSubject = null, string? personaRouteModel = null)
+        bool inheritPair = false, string? childSubject = null, string? personaRouteModel = null,
+        string? harnessKey = null)
     {
+        // Допуск движка (H2D): общий предикат создания и восстановления — до любой записи
+        // (порядок: допуск до диска). Делегирование проектной персоне ниже передаёт ключ
+        // дальше: CreateAsync спросит допуск ещё раз по владельцу своего проекта (идемпотентно).
+        _store.AdmitHarness(ownerId, harnessKey, resumeSessionId);
+
         // И-6 (W3-B4a): проектная персона не создаёт чат ВНЕ своего проекта. Эта фабрика —
         // «чат вне проекта», и через неё идут POST /api/chats и MCP chats_create с personaId:
         // без сверки проектная персона молча получала чат с ProjectId = null и теряла вместе
@@ -502,7 +531,7 @@ public sealed class ChatCreation
             return await CreateAsync(ownProjectId, mode, resumeSessionId, name, model,
                 effort: effort, personaId: personaId, taskExecution: taskExecution, taskId: taskId,
                 onboardingKind: onboardingKind, childSpace: childSpace, providerKey: providerKey,
-                childSubject: childSubject, personaRouteModel: personaRouteModel);
+                childSubject: childSubject, personaRouteModel: personaRouteModel, harnessKey: harnessKey);
         }
 
         var rootPath = _route.ResolveChatRoot(ownerId);
@@ -538,6 +567,9 @@ public sealed class ChatCreation
             // Пространство детского чата — тоже до старта: гейты И1-бис/И3 читают его при сборке хода
             ChildSpace = childSpace,
             ChildSubject = childSubject,
+            // Привязка движка (H2D): чат вне проекта — корень в области не пишем (null:
+            // корень {дом}/Chats стабилен на владельца), область ограничена владельцем и персоной.
+            HarnessBinding = MakeHarnessBinding(ownerId, null, null, personaId, harnessKey),
         };
 
         await _process.StartNewSessionAsync(session, rootPath, rawSystemPrompt: null, permissionRules: null);
@@ -552,14 +584,21 @@ public sealed class ChatCreation
     // inheritPair (круг 3, Blocker 2): точная пара ИСТОЧНИКА (model/providerKey) — для ветвления
     // преемника. Корень профиля процесса резолвится при старте и позже не исправляется, поэтому
     // персональный преемник обязан стартоваться парой источника, а не парой персоны.
+    // harnessKey — ключ движка (H2D): допуск и привязка те же, что у CreateAsync
+    // (см. комментарий там); входы REST/MCP — H5B.
     internal async Task<Session> CreatePersonaChatAsync(string ownerId, string personaId,
         ClaudeMode mode, string? resumeSessionId = null, string? name = null,
         string? contextProjectId = null, string? automationRuleId = null,
         string? createdByUserId = null, string? privateToUserId = null,
-        string? model = null, string? providerKey = null, bool inheritPair = false)
+        string? model = null, string? providerKey = null, bool inheritPair = false,
+        string? harnessKey = null)
     {
         var persona = _personaLayer.ResolvePersona(personaId, ownerId)
             ?? throw new KeyNotFoundException($"Персона не найдена: {personaId}");
+
+        // Допуск движка (H2D): общий предикат создания и восстановления — до создания чата
+        // (порядок: допуск до диска).
+        _store.AdmitHarness(ownerId, harnessKey, resumeSessionId);
 
         // И-6 (W3-B4a, разрез §3.1): проектная персона никогда не создаёт чат вне своего проекта.
         // Проект чужого владельца (или уже удалённый) — отказ, а не тихий фолбэк в чат вне проекта:
@@ -631,6 +670,9 @@ public sealed class ChatCreation
                 // Приватный чат с рождения исключён из «Истории решений» (W4-B1a): тот же смысл,
                 // что у тумблера (ChatVisibility.cs:115)
                 ExcludeFromDossiers = privateToUserId is not null,
+                // Привязка движка (H2D): корень области — корень проекта (каноническая форма).
+                HarnessBinding = MakeHarnessBinding(ownerId, project.Id, project.RootPath,
+                    personaId, harnessKey),
             };
             await _process.StartNewSessionAsync(projectSession, project.RootPath, project.SystemPrompt,
                 () => _projects.GetById(project.Id)?.PermissionRules
@@ -651,9 +693,43 @@ public sealed class ChatCreation
             Provider = successorProvider,
             Effort = personaRoute.Effort,
             AutomationRuleId = automationRuleId,
+            // Привязка движка (H2D): чат вне проекта — корень в области не пишем (null).
+            HarnessBinding = MakeHarnessBinding(ownerId, null, null, personaId, harnessKey),
         };
         await _process.StartNewSessionAsync(session, rootPath, rawSystemPrompt: null, permissionRules: null);
         return session;
+    }
+
+    // Привязка свежего чата (H2D): движок пилот — привязка с областью (владелец, проект,
+    // канонический корень, персона), версия 1, попытка 0; родной ID выдаёт движок на первом
+    // ходу и перевязывается SessionStore.TryBindHarness. Порядок: допуск до диска —
+    // AdmitHarness отработал ДО вызова этого хелпера. Эталонный движок (null/пусто/
+    // claude-code) — привязки нет: отсутствие = claude-code, как у старых записей.
+    // Групповой чат и чаты-исполнители в первой волне остаются на эталонном движке: ключ
+    // им не подаётся (разрез ХАРН-1 §3).
+    // Корень области — КОРЕНЬ ПРОЕКТА (Canonical(project.RootPath)) и ЭТА ЖЕ формула читается
+    // гейтом запуска обратно (TurnLaunchContextFactory.Compose → HarnessLaunchScope.RootPath →
+    // RefuseLaunch): эффективный корень хода (WorktreePath ?? root) якорем НЕ является —
+    // подвязка worktree не меняет область и не перевязывает привязку (D-H2E, вердикт C-H2E
+    // блокер 2: расхождение формул отклоняло каждый запуск пилота с worktree).
+    private static SessionHarnessBinding? MakeHarnessBinding(string? ownerId, string? projectId,
+        string? rootPath, string? personaId, string? harnessKey)
+    {
+        var key = harnessKey?.Trim();
+        if (string.IsNullOrEmpty(key)
+            || string.Equals(key, Llm.HarnessContract.ClaudeCode, StringComparison.Ordinal))
+            return null;
+        return new SessionHarnessBinding
+        {
+            HarnessKey = key,
+            OwnerId = ownerId,
+            ProjectId = projectId,
+            RootPath = string.IsNullOrWhiteSpace(rootPath) ? null : SafePath.Canonical(rootPath),
+            PersonaId = string.IsNullOrWhiteSpace(personaId) ? null : personaId,
+            Attempt = 0,
+            Version = 1,
+            BoundAtUtc = DateTime.UtcNow,
+        };
     }
 
     // Создание группового чата (флаг persona-group-chats): 2-8 персоны владельца,

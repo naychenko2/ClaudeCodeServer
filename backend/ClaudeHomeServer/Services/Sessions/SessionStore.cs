@@ -109,6 +109,16 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
     // когда режим выключат и ссылок не останется.
     private readonly ConcurrentDictionary<string, object> _teamLocks = new();
 
+    // Лок-словарь по чату для привязки движка (H2D): два параллельных ответа с родными ID
+    // (TryBindHarness) сериализуются по чату в общем сторе — тот же приём, что у _teamLocks.
+    private readonly ConcurrentDictionary<string, object> _harnessLocks = new();
+
+    // Гейт доступности харнессов (флаг alternate-harnesses, H2D): (ownerId, ключ движка) →
+    // доступен. null — флаг ВЫКЛЮЧЕН (умолчание): пилоты отклоняются явным отказом
+    // (AdmitHarness/TryBindHarness). Боевая проводка (IFeatureFlagGate/FeatureFlagService
+    // по override'ам юзера) — H5B; сеттер — тестовый шов, тем же приёмом, что TaskLookup.
+    internal IFeatureFlagGate? HarnessGate { get; set; }
+
     public SessionStore(IConfiguration config, ProjectManager projects, ISessionBroadcaster broadcaster,
         ILogger<SessionStore> log, ITaskLookup? taskLookup = null)
     {
@@ -226,6 +236,13 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
         var anyLiveOrphaned = false;
         foreach (var session in list)
         {
+            // Проверка привязки движка (H2D) — первой строкой цикла, до всяких миграций
+            // статусов: без ключа — claude-code (запись не тронута: ClaudeSessionId, история
+            // data/sessions/{csid} и UpdatedAt остаются как записаны); неизвестный непустой
+            // ключ — явная ошибка (fail-closed: тихая подмена чата пилота эталоном подняла бы
+            // чужую историю через чужую реализацию). Известный пилотный ключ читается и при
+            // выключенном флаге — отзыв флага сохраняет историю (повторный допуск запуска — H2E).
+            ValidateHarnessBinding(session);
             // Процесс умер при рестарте — "живые" статусы переводим в orphaned.
             // Одно исключение: пустой новорождённый чат (Starting без следов активности,
             // SessionLiveness.HasContentEvidence) — хода никогда не было, обрывать нечего.
@@ -1303,4 +1320,257 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
             return true;
         });
     }
+
+    // --- Движок и родная история (H2D, фича «Сменные харнессы CCS») ---
+
+    // Эффективный движок чата: ключ привязки, иначе эталонный claude-code. Единая точка
+    // толкования «привязки нет» (Load/TryBindHarness/EnsureNativeScope и пути) — не по
+    // каждому вызывающему со своей формулировкой.
+    internal static string EffectiveHarnessKey(Session s)
+    {
+        var key = s.HarnessBinding?.HarnessKey?.Trim();
+        return string.IsNullOrEmpty(key) ? HarnessContract.ClaudeCode : key;
+    }
+
+    // Общий допуск создания и восстановления движка (H2D): единый предикат для создания чата
+    // (фабрики ChatCreation — допуск ДО диска: без допуска нет сессии и частичной записи)
+    // и привязки родного ID (TryBindHarness); повторный допуск запуска — H2E (вне шага).
+    // null/пусто/claude-code — эталонный движок: допуск без гейта (новые чаты на Claude
+    // доступны, старые чаты сохраняют движок). Известный пилотный ключ — нужен гейт: флаг
+    // alternate-harnesses (HarnessGate проводит H5B; нет гейта — выключен по умолчанию,
+    // явный отказ). Неизвестный ключ — ошибка: незаметной подмены не будет. Пилот не
+    // принимает resumeSessionId: родной ID claude-code не должен садиться в ClaudeSessionId
+    // пилотного чата (без перезаписи — события идут в прежнюю историю CCS); возврат на
+    // эталонный движок — новый чат или продолжение claude-чата, не замена движка.
+    internal void AdmitHarness(string? ownerId, string? harnessKey, string? resumeSessionId = null)
+    {
+        var key = harnessKey?.Trim();
+        if (string.IsNullOrEmpty(key)
+            || string.Equals(key, HarnessContract.ClaudeCode, StringComparison.Ordinal)) return;
+        if (!HarnessContract.IsKnown(key))
+            throw new InvalidOperationException(
+                $"Неизвестный движок «{key}»: допуск только у "
+                + $"{HarnessContract.ClaudeCode}, {HarnessContract.QwenCode}, {HarnessContract.OpenCodeV2}");
+        if (!string.IsNullOrEmpty(resumeSessionId))
+            throw new InvalidOperationException(
+                $"Движок «{key}» не восстанавливает чат по resumeSessionId: возврат на эталонный "
+                + "движок — новый чат или продолжение claude-чата, а не замена движка у существующего");
+        if (HarnessGate?.IsEnabled(ownerId ?? "", FeatureFlagKeys.AlternateHarnesses) != true)
+            throw new InvalidOperationException(
+                $"Движок «{key}» недоступен: флаг alternate-harnesses выключен (умолчание)");
+    }
+
+    // Проверка привязки при загрузке sessions.json (Load, первой строкой цикла): пустой
+    // ключ (отсутствует/пробелы) равен отсутствию привязки — эталонный движок, запись
+    // не тронута; известный ключ читается при любом состоянии флага (отзыв флага сохраняет
+    // историю); неизвестный непустой — явная ошибка с именем чата и ключа.
+    private static void ValidateHarnessBinding(Session s)
+    {
+        var key = s.HarnessBinding?.HarnessKey?.Trim();
+        if (string.IsNullOrEmpty(key)
+            || string.Equals(key, HarnessContract.ClaudeCode, StringComparison.Ordinal)) return;
+        if (!HarnessContract.IsKnown(key))
+            throw new InvalidOperationException(
+                $"sessions.json: чат {s.Id} — неизвестный ключ движка «{s.HarnessBinding!.HarnessKey}» в привязке "
+                + $"(допуск только у {HarnessContract.ClaudeCode}, {HarnessContract.QwenCode}, "
+                + $"{HarnessContract.OpenCodeV2})");
+    }
+
+    // Канонический корень для области привязки — КОРЕНЬ ПРОЕКТА, ЕДИНАЯ формула на всех
+    // точках: запись при создании (ChatCreation.MakeHarnessBinding), запись при перевязке
+    // (TryBindHarness ниже) и обе сверки (EnsureNativeScope здесь, RefuseLaunch в гейте
+    // запуска). WorktreePath (рабочая копия внутри проекта, EffectiveRoot) якорем НЕ
+    // является: подвязка/снятие worktree двигает рабочую папку хода, но не область
+    // привязки (D-H2E, вердикт C-D-H2E BLOCKER: формула EffectiveRoot перезаписывала
+    // binding.RootPath worktree-корнем при первой перевязке, и следующий запуск
+    // отклонялся «рабочий корень: перенос или симлинк»). Развёрнут в конечную цель
+    // (SafePath.Canonical — разыменование символьных ссылок, тот же примитив, что у
+    // гейта запуска): подмена корня симлинком или перенос корня меняют каноническую
+    // форму — рассогласование области, отказ.
+    // null — чат вне проекта (корень {домашняя папка владельца}/Chats стабилен на владельца) либо проект/
+    // корень не резолвятся: тогда сверка корня не выполняется, область ограничена
+    // владельцем/проектом/персоной.
+    private string? CanonicalNativeRoot(Session s)
+    {
+        if (s.ProjectId is null) return null;
+        var root = _projects.GetById(s.ProjectId)?.RootPath;
+        return string.IsNullOrWhiteSpace(root) ? null : SafePath.Canonical(root);
+    }
+
+    // Привязка родного ID (H2D): запись сериализуется по чату в общем сторе (_harnessLocks);
+    // старый ответ сверяется по попытке и версии — attempt ниже сохранённой (поздний кадр
+    // прежней попытки), версия ≠ ожидаемой (параллельная перевязка ушла вперёд) — конфликт:
+    // запись НЕ меняется (возврат false). Смена движка у существующего чата и привязка
+    // пилота к чату с готовой родной историей claude отклоняются: возврат — новый чат.
+    // Допуск (флаг/белый список ID) — ДО записи: при выключенном флаге новых привязок нет,
+    // а существующие сохраняются (отзыв флага не удаляет историю). Область (владелец/
+    // проект/корень/персона) берётся из самого чата, а не из вызова: привязку нельзя
+    // подделать снаружи. ClaudeSessionId не пишется никогда — родной ID пилота живёт
+    // только в привязке.
+    // Возврат: true — привязано (или идемпотентный повтор того же ответа); false —
+    // конфликт/старый ответ/неизвестный чат.
+    internal bool TryBindHarness(string sessionId, string harnessKey, string? nativeSessionId,
+        int attempt, int expectedVersion)
+    {
+        var key = harnessKey?.Trim();
+        if (string.IsNullOrEmpty(key)
+            || string.Equals(key, HarnessContract.ClaudeCode, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                "Эталонный движок не привязывается: чату claude-code привязка не нужна "
+                + "(отсутствие привязки = claude-code)");
+        if (!HarnessContract.IsKnown(key))
+            throw new InvalidOperationException(
+                $"Неизвестный движок «{harnessKey}»: допуск только у {HarnessContract.ClaudeCode}, "
+                + $"{HarnessContract.QwenCode}, {HarnessContract.OpenCodeV2}");
+        // Лимиты (контракт соседей H2D): родной ID участвует в построении путей (имя файла
+        // транскрипта) — на него действует старый белый список ID Claude (SessionIdGuard).
+        if (nativeSessionId is not null && !SessionIdGuard.IsSafe(nativeSessionId))
+            throw new InvalidOperationException(
+                $"Родной ID «{nativeSessionId}» не проходит белый список: разрешены буквы, "
+                + "цифры, дефис и подчёркивание, до 128 символов");
+
+        if (!Sessions.TryGetValue(sessionId, out var probe)) return false;
+        // Допуск до диска: гейт спрашивается по владельцу чата.
+        AdmitHarness(ResolveOwnerId(probe.Info), key);
+
+        var lockObj = _harnessLocks.GetOrAdd(sessionId, _ => new object());
+        lock (lockObj)
+        {
+            if (!Sessions.TryGetValue(sessionId, out var entry)) return false;
+            var s = entry.Info;
+            var current = s.HarnessBinding;
+            // Смена движка у существующего чата — не привязка, а замена: отказ (возврат
+            // на эталон — новый чат, не переключение движка под готовой историей).
+            if (current is not null && !string.Equals(current.HarnessKey, key, StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    $"Движок чата не меняется: чат уже привязан к движку «{current.HarnessKey}», "
+                    + "замена движка у существующего чата не предусмотрена");
+            // Привязка пилота к чату с готовой родной историей claude-code — та же замена
+            // движка под чужой историей: ClaudeSessionId есть, привязки нет.
+            if (current is null && s.ClaudeSessionId is not null)
+                throw new InvalidOperationException(
+                    $"У чата уже есть родная история claude-code (ClaudeSessionId) — привязка движка "
+                    + $"«{key}» была бы заменой движка под готовой историей; возврат — новый чат");
+            // Старый ответ: попытка ниже сохранённой — поздний кадр прежней попытки.
+            if (current is not null && attempt < current.Attempt) return false;
+            // Конфликт: версия ушла вперёд со снимка-ответа.
+            if (current is not null && current.Version != expectedVersion) return false;
+            // Идемпотентный повтор того же ответа — запись не тронута (версия не растёт
+            // от сетевого ретрая).
+            if (current is not null && current.Attempt == attempt
+                && current.HarnessKey == key && current.NativeSessionId == nativeSessionId)
+                return true;
+            s.HarnessBinding = new SessionHarnessBinding
+            {
+                HarnessKey = key,
+                NativeSessionId = nativeSessionId,
+                OwnerId = ResolveOwnerId(s),
+                ProjectId = s.ProjectId,
+                RootPath = CanonicalNativeRoot(s),
+                PersonaId = s.PersonaId,
+                Attempt = attempt,
+                Version = (current?.Version ?? 0) + 1,
+                BoundAtUtc = DateTime.UtcNow,
+            };
+            SaveSessions();
+            return true;
+        }
+    }
+
+    // NativeScope (H2D): единый рубеж путей, трогающих родное состояние — поиск/ветка/
+    // архив/возврат/удаление (ChatCreation.BranchAsync, CliRoute) и смена профиля
+    // (ProviderMigration.MigrateProviderCoreAsync). Зовётся ДО всякого чтения/записи
+    // родного состояния: отказ (NativeScopeRefusedException) означает, что путь не делает
+    // IO и не создаёт новый чат.
+    //
+    // Привязки нет (или ключ claude-code) — эталонный движок: пути сохраняют прежние стражи
+    // (GetOwned, белый список IsSafeSessionId, SafePath), области сверять не с чем,
+    // поведение не меняется.
+    // С привязкой (пилот):
+    // — область: владелец вызова и привязки, проект, канонический корень ПРОЕКТА
+    //   (подмена корня симлинком или перенос меняют каноническую форму), персона;
+    // — родной ID операции: белый список + равенство привязке (чужой/неизвестный — отказ);
+    // — поддержка операций: в первой волне у пилота нет родного состояния в формате Claude
+    //   CLI (транскрипт JSONL, архивные копии, их поиск) — все операции, кроме смены
+    //   профиля, честный отказ: формат между харнессами не копируется, возврат на эталон —
+    //   новый чат, не замена движка.
+    internal void EnsureNativeScope(Session s, NativeOperation op, string? nativeId = null,
+        string? callerOwnerId = null)
+    {
+        var binding = s.HarnessBinding;
+        var key = binding?.HarnessKey?.Trim();
+        if (string.IsNullOrEmpty(key)
+            || string.Equals(key, HarnessContract.ClaudeCode, StringComparison.Ordinal)) return;
+        if (!HarnessContract.IsKnown(key))
+            throw new NativeScopeRefusedException(
+                $"Чат {s.Id}: неизвестный ключ движка «{binding!.HarnessKey}» в привязке — отказ (fail-closed)");
+
+        var owner = ResolveOwnerId(s);
+        if (callerOwnerId is not null && !string.Equals(owner, callerOwnerId, StringComparison.Ordinal))
+            throw new NativeScopeRefusedException(
+                $"Чат {s.Id}: операция запрошена чужим владельцем — родное состояние не тронуто");
+        if (binding!.OwnerId is { } boundOwner && !string.Equals(boundOwner, owner ?? "", StringComparison.Ordinal))
+            throw new NativeScopeRefusedException(
+                $"Чат {s.Id}: владелец привязки не совпадает с владельцем чата — родное состояние не тронуто");
+        if (!string.Equals(binding.ProjectId ?? "", s.ProjectId ?? "", StringComparison.Ordinal))
+            throw new NativeScopeRefusedException(
+                $"Чат {s.Id}: проект чата сменился с момента привязки — родное состояние не тронуто");
+        if (binding.RootPath is { } boundRoot && CanonicalNativeRoot(s) != boundRoot)
+            throw new NativeScopeRefusedException(
+                $"Чат {s.Id}: корень проекта сменился с момента привязки (или указывает через симлинк "
+                + "в другое место) — родное состояние недостоверно");
+        if (!string.Equals(binding.PersonaId ?? "", s.PersonaId ?? "", StringComparison.Ordinal))
+            throw new NativeScopeRefusedException(
+                $"Чат {s.Id}: персона сменилась с момента привязки — родное состояние принадлежит "
+                + "области прежней персоны");
+        if (nativeId is not null)
+        {
+            if (!SessionIdGuard.IsSafe(nativeId))
+                throw new NativeScopeRefusedException(
+                    $"Чат {s.Id}: ID операции «{nativeId}» не проходит белый список");
+            if (!string.Equals(nativeId, binding.NativeSessionId ?? "", StringComparison.Ordinal))
+                throw new NativeScopeRefusedException(
+                    $"Чат {s.Id}: чужой или неизвестный родной ID — отказ");
+        }
+
+        // Смена профиля (ось модели независима от движка) поддерживается; операции
+        // родного состояния в формате Claude CLI — честный отказ.
+        if (op != NativeOperation.MigrateProfile)
+            throw new NativeScopeRefusedException(
+                $"Движок «{key}» не поддерживает операцию «{OperationLabel(op)}»: родное состояние "
+                + "пилота — не в формате Claude CLI, формат между харнессами не копируется; "
+                + "возврат на эталонный движок — новый чат, не замена движка");
+    }
+
+    private static string OperationLabel(NativeOperation op) => op switch
+    {
+        NativeOperation.Search => "поиск",
+        NativeOperation.Branch => "ветвление",
+        NativeOperation.Archive => "копирование в архив",
+        NativeOperation.Restore => "возврат из архива",
+        NativeOperation.Delete => "удаление транскрипта",
+        NativeOperation.MigrateProfile => "смена профиля",
+        _ => op.ToString(),
+    };
 }
+
+// Операции родного состояния (H2D): перечисленные пути зовут SessionStore.EnsureNativeScope
+// до всякого чтения/записи родного состояния движка. «Поиск» транскриптов и архивных копий выполняется
+// внутри ветвления (поиск источника) и удаления (DeleteEverywhere) — отдельного охраняемого
+// входа у поиска нет: корни перечисляет TranscriptSearchRoots (без ID и без IO по ключу).
+internal enum NativeOperation
+{
+    Search,
+    Branch,
+    Archive,
+    Restore,
+    Delete,
+    MigrateProfile,
+}
+
+// Отказ операции родного состояния по области/движку (H2D, SessionStore.EnsureNativeScope).
+// Наследует InvalidOperationException (REST → 400 — та же семантика, что у соседних допусков),
+// но тип отдельный: пути различают «отказ по области/движку» и «сбой IO». Для чата пилота
+// это ожидаемое состояние: best-effort операции (архив/возврат/удаление) тихо пропускают
+// его и пишут лог, явные операции (ветвление, смена профиля) получают честный отказ.
+internal sealed class NativeScopeRefusedException(string message) : InvalidOperationException(message);

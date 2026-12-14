@@ -19,7 +19,7 @@ import type { CSSProperties } from 'react';
 import { Pause } from 'lucide-react';
 import { C, R, SP, FS, FONT } from '../../lib/design';
 import { ICON_STROKE } from '../ui/icons';
-import { CLOSED_NO_MERGE_STATUS, MERGE_PENDING_STATUS, RUN_WORDS, queueLabel, type FeatureStatusTag } from '../../lib/chatGroups';
+import { CLOSED_NO_MERGE_STATUS, FINAL_STALE_STATUS, MERGE_PENDING_STATUS, RUN_WORDS, queueLabel, type FeatureStatusTag } from '../../lib/chatGroups';
 import type { FeatureQueue, FeatureState } from '../../types/featureRun';
 
 export type FeatureRunTagTone = 'notStarted' | 'run' | 'wait' | 'stop' | 'merge' | 'loop' | 'merged' | 'closed' | 'hold' | 'draft';
@@ -53,8 +53,19 @@ export interface FeatureHoldInfo {
 // нейтральным «в работе» (RUN_WORDS.work — то же слово, что короткая форма 360).
 // Остальные потребители тега (индекс, рельса, сводка, герой статистики) зовут
 // featureRunStatusTag с stageName как раньше — их строки не меняются.
-export function featurePageStatusTag(state: FeatureState, hold?: FeatureHoldInfo): FeatureRunTag {
+//
+// b8e4874c, шаг 3: finalStale — run.finalStaleRequirements непуст (принятый финал
+// принят по другому списку требований эпика): тег страницы показывает «финал устарел»
+// вместо «не начата» — мерж закрыт до повторной приёмки. Тон wait с точкой (как
+// «ждёт согласия на мерж» — ждём решения человека). Подмена — только когда слово
+// «не начата»: остальные состояния говорят своё слово, об устаревании говорит плашка
+// (FeatureFinalStaleNotice). Индекс и чат-группы не меняются — featureRunStatusTag
+// не тронут.
+export function featurePageStatusTag(state: FeatureState, hold?: FeatureHoldInfo, finalStale?: boolean): FeatureRunTag {
   const tag = featureRunStatusTag(state, null, hold);
+  if (finalStale && tag.label === RUN_WORDS.notStarted) {
+    return { label: FINAL_STALE_STATUS, tone: 'wait', dot: true };
+  }
   return state === 'waiting' ? { ...tag, label: RUN_WORDS.work } : tag;
 }
 
@@ -99,6 +110,8 @@ export function featureRunStatusTag(state: FeatureState, stageName?: string | nu
 // короткие формы: их читает строка чата (chatCardStateWord), своих копий там не заводим.
 export function shortRunTagLabel(label: string): string {
   if (label === CLOSED_NO_MERGE_STATUS) return 'закрыта';
+  // b8e4874c, шаг 3: «финал устарел» — короткая форма 360 (одно слово).
+  if (label === FINAL_STALE_STATUS) return 'устарел';
   if (label === MERGE_PENDING_STATUS || label === RUN_WORDS.waiting) return 'ждёт';
   if (label === UNKNOWN_RUN_TAG.label) return 'неясно';
   if (label === RUN_WORDS.notStarted) return 'новая';

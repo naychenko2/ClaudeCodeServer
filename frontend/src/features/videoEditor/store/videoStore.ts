@@ -119,12 +119,16 @@ export const filmName = (path: string) => {
 const filmKey = (sessionId: string, path: string) => `${sessionId}\n${path}`;
 
 function applyFilm(sessionId: string, path: string, state: FilmState) {
-  const prev = _films.get(filmKey(sessionId, path))?.state;
+  const k = filmKey(sessionId, path);
+  const prev = _films.get(k)?.state;
   // Событие не откатывает фильм на устаревшее состояние: ревизия — хеш, порядок по нему не определить,
   // поэтому событие с другой ревизией принимается всегда, а совпавшее с уже известным не будит подписчиков
   if (prev && prev.revision === state.revision && JSON.stringify(prev.build) === JSON.stringify(state.build)
     && JSON.stringify(prev.marks) === JSON.stringify(state.marks)) return;
-  _films.set(filmKey(sessionId, path), { state, loading: false, error: null, code: null });
+  // videoRace: запись поднимает поколение — медленное чтение, снявшее его до события, считает ответ
+  // устаревшим и не затирает применённое событие
+  filmTouch(k);
+  _films.set(k, { state, loading: false, error: null, code: null });
   emit();
 }
 
@@ -392,6 +396,49 @@ export const focusFilm = (scope: string, sessionId: string, filmPath: string | n
 
 // ── Фильмы (блок 2) ──
 
+// videoRace: дубль-блокировка и поколение операций фильма (образец — personalRace в
+// mobileBodies/personal).
+//   • двойной тап по одной операции в полёте — ОДИН запрос: второй вызов не заводит
+//     запрос и не сообщает об отказе (операция уже идёт);
+//   • поколение поднимается на каждую заведённую правку/сборку фильма и на каждую запись свежего
+//     состояния (событие, ответ правки, статус сборки); ответ применяется только в последнем
+//     поколении — трасса A→B: запоздалый ответ A не меняет состояние B. Чтение снимает поколение
+//     в начале и сверяет его в ответе: если за время чтения состояние записали (правка, сборка,
+//     событие агента), результат чтения устарел и не затирает применённое — трасса «медленное
+//     чтение → правка → video_film_changed → ответ чтения» не откатывает фильм;
+//   • сбой и 409 операцию освобождают: повтор возможен, но только руками — автоповторов нет.
+// Ключ операции — контент правки (JSON ops) или «build»: дублем считается ТОТ ЖЕ самый вызов.
+const _filmGen = new Map<string, number>();   // filmKey → поколение последней заведённой операции
+const _filmOps = new Map<string, string>();   // «filmKey\nключ операции» → filmKey (в полёте)
+
+const opKey = (fk: string, id: string) => `${fk}\n${id}`;
+
+// Начало операции: null — дубль в полёте (запрос уже заведён); иначе поколение операции
+function filmBegin(fk: string, id: string): number | null {
+  const k = opKey(fk, id);
+  if (_filmOps.has(k)) return null;
+  const gen = (_filmGen.get(fk) ?? 0) + 1;
+  _filmGen.set(fk, gen);
+  _filmOps.set(k, fk);
+  return gen;
+}
+
+// Освободить операцию и сказать, свежее ли её поколение (запоздалый ответ A — false)
+function filmApply(fk: string, id: string, gen: number): boolean {
+  _filmOps.delete(opKey(fk, id));
+  return _filmGen.get(fk) === gen;
+}
+
+// У фильма есть операция в полёте: запоздалое чтение состояние не затирает
+function filmBusy(fk: string): boolean {
+  for (const f of _filmOps.values()) if (f === fk) return true;
+  return false;
+}
+
+// Запись тронула состояние фильма: поколение поднимается — медленное чтение, снявшее поколение до
+// записи, считает свой ответ устаревшим и не затирает применённое (videoRace)
+const filmTouch = (fk: string) => { _filmGen.set(fk, (_filmGen.get(fk) ?? 0) + 1); };
+
 const EMPTY_FILM: FilmEntry = { state: null, loading: false, error: null, code: null };
 
 export const getFilm = (sessionId: string | null, path: string | null): FilmEntry =>
@@ -416,21 +463,35 @@ export async function loadFilm(scope: string, sessionId: string, path: string, f
   if (cur?.error && !force && (cur.permanent || Date.now() < (cur.retryAt ?? 0))) return;
   clearTimeout(_filmRetry.get(k));
   _filmRetry.delete(k);
+  // Снимок поколения на старте чтения: поднимется за время чтения (правка, сборка, событие) — ответ устарел
+  const gen = _filmGen.get(k) ?? 0;
   _films.set(k, { state: cur?.state ?? null, loading: true, error: null, code: null, fails: cur?.fails });
   emit();
   try {
     const st = await videoApi.filmState(scope, sessionId, path);
+    // videoRace: правка/сборка в полёте или состояние записано за время чтения — результат чтения
+    // устарел; в сторе остаётся то, что записали за чтение, а не снятое на его старте
+    if (filmBusy(k) || (_filmGen.get(k) ?? 0) !== gen) {
+      const now = _films.get(k);
+      _films.set(k, { state: now?.state ?? null, loading: false, error: null, code: null, fails: now?.fails });
+      emit();
+      return;
+    }
     _films.set(k, { state: st, loading: false, error: null, code: null });
   } catch (e) {
     const code = (e as { body?: { code?: unknown } } | null)?.body?.code;
     const permanent = isPermanentFailure(e);
     const fails = (cur?.fails ?? 0) + 1;
     const wait = Math.min(FILM_RETRY_MAX_MS, FILM_RETRY_BASE_MS * 2 ** (fails - 1));
+    // Сбой состояние не пишет: в сторе остаётся текущее (могло стать свежее правкой, применённой
+    // за время чтения), отказ фиксируется ошибкой с причиной — устаревший снимок его не затирает
+    const now = _films.get(k);
     _films.set(k, {
-      state: cur?.state ?? null, loading: false, error: errorText(e, 'Фильм не прочитался'),
+      state: now?.state ?? null, loading: false, error: errorText(e, 'Фильм не прочитался'),
       code: typeof code === 'string' ? code : null, permanent, fails, retryAt: permanent ? undefined : Date.now() + wait,
     });
-    if (!permanent) _filmRetry.set(k, setTimeout(() => { void loadFilm(scope, sessionId, path); }, wait));
+    // Повтор — с force: при наличии кеша обычный вызов отсекается ранним выходом «state есть — не читаем»
+    if (!permanent) _filmRetry.set(k, setTimeout(() => { void loadFilm(scope, sessionId, path, true); }, wait));
   }
   emit();
 }
@@ -461,23 +522,39 @@ export function useFilmList(scope: string, sessionId: string | null): FilmSummar
 
 // Правка фильма атомарным патчем под ревизией. 409 revision_conflict — перечитываем фильм и говорим
 // об этом: чужая правка не затирается молча. false — не прошло
+// videoRace: дубль той же правки в полёте не заводит второй запрос; запоздалый ответ
+// прежнего поколения состояние не меняет (свежее уже легло другой операцией)
 export async function patchFilm(scope: string, sessionId: string, path: string, ops: FilmPatchOp[]): Promise<boolean> {
   const cur = getFilm(sessionId, path).state;
   if (!cur) return false;
+  const fk = filmKey(sessionId, path);
+  const id = JSON.stringify(ops);
+  const gen = filmBegin(fk, id);
+  if (gen === null) return true;
   try {
     const st = await videoApi.patchFilm(scope, sessionId, path, { expectedRevision: cur.revision, ops });
-    _films.set(filmKey(sessionId, path), { state: st, loading: false, error: null, code: null });
+    if (!filmApply(fk, id, gen)) return true;
+    // videoRace: запись поднимает поколение — чтение, начатое в полёте правки, ответ не затирает
+    filmTouch(fk);
+    _films.set(fk, { state: st, loading: false, error: null, code: null });
     emit();
     return true;
   } catch (e) {
-    const conflict = filmConflict(e);
+    // Отказ и конфликт операцию освобождают: повтор возможен руками, автоповтора нет.
+    // videoRace: запоздалый ответ судится проверкой поколения, как и успех. Если свежее
+    // поколение уже начато (более новая правка в полёте или записана), этот отказ устарел:
+    // снимок конфликт-ответа затёр бы актуальное состояние, а filmTouch поднял поколение
+    // выше успешного ответа более новой правки — и тот был бы отбракован filmApply
+    const fresh = filmApply(fk, id, gen);
+    const conflict = fresh && filmConflict(e);
     if (conflict) {
       if (conflict.state) {
-        _films.set(filmKey(sessionId, path), { state: conflict.state, loading: false, error: null, code: null });
+        filmTouch(fk);
+        _films.set(fk, { state: conflict.state, loading: false, error: null, code: null });
         emit();
       } else await loadFilm(scope, sessionId, path, true);
       showToast('Фильм только что поменяли в другом месте — показываем свежий', '', 'info');
-    } else {
+    } else if (fresh) {
       showToast(errorText(e), '', 'error');
     }
     return false;
@@ -488,16 +565,27 @@ export async function patchFilm(scope: string, sessionId: string, path: string, 
 export function setFilmBuild(sessionId: string, path: string, build: FilmBuildStatus) {
   const k = filmKey(sessionId, path);
   const cur = _films.get(k);
-  if (cur?.state) _films.set(k, { ...cur, state: { ...cur.state, build } });
+  if (cur?.state) {
+    // videoRace: запись поднимает поколение — запоздалое чтение статус не затирает
+    filmTouch(k);
+    _films.set(k, { ...cur, state: { ...cur.state, build } });
+  }
   emit();
 }
 
 // Отказ возвращается с кодом: 503 dsp_unavailable делает «Собрать» серым с причиной
+// videoRace: двойной тап «Собрать» в полёте первой сборки — один запрос
 export async function buildFilm(scope: string, sessionId: string, path: string): Promise<{ ok: boolean; code: string | null; text: string }> {
+  const fk = filmKey(sessionId, path);
+  const gen = filmBegin(fk, 'build');
+  if (gen === null) return { ok: true, code: null, text: '' };
   try {
-    setFilmBuild(sessionId, path, await videoApi.buildFilm(scope, sessionId, path));
+    const b = await videoApi.buildFilm(scope, sessionId, path);
+    // videoRace: запоздалый ответ сборки прежнего поколения build-статус поверх свежего не пишет
+    if (filmApply(fk, 'build', gen)) setFilmBuild(sessionId, path, b);
     return { ok: true, code: null, text: '' };
   } catch (e) {
+    filmApply(fk, 'build', gen);
     const code = (e as { body?: { code?: unknown } } | null)?.body?.code;
     const text = errorText(e, 'Сборка не запустилась');
     if (code !== 'dsp_unavailable') showToast(text, '', 'error');
@@ -510,7 +598,11 @@ export async function cancelBuild(scope: string, sessionId: string, path: string
     const b = await videoApi.cancelBuild(scope, sessionId, path);
     const k = filmKey(sessionId, path);
     const cur = _films.get(k);
-    if (cur?.state) _films.set(k, { ...cur, state: { ...cur.state, build: b } });
+    if (cur?.state) {
+      // videoRace: запись поднимает поколение — запоздалое чтение статус отмены не затирает
+      filmTouch(k);
+      _films.set(k, { ...cur, state: { ...cur.state, build: b } });
+    }
     emit();
   } catch (e) {
     showToast(errorText(e), '', 'error');
@@ -603,6 +695,8 @@ export function __resetVideoStore() {
   _own.clear();
   _mut.clear();
   _agentEdits.clear();
+  _filmGen.clear();
+  _filmOps.clear();
   emit();
 }
 

@@ -204,6 +204,122 @@ public class WorkflowTemplateStoreTests : IDisposable
         File.ReadAllText(FilePath).Should().Be(before);
     }
 
+    // ─── Флаг требований фичи (шаг 2A «требования фичи и сходимость») ────────────────────
+
+    // Шаблон с флагом RequireRequirements у interview/cut: round-trip через файл и перезапуск
+    // стора; настройка одного этапа не задевает другой.
+    private static WorkflowTemplate RequirementsTemplate() => new()
+    {
+        Name = "флаг-требований",
+        Stages =
+        [
+            new WorkflowStage { Role = TaskRoles.Interview, Presence = WorkflowStagePresence.Optional, RequireRequirements = true },
+            new WorkflowStage { Role = TaskRoles.Cut, RequireRequirements = false },
+            new WorkflowStage { Role = TaskRoles.Step },
+            new WorkflowStage { Role = TaskRoles.Final },
+            new WorkflowStage { Role = TaskRoles.Merge },
+        ],
+    };
+
+    [Fact]
+    public void Save_RequireRequirements_RoundTripIPorstyehZapiseyNetPolya()
+    {
+        var store = NewStore();
+
+        var saved = store.Save(RequirementsTemplate(), WorkflowTemplateScope.Global);
+        saved.Stages.Single(s => s.Role == TaskRoles.Interview).RequireRequirements.Should().BeTrue();
+        saved.Stages.Single(s => s.Role == TaskRoles.Cut).RequireRequirements.Should().BeFalse();
+        saved.Stages.Single(s => s.Role == TaskRoles.Step).RequireRequirements.Should().BeNull(
+            "настройка interview/cut не задевает этап step");
+
+        var reread = NewStore().Get(saved.Id, WorkflowTemplateScope.Global)!;
+        reread.Stages.Single(s => s.Role == TaskRoles.Interview).RequireRequirements
+            .Should().BeTrue("значение переживает перезапуск стора");
+
+        // Старая запись (в JSON поля нет — формат до шага 2A): читается как «не задано»
+        // («по ситуации»), миграция не нужна — поле аддитивное nullable.
+        var old = new
+        {
+            Version = 1,
+            Global = new[]
+            {
+                new
+                {
+                    Id = "old-tpl", Name = "старый", Version = 1,
+                    Stages = new[] { new { Role = "interview", Presence = "optional" } },
+                },
+            },
+        };
+        File.WriteAllText(FilePath, JsonSerializer.Serialize(old));
+        var fromOld = NewStore().Get("old-tpl", WorkflowTemplateScope.Global)!;
+        fromOld.Stages[0].RequireRequirements.Should().BeNull();
+    }
+
+    // Флаг у чужой роли (не interview|cut) — отказ валидацией ДО записи: файл не создан.
+    [Fact]
+    public void Save_RequireRequirementsUChuzhoyRoli_OtkazValidationDoZapisi()
+    {
+        var store = NewStore();
+        var t = Custom("флаг-на-step");
+        t.Stages[0].RequireRequirements = true; // step — чужая роль
+
+        var ex = Fail(() => store.Save(t, WorkflowTemplateScope.Global));
+
+        ex.Kind.Should().Be(WorkflowTemplateErrorKind.Validation);
+        ex.Message.Should().Contain("RequireRequirements")
+            .And.Contain(TaskRoles.Step, "ошибка адресована этапу");
+        File.Exists(FilePath).Should().BeFalse("отказ валидации до записи");
+    }
+
+    // Конкурентность 2A: два сохранения ОДНОЙ версии шаблона — ровно один успех
+    // (оптимистичная проверка expectedVersion под локом стора), второму Conflict без
+    // перезаписи. Подтверждённый маршрут (заморозка Resolve) не читает свежую настройку
+    // задним числом: флаг в нём остаётся прежним. Отказ валидации — до записи.
+    // Тест с барьером, без задержек.
+    [Fact]
+    public async Task ConcurrentTemplateRequirementsSave_ОдинУспехОдинКонфликт_ЗаморозкаПрежняя()
+    {
+        var store = NewStore();
+        var v1 = store.Save(RequirementsTemplate(), WorkflowTemplateScope.Global);
+        // Подтверждённый маршрут: Resolve замораживает флаг в момент подтверждения.
+        var route = WorkflowGraph.Resolve(v1, []);
+
+        using var barrier = new Barrier(2);
+        Task<(WorkflowTemplate? Ok, WorkflowTemplateException? Fail)> Run(bool flip) => Task.Run(() =>
+        {
+            var copy = store.Get(v1.Id, WorkflowTemplateScope.Global)!;
+            copy.Name = flip ? "переворот" : "переименование";
+            if (flip) copy.Stages.Single(s => s.Role == TaskRoles.Interview).RequireRequirements = false;
+            barrier.SignalAndWait();
+            WorkflowTemplate? ok = null;
+            WorkflowTemplateException? fail = null;
+            try { ok = store.Save(copy, WorkflowTemplateScope.Global, expectedVersion: 1); }
+            catch (WorkflowTemplateException ex) { fail = ex; }
+            return (ok, fail);
+        });
+
+        var results = await Task.WhenAll(Run(false), Run(true));
+
+        results.Count(r => r.Ok is not null).Should().Be(1, "на одну версию ровно один успех");
+        var loser = results.Single(r => r.Fail is not null);
+        loser.Fail!.Kind.Should().Be(WorkflowTemplateErrorKind.Conflict);
+        loser.Fail.Message.Should().Contain("изменился");
+
+        // Замороженное значение прежнее: подтверждённый маршрут не читает свежую настройку
+        // задним числом — флаг в нём тот, что зафиксирован при подтверждении.
+        route.Single(s => s.Id == TaskRoles.Interview).RequireRequirements.Should().BeTrue();
+
+        // Отказ валидации до записи: невалидное сохранение файл не трогает.
+        var before = File.ReadAllText(FilePath);
+        var bad = store.Get(v1.Id, WorkflowTemplateScope.Global)!;
+        bad.Stages.Single(s => s.Role == TaskRoles.Step).RequireRequirements = true;
+
+        var ex = Fail(() => store.Save(bad, WorkflowTemplateScope.Global));
+
+        ex.Kind.Should().Be(WorkflowTemplateErrorKind.Validation);
+        File.ReadAllText(FilePath).Should().Be(before);
+    }
+
     [Fact]
     public void Save_НевалидныйШаблон_ВалидацияСПолнымСписком_ФайлНеСоздан()
     {
@@ -651,5 +767,110 @@ public class WorkflowTemplateStoreTests : IDisposable
         again.Version.Should().Be(2, "v2 не обновляется повторно");
         again.Stages.Count(s => s.Role == TaskRoles.Interview).Should().Be(1);
         store2.List().Count(e => e.Template.BuiltInKey == "full-cycle").Should().Be(1);
+    }
+
+    // ─── «Оркестратору после доклада» (фича 446f75cc, разрез f7f0b82b §2.1) ──────
+
+    // Нормализация Save: края обрезаются, пустая строка → null (null не записывается —
+    // WhenWritingNull; формат старых записей и бэкапа не меняется).
+    [Fact]
+    public void OnReportPrompt_Save_ТримПустоеВNull()
+    {
+        var tpl = Custom();
+        tpl.Stages[0].OnReportPrompt = "  текст подсказки  ";
+        tpl.Stages[1].OnReportPrompt = "   ";
+
+        var saved = NewStore().Save(tpl, WorkflowTemplateScope.Global);
+
+        saved.Stages[0].OnReportPrompt.Should().Be("текст подсказки");
+        saved.Stages[1].OnReportPrompt.Should().BeNull("пустая строка → null");
+    }
+
+    [Fact]
+    public void OnReportPrompt_NullВФайлНеПишется()
+    {
+        NewStore().Save(Custom(), WorkflowTemplateScope.Global);
+
+        File.ReadAllText(FilePath).Should().NotContain("onReportPrompt");
+    }
+
+    [Fact]
+    public void OnReportPrompt_ЗначениеЧитаетсяОбратно()
+    {
+        var tpl = Custom();
+        tpl.Stages[0].OnReportPrompt = "текст";
+        var id = NewStore().Save(tpl, WorkflowTemplateScope.Global).Id;
+
+        NewStore().Get(id, WorkflowTemplateScope.Global)!
+            .Stages[0].OnReportPrompt.Should().Be("текст");
+    }
+
+    // Сквозной путь сохранения (вердикт Ники 7e46dc67): длина меряется после Trim, поэтому
+    // 600 знаков с краевым пробелом/переносом сохраняются (без 400, который давал UI-фронт
+    // как «можно сохранить») и читаются обратно уже триммятыми — ровно то, что показал фронт.
+    [Fact]
+    public void OnReportPrompt_600ЗнаковСКраевымМусором_СохраняетсяИЧитаетсяТриммятым()
+    {
+        var tpl = Custom();
+        tpl.Stages[0].OnReportPrompt = " \n " + new string('т', WorkflowRules.OnReportPromptLimit) + " \n ";
+
+        var id = NewStore().Save(tpl, WorkflowTemplateScope.Global).Id;
+
+        NewStore().Get(id, WorkflowTemplateScope.Global)!.Stages[0].OnReportPrompt
+            .Should().Be(new string('т', WorkflowRules.OnReportPromptLimit),
+                "прочиталось ровно 600 знаков после trim — как насчитал фронт");
+    }
+
+    // Встроенные пресеты v1 — без текста (null): тексты по умолчанию только после пилота,
+    // отдельным решением (разрез f7f0b82b §2.1).
+    [Fact]
+    public void ВстроенныеПресеты_OnReportPromptНеЗадан()
+    {
+        foreach (var e in NewStore().List())
+            e.Template.Stages.Should().OnlyContain(s => s.OnReportPrompt == null, e.Template.Id);
+    }
+
+    // Копия v1 с текстом этапа НЕ совпадает с кодовой v1 (поле вошло в Canonical и
+    // PresetV1Of): EnsureBuiltIns не заменяет её на v2 и не теряет текст молча.
+    [Fact]
+    public void EnsureBuiltIns_КопияV1STекстомЭтапа_НеПеретирается()
+    {
+        WriteV1FileWithHint();
+
+        var t = NewStore().Get("builtin-full-cycle", WorkflowTemplateScope.Global)!;
+
+        t.Version.Should().Be(1, "правленая копия не обновляется автоматически");
+        t.Stages.Single(s => s.Role == TaskRoles.Step).OnReportPrompt
+            .Should().Be("текст администратора", "поле вошло в сравнение v1 — текст сохранён");
+    }
+
+    // Файл стора с кодовой v1 full-cycle и текстом этапа у шага: тот же приём, что у
+    // WriteV1File, но правка именно в новом поле.
+    private void WriteV1FileWithHint()
+    {
+        var v1 = new WorkflowTemplate
+        {
+            Id = "builtin-full-cycle",
+            Name = "Полный цикл",
+            Description = "Все этапы конвейера: нарезка, дизайн и QA — по необходимости.",
+            Version = 1,
+            BuiltInKey = "full-cycle",
+            Stages =
+            [
+                new WorkflowStage { Role = TaskRoles.Cut, Presence = WorkflowStagePresence.On },
+                new WorkflowStage { Role = TaskRoles.Design, Presence = WorkflowStagePresence.Optional },
+                new WorkflowStage { Role = TaskRoles.Plan, Presence = WorkflowStagePresence.On },
+                new WorkflowStage
+                {
+                    Role = TaskRoles.Step, Presence = WorkflowStagePresence.On,
+                    OnReportPrompt = "текст администратора",
+                },
+                new WorkflowStage { Role = TaskRoles.Review, Presence = WorkflowStagePresence.On },
+                new WorkflowStage { Role = TaskRoles.Qa, Presence = WorkflowStagePresence.Optional },
+                new WorkflowStage { Role = TaskRoles.Final, Presence = WorkflowStagePresence.On },
+                new WorkflowStage { Role = TaskRoles.Merge, Presence = WorkflowStagePresence.On },
+            ],
+        };
+        File.WriteAllText(FilePath, JsonSerializer.Serialize(new WorkflowTemplateFile { Version = 1, Global = [v1] }));
     }
 }

@@ -76,6 +76,10 @@ public sealed record FeatureJournalEntry
     /// текста и без изменений задач фичи: по нему видно, почему оркестратор не проснулся и
     /// почему фича перешла в «ждёт человека». Редки (по числу докладов, не ходов):
     /// при переполнении пишутся, как переходы (не turn).
+    /// report_hint — адресату реакции передана подсказка оркестратора после доклада
+    /// (фича 446f75cc, пилот A/B): <see cref="Stage"/> — id этапа, <see cref="Reason"/> —
+    /// источник base/stage/stale, <see cref="HintLength"/> — длина текста. Вне
+    /// DelegatorReactionSubscriber.ActivityKinds: следом молчания не считается.
     /// </summary>
     [JsonPropertyName("kind")]
     public string Kind { get; init; } = "";
@@ -201,6 +205,14 @@ public sealed record FeatureJournalEntry
     /// </summary>
     [JsonPropertyName("total")]
     public int? Total { get; init; }
+
+    /// <summary>
+    /// Длина текста подсказки оркестратору (для report_hint, фича 446f75cc): сколько символов
+    /// занял блок «Подсказка по докладу» в реакции — метрика пилота A/B. Необязательное
+    /// аддитивное поле v:1: старые строки читаются как есть.
+    /// </summary>
+    [JsonPropertyName("hintLength")]
+    public int? HintLength { get; init; }
 }
 
 /// <summary>

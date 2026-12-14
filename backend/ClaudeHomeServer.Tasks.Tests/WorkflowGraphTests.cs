@@ -179,6 +179,37 @@ public class WorkflowGraphTests
         step.Executor.Should().BeNull();
     }
 
+    // 2A (шаг фичи «требования фичи и сходимость»): Resolve замораживает флаг требований
+    // RequireRequirements рядом с Show/Approval — подтверждённый маршрут не читает свежую
+    // настройку шаблона задним числом. Настройка одного этапа не задевает другой.
+    // Мутация «убрать копирование в Resolve» красит этот тест.
+    [Fact]
+    public void WorkflowGraph_Resolve_КопируетRequireRequirements_ИНеЗадеваетДругиеЭтапы()
+    {
+        var template = new WorkflowTemplate
+        {
+            Name = "флаг-требований",
+            Stages =
+            [
+                new WorkflowStage
+                {
+                    Role = TaskRoles.Interview, Presence = WorkflowStagePresence.Optional,
+                    RequireRequirements = true,
+                },
+                new WorkflowStage { Role = TaskRoles.Cut, RequireRequirements = false },
+                new WorkflowStage { Role = TaskRoles.Plan },
+            ],
+        };
+
+        var route = WorkflowGraph.Resolve(template, []);
+
+        route.Single(s => s.Id == TaskRoles.Interview).RequireRequirements.Should().BeTrue();
+        route.Single(s => s.Id == TaskRoles.Cut).RequireRequirements.Should().BeFalse(
+            "явный false — «по ситуации», заморозка хранит значение этапа");
+        route.Single(s => s.Id == TaskRoles.Plan).RequireRequirements.Should().BeNull(
+            "настройка interview/cut не задевает этап plan: флаг не подменяет Presence/Approval");
+    }
+
     // ─── Columns ────────────────────────────────────────────────────────────────
 
     [Fact]

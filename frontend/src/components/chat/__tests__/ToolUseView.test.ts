@@ -3,8 +3,9 @@
 // показывала «готово», как будто задача успешно завершена, — bgAborted нигде не читался.
 // Рендерим статикой через react-dom/server — как соседний TeamEscalationView.test.
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { parseHTML } from 'linkedom';
 import type { ChatItem } from '../../../types';
 import { ToolUseView } from '../ToolUseView';
 import { PersonaConsultCard } from '../PersonaTaskView';
@@ -688,5 +689,132 @@ describe('consoleCaption', () => {
     expect(consoleCaption('Read', input)).toBeNull();
     expect(consoleCaption('mcp__box__run_shell', input)).toBeNull();
     expect(consoleCaption('Bash', input, '{"comm')).toBeNull();
+  });
+});
+
+// M2-B1: пассивная строка — без обработчика нет кнопочного минимума. Две независимые цели
+// (раскрытие шапки, открытие файла) считаются по role="button" и на мобиле не вложенные по
+// поведению: тап по файлу не всплывает в раскрытие. Живые клики — linkedom, как в образце
+// ui/__tests__/mobileTargets.test.tsx: окружение node, размеры читаются по style-атрибуту
+const dom = parseHTML('<!doctype html><html><body></body></html>');
+vi.stubGlobal('window', dom.window);
+vi.stubGlobal('document', dom.document);
+vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
+vi.stubGlobal('Node', dom.window.Node);
+vi.stubGlobal('Event', dom.window.Event);
+vi.stubGlobal('navigator', { language: 'ru-RU', onLine: true, userAgent: 'node' });
+vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+describe('toolTargets — пассивные строки и независимые цели', () => {
+  afterEach(() => { viewport.mobile = false; });
+
+  // Завершённый Read с путём и пустым результатом — каноническая пассивная строка
+  const read = (over: Partial<ToolItem> = {}): ToolItem => ({
+    kind: 'tool_use', id: 'r1', name: 'Read',
+    input: { file_path: 'route.md' },
+    result: '', startedAt: 1_000, finishedAt: 16_000, ...over,
+  });
+
+  // style первой вложенной строки после data-tool-id — это style шапки
+  const headStyle = (html: string): string => {
+    const i = html.indexOf('data-tool-id="r1"');
+    expect(i, `корень карточки: ${html.slice(0, 200)}`).toBeGreaterThanOrEqual(0);
+    const m = /style="([^"]*)"/.exec(html.slice(i));
+    expect(m, `style шапки: ${html.slice(i, i + 300)}`).toBeTruthy();
+    return m![1];
+  };
+
+  const countTargets = (html: string): number => (html.match(/role="button"/g) ?? []).length;
+
+  // Размер/минимум по сериализованному style-атрибуту (в linkedom именованные свойства
+  // CSSStyleDeclaration не открыты — см. mobileTargets.test.tsx)
+  const num = (style: string, prop: string): number =>
+    Number(style.match(new RegExp(`(?:^|;)\\s*${prop}:\\s*([\\d.]+)px`))?.[1] ?? 0);
+
+  it('пассивная строка: мобильная и десктопная разметка шапки одинаковы, высоты нет, целей 0, статус есть', () => {
+    const styles: string[] = [];
+    for (const mobile of [true, false]) {
+      viewport.mobile = mobile;
+      const html = renderTool(read());
+      const s = headStyle(html);
+      styles.push(s);
+      // фиксированной высоты нет и положительного минимума нет (ни по вертикали, ни по горизонтали)
+      expect(s, `style="${s}"`).not.toMatch(/(?:^|;)\s*(?:min-)?height:\s*[1-9]/);
+      expect(s, `style="${s}"`).not.toMatch(/(?:^|;)\s*min-width:\s*[1-9]/);
+      // вертикальные отступы прежние (3px сверху и снизу)
+      expect(s).toMatch(/(?:^|;)padding:3px 8px 3px 0/);
+    }
+    expect(styles[0], `мобильная="${styles[0]}" ≠ десктопная="${styles[1]}"`).toBe(styles[1]);
+    const html = renderTool(read());
+    expect(countTargets(html), `разметка: ${html}`).toBe(0);
+    expect(html).toContain('готово');
+  });
+
+  it('тело × доступное открытие: 0/1/1/2 независимые цели', () => {
+    viewport.mobile = true;
+    const cases: Array<[string, Partial<ToolItem>, boolean, number]> = [
+      ['нет тела — нет открытия', {}, false, 0],
+      ['пустой текст ≠ отсутствие действия: нет тела — открытие есть', { result: '' }, true, 1],
+      ['тело есть — открытия нет', { result: 'содержимое' }, false, 1],
+      ['обе цели', { result: 'содержимое' }, true, 2],
+    ];
+    for (const [label, over, open, expected] of cases) {
+      const html = renderToStaticMarkup(createElement(ToolUseView, {
+        item: read(over), online: true, ...(open ? { onOpenFile: () => {} } : {}),
+      }));
+      expect(countTargets(html), label).toBe(expected);
+    }
+  });
+
+  it('у каждой цели на мобиле задан размер или минимум по обеим осям ≥40', () => {
+    viewport.mobile = true;
+    const html = renderToStaticMarkup(createElement(ToolUseView, {
+      item: read({ result: 'содержимое' }), online: true, onOpenFile: () => {},
+    }));
+    const head = headStyle(html);
+    expect(num(head, 'min-width'), `шапка: style="${head}"`).toBeGreaterThanOrEqual(40);
+    expect(num(head, 'min-height'), `шапка: style="${head}"`).toBeGreaterThanOrEqual(40);
+    // тег цели файла целиком (role + style в одном opening-теге), затем style из него
+    const fileTag = /<span[^>]*role="button"[^>]*>route\.md</.exec(html);
+    expect(fileTag, `цель файла: ${html}`).toBeTruthy();
+    const fileStyle = /style="([^"]*)"/.exec(fileTag![0])![1];
+    expect(num(fileStyle, 'min-width'), `файл: style="${fileStyle}"`).toBeGreaterThanOrEqual(40);
+    expect(num(fileStyle, 'min-height'), `файл: style="${fileStyle}"`).toBeGreaterThanOrEqual(40);
+  });
+
+  const renderLive = async (el: React.ReactElement): Promise<HTMLElement> => {
+    const host = dom.document.createElement('div');
+    dom.document.body.appendChild(host);
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(host as unknown as Element);
+    await act(async () => { root.render(el); });
+    return host as unknown as HTMLElement;
+  };
+
+  it('пара: тап по файлу — открытие 1 раз и раскрытий 0; тап по шапке — раскрытие, открытий файлов 0', async () => {
+    viewport.mobile = true;
+    const opened: string[] = [];
+    const host = await renderLive(createElement(ToolUseView, {
+      item: read({ result: 'содержимое' }), online: true,
+      onOpenFile: (p: string) => opened.push(p),
+    }));
+    const targets = Array.from(host.querySelectorAll('[role="button"]')) as HTMLElement[];
+    expect(targets.length).toBe(2);
+    const file = targets.find(t => t.textContent === 'route.md');
+    expect(file, `цель файла найдена, цели: ${targets.map(t => t.textContent).join(' | ')}`).toBeTruthy();
+
+    // Тап по имени файла: файл открыт, раскрытия нет (тела в разметке нет)
+    await act(async () => { file!.click(); });
+    expect(opened).toEqual(['route.md']);
+    expect(host.querySelector('[data-copy]'), `раскрытий 0: ${host.innerHTML.slice(0, 400)}`).toBeNull();
+
+    // Тап по шапке (не по имени файла): тело видно, новых открытий файла нет
+    const head = targets.find(t => t !== file);
+    expect(head, 'цель раскрытия').toBeTruthy();
+    await act(async () => { head!.click(); });
+    expect(host.querySelector('[data-copy]'), `тело видно: ${host.innerHTML.slice(0, 400)}`).toBeTruthy();
+    expect(opened).toEqual(['route.md']);
   });
 });

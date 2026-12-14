@@ -35,6 +35,7 @@ import { FeaturePageHero } from './FeaturePageHero';
 import { FeaturePageMobile } from './FeaturePageMobile';
 import { buildFeatureHeaderModel } from './FeaturePageHeroModel';
 import { FeatureFirstScreen } from './FeatureFirstScreen';
+import { FeatureCoverageNotice } from './FeatureCoverageNotice';
 import { FeatureProcessGraphSection } from './FeatureProcessGraphSection';
 import { FeatureStageArea, resolveSelectedStage, stageTasksOf, type StageSelection } from './FeatureStageArea';
 import { FeatureStageScreen } from './FeatureStageScreen';
@@ -640,6 +641,12 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
                строка состояния и счётчики со ссылкой на «Разбор»). Мобила (П3): имя — в шапке
                56, состояние и прогресс — в карточке сводки; героя в теле нет. */}
             {!isMobile && <FeaturePageHero title={title} tag={tag} model={headerModel} onOpenReview={() => setFeatureMainTab('review')} isMobile={isMobile} />}
+            {/* 3F (разрез «требования фичи и сходимость» §2.3): непокрытые требования —
+                предупреждение на странице фичи, над первым экраном; один приём на обе
+                раскладки (герой только десктопный, плашка видна и на мобиле). Данные —
+                из run (серверный счёт 3A, тот же, что у карточки плана): без
+                пересчёта и без гейта запуска */}
+            <FeatureCoverageNotice ids={run?.uncoveredRequirementIds} style={{ marginTop: SP.sm, marginBottom: SP.md }} />
             {body}
           </>)}
         </div>

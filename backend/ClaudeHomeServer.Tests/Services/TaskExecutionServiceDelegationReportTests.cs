@@ -4,6 +4,7 @@ using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Composition;
+using ClaudeHomeServer.Services.Sessions; // ReportUpResult — исход chats_report_up
 using ClaudeHomeServer.Services.Skills;
 using ClaudeHomeServer.Services.Notes;
 using ClaudeHomeServer.Services.Tasks;
@@ -163,7 +164,8 @@ public class TaskExecutionServiceDelegationReportTests : IDisposable
     private async Task<(TaskItem Task, Session Parent, Persona Executor)> ArrangeDelegatedTaskAsync(
         SessionStatus parentStatus = SessionStatus.Active)
     {
-        var user = _userStore.Add("report-owner", "password123", "user");
+        // Уникальный username на каждый arrange: тест исключённых путей зовёт его дважды.
+        var user = _userStore.Add("report-owner-" + Guid.NewGuid().ToString("N")[..8], "password123", "user");
         var delegator = CreatePersona(user.Id, "Постановщик");
         var executor = CreatePersona(user.Id, "Исполнитель");
 
@@ -1160,5 +1162,352 @@ public class TaskExecutionServiceDelegationReportTests : IDisposable
 
         _journal.Read(task.OwnerId!, epic.Id).Entries.Should().NotContain(e => e.Kind == "report_silent");
         _tasks.GetById(epic.Id)!.AwaitingHumanSince.Should().BeNull();
+    }
+
+    // ─── Фича 446f75cc: подсказка оркестратору после доклада (c3/c4, И1–И6) ─────
+
+    // Фичевая задача с подтверждённым маршрутом и слепком: источник подсказки "stage"
+    // (текст этапа актуален). Маршрут — один этап step-1, линия back.
+    private async Task<(TaskItem Task, Session Parent, TaskItem Epic)> ArrangeFeatureReportAsync(
+        string? stageText = "сверь критерии", string epicTitle = "Фича H",
+        SessionStatus parentStatus = SessionStatus.Active, string role = TaskRoles.Step)
+    {
+        var (task, parent, _) = await ArrangeDelegatedTaskAsync(parentStatus);
+        var epic = _tasks.Create(null, task.OwnerId!, new CreateTaskRequest(epicTitle, Role: TaskRoles.Feature));
+        epic.SourceSessionId = parent.Id;
+        epic.Workflow = new FeatureWorkflow
+        {
+            TemplateId = "tpl", Scope = "global", ConfirmedVersion = 1, ConfirmedAt = DateTime.UtcNow,
+            Stages = [new RouteStage { Id = "step-1", Role = role, Lane = role == TaskRoles.Step ? "back" : null }],
+        };
+        task.FeatureId = epic.Id;
+        task.Role = role;
+        task.Lane = role == TaskRoles.Step ? "back" : null;
+        task.Stage = new StageSnapshot
+        {
+            Role = role, StageId = "step-1", Lane = task.Lane, OnReportPrompt = stageText,
+        };
+        return (task, parent, epic);
+    }
+
+    // Вторая задача ВТОРОЙ фичи — тот же чат постановщика и те же персоны (И1: два
+    // эпика одного чата; подсказка берёт эпик по task.FeatureId, а не из чата).
+    private TaskItem ArrangeSecondFeatureTaskInChat(
+        (TaskItem Task, Session Parent, TaskItem Epic) first, string epicTitle, string stageText)
+    {
+        // Роль step с featureId при создании требует валидацию (ValidateFeatureFields) —
+        // эпик ещё без маршрута. Берём тот же приём, что в ArrangeFeatureReportAsync:
+        // связь с фичей проставляется в памяти после создания.
+        var taskB = _tasks.Create(null, first.Task.OwnerId!, new CreateTaskRequest("Задача Б"));
+        _tasks.MarkClaudeStarted(taskB.Id, "executor-session-b", DateTime.UtcNow);
+        _tasks.MarkClaudeResult(taskB.Id, "success");
+        taskB.CreatedByPersonaId = first.Task.CreatedByPersonaId;
+        taskB.PersonaId = first.Task.PersonaId;
+        taskB.SourceSessionId = first.Parent.Id;
+        taskB.ResultMarkdown = "Итог Б.";
+        taskB.Status = TaskItemStatus.Done;
+        var epicB = _tasks.Create(null, taskB.OwnerId!, new CreateTaskRequest(epicTitle, Role: TaskRoles.Feature));
+        epicB.SourceSessionId = first.Parent.Id;
+        epicB.Workflow = new FeatureWorkflow
+        {
+            TemplateId = "tpl", Scope = "global", ConfirmedVersion = 1, ConfirmedAt = DateTime.UtcNow,
+            Stages = [new RouteStage { Id = "step-1", Role = TaskRoles.Step, Lane = "back" }],
+        };
+        taskB.FeatureId = epicB.Id;
+        taskB.Role = TaskRoles.Step;
+        taskB.Lane = "back";
+        taskB.Stage = new StageSnapshot
+        {
+            Role = TaskRoles.Step, StageId = "step-1", Lane = "back", OnReportPrompt = stageText,
+        };
+        return taskB;
+    }
+
+    // Прямая сдача при включённом тумблере: РОВНО ОДИН блок подсказки в хвосте реакции
+    // и запись report_hint в журнале (TaskId, StageId, источник, длина).
+    [Fact]
+    public async Task Доклад_ТумблерВкл_ПрямаяСдачаОдинБлокПодсказки()
+    {
+        var (task, _, epic) = await ArrangeFeatureReportAsync();
+        _sut.ReportHintsEnabled = true;
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        var reaction = Sent<UserMessageMessage>().Should().ContainSingle().Subject;
+        reaction.Text.Should().Contain(OrchestratorReportHint.Header);
+        reaction.Text.Split(OrchestratorReportHint.Header).Should().HaveCount(2, "один блок на доклад (И6)");
+        reaction.Text.Should().Contain("сверь критерии", "текст этапа едет в хвосте реакции");
+        reaction.Text.Should().Contain("на момент доклада");
+
+        var hint = _journal.Read(task.OwnerId!, epic.Id).Entries
+            .Should().ContainSingle(e => e.Kind == "report_hint").Subject;
+        hint.TaskId.Should().Be(task.Id);
+        hint.Stage.Should().Be("step-1");
+        hint.Reason.Should().Be(OrchestratorReportHint.SourceStage);
+        hint.HintLength.Should().BeGreaterThan(0, "длина текста подсказки — метрика пилота A/B");
+    }
+
+    // Врезка предиката 61b051c8: точка доставки определяет признак поиска
+    // SearchReviewPair.IsSearchStage(task) (роль review + флаг NoVerdict слепка), а не
+    // константой — поиск получает правило кандидатов и не читает указаний выставлять
+    // вердикт. Мутация: вернуть isSearch: false — этот тест краснеет (в блоке правило
+    // нейтрального ревью, а не поиска).
+    [Fact]
+    public async Task Доклад_ТумблерВкл_ПоискПоПредикату_ПравилоКандидатовВДоставке()
+    {
+        var (task, _, _) = await ArrangeFeatureReportAsync(role: TaskRoles.Review);
+        task.Stage!.NoVerdict = true; // флаг поиска 61b051c8 в слепке
+        _sut.ReportHintsEnabled = true;
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        var reaction = Sent<UserMessageMessage>().Should().ContainSingle().Subject;
+        var hintBlock = reaction.Text.Split(OrchestratorReportHint.Header)[^1];
+        hintBlock.Should().Contain("результат поиска — кандидаты")
+            .And.Contain("Даже при пустом списке кандидатов",
+                "пустой поиск требует проверку тех же reviewOf и SHA");
+        hintBlock.ToLowerInvariant().Should().NotContain("вердикт").And.NotContain("returned",
+            "И2 (b5504198): поиск не получает указаний выставлять вердикт");
+    }
+
+    // Отложенный путь (c3): чат постановщика занят — подсказка поиска замораживается при
+    // постановке в очередь и едет в очереди с правилом кандидатов (тот же предикат,
+    // повторной сборки при выдаче нет).
+    [Fact]
+    public async Task Доклад_ТумблерВкл_ПоискПоПредикату_ОчередьТеЖеПравилоКандидатов()
+    {
+        var (task, parent, _) = await ArrangeFeatureReportAsync(role: TaskRoles.Review,
+            parentStatus: SessionStatus.Working);
+        task.Stage!.NoVerdict = true;
+        _sut.ReportHintsEnabled = true;
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        var queued = _sessions.GetPending(parent.Id).Should().ContainSingle().Subject;
+        var hintBlock = queued.Text.Split(OrchestratorReportHint.Header)[^1];
+        hintBlock.Should().Contain("результат поиска — кандидаты");
+        hintBlock.ToLowerInvariant().Should().NotContain("вердикт");
+    }
+
+    // Обычная проверка (слепок до фичи флага — не поиск) с вердиктом returned сохраняет
+    // ветку возврата: исход из вердикта и правило «одна доработка». Мутация: выдать
+    // isSearch для всех review — этот тест краснеет (поисковое правило вместо возврата).
+    [Fact]
+    public async Task Доклад_ТумблерВкл_ОбычноеРевьюСВозвратом_ВеткаВозвратаСохранена()
+    {
+        var (task, _, _) = await ArrangeFeatureReportAsync(role: TaskRoles.Review);
+        task.Verification = new TaskVerification { VerifiedAt = DateTime.UtcNow, Verdict = TaskVerdicts.Returned };
+        _sut.ReportHintsEnabled = true;
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        var reaction = Sent<UserMessageMessage>().Should().ContainSingle().Subject;
+        reaction.Text.Should().Contain("ОДНУ доработку")
+            .And.Contain("исход: returned")
+            .And.NotContain("результат поиска",
+                "старый слепок без флага NoVerdict поиском не стал");
+    }
+
+    // Хвост вердикта 04d50901: report_hint — след ПЕРЕДАННОЙ подсказки, запись в журнал
+    // идёт только после успешной отправки. Чат-адресат вынут из реестра в окне
+    // CompletionCardWrittenHook (между записанной карточкой и реакцией) —
+    // SendOrEnqueueAsync бросает «Сессия не найдена», а ложной записи о доставке
+    // в журнале не остаётся. Мутация: вернуть запись журнала до SendOrEnqueueAsync —
+    // этот тест краснеет.
+    [Fact]
+    public async Task Доклад_ТумблерВкл_СбойОтправки_ЖурналБезЗаписи()
+    {
+        var (task, parent, epic) = await ArrangeFeatureReportAsync();
+        _sut.ReportHintsEnabled = true;
+        // Реестр SessionManager достаётся тем же white-box-приёмом, что у StubProcess.
+        // Удаление именно в шове: если вынуть чат до доставки, часть 1 доклада не найдёт
+        // адресат и заведёт новый чат вместо сбоя отправки.
+        var registry = (System.Collections.IDictionary)typeof(SessionManager)
+            .GetProperty("_sessions", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(_sessions)!;
+        _sut.CompletionCardWrittenHook = () => { registry.Remove(parent.Id); return Task.CompletedTask; };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => _sut.TryDeliverCompletionAsync(task));
+
+        Sent<GuestTextMessage>().Should().ContainSingle("карточка доклада записана — сбой именно на отправке реакции");
+        _journal.Read(task.OwnerId!, epic.Id).Entries
+            .Should().NotContain(e => e.Kind == "report_hint",
+                "подсказка не передана — ложной записи о доставке нет");
+    }
+
+    // Доработка 52f0bb64 (вердикт 5f6615c0, пункт 1): конкурентный tasks_update падает в окно
+    // «отправка состоялась — запись журнала не сделана» (FeatureId="" → Trimmed → null,
+    // TaskManager.cs:2977+2263): запись берёт эпик/этап/источник, захваченные при сборке
+    // блока, — доставленная подсказка не исчезает бесследно (недоучёт A/B).
+    // Мутация: перечитать task.FeatureId/ResolveHintSource после await — этот тест краснеет
+    // (записи в журнале эпика нет).
+    [Fact]
+    public async Task Доклад_ТумблерВкл_ФичуСбросилиВОкнеЖурнала_ЗаписьПоЗахваченнымДанным()
+    {
+        var (task, _, epic) = await ArrangeFeatureReportAsync();
+        _sut.ReportHintsEnabled = true;
+        _sut.ReportHintPostSendHook = () =>
+        {
+            task.FeatureId = null; // конкурентный update оставляет именно это после Trimmed("")
+            return Task.CompletedTask;
+        };
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        var reaction = Sent<UserMessageMessage>().Should().ContainSingle().Subject;
+        reaction.Text.Should().Contain(OrchestratorReportHint.Header,
+            "доставленный текст собран до окна — он в реакции");
+        var hint = _journal.Read(task.OwnerId!, epic.Id).Entries
+            .Should().ContainSingle(e => e.Kind == "report_hint").Subject;
+        hint.TaskId.Should().Be(task.Id);
+        hint.Stage.Should().Be("step-1");
+        hint.Reason.Should().Be(OrchestratorReportHint.SourceStage,
+            "источник — по которому собран доставленный текст, а не перечитанный после отправки");
+        hint.HintLength.Should().BeGreaterThan(0, "длина текста подсказки — метрика пилота A/B");
+    }
+
+    // Доработка 52f0bb64 (вердикт 5f6615c0, пункт 2): эпик изменён в окне (поставлен на
+    // паузу) — перечитывание источника после await дало бы Reason «stale», противоречащий
+    // доставленному тексту, собранныму с источником «stage» (контракт
+    // OrchestratorReportHint.cs:41-43).
+    // Мутация: перечитать источник после await — этот тест краснеет (Reason="stale").
+    [Fact]
+    public async Task Доклад_ТумблерВкл_ЭпикНаПаузеВОкнеЖурнала_ИсточникКакУСобранногоБлока()
+    {
+        var (task, _, epic) = await ArrangeFeatureReportAsync();
+        _sut.ReportHintsEnabled = true;
+        _sut.ReportHintPostSendHook = () =>
+        {
+            epic.Hold = new FeatureHold(FeatureHoldReasons.Manual, DateTime.UtcNow, null, true);
+            return Task.CompletedTask;
+        };
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        var reaction = Sent<UserMessageMessage>().Should().ContainSingle().Subject;
+        reaction.Text.Should().Contain("Текст этапа",
+            "доставленный текст собран с источником stage — секция текста на месте");
+        var hint = _journal.Read(task.OwnerId!, epic.Id).Entries
+            .Should().ContainSingle(e => e.Kind == "report_hint").Subject;
+        hint.Reason.Should().Be(OrchestratorReportHint.SourceStage,
+            "источник записи — по которому собран доставленный текст, а не перечитанный после отправки");
+    }
+
+    // Тумблер выключен (дефолт конфига тестов): 0 блоков доставки — реакция прежняя,
+    // журнал не пишется (c3).
+    [Fact]
+    public async Task Доклад_ТумблерВыкл_НольБлоковДоставки()
+    {
+        var (task, _, epic) = await ArrangeFeatureReportAsync();
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        Sent<UserMessageMessage>().Should().ContainSingle("реакция есть — без подсказки");
+        Sent<UserMessageMessage>().Single().Text.Should().NotContain(OrchestratorReportHint.Header);
+        _journal.Read(task.OwnerId!, epic.Id).Entries.Should().NotContain(e => e.Kind == "report_hint");
+    }
+
+    // Очередь занятого чата: текст замораживается при постановке, помечен «на момент
+    // доклада», команд запуска не содержит (разрез §2.2, c4).
+    [Fact]
+    public async Task Доклад_ТумблерВкл_ЗанятыйЧат_ОчередьПомеченаНаМоментДоклада()
+    {
+        var (task, parent, _) = await ArrangeFeatureReportAsync(parentStatus: SessionStatus.Working);
+        _sut.ReportHintsEnabled = true;
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        var queued = _sessions.GetPending(parent.Id).Should().ContainSingle().Subject;
+        queued.Text.Should().Contain(OrchestratorReportHint.Header)
+            .And.Contain("на момент доклада")
+            .And.Contain("назови существующую карточку");
+        // При выдаче из очереди повторного блока нет: текст один и тот же.
+        queued.Text.Split(OrchestratorReportHint.Header).Should().HaveCount(2);
+    }
+
+    // И1: два эпика одного чата разделены по task.FeatureId — в каждой реакции только
+    // свой эпик и своя задача (c4).
+    [Fact]
+    public async Task Доклад_ТумблерВкл_ДвеФичиОдногоЧата_РазделеныПоFeatureId()
+    {
+        var first = await ArrangeFeatureReportAsync(epicTitle: "Фича А");
+        var taskB = ArrangeSecondFeatureTaskInChat(first, "Фича Б", "текст этапа Б");
+        _sut.ReportHintsEnabled = true;
+
+        await _sut.TryDeliverCompletionAsync(first.Task);
+        // Реакция первого доклада держит чат в Working (ход-стаб не завершается) — вторая
+        // реакция встала бы в очередь вместо прямой доставки. Освобождаем чат между докладами.
+        first.Parent.Status = SessionStatus.Active;
+        await _sut.TryDeliverCompletionAsync(taskB);
+
+        var reactions = Sent<UserMessageMessage>().ToList();
+        reactions.Should().HaveCount(2, "по одной реакции на доклад каждого эпика");
+        var fromA = reactions.Should().ContainSingle(r => r.Text.Contains("Фича А")).Subject;
+        var fromB = reactions.Should().ContainSingle(r => r.Text.Contains("Фича Б")).Subject;
+        fromA.Text.Should().NotContain("Фича Б").And.Contain(first.Task.Id);
+        fromB.Text.Should().NotContain("Фича А").And.Contain(taskB.Id);
+    }
+
+    // Три исключённых пути подсказку НЕ получают даже при включённом тумблере (c3,
+    // разрез §2.2): карточка результата интерактивного этапа, остановка исполнителя,
+    // промежуточный доклад.
+    [Fact]
+    public async Task Доклад_ТумблерВкл_ТриИсключённыхПутиБезПодсказки()
+    {
+        _sut.ReportHintsEnabled = true;
+
+        // (a) Карточка результата интерактивного этапа (plan): хода нет — подсказку
+        // не обещаем, реакция не отправляется.
+        var (plan, planParent, _) = await ArrangeFeatureReportAsync(epicTitle: "Фича A", role: TaskRoles.Plan);
+        plan.ResultVersion = 1; // id карточки: без него — легаси-путь доклада
+        await _sut.TryDeliverCompletionAsync(plan);
+        Sent<UserMessageMessage>().Should().BeEmpty("у артефакта этапа нет автохода");
+        Sent<GuestTextMessage>().Should().BeEmpty("артефакт — карточка, не гостевая реплика");
+        var histA = await _sessions.GetHistoryAsync(planParent.Id);
+        histA.OfType<StoredStageResultMessage>().Should().ContainSingle("карточка результата этапа опубликована");
+        histA.OfType<StoredUserMessage>().Should().BeEmpty("служебного промпта нет — подсказки тем более");
+
+        // (b) Остановка исполнителя: это не сдача, исход задачи не определён — текст
+        // доклада постановщику подсказку не содержит.
+        var stopped = new TaskItem { Id = "stopped-1", Title = "Упавший шаг" };
+        TaskExecutionService.BuildExecutorStoppedReport(stopped, ExecutorStopClassifier.AuthFailedReason)
+            .Should().NotContain(OrchestratorReportHint.Header);
+
+        // (c) Промежуточный доклад (chats_report_up, без хода): карточка в родительский
+        // чат — серверный текст не дополняется, новых пробуждений нет.
+        var (mid, midParent, _) = await ArrangeFeatureReportAsync(epicTitle: "Фича C");
+        // Чат-исполнитель — вне проекта: SetParent связывает чаты только одного скоупа
+        // (проект/вне проектов), а чат постановщика — персонный, вне проекта.
+        var child = await _sessions.CreatePersonaChatAsync(mid.OwnerId!, mid.PersonaId!,
+            ClaudeMode.Auto, name: "Исполнительский чат");
+        _sessions.SetParent(child.Id, midParent.Id, mid.OwnerId!);
+        var up = await _sessions.ReportUpAsync(child.Id, "промежуточный факт", mid.OwnerId!, withTurn: false);
+        up.Should().Be(ReportUpResult.Delivered);
+        var histC = await _sessions.GetHistoryAsync(midParent.Id);
+        // Чат-отправитель с персоной — карточка гостевая (StoredTextMessage), SessionManager.cs:1343.
+        histC.OfType<StoredTextMessage>()
+            .Should().ContainSingle(m => m.Text.Contains("промежуточный факт"),
+                "карточка промежуточного доклада легла в чат постановщика");
+        histC.OfType<StoredTextMessage>()
+            .Should().OnlyContain(m => !m.Text.Contains(OrchestratorReportHint.Header),
+                "исключённый путь: серверный текст доклада подсказку не получает");
+    }
+
+    // Попутная правка базового текста (разрез §1, обязательна): фичевая ветка больше
+    // не предлагает «ревью шага (tasks_complete по нему с вердиктом)» — вердикт себе
+    // не назначают; ревью отдельной задачей review по маршруту (c3, И4). Ветка вне
+    // фичи байт-в-байт — прежний тест Промпт_ЗадачаБезФичи_ТекстБайтВБайтПрежний.
+    [Fact]
+    public void Промпт_ФичеваяВетка_РевьюОтдельнойЗадачей_БезВердиктаСобой()
+    {
+        var task = new TaskItem { Id = "t3", Title = "Шаг фичи", FeatureId = "epic-3" };
+
+        var prompt = TaskExecutionService.BuildDelegatorReactionPrompt(task, executor: null);
+
+        prompt.Should().Contain("ревью — отдельной задачей review по маршруту");
+        prompt.Should().NotContain("tasks_complete",
+            "базовый текст не предлагает tasks_complete с вердиктом (c3)");
+        prompt.Should().Contain("tasks_create").And.Contain("tasks_run_executor");
     }
 }

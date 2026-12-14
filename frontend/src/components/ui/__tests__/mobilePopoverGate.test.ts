@@ -55,8 +55,6 @@ const ALLOW: Record<string, string> = {
     'выпадашка шага цепочки; используется в PresetOptions → ChainStepsEditor (редактор шаблонов workflow) — десктопный сценарий',
   'components/UpdatePrompt.tsx':
     'fixed — нижний баннер-уведомление о обновлении (bottom:24, по центру): уведомление, не поповер',
-  'features/files/PersonalFilesPanel.tsx':
-    'портал — полноэкранный просмотрщик файла (fixed inset:0): полноэкранный вид, не поповер',
   'features/notes/wiki/WikiUnifiedChrome.tsx':
     'fixed — боковой drawer вики во всю высоту с подложкой: drawer — допустимый мобильный паттерн',
   'features/personas/GroupParticipantsPopover.tsx':
@@ -67,8 +65,6 @@ const ALLOW: Record<string, string> = {
     'палитра проектов открывается из ProjectRail — десктопный воркспейс (DesktopWorkspace)',
   'features/projects/ProjectRail.tsx':
     'рельса проектов живёт в десктопном воркспейсе (DesktopWorkspace); порталы — drag-призрак и контекстное меню рельсы',
-  'features/tasks/board/BoardColumnsDialog.tsx':
-    'редактор колонок доски — центрированный модальный диалог (fixed inset:0 + центрирование): модалка — допустимый мобильный паттерн',
   'features/tasks/DueDatePicker.tsx':
     'открытый дефект аудита d44f530d п.2 (календарь срока — fixed-поповер у чипа в мобильных диалогах): убрать запись из списка, когда дефект будет исправлен',
   'features/tasks/TaskHoverCard.tsx':

@@ -34,6 +34,25 @@ export function AcceptanceBlock({ task }: { task: Pick<Task, 'acceptance' | 'evi
             }}>
               {c.text}
             </div>
+            {/* «Покрывает» — неинтерактивные бейджи id требований эпика (R1…Rn):
+                трассировка «требование → критерий». Правка ссылок — в форме правки,
+                просмотр только показывает. Ряд переносится, на 360 не переполняется */}
+            {(c.covers?.length ?? 0) > 0 && (
+              <div
+                data-testid="acceptance-covers"
+                style={{
+                  display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6,
+                  alignSelf: 'flex-start', maxWidth: '100%',
+                }}
+              >
+                <span style={{ fontFamily: FONT.sans, fontSize: FS.xs, color: C.textMuted, flexShrink: 0 }}>
+                  Покрывает:
+                </span>
+                {c.covers!.map(id => (
+                  <Badge key={id} tone="neutral" size="xs">{id}</Badge>
+                ))}
+              </div>
+            )}
             {items.length === 0 ? (
               <div data-testid="acceptance-missing" style={{ alignSelf: 'flex-start', maxWidth: '100%' }}>
                 <Badge tone="warning" size="xs">Нет свидетельства</Badge>

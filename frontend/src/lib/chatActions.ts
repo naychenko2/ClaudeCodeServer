@@ -7,6 +7,9 @@
 // у каждого места своё (в карточке переименование правит имя на месте, в шапке —
 // диалогом), и склеивать эти реализации в один рантайм смысла нет.
 
+import { chatActionDeniedReason } from '../features/projects/members/participantGate';
+import type { Project, Session } from '../types';
+
 export type ChatActionKey =
   | 'rename' | 'pin' | 'tags' | 'subject' | 'wall' | 'notify' | 'dossier' | 'wiki' | 'expiry' | 'archive' | 'delete';
 
@@ -48,16 +51,18 @@ export const CARD_ACTIONS_HIDDEN_BY_DEFAULT: ChatActionKey[] = [
 
 // Шапка открытого чата: Теги · Срок хранения (у срока ещё и роль индикатора —
 // у временного чата он показывает остаток). Архив убран в «⋯» по умолчанию, но
-// у архивного чата становится видимой кнопкой — направление «Вернуть из архива»
+// у архивного чата становится видимой кнопкой — направление «Вернуть из архива».
+// «Тема» (M2-B3) живёт в «⋯» и правом клике: путь «Тема → Без темы» — из меню,
+// ряд кнопок темы не несёт (вернуть её в ряд можно тем же глазиком)
 export const HEADER_ACTIONS_HIDDEN_BY_DEFAULT: ChatActionKey[] = [
-  'rename', 'pin', 'wall', 'notify', 'dossier', 'archive', 'delete',
+  'rename', 'pin', 'wall', 'notify', 'dossier', 'subject', 'archive', 'delete',
 ];
 
 // Мобильная шапка: ряд там не переносится, и каждая кнопка отъедает у названия
 // чата. Наружу оставляем только срок хранения — он же индикатор временного чата;
 // остальное достаётся из «⋯», которое на мобиле раскрывается боттом-шитом
 export const HEADER_COMPACT_HIDDEN_BY_DEFAULT: ChatActionKey[] = [
-  'rename', 'pin', 'tags', 'wall', 'notify', 'dossier', 'archive', 'delete',
+  'rename', 'pin', 'tags', 'wall', 'notify', 'dossier', 'subject', 'archive', 'delete',
 ];
 
 // Колонка «Стены»: там своя настройка видимости, ОБЩАЯ для всех чатов на стене —
@@ -65,7 +70,7 @@ export const HEADER_COMPACT_HIDDEN_BY_DEFAULT: ChatActionKey[] = [
 // значило бы настраивать одно и то же по многу раз. Наружу по умолчанию только
 // срок хранения (он же индикатор временного чата), остальное — из «⋯»
 export const WALL_ACTIONS_HIDDEN_BY_DEFAULT: ChatActionKey[] = [
-  'rename', 'pin', 'tags', 'wall', 'notify', 'dossier', 'archive', 'delete',
+  'rename', 'pin', 'tags', 'wall', 'notify', 'dossier', 'subject', 'archive', 'delete',
 ];
 
 // === Пилюли шапки чата (индикаторы, не действия) ===
@@ -126,5 +131,102 @@ export function migrateCardWikiHidden(hidden: string[]): string[] {
   return hidden.includes('wiki') ? hidden : [...hidden, 'wiki'];
 }
 
+// Перевод сохранённого набора шапки (обычная и стена): действие «Тема» (M2-B3)
+// добавилось позже, и у тех, кто успел тронуть глазик, его ключа в наборе нет —
+// новая кнопка вылезала бы в ряд шапки, хотя по дефолту «Тема» живёт в «⋯».
+// Прячем один раз; вернуть в ряд можно тем же глазиком, повторно миграция
+// не сработает (маркер)
+export function migrateHeaderSubjectHidden(hidden: string[]): string[] {
+  return hidden.includes('subject') ? hidden : [...hidden, 'subject'];
+}
+
 // Пилюли по умолчанию показаны все — они и есть сводка состояния чата;
 // прятать их имеет смысл только осознанно (в HIDDEN-наборах их нет)
+
+// === Единый гейт разрешённых действий (M2-B3) ===
+// «Строка» (сегмент чатов проекта и карточка списка) и шапка показывают один и тот же
+// РАЗРЕШЁННЫЙ набор: права роли, авторство чата и онлайн решаются здесь, в одном месте
+// (зеркало бэковых гейтов — participantGate.chatActionDeniedReason). Каналы входа —
+// какие действия это место вообще может исполнить (дан колбэк/есть контекст) — приносит
+// вызывающий: у сегмента нет «стены», у карточки вне проекта нет досье, и это не
+// расхождение гейта, а данные входа.
+//
+// Инвариант: при одинаковом контексте набор разрешённых ключей у всех входов
+// ОДИНАКОВЫЙ — расхождение ключей по ролям/онлайну есть дефект гейта, а не дизайна.
+
+export type ChatActionEntry = 'segment' | 'card' | 'header';
+
+export interface ChatActionGateCtx {
+  entry: ChatActionEntry;
+  // Мутации online-only: офлайн ни одно действие не разрешено (запрос до сервера
+  // не доехал бы, а оптимистичная запись врала бы о результате)
+  online: boolean;
+  // Проект и чат — для гейта прав (chatActionDeniedReason): те же суженные типы,
+  // что у самого гейта. Не переданы (undefined) — повод не проверяется: у карточки
+  // причины приходят пропами от списка (он знает проект)
+  project?: Pick<Project, 'myRole'> | null;
+  chat?: Pick<Session, 'createdByUserId' | 'privateToUserId'> | null;
+  myUserId?: string | null;
+  // Каналы входа: false — действие этому входу недоступно (колбэка нет).
+  // Не указанный ключ — канал есть
+  channels?: Partial<Record<ChatActionKey, boolean>>;
+  // Шапка в узкой колонке «Стены» (compact): удаления там нет вовсе
+  compact?: boolean;
+}
+
+// Можно ли этому входу это действие в этом контексте
+export function chatActionAllowed(key: ChatActionKey, ctx: ChatActionGateCtx): boolean {
+  if (!ctx.online) return false;
+  // Единственное различие входов по правилам, а не по каналам: колонка стены
+  // шапки не удаляет чат (у неё нет владельца списка)
+  if (ctx.entry === 'header' && ctx.compact && key === 'delete') return false;
+  if (chatActionDeniedReason(key, ctx.project, ctx.chat, ctx.myUserId)) return false;
+  if (ctx.channels?.[key] === false) return false;
+  return true;
+}
+
+// Разрешённые ключи входа в каноническом порядке — источник и для availability-карт
+// компонентов, и для теста сходимости входов
+export function allowedChatActionKeys(ctx: ChatActionGateCtx): ChatActionKey[] {
+  return CHAT_ACTION_ORDER.filter(k => chatActionAllowed(k, ctx));
+}
+
+// === Гонка переноса чата в тему (M2-B3) ===
+// Блокировка по чату и действию на время запроса: повторный тот же выбор, пока PUT
+// в полёте, не шлётся (двойной тап — одна запись); выбор другой темы заменяет полёт,
+// и его поздний ответ больше не «свой» — строку не меняет. Отказ вызывающий показывает
+// сам (тост) и откатывает оптимистику.
+export type SubjectMoveBody = { subjectId: string | null } | { release: true };
+
+export interface SubjectMoveGuard {
+  // Запрос можно посылать: токен заказа или null — тот же выбор уже в полёте
+  begin(chatId: string, body: SubjectMoveBody): object | null;
+  // Ответ принадлежит ЭТОМУ заказу (не вытеснен более поздним переносом чата)
+  isCurrent(chatId: string, token: object | null): boolean;
+  // Заказ завершён (успех или отказ): снять с чата
+  end(chatId: string, token: object | null): void;
+}
+
+const moveKeyOf = (body: SubjectMoveBody): string =>
+  'release' in body ? 'release' : `s:${body.subjectId ?? 'none'}`;
+
+export function createSubjectMoveGuard(): SubjectMoveGuard {
+  const pending = new Map<string, { key: string; token: object }>();
+  return {
+    begin(chatId, body) {
+      const key = moveKeyOf(body);
+      const cur = pending.get(chatId);
+      // Двойной тап того же выбора — один запрос: замок держится до ответа
+      if (cur && cur.key === key) return null;
+      const token = {};
+      pending.set(chatId, { key, token });
+      return token;
+    },
+    isCurrent(chatId, token) {
+      return token != null && pending.get(chatId)?.token === token;
+    },
+    end(chatId, token) {
+      if (token != null && pending.get(chatId)?.token === token) pending.delete(chatId);
+    },
+  };
+}

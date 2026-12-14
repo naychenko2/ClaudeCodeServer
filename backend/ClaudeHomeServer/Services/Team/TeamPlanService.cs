@@ -1,6 +1,7 @@
 ﻿using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Tasks;
+using ClaudeHomeServer.Services.Tasks.Projector;
 
 namespace ClaudeHomeServer.Services.Team;
 
@@ -97,6 +98,12 @@ internal sealed class TeamPlanService
         bool fromHuman = true, string? feedback = null)
     {
         if (_sessions.GetById(sessionId) is not { } session) return (null, "Чат не найден");
+        // База версии — снимок вызывающего, ЗАХВАЧЕННЫЙ до вызова планировщика (ревью
+        // 04b9d872, major): GetById возвращает живой объект (SessionStore.cs:592-593),
+        // поэтому параллельная публикация за время долгого планирования уже сдвинет
+        // PlanVersion на том же экземпляре. Снятое значение уходит в PublishTeamPlanAsync
+        // как база версии — гард публикации сравнивает с ней.
+        var versionBase = session.TeamImplement?.PlanVersion ?? 0;
         var ownerId = _sessions.ResolveOwnerId(session);
         if (ownerId is null || (userId is not null && ownerId != userId)) return (null, "Чат не найден");
         if (session.TeamImplement is null) return (null, "Режим «Командная реализация» не включён");
@@ -129,8 +136,17 @@ internal sealed class TeamPlanService
         var empty = new TeamPlanningService.Result(null, TeamPlanningService.Failure.Failed, null, 0, 0, TimeSpan.Zero);
         await _coordinator.BroadcastTeamPlanningStartedAsync(sessionId, empty, plannerPersonaId);
 
+        // Доступные требования фичи (разрез «требования фичи и сходимость» §1, шаг 2B):
+        // Acceptance эпика (R1…Rn) — планировщик отмечает под-задачи полем acceptance,
+        // связи не извлекаются из свободного текста. Нет эпика или требований — планировщик
+        // работает как раньше (блок требований в промпт не входит).
+        IReadOnlyList<(string Id, string Text)>? requirements = null;
+        if (_tasks is not null && session.TeamImplement is { FeatureId: { } reqFeatureId }
+            && _tasks.GetById(reqFeatureId) is { } reqEpic && reqEpic.Acceptance.Count > 0)
+            requirements = [.. reqEpic.Acceptance.Select(c => (c.Id, c.Text))];
+
         var planning = await _planning.CreatePlanAsync(session, ownerId, request, projectHint, ct,
-            previous, feedback);
+            previous, feedback, requirements);
         if (planning.Plan is null)
         {
             // Событие «планировщик закончил» с отказом — фронт снимет спиннер и покажет
@@ -143,7 +159,7 @@ internal sealed class TeamPlanService
         // «Повторить планирование» после успеха не нужен)
         _run.WithTeamState(sessionId, t => { t.LastPlanRequest = null; t.LastPlanFeedback = null; return true; });
         await _coordinator.BroadcastTeamPlanningFinishedAsync(sessionId, planning, plannerPersonaId);
-        await PublishTeamPlanAsync(sessionId, session, planning.Plan, fromHuman);
+        await PublishTeamPlanAsync(sessionId, session, planning.Plan, fromHuman, versionBase);
         return (planning.Plan, null);
     }
 
@@ -154,15 +170,60 @@ internal sealed class TeamPlanService
     // fromHuman (M7): «вводная человека» — буквально. Агентская вводная (chats_send в штаб),
     // классифицированная координатором как работа, авто-подтверждения НЕ получает: план
     // ждёт клика человека, как первоначальный — иначе единственное согласование обходится.
+    // versionBase — база версии из снимка вызывающего (ревью 04b9d872, major): версия,
+    // которую вызывающий видел в начале планирования. null — база берётся из переданной
+    // сессии до перечитывания (прямая публикация: адаптер под замком, тестовый снимок).
     public async Task PublishTeamPlanAsync(string sessionId, Session session, TeamImplementPlan plan,
-        bool fromHuman)
+        bool fromHuman, int? versionBase = null)
     {
-        // Версия плана (Э8): перепланирование после интервью даёт vN+1, обычная публикация —
-        // v1 новой итерации. Автор карточки — планировщик НА МОМЕНТ публикации: карточка
-        // рисуется как его речь и переживает смену координатора.
+        // Точка публикации: текущее состояние ЧИТАЕТСЯ ИЗ СТОРА, а не берётся из снимка
+        // вызывающего (ревью f447e073, major 2): вызов планировщика долгий, сессия снимается
+        // до него (CreateTeamPlanAsync), и поздний публикатор может нести снимок, взятый ДО
+        // публикации новой версии. Чат удалён за время планирования — снять нечего, работаем
+        // по переданному снимку (запись состояния через WithTeamState по удалённому чату —
+        // no-op).
+        //
+        // База версии — из снимка ВЫЗЫВАЮЩЕГО (до перечитывания), актуальная — из стора
+        // (ревью 04b9d872, major): база — та версия, которую вызывающий видел в начале
+        // планирования (CreateTeamPlanAsync снимает её до вызова планировщика; прямая
+        // публикация берёт базу из самой сессии-снимка). База, взятая из живого состояния —
+        // того же, против которого сравнивает гард, — теряет признак свежести: версия,
+        // вычисленная по живому состоянию, никогда не ниже актуальной, гард
+        // «plan.Version < publishedVersion» не срабатывает и поздняя старая карточка
+        // ПОДМЕНЯЕТ новую независимо от fromHuman (человеческий путь «Изменить план» —
+        // TeamDecisionService.cs:586). База < актуальной → поздняя (тихий выход);
+        // база == актуальной → свежая легитимная (продолжает нумерацию). Тот же
+        // предикат, что у гарда Э8 в StartWaveCoreAsync («план версии N устарел:
+        // актуальна версия M»). Штатный выход: ни карточки, ни состояния, ни исключения —
+        // путь ошибки вызывающего (RaiseAdapterFailedAsync у адаптера) не срабатывает,
+        // пропуск версий — не ошибка публикации.
+        var callerVersion = versionBase ?? session.TeamImplement?.PlanVersion ?? 0;
+        session = _sessions.GetById(sessionId) ?? session;
+        var publishedVersion = session.TeamImplement?.PlanVersion ?? 0;
+        if (callerVersion < publishedVersion)
+        {
+            _log.LogInformation("Публикация плана {PlanId} (база вызывающего v{Base}) пропущена: " +
+                "поздняя, актуальна версия v{Current} (чат {SessionId})", plan.Id, callerVersion,
+                publishedVersion, sessionId);
+            return;
+        }
+
+        // Нумерация продолжается ОТ БАЗЫ: перепланирование и добавочная публикация (Э5)
+        // получают базу+1, первоначальный план (база 0) — v1; нумерация на состоянии не
+        // откатывается. Флаг перепланирования читается ПОСЛЕ перечитывания: он ведёт
+        // гашение старой карточки и добавочную ветку ниже, а не версию. Автор карточки —
+        // планировщик НА МОМЕНТ публикации: карточка рисуется как его речь и переживает
+        // смену координатора.
         var replanning = session.TeamImplement is { Replanning: true };
-        plan.Version = replanning ? (session.TeamImplement?.PlanVersion ?? 0) + 1 : 1;
+        plan.Version = callerVersion > 0 ? callerVersion + 1 : 1;
         plan.PlannerPersonaId ??= session.TeamImplement?.CoordinatorPersonaId ?? session.PersonaId;
+
+        // Покрытие требованиями (шаг 3A): карточка публикуется ДО создания задач — считается
+        // по критериям под-задач именно этой опубликованной версии (TeamImplementSubtask.
+        // Acceptance, связи шага 2B). Снимок на версию: два публикационных вызова несут
+        // списки своих версий. Без эпика или без требований — поля нет (null): публикация
+        // идёт штатным путём, пустое покрытие не подставляется.
+        plan.UncoveredRequirementIds = ComputeUncoveredRequirements(session, plan);
 
         // Полный план файлом (решение владельца 2026-08-02): сервер рендерит markdown из
         // структуры плана и кладёт рядом с проектом — координатору писать файлы запрещено
@@ -290,6 +351,21 @@ internal sealed class TeamPlanService
                     plan.Id, sessionId);
             }
         }
+    }
+
+    // Покрытие требованиями для карточки плана (шаг 3A): FeatureCoverage.OfPlan по
+    // Acceptance эпика штаба (нового запроса/стора нет — GetById снимка стора задач).
+    // Сверка владельца (образец — TaskManager.ValidateCovers «эпик принадлежит другому
+    // владельцу» — отказ): эпик чужого владельца считается отсутствующим — поля нет.
+    // null — нет стора задач, нет фичи, нет эпика, эпик чужого владельца или у эпика нет
+    // требований: поля нет (контракт «без R поля нет»), пустое покрытие не подставляется.
+    private List<string>? ComputeUncoveredRequirements(Session session, TeamImplementPlan plan)
+    {
+        if (_tasks is null) return null;
+        if (session.TeamImplement is not { FeatureId: { } featureId }) return null;
+        if (_tasks.GetById(featureId) is not { } epic) return null;
+        if (epic.OwnerId != _sessions.ResolveOwnerId(session)) return null;
+        return FeatureCoverage.OfPlan(epic, plan.Subtasks);
     }
 
     // Погасить ТЕКУЩУЮ карточку плана как заменённую версией nextVersion. Зовётся при

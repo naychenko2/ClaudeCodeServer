@@ -125,4 +125,13 @@ internal interface ITeamNotifier
     /// существующего шва (метод, не новый интерфейс) — общее число швов Team остаётся прежним.
     /// </summary>
     (TeamImplementStage Stage, int Wave, int PlannedWaves) ReadTeamPromptState(string sessionId);
+
+    /// <summary>
+    /// 2A (шаг фичи «требования фичи и сходимость»): у открытого интервью-этапа фичи чата
+    /// стоит флаг RequireRequirements=true (заморожен в подтверждённом маршруте и слепке
+    /// задачи) — протокол интервью (TeamImplementPrompts.InterviewProtocol) дополнительно
+    /// просит список R1…Rn в маркере работы. Читает тот же реестр задач, что и
+    /// ReadTeamPromptState (TeamStageReader); тот же шов, метод — не новый интерфейс.
+    /// </summary>
+    bool InterviewRequiresRequirements(string sessionId);
 }

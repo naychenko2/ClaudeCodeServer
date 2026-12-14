@@ -29,6 +29,11 @@ export interface NavSnapshot {
   // Создание специальности-данных (#/specialties/new, только админу). Отдельный
   // признак, а не ключ «new»: «new» — маршрут, а не запись реестра.
   specialtyCreate?: boolean;
+  // Индекс записи истории (Z-1д): штампует navPush/navReplace (а также nextNavIdx —
+  // записи, минущие эти функции). В адрес не попадает. Направление обхода popstate
+  // определяется сравнением этого индекса с текущей позицией (navDirection) — сам
+  // браузер направление в событии не несёт
+  navIdx?: number;
 }
 
 // Hash-представление снапшота для адресной строки
@@ -206,18 +211,106 @@ export function parseHash(hash: string = window.location.hash): HashTarget | nul
 export const NAV_CHANGE_EVENT = 'cc-nav-change';
 function notifyNavChange() { window.dispatchEvent(new Event(NAV_CHANGE_EVENT)); }
 
+// ── Z-1д: направление обхода истории ──
+// popstate направления не несёт, а состав снимка («есть файл») — не направление,
+// а случайность содержимого. Каждая записанная отсюда запись получает монотонно
+// растущий индекс (navIdx) в history.state; navPos помнит индекс текущей позиции.
+// Направление обхода = сравнение пришедшего индекса с позицией: меньше — «назад»,
+// больше — «вперёд», равно — повторная доставка текущей записи. Записи, минущие
+// navPush/navReplace (overlay «Что нового»/знакомства в App), штампуются nextNavIdx.
+//
+// Z-1д-2 (блокер 62414a8f): history.state переживает перезагрузку страницы, а
+// состояние модуля — нет (стартует с 0/null). Без согласования сид-эффект App
+// (navPush уровня проекта) после F5 штамповал ++navSeq=1 поверх старых записей
+// A(j), B(k) с прежними индексами: реальный «назад» на B(k) читался как
+// «вперёд» (k>1) — и подъём шторки блокировался. Счётчик теперь персистится в
+// sessionStorage, а при первом обращении модуль согласуется с историей:
+// navSeq = max(сохранённый счётчик, navIdx текущей записи). Максимум по стеку
+// браузерному API недоступен, но каждый индекс отштампован этим счётчиком, а
+// sessionStorage переживает reload — поэтому новая запись получает индекс больше
+// всех индексов, выставленных этим кодом во вкладке. Записи без navIdx
+// (браузерные, старого формата) по-прежнему дают направлению «неизвестно».
+const NAV_SEQ_STORAGE_KEY = 'cc-nav-seq';
+let navSeq = 0;
+let navPos: number | null = null;
+let navSynced = false;
+
+// Согласование счётчика и позиции с историей при старте модуля (первое обращение
+// после загрузки страницы: читает то, что пережило reload)
+function syncNavFromHistory(): void {
+  if (navSynced) return;
+  navSynced = true;
+  let saved = 0;
+  try {
+    const raw = window.sessionStorage?.getItem(NAV_SEQ_STORAGE_KEY) ?? null;
+    const n = raw === null ? 0 : Number.parseInt(raw, 10);
+    if (Number.isFinite(n) && n > 0) saved = n;
+  } catch { /* sessionStorage недоступен — согласуемся только по history.state */ }
+  const cur = (window.history?.state as NavSnapshot | null)?.navIdx;
+  const curIdx = typeof cur === 'number' ? cur : 0;
+  navSeq = Math.max(saved, curIdx);
+  // Позиция — из текущей записи: до первой новой записи направление считается
+  // относительно неё же, а не остаётся «неизвестно»
+  navPos = curIdx > 0 ? curIdx : null;
+}
+
+// Инкремент счётчика с персистом: переживает reload, новая запись всегда получает
+// индекс больше всех прежних (Z-1д-2)
+function bumpNavSeq(): number {
+  const idx = ++navSeq;
+  try { window.sessionStorage?.setItem(NAV_SEQ_STORAGE_KEY, String(idx)); } catch { /* ignore */ }
+  return idx;
+}
+
+// Отметить текущей записью снимок обхода (popstate-слушатель зовёт ЭТО после вычисления
+// направления). Снимок без индекса (запись браузера, старый формат) обнуляет позицию
+// до «неизвестно» — направление не вычисляется, пока не будет следующей записи.
+export function noteNavPop(s: NavSnapshot | null): void {
+  syncNavFromHistory();
+  navPos = typeof s?.navIdx === 'number' ? s.navIdx : null;
+}
+
+// Направление обхода к снимку s относительно текущей позиции: 'back' | 'forward' |
+// 'same' (повторная доставка текущей записи) | 'unknown' (индекса нет у снимка или
+// позиция неизвестна — вызывающий сохраняет прежнее поведение).
+export function navDirection(s: NavSnapshot | null): 'back' | 'forward' | 'same' | 'unknown' {
+  syncNavFromHistory();
+  const idx = typeof s?.navIdx === 'number' ? s.navIdx : null;
+  if (idx === null || navPos === null) return 'unknown';
+  return idx < navPos ? 'back' : idx > navPos ? 'forward' : 'same';
+}
+
+// Индекс следующей записи — для записей, минущих navPush/navReplace. Штамповать
+// обязательно: запись overlay, унаследовавшая индекс позиции под ней, превращает
+// «назад» на исходную страницу в «тот же индекс» вместо «назад» (М-1).
+export function nextNavIdx(): number {
+  syncNavFromHistory();
+  const idx = bumpNavSeq();
+  navPos = idx;
+  return idx;
+}
+
 // Новая запись истории (переход «вглубь»). Запись без снимка положил сам браузер —
 // ручная смена hash в адресной строке: она и есть этот переход, поэтому её
 // перезаписываем, а не кладём поверх дубль (иначе «назад» срабатывал со второго раза)
 export function navPush(s: NavSnapshot) {
-  if (window.history.state === null) { window.history.replaceState(s, '', toHash(s)); notifyNavChange(); return; }
-  window.history.pushState(s, '', toHash(s));
+  syncNavFromHistory();
+  const idx = bumpNavSeq();
+  navPos = idx;
+  const stamped: NavSnapshot = { ...s, navIdx: idx };
+  if (window.history.state === null) { window.history.replaceState(stamped, '', toHash(s)); notifyNavChange(); return; }
+  window.history.pushState(stamped, '', toHash(s));
   notifyNavChange();
 }
 
-// Перезапись текущей записи (сидирование/латеральные смены)
+// Перезапись текущей записи (сидирование/латеральные смены). Позиция не двигается:
+// запись сохраняет индекс текущей позиции (Z-1д: новый индекс при replace прочёл бы
+// последующий «вперёд» как «назад», если стек вперёд сохранён).
 export function navReplace(s: NavSnapshot) {
-  window.history.replaceState(s, '', toHash(s));
+  syncNavFromHistory();
+  const idx = navPos !== null ? navPos : bumpNavSeq();
+  navPos = idx;
+  window.history.replaceState({ ...s, navIdx: idx }, '', toHash(s));
   notifyNavChange();
 }
 

@@ -376,6 +376,13 @@ public class WikiSettingsController : ControllerBase
                     InputTokens = e.InputTokens,
                     WithdrawnAt = e.WithdrawnAt,
                 })],
+                // A6-API: связность ночи (ADR-039, решение 13 «Итог ночи») — числа файла как есть,
+                // GET не пересчитывает: null — «не измерено» (старый файл), 0 и false — измеренные.
+                // SectionConnectivity (все страницы тронутых разделов) в DTO не идёт.
+                StrippedLinks = lastNight.StrippedLinks,
+                NewConnectivity = ToConnectivityDto(lastNight.NewConnectivity),
+                CorpusConnectivity = ToConnectivityDto(lastNight.CorpusConnectivity),
+                ConnectivityOk = lastNight.ConnectivityOk,
             },
         };
     }
@@ -390,6 +397,12 @@ public class WikiSettingsController : ControllerBase
             if (e.Engine == engine) return e.Title;
         return engine;
     }
+
+    // Строка связности (A6-API): те же числа из файла службы (замер на том же снимке); null →
+    // null («не измерено» — старый файл). ConnectivityOk GET не пересчитывает: вердикт
+    // написала ночная служба, DTO отдаёт его как есть.
+    private static WikiLastNightConnectivityDto? ToConnectivityDto(WikiNightlyService.ConnectivityStat? stat) =>
+        stat is null ? null : new WikiLastNightConnectivityDto { Pages = stat.Pages, K0 = stat.K0, K1 = stat.K1, K2 = stat.K2 };
 }
 
 /// <summary>Настройки для блока «Применение» (макет M2): общий выключатель и строки классов
@@ -454,6 +467,17 @@ public sealed class WikiLastNightDto
     // (NightExecutorStat), плюс подпись движка из текущего списка. Старый файл без поля
     // читается null («не измерено»), а не пустым списком (W6a: разные состояния).
     public List<WikiLastNightExecutorDto>? Executors { get; set; }
+    // A6-API: связность ночи (ADR-039, решение 13 «Итог ночи») — числа файла итога как есть,
+    // GET не пересчитывает: null — «не измерено» (старый файл), 0 и false — измеренные.
+    // StrippedLinks — ссылки, снятые валидатором у модели за проход; NewConnectivity —
+    // связность новых страниц ночи; CorpusConnectivity — живая база вердикта (все страницы
+    // знаний минус новые ночи, тот же замер на том же снимке); ConnectivityOk — вердикт
+    // ночи (K1 новых ≥ K1 корпуса − BaselineK1Slack). SectionConnectivity в DTO не идёт:
+    // его адресат, как и прежде, журнал процесса.
+    public int? StrippedLinks { get; set; }
+    public WikiLastNightConnectivityDto? NewConnectivity { get; set; }
+    public WikiLastNightConnectivityDto? CorpusConnectivity { get; set; }
+    public bool? ConnectivityOk { get; set; }
 }
 
 /// <summary>Строка разбивки итога по исполнителю (W6b): только engine/title и числа
@@ -467,6 +491,18 @@ public sealed class WikiLastNightExecutorDto
     public int Rejected { get; set; }
     public long InputTokens { get; set; }
     public DateTimeOffset? WithdrawnAt { get; set; }
+}
+
+/// <summary>Строка замера связности (A6-API): pages — число измеренных страниц знаний,
+/// K0 — прежняя средняя степень, K1 — доля со связью «тема ↔ тема», K2 — доля с
+/// резолвящейся [[…]]. Числа — из файла службы как есть (тот же замер на том же
+/// снимке), GET не пересчитывает; старый файл без поля — строка null («не измерено»).</summary>
+public sealed class WikiLastNightConnectivityDto
+{
+    public int Pages { get; set; }
+    public double K0 { get; set; }
+    public double K1 { get; set; }
+    public double K2 { get; set; }
 }
 
 /// <summary>Блок «Ночной разбор» (макет Ф2): тумблер, окно [WindowStartHour, WindowEndHour),

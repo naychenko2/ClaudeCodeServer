@@ -274,8 +274,12 @@ export interface DefectRepro {
   actual?: string;
 }
 
-// Критерий приёмки задачи и свидетельство его выполнения (связь по criterionId)
-export interface AcceptanceCriterion { id: string; text: string }
+// Критерий приёмки задачи и свидетельство его выполнения (связь по criterionId).
+// Covers — id требований фичи (Acceptance-критерии эпика, R1…Rn), которые закрывает
+// критерий (трассировка «требование → критерий»). Нет связей — поля нет (бэк
+// nullable/WhenWritingNull); ссылки сверяются с эпиком на бэке (ValidateCovers):
+// неизвестный/чужой R — отказ 400
+export interface AcceptanceCriterion { id: string; text: string; covers?: string[] }
 export interface AcceptanceEvidence { criterionId: string; how: string; result: string }
 
 // Результат предгейта шага (бэк record PregateRecord): sha — коммит, по которому гнали проверки;
@@ -346,6 +350,11 @@ export interface UpdateTaskDto {
   verification?: TaskVerification | null;
   // Исход дефекта или эпика: только 'closedWithoutCheck' в этой волне. undefined = не менять
   outcome?: DefectOutcome | null;
+  // Критерии приёмки: поля нет = не менять, список = ЗАМЕНИТЬ ЦЕЛИКОМ (связи covers
+  // едут в каждом критерии). Форма шлёт список только когда выбор изменился и у
+  // эпика есть требования: пересылка без изменений не нужна, а список, собранный
+  // без видимых R (эпика нет в сторе), стёр бы невидимые связи на бэке
+  acceptance?: AcceptanceCriterion[];
 }
 
 // Элемент доски агентов (диспетчерская: GET /api/board/agents)

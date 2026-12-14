@@ -6,20 +6,26 @@ import { SEG_MUTED_BORDER, type SegmentOptionState } from './Segmented';
 // Отличия от PillSwitch: без скользящей пилюли и drag (строка и так плотная),
 // у каждого сегмента может быть свой тон активного состояния (авто — акцент,
 // всегда — info, выкл — muted), value=null — «ничего не выбрано» (состояние
-// «дефолт, привязки нет»). Тач-цели — по TB (mobile 40 / desktop 32).
+// «дефолт, привязки нет»). Тач-цели — по TB (mobile 40 / desktop 32); проп
+// `touch` поднимает высоту до 40 на любой ширине — у полей формы, где 32 мало.
 // icon — необязательная иконка слева от подписи; используется сегментами
 // «Текстом / Схемой» в PlanSection/PlanReviewView (нужен был свой локальный
 // SegmentedToggle с точно такой же геометрией — единая точка закрывает оба).
 // disabled группы — «занято» (курсор ожидания), disabled/muted/title опции — про
 // отдельный сегмент (см. SegmentOptionState).
 // touchWidth — на телефоне сегмент не уже тач-цели (короткие подписи «1:1», «16:9»)
-export function InlineSegmented<T extends string>({ value, options, onChange, disabled, isMobile, touchWidth, full, size = 'md' }: {
+export function InlineSegmented<T extends string>({ value, options, onChange, disabled, isMobile, touchWidth, touch, full, size = 'md' }: {
   value: T | null;
   options: ({ value: T; label: string; tone?: { bg: string; fg: string }; icon?: ReactNode } & SegmentOptionState)[];
   onChange: (v: T) => void;
   disabled?: boolean;
   isMobile?: boolean;
   touchWidth?: boolean;
+  // Тач-цель по высоте: сегмент не ниже 40 на любой ширине, для обоих размеров
+  // ('md' и 'sm' дефолт десктопа — 32/20, touch поднимает до 40; у SegmentedControl
+  // `touch` — тот же смысл, «сегмент не ниже 40»). Для полей формы, где сегментом
+  // работают и мышью.
+  touch?: boolean;
   // full — переключатель на всю ширину: каждый сегмент flex:1 (переключатель движка
   // вкладок моделей в начале вкладки «LLM», макет bonsai-toolbar §2/§6)
   full?: boolean;
@@ -27,11 +33,12 @@ export function InlineSegmented<T extends string>({ value, options, onChange, di
   // 'sm' — для шапки панели: итоговая высота 24, вровень с IconButton xs / IconSegmented sm / Button xs
   size?: 'md' | 'sm';
 }) {
-  // 'sm': кнопка 20 + поля дорожки 2+2 = 24; 'md': 32 на десктопе, 40 на телефоне (тач-цель)
+  // 'sm': кнопка 20 + поля дорожки 2+2 = 24; 'md': 32 на десктопе, 40 на телефоне (тач-цель);
+  // touch (любой размер, включая 'sm'): 40 на любой ширине — проп не зависит от size
   const padY = size === 'sm' ? SP.xxs : SP.xs;
   const minH = size === 'sm'
-    ? (isMobile ? TB.iconHitMobile : 20)
-    : (isMobile ? TB.iconHitMobile : TB.iconHitDesktop);
+    ? (isMobile || touch) ? TB.iconHitMobile : 20
+    : (isMobile || touch) ? TB.iconHitMobile : TB.iconHitDesktop;
   return (
     <div style={{
       display: 'flex', gap: SP.xxs, background: TB.pillTrack,

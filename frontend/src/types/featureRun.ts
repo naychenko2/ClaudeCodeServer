@@ -580,6 +580,13 @@ export interface FeatureRun {
   // последнего закрытого мержа заведён шаг/доработка (или к предыдущему мержу осталась
   // открытая работа) — на ганте это новая волна после последней метки мержа.
   waveAfterMerge?: boolean;
+  // Покрытие требованиями (разрез «требования фичи и сходимость» §2.3, шаг 3A; бэк:
+  // `FeatureRun.UncoveredRequirementIds`): id требований эпика (Acceptance, R1…Rn),
+  // которые не закрыт ни один шаг (Covers). Считается до Slim — переживает в снимке
+  // страницы. null/поля нет — у эпика нет требований (бэк: WhenWritingNull); [] — полное
+  // покрытие. Только предупреждение (экран — шаг 3F): условия Run покрытием не гейтятся.
+  // Порядок — как вернул сервер (по эпику, не по шагам).
+  uncoveredRequirementIds?: string[] | null;
   // Расхождения трекера с реальностью (TR-B1c, бэк: `FeatureRun.Tracker`, FeatureRun.cs:107):
   // единая точка правды — индекс несёт только Count, список здесь. Kind — словарь
   // FeatureTracker (unreviewed | returned_no_rework | dead_verdict | reported_open |

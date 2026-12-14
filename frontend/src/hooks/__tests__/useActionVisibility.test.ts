@@ -14,6 +14,11 @@ function memStore(init: Record<string, string> = {}) {
 
 const HEADER = 'cc_chat_header_hidden';
 const MARKER = 'cc_chat_header_hidden_ring_v1';
+// M2-B3: поверх «кольцевой» миграции у шапки есть ещё одна — скрытие «Темы»
+// (marker cc_chat_header_hidden_subject_v1). Тесты перевода пилюль фиксируют её
+// уже пройденной, иначе каждая выборка дописывает «subject» и тест мерит чужое
+const SUBJECT_MARKER = 'cc_chat_header_hidden_subject_v1';
+const WALL_SUBJECT_MARKER = 'cc_chat_wall_hidden_subject_v1';
 
 describe('migrateRingPillHidden — перевод видимости шапки на кольцевую пилюлю', () => {
   it('["cost"]: прятали только стоимость — пилюля возвращается, контекст виден', () => {
@@ -45,19 +50,19 @@ describe('migrateCardWikiHidden — перевод набора плитки п�
 
 describe('readHidden — одноразовый перевод при чтении шапки', () => {
   it('["cost"] переводится и записывается обратно', () => {
-    const s = memStore({ [HEADER]: '["cost","fal"]' });
+    const s = memStore({ [HEADER]: '["cost","fal"]', [SUBJECT_MARKER]: '1' });
     expect(readHidden('chat-header', s)).toEqual(['fal']);
     expect(s.raw.get(HEADER)).toBe('["fal"]');
   });
 
   it('["context"] — сирота вычищается из хранилища', () => {
-    const s = memStore({ [HEADER]: '["context"]' });
+    const s = memStore({ [HEADER]: '["context"]', [SUBJECT_MARKER]: '1' });
     expect(readHidden('chat-header', s)).toEqual([]);
     expect(s.raw.get(HEADER)).toBe('[]');
   });
 
   it('перевод одноразовый: спрятанная после него пилюля остаётся спрятанной', () => {
-    const s = memStore({ [HEADER]: '["context"]' });
+    const s = memStore({ [HEADER]: '["context"]', [SUBJECT_MARKER]: '1' });
     readHidden('chat-header', s);
     s.setItem(HEADER, '["cost"]');                 // человек спрятал пилюлю глазиком
     expect(readHidden('chat-header', s)).toEqual(['cost']);
@@ -76,21 +81,21 @@ describe('readHidden — одноразовый перевод при чтени
   });
 
   it('оба ключа: пилюля остаётся скрытой, сирота context вычищается из хранилища', () => {
-    const s = memStore({ [HEADER]: '["context","cost","fal"]' });
+    const s = memStore({ [HEADER]: '["context","cost","fal"]', [SUBJECT_MARKER]: '1' });
     expect(readHidden('chat-header', s)).toEqual(['cost', 'fal']);
     expect(s.raw.get(HEADER)).toBe('["cost","fal"]');
     expect(s.raw.get(MARKER)).toBe('1');
   });
 
   it('уже стоящий маркер: сохранённый ["cost"] не переводится', () => {
-    const s = memStore({ [HEADER]: '["cost"]', [MARKER]: '1' });
+    const s = memStore({ [HEADER]: '["cost"]', [MARKER]: '1', [SUBJECT_MARKER]: '1' });
     expect(readHidden('chat-header', s)).toEqual(['cost']);
     expect(s.raw.get(HEADER)).toBe('["cost"]');
   });
 
   it('набор без context/cost не переписывается, но маркер ставится', () => {
     const writes: string[] = [];
-    const s = memStore({ [HEADER]: '["fal"]' });
+    const s = memStore({ [HEADER]: '["fal"]', [SUBJECT_MARKER]: '1' });
     const spy = { ...s, setItem: (k: string, v: string) => { writes.push(k); s.setItem(k, v); } };
     expect(readHidden('chat-header', spy)).toEqual(['fal']);
     expect(writes).toEqual([MARKER]);
@@ -189,7 +194,14 @@ describe('readHidden — одноразовое скрытие кнопки «В
 
   // «Вики» на этих поверхностях и так на виду — их наборы не мигрируем
   it('шапка и стена под «Вики» не мигрируются', () => {
-    const s = memStore({ cc_chat_header_hidden: '["wiki"]', cc_chat_wall_hidden: '["wiki"]' });
+    // Миграции «Темы» этих поверхностей фиксированы пройденными: проверяется,
+    // что под «Вики» на шапке и стене ключ не дописывается
+    // SUBJECT_MARKER здесь — плиточный (локальный const описания), поэтому маркер
+    // шапки — литералом
+    const s = memStore({
+      cc_chat_header_hidden: '["wiki"]', 'cc_chat_header_hidden_subject_v1': '1',
+      cc_chat_wall_hidden: '["wiki"]', [WALL_SUBJECT_MARKER]: '1',
+    });
     expect(readHidden('chat-header', s)).toEqual(['wiki']);
     expect(readHidden('chat-wall', s)).toEqual(['wiki']);
   });

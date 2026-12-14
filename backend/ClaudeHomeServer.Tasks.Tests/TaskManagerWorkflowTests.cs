@@ -290,6 +290,45 @@ public class TaskManagerWorkflowTests : IDisposable
         step.Stage.EffortMedium.Should().BeNull("ячейка не задана");
     }
 
+    // 2A (шаг фичи «требования фичи и сходимость»): флаг требований фичи проходит цепочку
+    // сохранение → подтверждение → слепок: задача этапа получает в слепок ЗАМОРОЖЕННЫЙ из
+    // маршрута флаг. Правка шаблона после подтверждения не меняет слепки новых задач:
+    // подтверждённый маршрут не читает свежую настройку задним числом.
+    [Fact]
+    public void Create_СлепокНесётФлагТребованийИзЗамороженногоМаршрута()
+    {
+        var tpl = _store.Save(new WorkflowTemplate
+        {
+            Name = "флаг-режем",
+            Stages =
+            [
+                new() { Role = TaskRoles.Interview, Presence = WorkflowStagePresence.Optional, RequireRequirements = true },
+                new() { Role = TaskRoles.Cut, RequireRequirements = true },
+                new() { Role = TaskRoles.Step },
+                new() { Role = TaskRoles.Final },
+                new() { Role = TaskRoles.Merge },
+            ],
+        }, WorkflowTemplateScope.Global);
+        var epic = _tasks.Create(null, Owner, new CreateTaskRequest("фича", Role: TaskRoles.Feature));
+        _tasks.ConfirmWorkflow(epic.Id, RouteOf(tpl));
+
+        var cut = _tasks.Create(null, Owner, new CreateTaskRequest("нарезка", FeatureId: epic.Id,
+            Role: TaskRoles.Cut, StageId: "cut"));
+        cut.Stage!.RequireRequirements.Should().BeTrue("флаг заморожен в маршруте и едет в слепок");
+
+        // Шаблон отредактирован ПОСЛЕ подтверждения (флаг снят) — маршрут заморожен:
+        // слепок новой задачи прежнего маршрута несёт прежнее значение.
+        var v2 = _store.Get(tpl.Id, WorkflowTemplateScope.Global)!;
+        v2.Stages.Single(s => s.Role == TaskRoles.Cut).RequireRequirements = false;
+        _store.Save(v2, WorkflowTemplateScope.Global);
+
+        var cut2 = _tasks.Create(null, Owner, new CreateTaskRequest("нарезка-2", FeatureId: epic.Id,
+            Role: TaskRoles.Cut, StageId: "cut"));
+        cut2.Stage!.RequireRequirements.Should().BeTrue(
+            "подтверждённый маршрут не читает свежую настройку задним числом: "
+            + "слепок берёт флаг из маршрута, а не из шаблона");
+    }
+
     [Fact]
     public void Create_ПереданныйPersonaId_НеПерезаписываетсяЭтапом()
     {
@@ -1067,5 +1106,98 @@ public class TaskManagerWorkflowTests : IDisposable
         current.Workflow!.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Human, "позднее ручное решение — текущий маршрут");
         current.Workflow!.Skipped.Should().BeEmpty();
         current.WorkflowReport!.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Model, "снимок авто-выбора не переписывается");
+    }
+
+    // ─── «Оркестратору после доклада» в слепке (фича 446f75cc, разрез f7f0b82b §2.1) ───
+
+    private static WorkflowTemplate TemplateWithHint(string hint)
+    {
+        var t = Template();
+        t.Stages.Single(s => s.Role == TaskRoles.Step).OnReportPrompt = hint;
+        return t;
+    }
+
+    [Fact]
+    public void Create_СлепокOnReportPrompt_КопияИзТекущегоШаблона()
+    {
+        var saved = _store.Save(TemplateWithHint("сверь критерии"), WorkflowTemplateScope.Global);
+        var epic = Epic(saved);
+
+        var step = Step(epic);
+
+        step.Stage!.OnReportPrompt.Should().Be("сверь критерии");
+    }
+
+    // Ветка «шаблон или этап не найден»: слепок без полей этапа (OnReportPrompt — null).
+    [Fact]
+    public void Create_ШаблонУдалён_СлепокБезПоляЭтапа()
+    {
+        var saved = _store.Save(TemplateWithHint("текст"), WorkflowTemplateScope.Global);
+        var epic = Epic(saved);
+        _store.Delete(saved.Id, WorkflowTemplateScope.Global);
+
+        var step = Step(epic);
+
+        step.Stage!.Prompt.Should().BeNull("ветка «шаблон не найден» — поля этапа пусты");
+        step.Stage.OnReportPrompt.Should().BeNull();
+    }
+
+    // Два review-узла с разными stageId получают СВОЙ текст: слепок различим по StageId (c1).
+    [Fact]
+    public void Create_ДваРевьюРазныеStageId_СлепкиРазличимы()
+    {
+        var tpl = new WorkflowTemplate
+        {
+            Name = "два ревью",
+            Stages =
+            [
+                new() { Role = TaskRoles.Plan },
+                new() { Id = "review-a", Role = TaskRoles.Review, Title = "А", OnReportPrompt = "текст А" },
+                new() { Id = "review-b", Role = TaskRoles.Review, Title = "Б", OnReportPrompt = "текст Б" },
+                new() { Role = TaskRoles.Merge },
+            ],
+        };
+        var saved = _store.Save(tpl, WorkflowTemplateScope.Global);
+        var epic = _tasks.Create(null, Owner, new CreateTaskRequest("фича", Role: TaskRoles.Feature));
+        _tasks.ConfirmWorkflow(epic.Id, new FeatureWorkflow
+        {
+            TemplateId = saved.Id, Scope = "global",
+            Stages =
+            [
+                new RouteStage { Id = "plan", Role = TaskRoles.Plan },
+                new RouteStage { Id = "review-a", Role = TaskRoles.Review, After = ["plan"] },
+                new RouteStage { Id = "review-b", Role = TaskRoles.Review, After = ["plan"] },
+                new RouteStage { Id = "merge", Role = TaskRoles.Merge, After = ["review-a", "review-b"] },
+            ],
+            ConfirmedVersion = saved.Version, ConfirmedAt = DateTime.UtcNow,
+        });
+
+        var a = _tasks.Create(null, Owner, new CreateTaskRequest("ревью А",
+            FeatureId: epic.Id, Role: TaskRoles.Review, StageId: "review-a"));
+        var b = _tasks.Create(null, Owner, new CreateTaskRequest("ревью Б",
+            FeatureId: epic.Id, Role: TaskRoles.Review, StageId: "review-b"));
+
+        a.Stage!.StageId.Should().Be("review-a");
+        a.Stage.OnReportPrompt.Should().Be("текст А");
+        b.Stage!.StageId.Should().Be("review-b");
+        b.Stage.OnReportPrompt.Should().Be("текст Б", "два review-узла различимы по StageId (c1)");
+    }
+
+    // Слепок заморожен при создании задачи: правка шаблона старую задачу не меняет (c1).
+    [Fact]
+    public void ИзменениеШаблона_СтаруюЗадачуНеМеняет()
+    {
+        var saved = _store.Save(TemplateWithHint("старый текст"), WorkflowTemplateScope.Global);
+        var epic = Epic(saved);
+        var step = Step(epic);
+        step.Stage!.OnReportPrompt.Should().Be("старый текст");
+
+        // Админ правил шаблон: v2 с другим текстом этапа.
+        var v2 = _store.Get(saved.Id, WorkflowTemplateScope.Global)!;
+        v2.Stages.Single(s => s.Role == TaskRoles.Step).OnReportPrompt = "новый текст";
+        _store.Save(v2, WorkflowTemplateScope.Global, expectedVersion: v2.Version);
+
+        _tasks.GetById(step.Id)!.Stage!.OnReportPrompt.Should().Be("старый текст",
+            "источник текста — слепок задачи на момент создания, не текущий шаблон");
     }
 }

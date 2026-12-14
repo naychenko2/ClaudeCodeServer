@@ -17,7 +17,7 @@ import { setAllFlags } from '../../lib/featureFlags';
 import { notesPanels, zoneOf } from '../../pages/workspace/panelStackState';
 import { SECTION_CHIP_TITLE } from '../../components/ui/SectionChip';
 // порог тач-цели мобилы — тот же токен, что в коде страницы (сверяем не магическое число)
-import { TB } from '../../lib/design';
+import { FIELD, TB } from '../../lib/design';
 // очередь запроса «открыть страницу» — настоящая (не моканная): тестам прямой импорт разрешён
 import { __test as wikiStore, consumeOpenWikiPage, requestOpenWikiPage } from '../../lib/wiki';
 
@@ -843,5 +843,32 @@ describe('NotesPage: тач-цели «Новая» / «Дневниковая �
     delete (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
     delete (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
     delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+  });
+
+  // Дизайн-блокеры 6a167b19 (сверка b33eef43): в «Заметках» поиск был высотой 30
+  // с текстом 12,5 (primitives.md:43 — на мобиле текст поля FS.lg, иначе iOS
+  // увеличивает страницу при фокусе; «Инлайн-поиск» — поле FIELD.heightMobile),
+  // а переключатель modes звался без isMobile — сегменты получали десктопный
+  // минимум 32 (TB.iconHitDesktop) вместо тач-порога 40.
+  // Вердикт 1a5a0e5a, п.2: рамка 44 досталась не самому полю — Chromium на 360/390
+  // замерил у фокусируемого поля 23 px (высота контента при шрифте 16). Меряется
+  // элемент, получающий фокус по тапу: alignSelf stretch — поле на всю рамку.
+  // Мутации: убрать isMobile у PillSwitch → сегменты 32 → краснеет; вернуть
+  // поиск height:30 / fontSize 12.5 → краснеет этот же тест; убрать у поля поиска
+  // alignSelf: 'stretch' → краснеет утверждение «поле само заполняет рамку».
+  it('мобильный сайдбар: поиск рамка 44, поле само заполняет рамку, текст 16; сегменты «Дерево/Граф» — цель 40', () => {
+    const { root, container } = mountNotes();
+    const search = findNodeByAttr(container as never, 'placeholder', 'Поиск…');
+    expect(search, 'поле поиска есть').not.toBeNull();
+    expect(search!.style.fontSize, 'текст поиска на мобиле — FS.lg (16)').toBe(`${FIELD.fontSizeMobile}px`);
+    const field = (search!.parentNode ?? null) as { style: Record<string, string> } | null;
+    expect(field, 'у поля поиска есть контейнер').not.toBeNull();
+    expect(field!.style.height, 'цель поля — FIELD.heightMobile (44)').toBe(`${FIELD.heightMobile}px`);
+    // само поле (фокус по тапу): stretch внутри рамки 44 даёт ≥ 40 (44 минус рамки)
+    expect(search!.style.alignSelf, 'поле само заполняет рамку — тап-цель ≥ 40').toBe('stretch');
+    const seg = findNodeByAttr(container as never, 'aria-label', 'Дерево');
+    expect(seg, 'сегмент «Дерево» переключателя режимов есть').not.toBeNull();
+    expect(seg!.style.minHeight, 'сегменты PillSwitch — тач-порог 40 (isMobile)').toBe(HIT_PX);
+    root.unmount();
   });
 });

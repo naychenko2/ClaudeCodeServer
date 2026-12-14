@@ -3,7 +3,7 @@ import { Pause, Play, Scissors, Volume2, VolumeX } from 'lucide-react';
 import { Button, IconButton, PillSwitch, C, FONT, FS, R, SP, ICON_SIZE, ICON_STROKE } from 'aihome_shell/kit';
 import { AudioWave } from './AudioWave';
 import { swapSourceKeepingPosition } from './abSwitch';
-import { fmtSelection, fmtTime, clampSelection, type AudioSelection } from './selection';
+import { fmtSelection, fmtTime, clampSelection, resolveEnd, TO_END, type AudioSelection } from './selection';
 import { useBrowserPeaks } from './useBrowserPeaks';
 
 export interface AudioSource {
@@ -30,10 +30,12 @@ export interface AudioPlayerProps {
   compact?: boolean;
   /** Крупная волна: редактор на весь экран */
   large?: boolean;
+  /** Маркеры границ куска на позиции воспроизведения («Начало»/«Конец») — мобильная точность без протяжки */
+  markers?: boolean;
 }
 
 export function AudioPlayer({
-  sources, activeKey, onActiveChange, selection = null, onSelectionChange, selectionActions, compact, large,
+  sources, activeKey, onActiveChange, selection = null, onSelectionChange, selectionActions, compact, large, markers,
 }: AudioPlayerProps) {
   const [ownKey, setOwnKey] = useState(sources[0]?.key ?? '');
   const key = activeKey ?? ownKey;
@@ -126,6 +128,22 @@ export function AudioPlayer({
     onActiveChange?.(k);
   };
 
+  // Маркеры границ куска на позиции воспроизведения: тот же интервал, что и вводом времени в полях.
+  // Интервал в пределах записи (clamp), обратный не переворачивается: «Конец» раньше начала — без изменений
+  const markStart = () => {
+    if (!onSelectionChange || !(duration > 0)) return;
+    const p = Math.min(duration, Math.max(0, position));
+    // Хвост куска впереди отмеченного начала — сохраняем; отстал — тянем «до конца»
+    const keepEnd = !!selection && resolveEnd(selection, duration) > p;
+    onSelectionChange(clampSelection({ start: p, end: keepEnd && selection ? selection.end : TO_END }, duration));
+  };
+  const markEnd = () => {
+    if (!onSelectionChange || !(duration > 0)) return;
+    const p = Math.min(duration, Math.max(0, position));
+    if (selection && p <= selection.start) return;
+    onSelectionChange(clampSelection({ start: selection ? selection.start : 0, end: p }, duration));
+  };
+
   const iconSize = compact ? ICON_SIZE.xs : ICON_SIZE.sm;
 
   return (
@@ -175,6 +193,20 @@ export function AudioPlayer({
         <div style={{ display: 'flex', alignItems: 'center', gap: SP.xs, flexWrap: 'wrap', fontSize: FS.sm, color: C.textSecondary }}>
           <Scissors size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />
           <span>{selection ? `Выделено ${fmtSelection(selection, duration)}` : 'Протяните по волне, чтобы выделить кусок'}</span>
+          {markers && (
+            <>
+              <Button size="xs" variant="ghost" dataTestId="wave-mark-start"
+                title="Отметить начало куска на позиции воспроизведения" ariaLabel="Отметить начало куска"
+                onClick={markStart}>
+                Начало
+              </Button>
+              <Button size="xs" variant="ghost" dataTestId="wave-mark-end"
+                title="Отметить конец куска на позиции воспроизведения" ariaLabel="Отметить конец куска"
+                onClick={markEnd}>
+                Конец
+              </Button>
+            </>
+          )}
           {selection && (
             <>
               {selectionActions}

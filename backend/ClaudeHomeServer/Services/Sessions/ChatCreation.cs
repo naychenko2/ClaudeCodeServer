@@ -391,7 +391,7 @@ public sealed class ChatCreation
         string? effort = null, string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? createdByUserId = null, string? privateToUserId = null,
         string? childSpace = null, string? childSubject = null, string? providerKey = null,
-        bool inheritPair = false, string? sessionId = null)
+        bool inheritPair = false, string? sessionId = null, string? personaRouteModel = null)
     {
         var project = _projects.GetById(projectId)
             ?? throw new KeyNotFoundException($"Проект не найден: {projectId}");
@@ -413,10 +413,17 @@ public sealed class ChatCreation
             _settings.EnsureProjectAdmission(project.Id, providerKey);
         }
 
+        // personaRouteModel (дефект beed4992): модель ЯВНОЙ персоны из штатного маршрута
+        // ModelAssignmentResolver.PersonaRoute (MCP chats_create с personaId) — НЕЯВНАЯ, как
+        // и модель персоны по комментарию гейта выше: в параметр `model` не подмешивается,
+        // B3-гейты её не видят (явный выбор человека в локальном проекте отклоняется, а
+        // маршрут персоны — нет; до правки маршрутная модель уезжала в `model` и гейт
+        // ловил её как явную). Порядок тот же, что у явного аргумента: `model ?? ...` —
+        // явный выбор человека сильнее, маршрут заполняет только пробел, дальше дефолт места.
         var defaultModel = inheritPair
             ? model
             : _route.ResolveDefaultModel(CliRoute.UsageKeyFor(taskExecution, taskId, personaId),
-                model, resumeSessionId, project.OwnerId);
+                model ?? personaRouteModel, resumeSessionId, project.OwnerId);
         var session = new Session
         {
             // Внутренний id чата (разрез «Персоны заводят фичи сами» §3): B2 передаёт
@@ -469,7 +476,7 @@ public sealed class ChatCreation
         string? resumeSessionId = null, string? name = null, string? model = null, string? effort = null,
         string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? childSpace = null, string? providerKey = null,
-        bool inheritPair = false, string? childSubject = null)
+        bool inheritPair = false, string? childSubject = null, string? personaRouteModel = null)
     {
         // И-6 (W3-B4a): проектная персона не создаёт чат ВНЕ своего проекта. Эта фабрика —
         // «чат вне проекта», и через неё идут POST /api/chats и MCP chats_create с personaId:
@@ -489,21 +496,26 @@ public sealed class ChatCreation
             if (ownProject is null || ownProject.OwnerId != ownerId)
                 throw new InvalidOperationException(
                     $"Персона «{projectPersona.Name}» не работает вне своего проекта");
+            // Маршрутная модель персоны едет в свой проект вместе с остальными аргументами
+            // (дефект beed4992): в рекурсии CreateAsync она по-прежнему НЕявная — гейт
+            // явного выбора её не видит
             return await CreateAsync(ownProjectId, mode, resumeSessionId, name, model,
                 effort: effort, personaId: personaId, taskExecution: taskExecution, taskId: taskId,
                 onboardingKind: onboardingKind, childSpace: childSpace, providerKey: providerKey,
-                childSubject: childSubject);
+                childSubject: childSubject, personaRouteModel: personaRouteModel);
         }
 
         var rootPath = _route.ResolveChatRoot(ownerId);
 
         // inheritPair — тот же смысл, что в CreateAsync выше: пара источника преемника
         // наследована, а не выбрана явно — гейты тут их и так не спрашивают (проекта нет),
-        // назначение места не резолвим, точные значения аргументов (включая null)
+        // назначение места не резолвим, точные значения аргументов (включая null).
+        // personaRouteModel — тот же неявный маршрут персоны, что в CreateAsync (дефект
+        // beed4992): явный выбор человека сильнее, маршрут заполняет только пробел
         var defaultModel = inheritPair
             ? model
             : _route.ResolveDefaultModel(CliRoute.UsageKeyFor(taskExecution, taskId, personaId),
-                model, resumeSessionId, ownerId);
+                model ?? personaRouteModel, resumeSessionId, ownerId);
         var session = new Session
         {
             ProjectId = null,

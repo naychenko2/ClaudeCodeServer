@@ -55,4 +55,24 @@ describe('AcceptanceBlock', () => {
     expect(el.querySelectorAll('[data-testid="acceptance-missing"]').length).toBe(0);
     expect(el.querySelectorAll('[data-testid="acceptance-evidence"]').length).toBe(2);
   });
+
+  // Шаг 3E: «Покрывает» в просмотре — неинтерактивные бейджи R только у критерия
+  // со связями; у критерия без covers строки нет вовсе
+  it('покрывает: R-бейджи у связанного критерия, без связей строки нет', () => {
+    const el = render({
+      acceptance: [
+        { id: 'a', text: 'Первый', covers: ['R1', 'R3'] },
+        { id: 'b', text: 'Второй' },
+      ],
+      evidence: [{ criterionId: 'a', how: 'h1', result: 'r1' }],
+    });
+    const cov = el.querySelectorAll('[data-testid="acceptance-covers"]');
+    expect(cov.length).toBe(1);
+    expect(cov[0].textContent).toContain('R1');
+    expect(cov[0].textContent).toContain('R3');
+    // Просмотр неинтерактивен: выбор R живёт только в форме правки
+    expect(el.querySelectorAll('button').length).toBe(0);
+    // Ряд переносится — на узком экране не создаёт горизонтального переполнения
+    expect(cov[0].getAttribute('style') ?? '').toContain('flex-wrap:wrap');
+  });
 });

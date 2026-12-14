@@ -14,6 +14,7 @@ import { Dot } from '../ui/Dot';
 import { Menu } from '../ui/Menu';
 import { InlineSegmented } from '../ui/InlineSegmented';
 import { TeamPlanScheme } from '../plan/TeamPlanScheme';
+import { FeatureCoverageNotice } from '../feature/FeatureCoverageNotice';
 import { FileLink, MarkdownContent } from './MarkdownContent';
 import { markdownToPlain } from '../../lib/markdownPlain';
 import { ChatProjectContext, ChatOpenFileContext, TeamPlanContext } from './contexts';
@@ -661,6 +662,11 @@ export function TeamPlanView({ item, online, initialSchemeView = 'text' }: {
           честно помечаем момент записи, а не переписываем чужой текст */}
       <AnnotationBlock label="Допущения" items={plan.assumptions}
         note="Записаны при составлении плана — имена в тексте не меняются при смене исполнителя" />
+
+      {/* 3F (разрез «требования фичи и сходимость» §2.3): непокрытые требования —
+          предупреждение ПЕРЕД «Запустить». Доступность кнопки и обработчик не
+          меняются: запуск покрытием не гейтится, подтверждение не вводится */}
+      <FeatureCoverageNotice ids={plan.uncoveredRequirementIds} style={{ marginTop: SP.sm, marginBottom: SP.md }} />
 
       {!online ? (
         <div style={{ fontSize: FS.sm, color: C.textMuted }}>Недоступно офлайн</div>

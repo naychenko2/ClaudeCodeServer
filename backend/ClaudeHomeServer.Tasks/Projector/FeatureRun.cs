@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using ClaudeHomeServer.Models;
 
 namespace ClaudeHomeServer.Services.Tasks.Projector;
@@ -128,6 +129,14 @@ public sealed class FeatureRun
     // TR-B1c: расхождения трекера с реальностью (сверка трекера, один вызов в проекторе).
     // Единая точка правды: индекс берёт Count отсюда, фронт и MCP не пересчитывают. Не null.
     public List<FeatureTrackerIssue> Tracker { get; init; } = [];
+    // Покрытие требованиями (разрез «требования фичи и сходимость» §2.3, шаг 3A): id
+    // требований эпика (Acceptance, R1…Rn), которые не закрыт ни один шаг (Covers), в
+    // порядке эпика. Считает BuildCore (FeatureCoverage.Of) ДО Slim — поле переживает
+    // облегчение (SlimRun). null — у эпика нет требований: расчёт пропущен, поля нет
+    // (контракт: WhenWritingNull, «без R поля нет»); [] — полное покрытие. Только
+    // предупреждение: условия Run покрытием не гейтятся (экран — шаг 3F).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? UncoveredRequirementIds { get; init; }
     // Все закрытые мержи фичи (role=merge, Done с датой) по моменту закрытия — метки для ганта.
     // Не обрезают график: ClosureAt смотрит только на State. Пусто — мержей не было.
     public List<FeatureMergeMark> Merges { get; init; } = [];

@@ -963,18 +963,19 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         string? effort = null, string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? createdByUserId = null, string? privateToUserId = null,
         string? childSpace = null, string? childSubject = null, string? providerKey = null,
-        bool inheritPair = false, string? sessionId = null)
+        bool inheritPair = false, string? sessionId = null, string? personaRouteModel = null)
         => await _creation.CreateAsync(projectId, mode, resumeSessionId, name, model, agentName, effort,
             personaId, taskExecution, taskId, onboardingKind, createdByUserId, privateToUserId,
-            childSpace, childSubject, providerKey, inheritPair, sessionId);
+            childSpace, childSubject, providerKey, inheritPair, sessionId, personaRouteModel);
 
     public async Task<Session> CreateChatAsync(string ownerId, ClaudeMode mode,
         string? resumeSessionId = null, string? name = null, string? model = null, string? effort = null,
         string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? childSpace = null, string? providerKey = null,
-        bool inheritPair = false, string? childSubject = null)
+        bool inheritPair = false, string? childSubject = null, string? personaRouteModel = null)
         => await _creation.CreateChatAsync(ownerId, mode, resumeSessionId, name, model, effort,
-            personaId, taskExecution, taskId, onboardingKind, childSpace, providerKey, inheritPair, childSubject);
+            personaId, taskExecution, taskId, onboardingKind, childSpace, providerKey, inheritPair,
+            childSubject, personaRouteModel);
 
     public async Task<Session> CreatePersonaChatAsync(string ownerId, string personaId,
         ClaudeMode mode, string? resumeSessionId = null, string? name = null,
@@ -1866,9 +1867,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // плана тем же путём, что и план штаба — обёртка по образцу остальных (тело в
     // TeamPlanService.PublishTeamPlanAsync): версия, файл плана, стадия Confirming и
     // рассылка TeamPlanMessage — одна точка на оба источника плана.
+    // versionBase — база версии из снимка вызывающего (ревью 04b9d872); null — база
+    // берётся из переданной сессии (адаптер перечитывает состояние под замком волны).
     internal Task PublishTeamPlanAsync(string sessionId, Session session, TeamImplementPlan plan,
-        bool fromHuman) =>
-        _teamPlan.PublishTeamPlanAsync(sessionId, session, plan, fromHuman);
+        bool fromHuman, int? versionBase = null) =>
+        _teamPlan.PublishTeamPlanAsync(sessionId, session, plan, fromHuman, versionBase);
 
     // Обработчики волны переехали в вертикаль (шаг 2г-4, волна 1): их держит
     // TeamCoordinator, а ядро отдаёт его одной ссылкой вместо четырёх публичных
@@ -2830,6 +2833,17 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         var stage = TeamStageReader.Read(sessionId, team, _teamHistory, _teamRunState, _tasks, _log);
         var wave = TeamStageReader.ReadWave(sessionId, team, _tasks);
         return (stage, wave.WaveNumber, wave.PlannedWaves);
+    }
+
+    // 2A (шаг фичи «требования фичи и сходимость»): флаг требований этапа интервью для
+    // промпта координатора — тот же реестр задач, что у ReadTeamPromptState (TeamStageReader).
+    // Нет сессии или режима — false: «по ситуации».
+    bool ITeamNotifier.InterviewRequiresRequirements(string sessionId)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var entry)
+            || entry.Info.TeamImplement is not { } team)
+            return false;
+        return TeamStageReader.ReadRequirementsFlag(team.FeatureId, _tasks);
     }
 
     // === Четыре шва данных «штаб → ядро» (этап 4, шаг 2г-3б) ===

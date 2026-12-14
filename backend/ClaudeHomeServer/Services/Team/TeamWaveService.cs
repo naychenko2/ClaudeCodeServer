@@ -501,6 +501,42 @@ public class TeamWaveService
         // Режим успели выключить между проверкой в начале и транзакцией — раздавать некуда
         if (!gate.Reserved) return [];
 
+        // Сверка ссылок трассировки (разрез «требования фичи и сходимость» §1, шаг 2B;
+        // M1 ревью 037b932c): id требований (R1…Rn) сверяются с эпиком ДО первой записи —
+        // по ВСЕМУ плану (все под-задачи канонической версии), а не только по текущей волне.
+        // Объём именно плановый: RecordStaffPlan пишет Acceptance ВСЕХ под-задач в артефакт
+        // плана, и артефакт идемпотентен по маркеру plan.Id:version — неизвестный id будущей
+        // волны (R9) залип бы в сторе навсегда. Невалидная ссылка (планировщик выдумал id,
+        // требование удалено из эпика после планирования) — штатный отказ волны: лог и
+        // пустой возврат, БЕЗ частичной записи — ни артефакта плана, ни step-задач (сверка
+        // TaskManager.ValidateCovers срабатывает уже на Create, но к этому моменту step-задачи
+        // предыдущих волн были бы в сторе). Легаси-штаб без FeatureId ссылками не несёт:
+        // без эпика сверять не с чем — отказ.
+        if (plan.Subtasks.Any(s => s.Acceptance is { Count: > 0 }))
+        {
+            var known = team.FeatureId is { } linkFeatureId
+                ? _tasks.GetById(linkFeatureId)?.Acceptance.Select(c => c.Id)
+                      .ToHashSet(StringComparer.Ordinal)
+                : null;
+            if (known is null)
+            {
+                _log.LogWarning("Волна {Wave} плана {PlanId} не стартовала: у под-задач есть ссылки на " +
+                    "требования, но фича-эпик не найден — раздача отклонена без записи", wave, plan.Id);
+                return [];
+            }
+            var dangling = plan.Subtasks
+                .SelectMany(s => (s.Acceptance ?? [])
+                    .Where(r => !known.Contains(r)).Select(r => $"{s.Id}→{r}"))
+                .ToList();
+            if (dangling.Count > 0)
+            {
+                _log.LogWarning("Волна {Wave} плана {PlanId} не стартовала: план ссылается на неизвестные " +
+                    "требования эпика ({Links}) — раздача отклонена без записи", wave, plan.Id,
+                    string.Join(", ", dangling));
+                return [];
+            }
+        }
+
         // Доработка B1 (ревью R-B1D1 M1): штаб-фича получает маршрут builtin-team штатным
         // механизмом подтверждения — ConfirmWorkflow (единственный писатель epic.Workflow) с
         // onlyIfUnconfirmed, до создания step-задач: они получают Stage из маршрута при Create.
@@ -539,8 +575,12 @@ public class TeamWaveService
                 var decisionBy = authorizedRun && trigger == TeamWaveTrigger.UserCommand
                     ? session.CreatedByUserId ?? ownerId
                     : "auto";
+                // Связи трассировки (разрез §1, шаг 2B) едут в артефакт плана: PlannedStep.Acceptance
+                // — id требований эпика (R1…Rn) каждого шага. Привязка к StepRef (=id под-задачи),
+                // а не к позиции списка.
                 var artifact = _tasks.RecordStaffPlan(artifactFeatureId, plan.Id, plan.Version,
-                    [.. plan.Subtasks.Select(s => new PlannedStep { StepRef = s.Id, Title = s.Title })],
+                    [.. plan.Subtasks.Select(s => new PlannedStep
+                        { StepRef = s.Id, Title = s.Title, Acceptance = s.Acceptance })],
                     sourceSessionId: session.Id,
                     createdByPersonaId: team.CoordinatorPersonaId ?? session.PersonaId,
                     createdByActorUserId: session.CreatedByUserId ?? ownerId,
@@ -567,6 +607,20 @@ public class TeamWaveService
                 return [];
             }
         }
+
+        // Step-задача несёт Covers (разрез §3 таблица: «step из плана несёт Covers», шаг 2B):
+        // на каждый R-связь плана — один критерий приёмки, id/text как у эпика (единый источник
+        // истины — текст требования берётся из эпика, а не копируется планировщиком),
+        // Covers=[свой id] — тот же маркер, что у автокритериев финала (модельное свойство
+        // AcceptanceCriterion.IsEpicCopy).
+        // Гейт критериев единый: закрыть шаг без свидетельств по требованиям нельзя. Ссылок нет —
+        // критерии не ставятся, задача рождается как раньше (фичи без требований не затронуты).
+        // Ссылки сверены с эпиком выше — ValidateCovers на стороне TaskManager их не отклонит.
+        var epicReqById = team.FeatureId is { } coversEpicId
+            ? (_tasks.GetById(coversEpicId)?.Acceptance ?? [])
+                .GroupBy(c => c.Id, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First().Text, StringComparer.Ordinal)
+            : null;
 
         var created = new List<TaskItem>();
         foreach (var subtask in subtasks)
@@ -620,6 +674,12 @@ public class TeamWaveService
                 FeatureId: team.FeatureId,
                 Role: team.FeatureId is null ? null : TaskRoles.Step,
                 StepRef: team.FeatureId is null ? null : subtask.Id,
+                // Трассировка (разрез §1, шаг 2B): R-копии ссылок плана — критерии с Covers
+                // (см. epicReqById выше). Дедуп повторной раздачи находит задачу по StepRef
+                // и не пересоздаёт критерии: id, текст и Covers сохранены.
+                Acceptance: subtask.Acceptance is { Count: > 0 } links && epicReqById is not null
+                    ? [.. links.Select(r => new AcceptanceCriterion(r, epicReqById.GetValueOrDefault(r, r), [r]))]
+                    : null,
                 Labels: ["Командная реализация", $"волна {subtask.Wave}"]));
             // Поля под-задачи правит и перевыдача (OnTaskFailedAsync) — держим их под тем же
             // локом состояния, иначе на одном объекте плана было бы два разных лока
@@ -1023,6 +1083,11 @@ public class TeamWaveService
                 Wave = 1,
                 ExecutorPersonaId = executor,
                 ExecutorRationale = executor is null ? "" : "подобрано по линии",
+                // Трассировка (разрез «требования фичи и сходимость» §1, шаг 2B): связи шага
+                // плана на требования эпика (R1…Rn) едут в под-задачу — волна несёт их в
+                // step-задачу (критерии с Covers) и в артефакт плана. Привязка к StepRef
+                // (Id под-задачи), а не к позиции: перестановка шагов не меняет соответствие.
+                Acceptance = step.Acceptance is { Count: > 0 } ? [.. step.Acceptance] : null,
             });
         }
         return new TeamImplementPlan

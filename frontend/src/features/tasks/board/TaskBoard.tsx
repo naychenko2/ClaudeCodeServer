@@ -9,7 +9,7 @@ import {
   DndContext, DragOverlay, MouseSensor, TouchSensor, useSensor, useSensors,
   closestCorners, type DragEndEvent, type DragStartEvent,
 } from '@dnd-kit/core';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, SlidersHorizontal, WifiOff } from 'lucide-react';
 import type { BoardColumn as BoardColumnType, Project, Task, TaskAssignee, TaskPriority, UpdateTaskDto } from '../../../types';
 import { C, FONT, R, SHADOW } from '../../../lib/design';
 import {
@@ -24,6 +24,8 @@ import { OfflineError } from '../../../lib/offline';
 import { useWindowWidth, TABLET_MAX } from '../../../lib/breakpoints';
 import { useMe } from '../../../lib/defaultPersona';
 import { EmptyState } from '../../../components/EmptyState';
+import { ICON_STROKE } from '../../../components/ui/icons';
+import { SkeletonRows } from '../../../pages/workspace/sheetScreenKit';
 import { TaskCard } from '../TaskCard';
 import { useProjectPeople } from '../TaskUserBadge';
 import { BoardIcon } from '../bits';
@@ -60,6 +62,15 @@ interface Props {
   scope?: 'hub' | 'project';
   inlineToolbar?: boolean;                    // рендерить тулбар над сеткой (иначе он в сайдбаре)
   onEditColumns?: () => void;                 // открыть редактор колонок (проектная доска)
+  // Состояние загрузки стора задач — передаёт вызывающий (хаб: CalendarPage, панель:
+  // TasksPanel). По данным задач доска не может проверить, что она пуста: пока стор
+  // не ответил, показывать загрузку, а при отказе — ошибку с «Повторить» (как список
+  // хаба, TasksHubList). Иначе сбой загрузки неотличим от пустой доски: «Доска пуста»
+  // при провале запроса и пустая офлайн-копия стора (пустота не доказана —
+  // tasksLoaded()===false).
+  loading?: boolean;
+  error?: boolean;
+  onRetry?: () => void;
 }
 
 // id задач, найденных сервером по запросу (с задержкой, чтобы не слать запрос на каждую
@@ -84,6 +95,7 @@ function useServerSearchIds(query: string): Set<string> | null {
 export function TaskBoard({
   tasks, columns, projectsById, onOpenTask, isMobile,
   quickAddProjectId = null, scope = 'hub', inlineToolbar = true, onEditColumns,
+  loading = false, error = false, onRetry,
 }: Props) {
   const { groupBy, search, priorities, assignee, assigneeUserId, wip } = useBoardControls();
   const defectsOnly = useDefectsOnly();
@@ -225,76 +237,13 @@ export function TaskBoard({
     const destCol = columnById.get(destColId);
     if (!destCol) return;
 
-    const sourceLaneKey = cellByCard.get(active.id as string)?.laneKey;
-    const destCards = (cellCards.get(`${destLaneKey}::${destColId}`) ?? []).filter(c => c.id !== active.id);
-    // Индекс считается по ПОЛНОМУ списку ячейки, а не по видимому окну SortableContext
-    // (колонка «Готово» показывает первые 50). Бросок на видимую карточку встаёт точно
-    // перед ней. Бросок на саму ячейку (пустое место) — в конец полного списка: в окне
-    // «Готово» такая карточка может оказаться за пределами видимых и появится после
-    // «Показать ещё» — это осознанное поведение, порядок на сервере остаётся честным.
-    let idx = overCardId ? destCards.findIndex(c => c.id === overCardId) : destCards.length;
-    if (idx < 0) idx = destCards.length;
-    const order = computeOrder(destCards[idx - 1]?.order, destCards[idx]?.order);
-
-    const dto: UpdateTaskDto = { order };
-    // Категория колонки становится статусом; проектная доска фиксирует конкретную колонку
-    if (destCol.category !== activeTask.status) dto.status = destCol.category;
-    if (isProjectBoard) dto.columnId = destColId;
-    // Перенос между дорожками меняет поле — только priority/assignee (drag-to-change)
-    if (sourceLaneKey && destLaneKey !== sourceLaneKey) {
-      if (groupBy === 'priority') dto.priority = destLaneKey as TaskPriority;
-      else if (groupBy === 'assignee') {
-        // 'me'/'claude' (личная доска, хаб): смена исполнителя на человека/AI снимает и
-        // человека-исполнителя (assigneeUserId:'' по контракту бэка, S2b-2a): иначе прежний
-        // участник остаётся в записи — карточка на дорожке AI показывала бы чип человека
-        // вместо значка Claude, а в общем проекте «снятие» означает владельца.
-        if (destLaneKey === 'me' || destLaneKey === 'claude') {
-          dto.assignee = destLaneKey as TaskAssignee;
-          dto.assigneeUserId = '';
-        }
-        // Дорожка участника ('u:<id>', S2b-F6): бросок назначает человека (К9: 'me' + id).
-        // Дорожка владельца ('u:<id владельца>', S2b-F7): бэк трактует его id как снятие
-        // («Me» без id и есть владелец, TaskManager.Update), поэтому просим снятие прямо: '' —
-        // тот же итог на сервере и карточка без чипа сразу, а не чип владельца до его ответа.
-        // Отказ двери (не участник / читатель / личная задача) — обычный путь ошибки ниже:
-        // тост с серверным текстом и reloadTasks, это откатывает оптимистичное движение.
-        else if (destLaneKey.startsWith('u:')) {
-          const uid = destLaneKey.slice(2);
-          dto.assignee = 'me';
-          dto.assigneeUserId = uid === assigneePeople?.ownerUserId ? '' : uid;
-        }
-        // Дорожка «Без исполнителя» ('none', S2b-F7): в общем проекте на неё падают задачи с id
-        // участника, которого нет в names (ушедший/неизвестный). Смысл броска на неё — снять
-        // человека ('' по контракту бэка); Assignee не трогаем: «Me без id» бэк и дорожка читают
-        // как владельца. В хабе/личной доске 'none' — задачи без assignee: поля там нет, '' для
-        // бэка — no-op (тот же смысл, что в 'me'/'claude'-ветке).
-        else if (destLaneKey === 'none') {
-          dto.assigneeUserId = '';
-        }
-      }
-    }
-
-    // Оптимистично двигаем карточку в сторе сразу — иначе оверлей «отлетает» назад
-    const optimistic: Task = { ...activeTask, order };
-    if (dto.status) optimistic.status = dto.status;
-    if (isProjectBoard) optimistic.columnId = destColId;
-    if (dto.priority) optimistic.priority = dto.priority;
-    if (dto.assignee) optimistic.assignee = dto.assignee;
-    // assigneeUserId едет и как id (назначить), и как '' (снять) — '' опустим в UI
-    // (чипа участника нет, значок Claude на месте), поэтому очищаем поле карточки вместе
-    if (dto.assigneeUserId !== undefined) optimistic.assigneeUserId = dto.assigneeUserId;
-    upsertTaskLocal(optimistic);
-
-    // Откат drag только на реальной ошибке. При офлайне (OfflineError / выключенный
-    // флаг) не откатываем — иначе карточка отлетает назад; офлайн-путь уже сохранил её.
-    // Для отказа бэка (например, дефект в Done без Verification, попадание в review без
-    // Repro.steps) показываем тост с серверным текстом и перезагружаем стор — это
-    // откатит оптимистичное перемещение и вернёт карточку на место
-    void updateTask(activeTask.id, dto).catch(e => {
-      if (e instanceof OfflineError) return;
-      showToast('Не удалось переместить карточку',
-        e instanceof Error ? e.message : 'Сервер отклонил изменение', 'error');
-      void reloadTasks();
+    applyBoardDrop({
+      activeTask, destCol, destColId,
+      sourceLaneKey: cellByCard.get(active.id as string)?.laneKey,
+      destLaneKey,
+      destCards: (cellCards.get(`${destLaneKey}::${destColId}`) ?? []).filter(c => c.id !== active.id),
+      overCardId,
+      groupBy, assigneePeople, isProjectBoard,
     });
   };
 
@@ -367,7 +316,41 @@ export function TaskBoard({
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => { el.removeEventListener('scroll', update); ro.disconnect(); };
-  }, [columns.length, windowWidth]);
+    // error/loading/isMobile в зависимостях — не для update, а для повторной
+    // регистрации: пока идёт загрузка или ошибка, скролл-контейнер не смонтирован
+    // (ветки возврата ниже), и первый проход эффекта видит el===null. Когда
+    // контейнер появляется (конец загрузки, восстановление после ошибки, смена
+    // платформы), эти флаги меняются — эффект перезапускается и наблюдатель
+    // подключается. Без них замер ширины и индикаторы не подключались бы до
+    // ресайза окна или смены числа колонок (вердикт 1a5a0e5a, п.3).
+  }, [columns.length, windowWidth, error, loading, isMobile]);
+
+  // Состояния загрузки — до рендера колонок (после всех хуков): при отказе стор
+  // мог не ответить вовсе, и пустые колонки / «Доска пуста» были бы ложью.
+  // Вид ошибки — тот же примитив, что у списка хаба (TasksHubList): красная плитка
+  // и «Повторить» (primitives.md «EmptyState»).
+  if (error) {
+    return (
+      <div data-testid="board-error" style={{ padding: '16px 0' }}>
+        <EmptyState
+          compact
+          isMobile={isMobile}
+          error
+          icon={<WifiOff size={20} strokeWidth={ICON_STROKE} />}
+          title="Не удалось загрузить задачи"
+          subtitle="Проверьте соединение и попробуйте ещё раз."
+          onRetry={onRetry}
+        />
+      </div>
+    );
+  }
+  if (loading) {
+    return (
+      <div data-testid="board-loading">
+        <SkeletonRows count={isMobile ? 4 : 5} height={isMobile ? 56 : 72} />
+      </div>
+    );
+  }
 
   // Мобильная ветка — после всех хуков: те же фильтры стора, но без DnD, тулбара
   // и дорожек. Чипы колонок идут в порядке доски (контракт задачи Х3).
@@ -382,6 +365,7 @@ export function TaskBoard({
         onOpen={handleOpen}
         projectNameOf={projectNameOf}
         deviceNameOf={deviceNameOf}
+        onEditColumns={onEditColumns}
       />
     );
   }
@@ -500,12 +484,107 @@ export function TaskBoard({
   );
 }
 
+// Обработка броска (M2-W2T boardDone): порядок в целевой ячейке → dto → оптимистичная
+// запись → отправка с откатом по отказу. Вынесено из onDragEnd наружу и экспортировано
+// для тестов: переход в категорию «Готово» ОБЯЗАН нести status — серверный гейт
+// свидетельств приёмки (AcceptanceRules.EnsureClosable, TaskManager.cs:2371-2373)
+// срабатывает на смену status, и бросок в done-колонку без status обходил бы проверку.
+export interface BoardDropArgs {
+  activeTask: Task;
+  destCol: BoardColumnType;
+  destColId: string;
+  sourceLaneKey: string | undefined;
+  destLaneKey: string;
+  // Полный список карточек целевой ячейки БЕЗ перемещаемой — для расчёта order
+  destCards: Task[];
+  overCardId: string | undefined;
+  groupBy: BoardGroupBy;
+  assigneePeople: { names: Map<string, string>; ownerUserId: string | null } | undefined;
+  isProjectBoard: boolean;
+}
+
+export function applyBoardDrop(a: BoardDropArgs): void {
+  const { activeTask, destCol, destColId, sourceLaneKey, destLaneKey,
+    destCards, overCardId, groupBy, assigneePeople, isProjectBoard } = a;
+  // Индекс считается по ПОЛНОМУ списку ячейки, а не по видимому окну SortableContext
+  // (колонка «Готово» показывает первые 50). Бросок на видимую карточку встаёт точно
+  // перед ней. Бросок на саму ячейку (пустое место) — в конец полного списка: в окне
+  // «Готово» такая карточка может оказаться за пределами видимых и появится после
+  // «Показать ещё» — это осознанное поведение, порядок на сервере остаётся честным.
+  let idx = overCardId ? destCards.findIndex(c => c.id === overCardId) : destCards.length;
+  if (idx < 0) idx = destCards.length;
+  const order = computeOrder(destCards[idx - 1]?.order, destCards[idx]?.order);
+
+  const dto: UpdateTaskDto = { order };
+  // Категория колонки становится статусом; проектная доска фиксирует конкретную колонку
+  if (destCol.category !== activeTask.status) dto.status = destCol.category;
+  if (isProjectBoard) dto.columnId = destColId;
+  // Перенос между дорожками меняет поле — только priority/assignee (drag-to-change)
+  if (sourceLaneKey && destLaneKey !== sourceLaneKey) {
+    if (groupBy === 'priority') dto.priority = destLaneKey as TaskPriority;
+    else if (groupBy === 'assignee') {
+      // 'me'/'claude' (личная доска, хаб): смена исполнителя на человека/AI снимает и
+      // человека-исполнителя (assigneeUserId:'' по контракту бэка, S2b-2a): иначе прежний
+      // участник остаётся в записи — карточка на дорожке AI показывала бы чип человека
+      // вместо значка Claude, а в общем проекте «снятие» означает владельца.
+      if (destLaneKey === 'me' || destLaneKey === 'claude') {
+        dto.assignee = destLaneKey as TaskAssignee;
+        dto.assigneeUserId = '';
+      }
+      // Дорожка участника ('u:<id>', S2b-F6): бросок назначает человека (К9: 'me' + id).
+      // Дорожка владельца ('u:<id владельца>', S2b-F7): бэк трактует его id как снятие
+      // («Me» без id и есть владелец, TaskManager.Update), поэтому просим снятие прямо: '' —
+      // тот же итог на сервере и карточка без чипа сразу, а не чип владельца до его ответа.
+      // Отказ двери (не участник / читатель / личная задача) — обычный путь ошибки ниже:
+      // тост с серверным текстом и reloadTasks, это откатывает оптимистичное движение.
+      else if (destLaneKey.startsWith('u:')) {
+        const uid = destLaneKey.slice(2);
+        dto.assignee = 'me';
+        dto.assigneeUserId = uid === assigneePeople?.ownerUserId ? '' : uid;
+      }
+      // Дорожка «Без исполнителя» ('none', S2b-F7): в общем проекте на неё падают задачи с id
+      // участника, которого нет в names (ушедший/неизвестный). Смысл броска на неё — снять
+      // человека ('' по контракту бэка); Assignee не трогаем: «Me без id» бэк и дорожка читают
+      // как владельца. В хабе/личной доске 'none' — задачи без assignee: поля там нет, '' для
+      // бэка — no-op (тот же смысл, что в 'me'/'claude'-ветке).
+      else if (destLaneKey === 'none') {
+        dto.assigneeUserId = '';
+      }
+    }
+  }
+
+  // Оптимистично двигаем карточку в сторе сразу — иначе оверлей «отлетает» назад
+  const optimistic: Task = { ...activeTask, order };
+  if (dto.status) optimistic.status = dto.status;
+  if (isProjectBoard) optimistic.columnId = destColId;
+  if (dto.priority) optimistic.priority = dto.priority;
+  if (dto.assignee) optimistic.assignee = dto.assignee;
+  // assigneeUserId едет и как id (назначить), и как '' (снять) — '' опустим в UI
+  // (чипа участника нет, значок Claude на месте), поэтому очищаем поле карточки вместе
+  if (dto.assigneeUserId !== undefined) optimistic.assigneeUserId = dto.assigneeUserId;
+  upsertTaskLocal(optimistic);
+
+  // Откат drag только на реальной ошибке. При офлайне (OfflineError / выключенный
+  // флаг) не откатываем — иначе карточка отлетает назад; офлайн-путь уже сохранил её.
+  // Для отказа бэка (например, дефект в Done без Verification, попадание в review без
+  // Repro.steps, критерии приёмки без свидетельств) показываем тост с серверным текстом
+  // и перезагружаем стор — это откатит оптимистичное перемещение и вернёт карточку на место
+  void updateTask(activeTask.id, dto).catch(e => {
+    if (e instanceof OfflineError) return;
+    showToast('Не удалось переместить карточку',
+      e instanceof Error ? e.message : 'Сервер отклонил изменение', 'error');
+    void reloadTasks();
+  });
+}
+
 // Мобильная доска (Х3, screens-hub.md «board» / screens-project.md «pboard»):
 // чипы колонок со счётчиком — ряд с прокруткой, под ним карточки ТОЛЬКО выбранной
 // колонки. Пустая колонка — компактный EmptyState, пустая доска — полный.
 // data-testid="board-card" — опора тестов Х3 (счётчик карточек одной колонки).
+// M2-W2T: у проектной доски (onEditColumns задан) — кнопка «Настройка колонок»
+// 40×40 в конце ряда: настройка без удержания, как и перенос через шторку.
 function MobileBoardView({
-  tasks, columns, columnTotals, selectedColId, onSelectCol, onOpen, projectNameOf, deviceNameOf,
+  tasks, columns, columnTotals, selectedColId, onSelectCol, onOpen, projectNameOf, deviceNameOf, onEditColumns,
 }: {
   tasks: Task[];
   columns: BoardColumnType[];
@@ -515,6 +594,7 @@ function MobileBoardView({
   onOpen: (t: Task) => void;
   projectNameOf: (t: Task) => string | undefined;
   deviceNameOf: (t: Task) => string | undefined;
+  onEditColumns?: () => void;
 }) {
   const cards = useMemo(
     () => tasks.filter(t => taskColumnKey(t, columns) === selectedColId).sort(boardCardSort),
@@ -522,12 +602,15 @@ function MobileBoardView({
   );
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0 }}>
-      {/* Чипы колонок: точка цвета колонки, имя, счётчик. aria-pressed — активный. */}
+      {/* Чипы колонок: точка цвета колонки, имя, счётчик. aria-pressed — активный.
+          M2-W2T: кнопка «Настройка колонок» закреплена справа от ленты чипов и не
+          уезжает за прокрутку — тап открывает редактор колонок (без удержания) */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
       <div
         className="cc-hide-scrollbar"
         role="group"
         aria-label="Колонки доски"
-        style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 2, flexShrink: 0 }}
+        style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 2, flex: 1, minWidth: 0 }}
       >
         {columns.map(col => {
           const active = col.id === selectedColId;
@@ -554,6 +637,25 @@ function MobileBoardView({
             </button>
           );
         })}
+      </div>
+      {onEditColumns && (
+        <button
+          type="button"
+          onClick={onEditColumns}
+          aria-label="Настройка колонок доски"
+          title="Настройка колонок доски"
+          data-testid="board-columns-settings"
+          style={{
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+            width: 40, height: 40, cursor: 'pointer',
+            border: `1px solid ${C.border}`, borderRadius: R.max,
+            background: C.bgWhite, color: C.textSecondary,
+            transition: 'border-color 0.12s',
+          }}
+        >
+          <SlidersHorizontal size={16} strokeWidth={2} />
+        </button>
+      )}
       </div>
       {tasks.length === 0 ? (
         <EmptyState

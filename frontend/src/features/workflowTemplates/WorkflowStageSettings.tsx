@@ -28,6 +28,10 @@ interface Props {
   personas: Persona[];
   // Ключи MCP, уже выданные (проекту/персоне): шаблон может только сузить, не выдать новое.
   mcpChoices: string[];
+  // Отказы с меткой этого этапа и сигнал перехода к варианту (F3) — сквозной шов
+  // от сводки ошибок редактора до блока «Оркестратору после доклада».
+  serverErrors?: readonly string[];
+  outcomeJump?: { key: string | null } | null;
   onChange: (next: WorkflowStage) => void;
   onRenameId: (newId: string) => void;
   onRemove: () => void;
@@ -35,7 +39,8 @@ interface Props {
 }
 
 export function WorkflowStageSettings({
-  stage, stages, index, readOnly, specialties, personas, mcpChoices, onChange, onRenameId, onRemove, onClose,
+  stage, stages, index, readOnly, specialties, personas, mcpChoices, serverErrors, outcomeJump,
+  onChange, onRenameId, onRemove, onClose,
 }: Props): React.ReactElement {
   const isMobile = useIsMobile();
   const label = stage ? (STAGE_ROLE_LABEL[stage.role] ?? stage.role) : '';
@@ -93,7 +98,8 @@ export function WorkflowStageSettings({
         {stage ? (
           <StageFields
             stage={stage} stages={stages} index={index} readOnly={readOnly} specialties={specialties}
-            personas={personas} mcpChoices={mcpChoices} onChange={onChange} onRenameId={onRenameId} onRemove={onRemove}
+            personas={personas} mcpChoices={mcpChoices} serverErrors={serverErrors} outcomeJump={outcomeJump}
+            onChange={onChange} onRenameId={onRenameId} onRemove={onRemove}
           />
         ) : (
           <EmptyState

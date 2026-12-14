@@ -8,7 +8,7 @@
 // Статический рендер (паттерн WorkflowStageSettings.test); конкурентность предпросмотра
 // водится раннером reportHintPreview напрямую — он чистый, без DOM.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createElement } from 'react';
+import { act, createElement, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { WorkflowStage } from './types';
 import type { Persona } from '../personas/types';
@@ -31,10 +31,13 @@ vi.mock('../../lib/offline', async orig => ({ ...(await orig<object>()), request
 
 const { StageFields, mcpNotGranted, ReportHintPreviewResult } = await import('./WorkflowStageFields');
 const { templateSnapshot, canSave, normalizeForSave } = await import('./workflowEditorLogic');
-const {
-  PREVIEW_SAMPLES, DEFAULT_PREVIEW_SAMPLE, buildPreviewRequest, createReportHintPreviewRunner,
-} = await import('./reportHintPreview');
+const { buildPreviewRequest, createReportHintPreviewRunner } = await import('./reportHintPreview');
 const { workflowTemplatesApi } = await import('./api');
+// Интерактивные сценарии предпросмотра водятся поверх fakeDom (паттерн
+// WorkflowStageOutcomeFields.test): stage живёт в useState хоста, правка идёт через
+// onChange — так же, как в редакторе.
+const { installFakeDom, uninstallFakeDom, mount, textNodes, findNodeByAttr, reactProps } = await import(
+  '../../components/chat/__tests__/fakeDom');
 
 const noop = () => {};
 const base: WorkflowStage = { role: 'review', presence: 'on', after: ['cut'] };
@@ -321,15 +324,82 @@ describe('предпросмотр: примеры, тело запроса и �
 
   beforeEach(() => { request.mockReset(); });
 
-  it('четыре исхода, пример по умолчанию — «Шаг сдан»; блок подписан', () => {
-    expect(DEFAULT_PREVIEW_SAMPLE).toBe('done');
-    expect(PREVIEW_SAMPLES.map(s => s.value)).toEqual(['done', 'returned', 'accepted', 'search']);
-    const h = html(base);
-    for (const label of ['Шаг сдан', 'Возврат на доработку', 'Проверка пройдена', 'Поиск завершён']) {
-      expect(h).toContain(label);
+  // c1: секция живёт только у ролей с исходами; выбор примера равен списку вариантов роли
+  // (таблица контракта §2 — те же ключи, что у «Редактировать текст для…»).
+  it('секция предпросмотра по ролям: у merge, interview, cut, design, plan секции нет', () => {
+    for (const role of ['merge', 'interview', 'cut', 'design', 'plan']) {
+      const h = html({ role, presence: 'on' });
+      expect(h, `у роли ${role} секции нет`).not.toContain('Посмотреть пример для исхода');
+      expect(h).not.toContain('Предпросмотр');
     }
-    expect(h).toContain('Пример исхода');
-    expect(h).toContain('Предпросмотр');
+  });
+
+  it('выбор примера равен списку вариантов роли; блок подписан «Пример, не реальная доставка»', () => {
+    // step: Сдан шаг · Сдана доработка — те же ключи, что у вариантов роли.
+    const hStep = html({ role: 'step', presence: 'on' });
+    expect(hStep).toContain('Посмотреть пример для исхода…');
+    expect(hStep).toContain('Пример, не реальная доставка');
+    expect(hStep).toContain('Предпросмотр');
+    expect(hStep).toContain('value="done"');
+    expect(hStep).toContain('value="rework_done"');
+    expect(hStep).not.toContain('value="accepted"');
+    expect(hStep).not.toContain('value="returned"');
+    expect(hStep).not.toContain('value="search"');
+    expect(hStep).toContain('Сдан шаг');
+    expect(hStep).toContain('Сдана доработка');
+    // Поиск (review с режимом поиска): единственный ключ «Поиск завершён».
+    const hSearch = html({ role: 'review', presence: 'on', noVerdict: true });
+    expect(hSearch).toContain('value="search"');
+    expect(hSearch).toContain('Поиск завершён');
+    expect(hSearch).not.toContain('value="accepted"');
+    expect(hSearch).not.toContain('value="returned"');
+    // review (не поиск), qa и final: четыре вердикта — те же, что у вариантов роли.
+    for (const role of ['review', 'qa', 'final']) {
+      const h = html({ role, presence: 'on' });
+      for (const v of ['value="accepted"', 'value="accepted_with_remarks"', 'value="returned"', 'value="no_verdict"']) {
+        expect(h, `${role}: ${v}`).toContain(v);
+      }
+      expect(h).not.toContain('value="done"');
+      expect(h).not.toContain('value="search"');
+    }
+  });
+
+  // c1: ответ сервера показан ЦЕЛИКОМ — исход, источник, выключенная доставка,
+  // сокращение сводки серверными числами и причина без хода (контракт §5, §8.3).
+  it('секция предпросмотра по ролям и ответ как есть: исход, источник, доставка, сокращение, причина', () => {
+    const response = {
+      text: 'Задача 18, возвращено.\nСверь обязательные замечания.',
+      outcome: 'returned', source: 'outcome', deliveryEnabled: false,
+      truncated: true, goalsShown: 2, goalsTotal: 6, noTurnReason: 'result_card',
+    };
+    const h = renderToStaticMarkup(createElement(ReportHintPreviewResult, {
+      text: 'Задача 18, возвращено.\nСверь обязательные замечания.', response,
+    }));
+    expect(h).toContain('Пример для оркестратора · Только чтение');
+    expect(h).toContain('Возвращено');
+    expect(h).toContain('Источник: из исхода');
+    expect(h).toContain('Доставка выключена. Оркестратору ничего не будет доставлено.');
+    expect(h).toContain('Сводка сокращена: показаны 2 из 6 целей. Полный список — в карточке задачи.');
+    expect(h).toContain('Нового хода не будет: результат показывается карточкой.');
+    expect(h).toContain('Задача 18, возвращено.');
+    // Источник «из общего» и «без текста» (base); сокращение без чисел — пометка §8.3.
+    const h2 = renderToStaticMarkup(createElement(ReportHintPreviewResult, {
+      text: 'общий текст', response: { text: 'общий текст', outcome: 'accepted', source: 'stage' },
+    }));
+    expect(h2).toContain('Источник: из общего');
+    expect(h2).toContain('Принято');
+    const h3 = renderToStaticMarkup(createElement(ReportHintPreviewResult, {
+      text: 'стандартная подсказка',
+      response: { text: 'стандартная подсказка', outcome: 'accepted', source: 'base', truncated: true },
+    }));
+    expect(h3).toContain('Источник: без текста');
+    expect(h3).toContain('Сводка сокращена. Полный список — в карточке задачи.');
+    expect(h3).not.toContain('Доставка выключена');
+    // Причина «нет пути доставки» (interview-случай контракта).
+    const h4 = renderToStaticMarkup(createElement(ReportHintPreviewResult, {
+      text: 'x', response: { text: 'x', noTurnReason: 'no_delivery_path' },
+    }));
+    expect(h4).toContain('Нового хода не будет: у этапа нет пути доставки.');
   });
 
   it('до запроса — подсказка, что задача не создастся', () => {
@@ -369,10 +439,13 @@ describe('предпросмотр: примеры, тело запроса и �
     await flush();
     const body = JSON.parse(((request.mock.calls[0] as [string, { body?: string }])[1].body!));
     expect(body.onReportPrompt).toBe('');
-    // кнопка при пустом поле не отключена: в образце — пометка о стандартной подсказке
+    // Кнопка при пустом поле не отключена: пустой текст допускает стандартный пример.
+    // (Подписи источника — «из исхода / из общего / без текста» — сторожит c1-тест ответа.)
     expect(html(base)).not.toContain('aria-disabled');
-    const h = renderToStaticMarkup(createElement(ReportHintPreviewResult, { text: 'стандартная подсказка', fieldEmpty: true }));
-    expect(h).toContain('Поле пустое. Ниже — стандартная подсказка');
+    const h = renderToStaticMarkup(createElement(ReportHintPreviewResult, {
+      text: 'стандартная подсказка',
+      response: { text: 'стандартная подсказка', source: 'base' },
+    }));
     expect(h).toContain('стандартная подсказка');
   });
 
@@ -430,10 +503,166 @@ describe('предпросмотр: примеры, тело запроса и �
 
   it('ответ выводится целиком простым текстом, без разбора', () => {
     const text = '### Подсказка по докладу\nФича 12 «Мобильное меню». Задача 18, шаг сдан.\n<b>не разметка</b> — длинный идентификатор: 446f75cc349646ad9b6dc40e2659b2cf';
-    const h = renderToStaticMarkup(createElement(ReportHintPreviewResult, { text, fieldEmpty: false }));
+    const h = renderToStaticMarkup(createElement(ReportHintPreviewResult, { text, response: { text } }));
     expect(h).toContain('Пример для оркестратора · Только чтение');
     expect(h).not.toContain('<b>');
     const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     expect(h).toContain(escaped);
+  });
+});
+
+// ─── c2: гонка предпросмотра — интерактивно, через весь StageFields ───
+// Сценарий карточки: смена любого текста реакции, режима или примера убирает старый
+// результат; ответ на прежний черновик, пришедший позже нового, не показывается;
+// при ошибке — повтор той же кнопкой, правки целы; запрос закрыт, пока есть вариант
+// длиннее 600. Мутация «убрать словарь из ключа черновика» краснит ровно этот тест:
+// без словаря note() не сбрасывает ответ, запрос 1 не аннулируется и повторная
+// кнопка не шлёт запрос 2.
+
+type FNode = NonNullable<ReturnType<typeof findNodeByAttr>>;
+let cur: WorkflowStage;
+
+function PreviewHost({ initial }: { initial: WorkflowStage }) {
+  const [stage, setStage] = useState(initial);
+  return createElement(StageFields, {
+    stage, stages: [{ role: 'cut', presence: 'on' }, stage], index: 1, readOnly: false,
+    specialties: [], personas: [], mcpChoices: [],
+    onChange: (next: WorkflowStage) => { cur = next; setStage(next); },
+    onRenameId: noop, onRemove: noop,
+  });
+}
+
+describe('гонка предпросмотра — интерактивно', () => {
+  it('запоздалый ответ предпросмотра не перекрывает новый', async () => {
+    const resolvers: Array<(v: unknown) => void> = [];
+    request.mockImplementation(() => new Promise(res => { resolvers.push(res); }));
+    const initial: WorkflowStage = {
+      role: 'review', presence: 'on', id: 'check',
+      onReportPromptsByOutcome: { accepted: 'первая редакция' },
+    };
+    cur = initial;
+    installFakeDom();
+    const m = mount(createElement(PreviewHost, { initial }));
+    const domFlush = async () => { await act(async () => { await new Promise(r => setTimeout(r, 0)); }); };
+    // Клик с защитой: у aria-disabled-кнопки onClick не навешан (ui-кит) — клик «в никуда».
+    const click = (n: FNode) => {
+      const fn = reactProps(n)?.onClick as ((e?: unknown) => void) | undefined;
+      act(() => { fn?.({}); });
+    };
+    const type = (n: FNode, v: string) =>
+      act(() => { (reactProps(n)!.onChange as (e: { target: { value: string } }) => void)({ target: { value: v } }); });
+    const btn = () => findNodeByAttr(m.container, 'data-testid', 'report-hint-preview')!;
+    const allText = () => textNodes(m.container).join('');
+    const variantField = () => findNodeByAttr(m.container, 'aria-label', 'Оркестратору после доклада: Принято')!;
+    const commonField = () => findNodeByAttr(m.container, 'aria-label', 'Оркестратору после доклада: общий текст')!;
+    const sampleSelect = () => findNodeByAttr(m.container, 'aria-label', 'Пример исхода')!;
+
+    // 1. Первый клик — запрос 1 в полёте.
+    click(btn());
+    await domFlush();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(allText()).toContain('Готовим пример…');
+
+    // 2. Правка словаря вариантов убирает старый результат и аннулирует запрос 1:
+    // статус возвращается к исходной подсказке, а не остаётся «Готовим пример…».
+    await type(variantField(), 'вторая редакция');
+    await domFlush();
+    expect(allText()).not.toContain('Готовим пример…');
+    expect(allText()).toContain('Выберите исход и нажмите «Предпросмотр»');
+    expect(cur.onReportPromptsByOutcome!.accepted).toBe('вторая редакция');
+
+    // 3. Второй клик — запрос 2 (разблокирован: ключ черновика сменился).
+    click(btn());
+    await domFlush();
+    expect(request).toHaveBeenCalledTimes(2);
+
+    // 4. Ответы приходят в обратном порядке: сначала свежий, потом запоздалый старый.
+    act(() => { resolvers[1]({ text: 'свежий результат', outcome: 'returned', source: 'outcome' }); });
+    await domFlush();
+    expect(allText()).toContain('свежий результат');
+    act(() => { resolvers[0]({ text: 'устаревший результат', outcome: 'accepted', source: 'outcome' }); });
+    await domFlush();
+    expect(allText()).toContain('свежий результат');
+    expect(allText()).not.toContain('устаревший результат');
+
+    // 5. Смена примера убирает старый результат (Select — тот же event-формат, что у полей).
+    type(sampleSelect(), 'returned');
+    await domFlush();
+    expect(allText()).not.toContain('свежий результат');
+    expect(allText()).toContain('Выберите исход и нажмите «Предпросмотр»');
+
+    // 6. Готовим новый ответ; правка ОБЩЕГО текста убирает результат.
+    click(btn());
+    await domFlush();
+    expect(request).toHaveBeenCalledTimes(3);
+    act(() => { resolvers[2]({ text: 'третий результат', outcome: 'returned', source: 'stage' }); });
+    await domFlush();
+    expect(allText()).toContain('третий результат');
+    await type(commonField(), 'общий текст');
+    await domFlush();
+    expect(allText()).not.toContain('третий результат');
+
+    // 7. Запрос закрыт, пока есть вариант длиннее 600: кнопка aria-disabled,
+    // клик — без запроса; ввод при этом не обрезан (правки целы).
+    const over = 'а'.repeat(601);
+    await type(variantField(), over);
+    await domFlush();
+    expect(allText()).toContain('Предпросмотр недоступен, пока текст длиннее 600 знаков.');
+    // Вставку не обрезают: значение поля — все 601 знак (value — у props, не в тексте).
+    expect(reactProps(variantField())!.value).toBe(over);
+    expect(btn().getAttribute('aria-disabled')).toBe('true');
+    expect(request).toHaveBeenCalledTimes(3);
+    // Кнопка закрыта: ни обработчика, ни запроса от клика.
+    expect(reactProps(btn())!.onClick).toBeUndefined();
+    click(btn());
+    await domFlush();
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(cur.onReportPromptsByOutcome!.accepted).toBe(over);
+
+    // 8. Сократили вариант — кнопка снова живая; ответ приходит.
+    await type(variantField(), 'исправлено');
+    await domFlush();
+    expect(btn().getAttribute('aria-disabled')).toBe(null);
+    click(btn());
+    await domFlush();
+    expect(request).toHaveBeenCalledTimes(4);
+    act(() => { resolvers[3]({ text: 'четвёртый результат', outcome: 'returned', source: 'outcome' }); });
+    await domFlush();
+    expect(allText()).toContain('четвёртый результат');
+
+    // 9. Смена режима поиска (noVerdict) убирает старый результат: режим переключается
+    // (запись варианта пустая после очистки — конфликт не требуется) и ответ сбрасывается.
+    click(findNodeByAttr(m.container, 'data-testid', 'clear-outcome')!);
+    await domFlush();
+    click(btn());
+    await domFlush();
+    expect(request).toHaveBeenCalledTimes(5);
+    act(() => { resolvers[4]({ text: 'пятый результат', outcome: 'search', source: 'outcome' }); });
+    await domFlush();
+    expect(allText()).toContain('пятый результат');
+    click(findNodeByAttr(m.container, 'aria-label', 'Режим поиска')!);
+    await domFlush();
+    expect(cur.noVerdict).toBe(true);
+    expect(allText()).not.toContain('пятый результат');
+    expect(allText()).toContain('Выберите исход и нажмите «Предпросмотр»');
+
+    // 10. Отказ: «Не удалось загрузить пример», повтор ТОЙ ЖЕ кнопкой, правки целы.
+    request.mockImplementation(() => Promise.reject(new Error('сеть')));
+    click(btn());
+    await domFlush();
+    expect(allText()).toContain('Не удалось загрузить пример. Нажмите «Предпросмотр» ещё раз.');
+    // Правки не потеряны: режим поиска и общий текст на месте.
+    expect(cur.noVerdict).toBe(true);
+    expect(cur.onReportPrompt).toBe('общий текст');
+    request.mockImplementation(() => new Promise(res => { resolvers.push(res); }));
+    click(btn());
+    await domFlush();
+    expect(request).toHaveBeenCalledTimes(7); // 1–5 выше + отказ и повтор
+    act(() => { resolvers[5]({ text: 'шестой результат', outcome: 'search', source: 'outcome' }); });
+    await domFlush();
+    expect(allText()).toContain('шестой результат');
+
+    act(() => m.root.unmount());
+    uninstallFakeDom();
   });
 });

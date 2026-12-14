@@ -31,14 +31,15 @@ import { usePersonas } from '../../lib/personas';
 import { useSpecialtyCatalog } from '../../lib/specialties';
 import { showToast } from '../../lib/toast';
 import { workflowTemplatesApi } from './api';
-import { parseStageLabel, stageErrors, stageLabelParts } from './workflowTemplateModel';
+import { parseStageLabel, reportOutcomeName, stageErrors, stageLabelParts } from './workflowTemplateModel';
 import {
   blankTemplate, normalizeForSave, forkToProject, saveGuarded,
   templateSnapshot, splitEntries, entryMetaMap, toolbarSubtitle, errorSummaryItems,
   discardChanges, saveAsNew, canSave as canSaveDraft, failureAfterEdit,
   itemMetaLine, draftMetaLine,
-  type SaveFailure,
+  type ErrorItem, type SaveFailure,
 } from './workflowEditorLogic';
+import { serverErrorOutcomeKey } from './WorkflowStageOutcomeFields';
 import { WorkflowStageStrip } from './WorkflowStageStrip';
 import { WorkflowStageSettings } from './WorkflowStageSettings';
 import { EditorFooter, EditorNotices } from './WorkflowEditorParts';
@@ -104,6 +105,10 @@ export function WorkflowTemplatesEditor({
   // Выбранный этап (ключ из stageKeys): открывает «Настройку этапа»; у сохранённого шаблона и у
   // нового — свой, поэтому сбрасывается при каждой смене показанного шаблона.
   const [selectedStageId, setSelectedStageId] = useState<string | null>(null);
+  // F3: сигнал перехода из сводки ошибок («Исправьте поле «X»…») — какой вариант открыть
+  // (key) или общий текст (null). Новый объект на каждый клик; снимается при смене выбора
+  // и при открытии/закрытии шаблона, чтобы перемонтирование шторки не перехватывало фокус.
+  const [outcomeJump, setOutcomeJump] = useState<{ key: string | null } | null>(null);
   // Наведённый элемент списка (ключ «scope:id» из renderItem): подсветка — состояние,
   // а не императивная запись style на мыши: её стирает любой перерисовка, где React
   // перепишет background (образец — состояние hover в IconButton).
@@ -141,19 +146,47 @@ export function WorkflowTemplatesEditor({
     formSeq.current += 1;
     setDraft(structuredClone(tpl));
     setSelectedStageId(null);
+    setOutcomeJump(null);
     setSel({ scope, isNew });
     setBaseSnap(isNew ? '' : templateSnapshot(tpl));
     setSavedTpl(isNew ? null : structuredClone(tpl));
     setFailure(null);
     setConflictVersion(null);
   };
-  const close = () => { formSeq.current += 1; setDraft(null); setSelectedStageId(null); setSel(null); setFailure(null); setConflictVersion(null); };
+  const close = () => { formSeq.current += 1; setDraft(null); setSelectedStageId(null); setOutcomeJump(null); setSel(null); setFailure(null); setConflictVersion(null); };
 
   // В проекте глобальные — только чтение; в глобальной области писать может только canWrite.
   const readOnly = !canWrite || (projectMode && sel?.scope === 'global');
   const dirty = !!draft && templateSnapshot(draft) !== baseSnap;
   const canSave = !!draft && !readOnly && dirty && !busy && draft.name.trim() !== '' && canSaveDraft(draft, failure);
-  const errorItems = draft && !readOnly ? errorSummaryItems(draft, failure) : [];
+  // Сводка ошибок (F3). Строки про тексты реакции — «исход «НАЗВАНИЕ»…» и «текст
+  // подсказки оркестратору длиннее…» — вынесены из общего списка в свои строки
+  // «Исправьте поле «X», чтобы сохранить шаблон.» (макет stage-texts-v2, #summary):
+  // клик открывает нужный этап и вариант и ставит фокус в поле, ошибка общего текста —
+  // фокус в него. Прочие строки остаются в EditorNotices как были.
+  const summary = useMemo((): { reaction: { text: string; stageIndex: number; key: string | null }[]; rest: ErrorItem[] } => {
+    const items = draft && !readOnly ? errorSummaryItems(draft, failure) : [];
+    const keys = draft ? stageKeys(draft.stages) : [];
+    const reaction: { text: string; stageIndex: number; key: string | null }[] = [];
+    const rest: ErrorItem[] = [];
+    for (const it of items) {
+      const indexed = it.stageIndex !== null && it.stageIndex >= 0 && it.stageIndex < keys.length;
+      const outcomeKey = indexed ? serverErrorOutcomeKey(it.text) : null;
+      if (outcomeKey !== null) {
+        reaction.push({
+          text: `Исправьте поле «${reportOutcomeName(outcomeKey)}», чтобы сохранить шаблон.`,
+          stageIndex: it.stageIndex as number,
+          key: outcomeKey,
+        });
+      } else if (indexed && it.text.includes('текст подсказки оркестратору длиннее')) {
+        reaction.push({ text: 'Исправьте поле «Общий текст», чтобы сохранить шаблон.', stageIndex: it.stageIndex as number, key: null });
+      } else {
+        rest.push(it);
+      }
+    }
+    return { reaction, rest };
+  }, [draft, failure, readOnly]);
+  const errorItems = summary.rest;
 
   // Подсказки модели + ответ валидатора — у поля своего этапа (не общей плашкой). Ключ —
   // адресная метка этапа (Title → роль → «роль (id)» при повторе роли), тот же, что строит
@@ -305,13 +338,19 @@ export function WorkflowTemplatesEditor({
 
   const renameStage = (oldId: string, newId: string) => {
     editDraft(d => (d ? { ...d, stages: renameStageId(d.stages, oldId, newId) } : d));
-    // Ключ выбранного — его id: при переименовании выбор едет за этапом.
+    // Ключ выбранного — его id: при переименовании выбор едет за этапом; блок
+    // «Оркестратору после доклада» перемонтируется по новому ключу — сигнал F3 гасим.
     setSelectedStageId(cur => (cur === oldId ? newId : cur));
+    setOutcomeJump(null);
   };
   const dropStage = (id: string) => {
     editDraft(d => (d ? { ...d, stages: removeStageReconnect(d.stages, id) } : d));
     setSelectedStageId(cur => (cur === id ? null : cur));
+    setOutcomeJump(null);
   };
+  // Выбор кликом (полоса, схема): сигнал перехода гасим — outcomeJump рождается только
+  // из клика по строке сводки ошибок.
+  const selectStage = (key: string | null) => { setSelectedStageId(key); setOutcomeJump(null); };
 
   const setStage = (idx: number, next: WorkflowStage) =>
     editDraft(d => (d ? { ...d, stages: d.stages.map((s, i) => (i === idx ? next : s)) } : d));
@@ -427,12 +466,20 @@ export function WorkflowTemplatesEditor({
     const el = document.querySelector(`[data-stage-index="${index}"]`);
     if (el instanceof HTMLElement) { el.scrollIntoView({ block: 'center' }); el.focus?.(); }
   };
+  // Клик по строке сводки про текст реакции (F3): открыть этап и нужный вариант
+  // (или общий текст) — фокус ставит сам блок «Оркестратору после доклада» по сигналу.
+  const jumpToReaction = (stageIndex: number, key: string | null) => {
+    const k = stageKeys(draft?.stages ?? [])[stageIndex];
+    if (!k) return;
+    setSelectedStageId(k);
+    setOutcomeJump({ key });
+  };
   // Индекс выбранного этапа (-1 — не выбран или уже убран). Настройка открыта при выборе; у пустого
   // шаблона на десктопе показывает «Этап не выбран» (макет T50), на мобиле пустую шторку не открываем.
   const settingsIndex = draft && selectedStageId !== null ? stageKeys(draft.stages).indexOf(selectedStageId) : -1;
   const settingsStage = draft && settingsIndex >= 0 ? draft.stages[settingsIndex] : null;
   const settingsOpen = settingsStage !== null || (!!draft && !isMobile && draft.stages.length === 0);
-  const closeSettings = useCallback(() => setSelectedStageId(null), []);
+  const closeSettings = useCallback(() => { setSelectedStageId(null); setOutcomeJump(null); }, []);
   const editor = draft && sel && (
     <div style={{ display: 'flex', flexDirection: 'column', gap: SP.lg, minWidth: 0 }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs, minWidth: 0 }}>
@@ -491,6 +538,31 @@ export function WorkflowTemplatesEditor({
         onReset={() => setConfirm('reset')} onReload={() => void handleReload()}
         onSaveAsNew={handleSaveAsNew} onJumpToStage={jumpToStage}
       />
+      {/* Строки сводки про тексты реакции (F3): каждая — кликабельна и ведёт к своему полю. */}
+      {summary.reaction.length > 0 && (
+        <div
+          data-testid="reaction-error-summary"
+          role="alert"
+          style={{
+            display: 'flex', flexDirection: 'column', gap: SP.xs,
+            background: C.dangerBg, border: `1px solid ${C.dangerBorder}`,
+            borderRadius: R.lg, padding: `${SP.sm}px ${SP.md}px`,
+          }}
+        >
+          {summary.reaction.map((re, i) => (
+            <button
+              key={i}
+              type="button"
+              onClick={() => jumpToReaction(re.stageIndex, re.key)}
+              style={{
+                background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                font: 'inherit', color: C.dangerText, textAlign: 'left',
+                textDecoration: 'underline', fontWeight: 600,
+              }}
+            >{re.text}</button>
+          ))}
+        </div>
+      )}
 
       <Field label="Название">
         <TextField value={draft.name} onChange={v => editDraft(d => (d ? { ...d, name: v } : d))} disabled={readOnly} />
@@ -508,7 +580,7 @@ export function WorkflowTemplatesEditor({
         <WorkflowGraphPreview
           stages={draft.stages}
           selectedKey={settingsIndex >= 0 ? selectedStageId : null}
-          onSelectStage={setSelectedStageId}
+          onSelectStage={selectStage}
         />
         <WorkflowStageStrip
           stages={draft.stages}
@@ -518,7 +590,7 @@ export function WorkflowTemplatesEditor({
           errorsFor={(_s, i) => errorsForStage(i)}
           onStagesChange={stages => editDraft(d => (d ? { ...d, stages } : d))}
           selectedKey={settingsIndex >= 0 ? selectedStageId : null}
-          onSelectStage={setSelectedStageId}
+          onSelectStage={selectStage}
           fullCycleStages={globals.find(t => t.builtInKey === 'full-cycle')?.stages ?? null}
         />
       </div>
@@ -532,6 +604,8 @@ export function WorkflowTemplatesEditor({
           specialties={catalog ?? []}
           personas={personas}
           mcpChoices={mcpChoices}
+          serverErrors={settingsIndex >= 0 ? errorsForStage(settingsIndex) : undefined}
+          outcomeJump={outcomeJump}
           onChange={next => setStage(settingsIndex, next)}
           onRenameId={newId => renameStage(selectedStageId ?? '', newId)}
           onRemove={() => dropStage(selectedStageId ?? '')}

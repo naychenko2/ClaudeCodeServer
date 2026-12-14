@@ -22,7 +22,7 @@
 // его блок — stageErrors/canSave), 501–599 — предупреждение, 600 — «Достигнут лимит».
 // Счётчик — после обрезки краёв, в единицах UTF-16 (тот же подсчёт, что у сервера).
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { C, FIELD, FONT, FS, R, SP } from '../../lib/design';
 import { Button, Field, Notice, TextArea, Toggle } from '../../components/ui';
@@ -97,8 +97,12 @@ export interface StageOutcomeFieldsProps {
   patch: (p: Partial<WorkflowStage>) => void;
   // Отказ сервера строками (400 или подсказки валидатора) с меткой этапа: строки
   // вида «исход «НАЗВАНИЕ»» привязываются к карточке и полю своего варианта.
-  // Пока не подключены (сводка ошибок — F3), prop не передаётся.
+  // Передаётся редактором из сводки ошибок (F3).
   serverErrors?: readonly string[];
+  // Сигнал редактора (F3): клик по строке сводки «Исправьте поле …» открывает этот
+  // вариант (key — ключ исхода) или общий текст (key — null) и ставит фокус в поле.
+  // Новое значение на каждый клик; эффект срабатывает только по смене сигнала.
+  outcomeJump?: { key: string | null } | null;
 }
 
 // Блок «Оркестратору после доклада» (фича 446f75cc, шаг F2): общий текст, выбор
@@ -106,7 +110,7 @@ export interface StageOutcomeFieldsProps {
 // режим поиска у review и остановка несовместимых смен. Правка идёт только через
 // patch — запросов и записи в стор у блока нет.
 export function StageOutcomeFields({
-  stage, readOnly, patch, serverErrors,
+  stage, readOnly, patch, serverErrors, outcomeJump,
 }: StageOutcomeFieldsProps): React.ReactElement | null {
   const isMobile = useIsMobile();
   // Локальное состояние блока — в шаблон не пишется (контракт F2). Хуки — до любых
@@ -114,6 +118,25 @@ export function StageOutcomeFields({
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [undo, setUndo] = useState<Record<string, string>>({});
   const [conflict, setConflict] = useState<{ keys: string[]; next: boolean } | null>(null);
+  const commonHostRef = useRef<HTMLDivElement | null>(null);
+  const variantHostRef = useRef<HTMLDivElement | null>(null);
+  // F3: клик по строке сводки — открыть нужный вариант и поставить фокус в поле. Поле
+  // варианта — один узел textarea на все ключи (React переиспользует элемент,
+  // меняются содержимое и подпись), поэтому фокус не теряется после setActiveKey:
+  // ключ ставится, фокус — сразу, поле остаётся в DOM. Эффект срабатывает только по
+  // смене сигнала: ручные вкладки и правки фокус не перехватывают.
+  useEffect(() => {
+    if (!outcomeJump) return;
+    const k = outcomeJump.key;
+    const keys = reportOutcomeKeys((stage.role ?? '').trim(), stage.noVerdict);
+    const host = k === null ? commonHostRef.current : keys.includes(k) ? variantHostRef.current : null;
+    if (host === null) return;
+    if (k !== null) setActiveKey(k);
+    const ta = host.querySelectorAll('textarea')[0] as HTMLTextAreaElement | undefined;
+    ta?.focus();
+    // stage/activeKey в зависимостях намеренно нет: сигнал срабатывает один раз на клик.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [outcomeJump]);
 
   const role = (stage.role ?? '').trim();
   // merge — только «исполнителю при постановке»: ни общего текста реакции, ни вариантов.
@@ -240,7 +263,7 @@ export function StageOutcomeFields({
 
       {/* Общий текст: виден всегда — его берут все исходы без своего текста. */}
       <Field label="Общий текст">
-        <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs, minWidth: 0 }}>
+        <div ref={commonHostRef} style={{ display: 'flex', flexDirection: 'column', gap: SP.xs, minWidth: 0 }}>
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
             <span
               data-outcome-counter="common"
@@ -385,7 +408,7 @@ export function StageOutcomeFields({
           {/* Поле открытого варианта: одно на все ключи; счётчик варианта — на карточке. */}
           {active !== null && (
             <Field label={reportOutcomeName(active)}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs, minWidth: 0 }}>
+              <div ref={variantHostRef} style={{ display: 'flex', flexDirection: 'column', gap: SP.xs, minWidth: 0 }}>
                 {!readOnly && (
                   <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                     <Button

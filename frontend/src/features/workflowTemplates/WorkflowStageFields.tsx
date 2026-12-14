@@ -1,6 +1,7 @@
 // Поля настройки этапа (F24, макет templates-editor.html T51–T61): имя, «после», присутствие,
-// исполнитель, «тексты этапа» (исполнителю при постановке; оркестратору после доклада и
-// предпросмотр — фича 446f75cc, макет stage-texts-v1), модели по уровням, уровень по
+// исполнитель, «тексты этапа» (исполнителю при постановке; оркестратору после доклада —
+// общий текст и варианты по исходам, фича 446f75cc, макет stage-texts-v2 — блок в
+// WorkflowStageOutcomeFields; предпросмотр — stage-texts-v1), модели по уровням, уровень по
 // умолчанию, права, порог и действие при молчании.
 // Интерактивные этапы (разрез d605d245 §2.1, макет templates-editor-interview.html): у ролей
 // interview|plan|design — «Результат этапа» (Show/Approval) и у plan — «План ведёт» (executor).
@@ -23,9 +24,10 @@ import { specialtyOf } from '../../lib/specialties';
 import type { Persona } from '../personas/types';
 import type { SpecialtyCatalogEntry } from '../specialties/types';
 import {
-  GATES_ROLES, ON_REPORT_PROMPT_LIMIT, ON_REPORT_PROMPT_RECOMMENDED, PROMPT_LIMIT,
+  GATES_ROLES, ON_REPORT_PROMPT_LIMIT, PROMPT_LIMIT,
   REQUIREMENTS_ROLES, STALL_POLICIES, STALL_RANGE_ERROR, TITLE_LIMIT, stallInRange, titleRequired,
 } from './workflowTemplateModel';
+import { StageOutcomeFields, outcomeFieldsKey } from './WorkflowStageOutcomeFields';
 import { listOrNull, presenceEditable } from './workflowEditorLogic';
 import { afterOptions, normalizeStages } from './workflowGraphModel';
 import { NON_SKIPPABLE_HINT, STAGE_ROLE_LABEL } from './WorkflowStageRow';
@@ -189,10 +191,10 @@ export function StageFields({
 
       <ExecutorField stage={stage} specialties={specialties} personas={personas} readOnly={readOnly} patch={patch} />
 
-      {/* «Тексты этапа» (фича 446f75cc, макет stage-texts-v1): у этапа два адресата.
-          У merge второго текста и предпросмотра нет — остаётся одно прежнее поле.
-          Место под флаг требований из bab8d2b0 — отдельной строкой НАД заголовком;
-          флага в ветке ещё нет, пустую строку не оставляем. */}
+      {/* «Тексты этапа» (фича 446f75cc): у этапа два адресата. У merge второго текста
+          и предпросмотра нет — остаётся одно прежнее поле. Блок «Оркестратору после
+          доклада» (общий текст + варианты по исходам, макет stage-texts-v2) смонтирован
+          по ключу этапа: черновики и отмены очистки не перетекают на другой этап. */}
       {stage.role === 'merge' ? (
         <PromptField stage={stage} readOnly={readOnly} patch={patch} />
       ) : (
@@ -201,7 +203,7 @@ export function StageFields({
             Тексты этапа
           </div>
           <PromptField stage={stage} readOnly={readOnly} patch={patch} />
-          <OnReportPromptField stage={stage} readOnly={readOnly} patch={patch} />
+          <StageOutcomeFields key={outcomeFieldsKey(stage)} stage={stage} readOnly={readOnly} patch={patch} />
           <ReportHintPreview stage={stage} />
         </>
       )}
@@ -269,57 +271,6 @@ function PromptField({ stage, readOnly, patch }: {
           ariaLabel="Исполнителю при постановке"
           style={prompt.length > PROMPT_LIMIT ? { border: `1px solid ${C.dangerBorder}` } : undefined}
         />
-      </div>
-    </Field>
-  );
-}
-
-// «Оркестратору после доклада» (фича 446f75cc): что сверить перед следующим действием.
-// Длина считается после обрезки краёв — так же, как у серверного Normalize и stageErrors
-// (одни пробелы — «0 / 600»). Выше 500 — предупреждение (сохранить можно), выше 600 —
-// ошибка: сохранение и просмотр заблокированы, ввод при этом не обрезается.
-function OnReportPromptField({ stage, readOnly, patch }: {
-  stage: WorkflowStage; readOnly: boolean; patch: Patch;
-}): React.ReactElement {
-  const raw = stage.onReportPrompt ?? '';
-  const len = raw.trim().length;
-  const over = len > ON_REPORT_PROMPT_LIMIT;
-  const warn = !over && len > ON_REPORT_PROMPT_RECOMMENDED
-    ? len === ON_REPORT_PROMPT_LIMIT
-      ? 'Достигнут лимит. Сохранить можно.'
-      : `Лучше уложиться в ${ON_REPORT_PROMPT_RECOMMENDED} знаков. Сохранить можно.`
-    : null;
-  return (
-    <Field
-      label="Оркестратору после доклада"
-      error={over
-        ? `Сократите текст до ${ON_REPORT_PROMPT_LIMIT} знаков. Лишних знаков: ${len - ON_REPORT_PROMPT_LIMIT}.`
-        : undefined}
-    >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
-        <div style={{ ...hintStyle, display: 'flex', flexWrap: 'wrap', gap: SP.sm, alignItems: 'baseline' }}>
-          <span style={{ flex: 1, minWidth: 0 }}>Что сверить перед следующим действием? Рекомендуем 300–500 знаков. Если оставить поле пустым, останется стандартная подсказка</span>
-          <span data-on-report-counter="" style={{ fontFamily: FONT.mono, flexShrink: 0, color: over ? C.dangerText : warn ? C.warningText : C.textMuted }}>
-            {len} / {ON_REPORT_PROMPT_LIMIT}
-          </span>
-        </div>
-        <TextArea
-          value={raw}
-          onChange={v => patch({ onReportPrompt: v })}
-          readOnly={readOnly}
-          autoGrow
-          minHeight={80}
-          maxHeight={320}
-          placeholder="Например, какие доказательства проверить…"
-          ariaLabel="Оркестратору после доклада"
-          invalid={over}
-          style={over ? { border: `1px solid ${C.dangerBorder}` } : undefined}
-        />
-        {/* Об изменении состояния и пересечении порога объяняем, а не о каждом символе:
-            сам счётчик — не живая область. */}
-        {warn && (
-          <span aria-live="polite" style={{ fontSize: FS.xs, color: C.warningText }}>{warn}</span>
-        )}
       </div>
     </Field>
   );

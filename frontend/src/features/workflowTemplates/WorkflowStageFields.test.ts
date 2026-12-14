@@ -3,7 +3,8 @@
 // Шаг 2F: флаг требований фичи (requireRequirements) — «Требования: по ситуации / запросить список»
 // у interview|cut, пустое значение — «по ситуации», у прочих ролей контрола нет.
 // Фича 446f75cc: блок «Тексты этапа» (переименованный промпт + «Оркестратору после доклада»
-// со счётчиком 500/600) и предпросмотр подсказки — макет stage-texts-v1.
+// с общим текстом и вариантами по исходам, счётчики N/600) и предпросмотр подсказки —
+// макет stage-texts-v2 (варианты — WorkflowStageOutcomeFields.test.ts).
 // Статический рендер (паттерн WorkflowStageSettings.test); конкурентность предпросмотра
 // водится раннером reportHintPreview напрямую — он чистый, без DOM.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -99,8 +100,13 @@ describe('поля этапа', () => {
   it('молчание: три радио-карточки, выбранная — aria-checked=true', () => {
     const h = html({ ...base, stallPolicy: 'stop-alert' });
     for (const t of ['Подтолкнуть и сообщить', 'Только сообщить', 'Остановить и сообщить']) expect(h).toContain(t);
-    expect((h.match(/role="radio"/g) ?? []).length).toBe(3);
-    expect((h.match(/aria-checked="true"/g) ?? []).length).toBe(1);
+    // Радио-карточки теперь в двух группах: варианты исходов (счёт в
+    // WorkflowStageOutcomeFields.test) и политика молчания. Политики считаем после
+    // ПОСЛЕДНЕГО вхождения подписи группы («Что делать» там дважды: aria-label и
+    // подпись) — до неё стоят карточки вариантов.
+    const stallPart = h.slice(h.lastIndexOf('Что делать'));
+    expect((stallPart.match(/role="radio"/g) ?? []).length).toBe(3);
+    expect((stallPart.match(/aria-checked="true"/g) ?? []).length).toBe(1);
   });
 
   it('запреты: чипы с «×» и поле «+ Инструмент»', () => {
@@ -225,7 +231,7 @@ describe('тексты этапа: переименование и второе 
     expect(h).toContain('Оркестратору после доклада');
     expect(h).not.toContain('Промпт этапа');
     expect(h).toContain('0 / 4000');
-    expect(h).toContain('0 / 600');
+    expect(h).toContain('0/600');
   });
 
   it('первое поле: новая подпись и пояснение, счётчик 4000 и placeholder сохранены', () => {
@@ -235,11 +241,16 @@ describe('тексты этапа: переименование и второе 
     expect(h).toContain('Что добавить к правилам этого этапа');
   });
 
-  it('второе поле: рекомендация 300–500 и placeholder пустого поля', () => {
+  it('блок вариантов: подзаголовок про единственный текст, общий текст и выбор «Редактировать текст для…»', () => {
     const h = html(base);
-    expect(h).toContain('Что сверить перед следующим действием? Рекомендуем 300–500 знаков.');
-    expect(h).toContain('Если оставить поле пустым, останется стандартная подсказка');
-    expect(h).toContain('Например, какие доказательства проверить…');
+    expect(h).toContain('Для каждого исхода используется один текст: свой или общий. Рекомендуем 300–500 знаков.');
+    expect(h).toContain('Общий текст');
+    expect(h).toContain('Что сверить перед следующим действием…');
+    expect(h).toContain('Если нет и своего текста, останутся только стандартные правила.');
+    expect(h).toContain('Редактировать текст для…');
+    // Подсказки прежнего одиночного поля (stage-texts-v1) в блоке нет.
+    expect(h).not.toContain('Если оставить поле пустым, останется стандартная подсказка');
+    expect(h).not.toContain('Например, какие доказательства проверить');
   });
 
   it('merge: без второго поля и предпросмотра — одно прежнее поле', () => {
@@ -252,9 +263,11 @@ describe('тексты этапа: переименование и второе 
 
   it('режим чтения: тексты readonly, но доступных изменений черновика нет; просмотр не запрещён', () => {
     const h = html({ ...base, onReportPrompt: 'сверь снимки' }, { readOnly: true });
-    // оба TextArea в readonly: текст выделяется, но не правится (React SSR печатает
-    // атрибут как readOnly="")
-    expect((h.match(/readOnly/g) ?? []).length).toBe(2);
+    // три TextArea в readonly (исполнителю + общий + открытый вариант): текст
+    // выделяется, но не правится (React SSR печатает атрибут как readOnly="");
+    // кнопки правки черновика (очистка варианта) в режиме чтения нет
+    expect((h.match(/readOnly/g) ?? []).length).toBe(3);
+    expect(h).not.toContain('Очистить вариант');
     expect(h).not.toContain('Убрать этап');
     // предпросмотр только читает: выбор и кнопка остаются живыми
     expect(h).toContain('Предпросмотр');
@@ -262,28 +275,28 @@ describe('тексты этапа: переименование и второе 
   });
 });
 
-describe('счётчик подсказки: пороги 500 и 600', () => {
+describe('счётчик общего текста: пороги 500 и 600', () => {
   const hintHtml = (v: string) => html({ ...base, onReportPrompt: v });
 
-  it('одни пробелы — «0 / 600»; длина считается после обрезки краёв', () => {
-    expect(hintHtml('   ')).toContain('0 / 600');
-    expect(hintHtml(`  ${'а'.repeat(10)}  `)).toContain('10 / 600');
+  it('одни пробелы — «0/600»; длина считается после обрезки краёв', () => {
+    expect(hintHtml('   ')).toContain('0/600');
+    expect(hintHtml(`  ${'а'.repeat(10)}  `)).toContain('10/600');
   });
 
   it('500 — без предупреждений; 501 — предупреждение в тоне warningText у строки и счётчика', () => {
     const ok = hintHtml('а'.repeat(500));
-    expect(ok).toContain('500 / 600');
+    expect(ok).toContain('500/600');
     expect(ok).not.toContain('Лучше уложиться');
     expect(ok).not.toContain('Достигнут лимит');
     const w = hintHtml('а'.repeat(501));
-    expect(w).toContain('501 / 600');
+    expect(w).toContain('501/600');
     expect(w).toContain('Лучше уложиться в 500 знаков. Сохранить можно.');
     expect(w).toContain('color:var(--c-warning-text)');
   });
 
   it('600 — «Достигнут лимит. Сохранить можно.»; ошибки нет', () => {
     const h = hintHtml('а'.repeat(600));
-    expect(h).toContain('600 / 600');
+    expect(h).toContain('600/600');
     expect(h).toContain('Достигнут лимит. Сохранить можно.');
     expect(h).not.toContain('Сократите текст');
   });
@@ -291,7 +304,7 @@ describe('счётчик подсказки: пороги 500 и 600', () => {
   it('601 — «Лишних знаков: 1» и состояние ошибки; ввод не обрезан', () => {
     const full = 'а'.repeat(601);
     const h = hintHtml(full);
-    expect(h).toContain('601 / 600');
+    expect(h).toContain('601/600');
     expect(h).toContain('Сократите текст до 600 знаков. Лишних знаков: 1.');
     expect(h).toContain(full); // вставку не обрезают
     expect(h).toContain('aria-invalid="true"');

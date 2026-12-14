@@ -89,7 +89,6 @@ import { splitAgentResultTail } from '../lib/agentTail';
 import { ChatItemView, FileChangedRow, shouldHideAbortBanner } from './chat/ChatItemView';
 import { PendingMessageList } from './chat/PendingMessageView';
 import { LocalSendList } from './chat/LocalSendList';
-import { followChat } from '../lib/chatFollow';
 import { readStoredUserId } from '../lib/offline';
 import { canCancelPending } from '../features/projects/members/messageAuthor';
 import { type ToolUseItem } from './chat/ToolUseView';
@@ -1110,21 +1109,15 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // по реперу (дефект ee46c84d: два механизма тянули ленту в разные стороны)
   const earlierCycleRef = useRef(false);
   const earlierActive = isEarlierLoading || earlierCycleRef.current;
-  // Скролл-механика ленты (прилипание к низу, восстановление позиции, кнопка «вниз») — hooks/useChatScroll
+  // Скролл-механика ленты (прилипание к низу, восстановление позиции, кнопка «вниз») —
+  // hooks/useChatScroll. Слой outbox («Отправляется…», LS-1) едет на той же механике,
+  // отдельный followChat не нужен: atBottomRef поднимается синхронно в путях отправки,
+  // рост контента держит наблюдатель контента (проверка финала cc6eef33: слой в окне
+  // ленты и без него)
   const {
     bottomRef, scrollRef, contentRef, composerWrapRef, composerH,
     showScrollDown, scrolled, atBottomRef, handleMessagesScroll, scrollToBottom, scrollByUserRef,
   } = useChatScroll(session.id, items, isHistoryLoading, online, earlierActive);
-  // Слой «Отправляется…» (LS-1) живёт ВНЕ items — авто-докрутка useChatScroll (по items)
-  // его не видит. Появление новой записи (длина выросла) — тот же сигнал, что у своего
-  // сообщения: прыгаем вниз и снова прилипаем; дальнейший рост контента держит наблюдатель
-  // контента useChatScroll. Реакция на длину, а не на сам массив: запись, снятая исходом,
-  // ленту не двигает — её место занимает пузырёк реплики в items (докрутка по items).
-  const outboxLenRef = useRef(outbox.length);
-  useEffect(() => {
-    if (outbox.length > outboxLenRef.current) followChat(session.id);
-    outboxLenRef.current = outbox.length;
-  }, [outbox, session.id]);
   // K5: выдача билета возврата в момент ухода из чата. Якорь — data-feed-index
   // верхнего видимого элемента ленты (у записей чата нет стабильного id; индекс
   // стабилен, пока реплики добавляются в хвост). Сбой измерения не роняет уход:
@@ -1512,7 +1505,15 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     onAttachedFilesChange([]);
     atBottomRef.current = true; // своё сообщение — прыгаем вниз и снова прилипаем
     // Чипы подсистем над полем ввода отдают свои вложения (пометки картинки агенту).
-    // Не приложилось — сообщение всё равно уходит: текст человека важнее снимка
+    // Не приложилось — сообщение всё равно уходит: текст человека важнее снимка.
+    // Чипы грузятся под await — send (вместе с записью outbox, которая создаётся в
+    // send атомарно с isWaiting) зовётся после цикла: карточка «Отправляется…»
+    // появляется лишь по окончании загрузки пометок. Перенос создания записи до
+    // await-ов не сделан: send потребовал бы переиспользования записи по localId,
+    // а при зависшей загрузке запись навсегда осталась бы в 'sending' (сверка
+    // гасит только 'unconfirmed'). Цена компромисса ограничена: вложения
+    // очищены синхронно выше, текст — композером, send зовётся безусловно
+    // (цикл ловит ошибку каждого чипа) — ничего не теряется
     for (const chip of chipSlot) {
       if (!chip.action?.beforeSend) continue;
       try {

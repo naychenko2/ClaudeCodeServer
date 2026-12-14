@@ -100,6 +100,29 @@ stdio через REST, мост заметок, волны штаба) прох�
 (шаг 2B: `TeamWaveService` создаёт критерии step-задач из ссылок плана — id = id требования, `Covers=[r]`),
 предупреждение о покрытии на странице фичи и карточке плана (`FeatureCoverage`, шаги 3A/3F).
 
+### Финал устарел
+
+**Правило** — мерж разрешён, когда финал принят И его снимок (`final.Acceptance`, R-копии при создании `role=final`,
+`AcceptanceRules.AssembleFinal`) содержит каждое требование эпика с тем же текстом и `Covers`. R, добавленный в эпик
+или чей текст изменился после приёмки, устаривает финал: снимок закрытого финала не синхронизируется (сходимость —
+только открытые финалы, `TaskManager.SyncOpenFinalRequirements`). Устаревание — отдельная ось от принятия:
+`IsFinalAccepted` не меняется, готовность считает `FeatureProjector.IsReadyToMerge` (принят ∧ нет устаревания).
+
+**Контракт поля** — `FeatureRun.finalStaleRequirements` (JSON `finalStaleRequirements`, `WhenWritingNull`): `null` —
+снимок актуален, финал не принят или фича терминальна (merged/closed); непустой список `[{ id, text, change }]`
+в порядке эпика, `change` — `added` (в снимке нет R-копии) или `changed` (копия отличается от проекции требования).
+Пустого списка не бывает; поле переживает `SlimRun` (FeatureProjector).
+
+**Двери** — четыре, все читают одну `FeatureProjector.FinalStaleRequirements`, текст отказа один — `FinalStaleText`
+(называет отставшие R): создание `role=merge` и смена роли задачи на merge (гард `TaskManager.ValidateFeatureFields`);
+запуск merge-задачи (`TaskManager.FeatureMergeLaunchRefusal` — до claim в `TaskExecutionService` и повтор после claim);
+диалог мержа `POST /api/tasks/features/{id}/merge` — 409 с `code=final_stale` и списком `staleRequirements`
+(см. [api.md](../architecture/api.md)).
+
+Голос фичи (хвост ключевого чата, `FeatureVoiceReminderContributor`) об устаревании тоже говорит: строка
+«Финал фичи «X» устарел: требования R3, R4 финал не принимал — мерж закрыт. Переоткрой финал…» — оркестратор
+знает причину простоя мержа. Закрытая и смерженная фича строку не получают.
+
 ## Причина возврата
 
 В вердикте ревью при `returned` — структурированная причина `ReturnReason` из `TaskReturnReasons`:

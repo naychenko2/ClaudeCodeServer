@@ -137,6 +137,16 @@ public sealed class FeatureRun
     // предупреждение: условия Run покрытием не гейтятся (экран — шаг 3F).
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? UncoveredRequirementIds { get; init; }
+    // Устаревание финала (фича «История решений», шаг 1): принятый финал несёт снимок требований
+    // (final.Acceptance, R-копии AssembleFinal/SyncOpenFinalRequirements). Когда эпик изменился
+    // после принятия, снимок отстаёт: на каждое отставшее R эпика — запись в порядке эпика,
+    // фича НЕ готова к мержу (Ready=false, merge_pending и тревога «мерж» не поднимаются).
+    // Считает BuildCore (FeatureProjector.FinalStaleRequirements) ДО Slim — поле переживает
+    // облегчение (SlimRun, как UncoveredRequirementIds). null — снимок актуален, финал не принят
+    // или фича терминальна (merged/closed поля не несут; в JSON поля нет, WhenWritingNull).
+    // Пустого списка не бывает.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<FeatureStaleRequirement>? FinalStaleRequirements { get; init; }
     // Все закрытые мержи фичи (role=merge, Done с датой) по моменту закрытия — метки для ганта.
     // Не обрезают график: ClosureAt смотрит только на State. Пусто — мержей не было.
     public List<FeatureMergeMark> Merges { get; init; } = [];
@@ -174,6 +184,12 @@ public sealed class FeatureMergeMark
 // для видов эпика — мерж/эпик/оставленная задача); StepRef — ключ цепочки (только у
 // цепочечных видов), иначе null; Since — с какого момента расхождение существует.
 public sealed record FeatureTrackerIssue(string Kind, string? TaskId, string? StepRef, DateTime? Since);
+
+// Отставшее требование (устаревание финала, фича «История решений», шаг 1): R эпика, которого
+// нет в снимке принятого финала или чей текст в снимке отличается. Id/Text — АКТУАЛЬНОЕ требование
+// эпика; Change: added — в снимке нет R-копии с этим Id; changed — R-копия с тем же Id есть,
+// но отличается от проекции EpicProjection(r) (текст или Covers).
+public sealed record FeatureStaleRequirement(string Id, string Text, string Change);
 
 // Документ фичи (волна 3 «Обзор фич», вкладка «Планы и макеты»): разрез (cut), интервью
 // (interview), дизайн (design), план (plan) или консультация (consult) — СПИСОК из GET

@@ -187,3 +187,31 @@ describe('Ш9: словарь состояний (одна точка правд
     expect(h).toContain('title="закрыта без мержа"');
   });
 });
+
+// b8e4874c, шаг 3: «Финал устарел» — принятый финал принят по другому списку
+// требований эпика (run.finalStaleRequirements непуст). Тег страницы говорит
+// «финал устарел» вместо «не начата» (тон wait с точкой — ждём решения человека);
+// короткая форма 360 — «устарел». Слово owns chatGroups (FINAL_STALE_STATUS),
+// модуль копии не держит; индекс и чат-группы не меняются (featureRunStatusTag
+// не тронут). Мутации (в отчёте): убрать ветку finalStale из featurePageStatusTag
+// → краснеет «финал устарел»; убрать строку из shortRunTagLabel → краснеет «устарел».
+describe('«Финал устарел» (b8e4874c, шаг 3): тег страницы и короткая форма', () => {
+  it('featurePageStatusTag: idle/not_started + непустой список — «финал устарел» (wait, с точкой)', () => {
+    expect(featurePageStatusTag('idle', undefined, true)).toEqual({ label: 'финал устарел', tone: 'wait', dot: true });
+    expect(featurePageStatusTag('not_started', undefined, true)).toEqual({ label: 'финал устарел', tone: 'wait', dot: true });
+  });
+
+  it('подмена только у «не начата»: остальные состояния говорят своё слово; без признака — тег прежний', () => {
+    expect(featurePageStatusTag('running', undefined, true)).toEqual({ label: 'идёт', tone: 'run' });
+    expect(featurePageStatusTag('merge_pending', undefined, true)).toEqual({ label: 'ждёт согласия на мерж', tone: 'merge', dot: true });
+    expect(featurePageStatusTag('waiting', undefined, true)).toEqual({ label: 'в работе', tone: 'wait', dot: true });
+    expect(featurePageStatusTag('idle')).toEqual({ label: 'не начата', tone: 'notStarted' });
+    expect(featurePageStatusTag('idle', undefined, false)).toEqual({ label: 'не начата', tone: 'notStarted' });
+  });
+
+  it('shortRunTagLabel: короткая форма — «устарел»; полный текст остаётся в title обёртки', () => {
+    expect(shortRunTagLabel('финал устарел')).toBe('устарел');
+    const h = renderToStaticMarkup(createElement(StatusTag, { tag: featurePageStatusTag('idle', undefined, true), clip: true }));
+    expect(h).toContain('title="финал устарел"');
+  });
+});

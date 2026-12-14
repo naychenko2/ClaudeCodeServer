@@ -340,6 +340,14 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // ExecuteClaimedAsync). Текст гейта — InterviewLaunchRefusal.
         if (InterviewLaunchRefusal(task) is { } interviewRefusal)
             throw new InvalidOperationException(interviewRefusal);
+        // Гейт запуска мержа (фича «История решений», шаг 2; инвариант И-М: мерж не запускается,
+        // пока финал не принят по текущим требованиям). Формула — TaskManager.FeatureMergeLaunchRefusal
+        // (FeatureProjector.IsReadyToMerge); устаревший финал отказывает до claim'а и до подъёма
+        // процесса (вход 1 из двух; повтор после claim'а — в ExecuteClaimedAsync, гонка
+        // «правка требований между гейтом и claim»). Гейт стоит ПЕРЕД гейтом маршрута: ответ
+        // конкретный («финал устарел», FinalStaleText), а не общий («маршрут не подтверждён»).
+        if (_tasks.FeatureMergeLaunchRefusal(task) is { } mergeRefusal)
+            throw new InvalidOperationException(mergeRefusal);
         // Гейты маршрута фичи (B3): маршрут не подтверждён / у узла слияния не завершён
         // предшественник. Эпик и состояния предшественников читаются в момент гейта, а не из
         // снимка на входе (TaskManager.FeatureRouteLaunchRefusal). Здесь сходятся оба входа
@@ -394,6 +402,12 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // и на второй двери.
         if (InterviewLaunchRefusal(task) is { } interviewRefusal)
             throw new InvalidOperationException(interviewRefusal);
+        // Повтор гейта мержа после claim'а (гонка «правка требований между гейтом и claim»,
+        // инвариант И-М): повтор перечитывает стор — устаревший финал (требования эпика
+        // отредактировали после первого гейта) отказывает до создания чата: мерж по нему
+        // не запускается (тот же приём, что у паузы и интервью).
+        if (_tasks.FeatureMergeLaunchRefusal(task) is { } mergeRefusal)
+            throw new InvalidOperationException(mergeRefusal);
         // Повтор гейта маршрута после claim'а: подтверждение/закрытие предшественника между
         // первой проверкой и стартом видно сразу, ложного пропуска нет (тот же приём, что у паузы)
         if (_tasks.FeatureRouteLaunchRefusal(task) is { } routeRefusal)

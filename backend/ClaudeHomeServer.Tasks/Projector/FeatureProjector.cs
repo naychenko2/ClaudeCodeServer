@@ -135,9 +135,16 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         int decided = verdictBearing.Count(t => !string.IsNullOrEmpty(t.Verification?.Verdict));
         double progress = total == 0 ? 0 : Math.Round((double)decided / total, 4);
 
-        // Ready: финал ЗАКРЫТ (Done) и принят (accepted/accepted_with_remarks) — единый хелпер
-        // IsFinalAccepted (тот же, что у merge_pending/merged и гарда role=merge в TaskManager).
-        bool ready = IsFinalAccepted(final);
+        // Ready (готовность к мержу, фича «История решений» шаг 1): финал ЗАКРЫТ (Done) и принят
+        // (accepted/accepted_with_remarks — IsFinalAccepted не меняется), И его снимок
+        // (final.Acceptance, R-копии) содержит все требования эпика с тем же текстом. Устаревание
+        // считается только у нетерминальных фич: merged/closed поля не несут (там finalAccepted —
+        // история, см. TerminalState). FinalStaleRequirements пустого списка не даёт (null — актуален);
+        // потребители ready: тревога «мерж» и merge_pending (ComputeState, параметр ready).
+        var finalStale = finalAccepted && !terminalState
+            ? FinalStaleRequirements(epic, final)
+            : null;
+        bool ready = finalStale is null && IsFinalAccepted(final);
 
         // ─── Б2: цепочки шагов, источники возврата, линии ─────────────────────────────────
         // Задачи, несущие вердикт витка (ревью/проверка/финал) — для витков и возвратов.
@@ -170,9 +177,9 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         // Тревога: приоритет stopped → wait явный → merge.
         FeatureAttention? attention = null;
 
-        // waitTask — явный wait (AwaitingHumanSince, ждущий дольше всех); finalAccepted —
-        // для merge (attention) и для state (merge_pending/merged). Вынесены в scope метода:
-        // используются и в attention, и в расчёте state. IsHeld тут не нужен:
+        // waitTask — явный wait (AwaitingHumanSince, ждущий дольше всех); ready/finalAccepted —
+        // для merge (attention) и для state (merge_pending — ready; merged — finalAccepted).
+        // Вынесены в scope метода: используются и в attention, и в расчёте state. IsHeld тут не нужен:
         // AwaitingHumanSince сам делает задачу held.
         // GC-B4: хвосты после мержа в waitTask не участвуют — они не «ждут вас», а висят
         // отдельной строкой (postMergeTails).
@@ -220,11 +227,11 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
             };
         }
 
-        // 3. merge — вычисляется, не хранится: финал принят (accepted/awr, закрыт), а
-        //    merge-задачи НЕТ или она создана, но не запущена (Todo, merge_pending).
-        //    since = CompletedAt финала. У идущего мержа (merge-задача InProgress) тревоги нет:
-        //    state = merging.
-        if (attention is null && finalAccepted && (merge is null || merge.Status == TaskItemStatus.Todo))
+        // 3. merge — вычисляется, не хранится: финал принят и снимок актуален (ready — устаревший
+        //    финал тревогу не поднимает), а merge-задачи НЕТ или она создана, но не запущена
+        //    (Todo, merge_pending). since = CompletedAt финала. У идущего мержа (merge-задача
+        //    InProgress) тревоги нет: state = merging.
+        if (attention is null && ready && (merge is null || merge.Status == TaskItemStatus.Todo))
         {
             attention = new FeatureAttention
             {
@@ -299,7 +306,7 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         // Считается ДО цикла стадий: тон активной стадии — производное от Attention, а пауза гасит
         // Attention — значит state должен быть известен раньше тона (R-HOLD-B1).
         string featureState = ComputeState(
-            epic, merge, finalAccepted,
+            epic, merge, finalAccepted, ready,
             hasStopped: stoppedTask is not null,
             hasExplicitWait: waitTask is not null,
             nowCount: nowList.Count,
@@ -808,6 +815,9 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
             // что в знаменатель прогресса). Считается ДО Slim (FeatureCoverage.Of — чистая
             // функция); без требований — null (поля нет). Условия Run не меняются.
             UncoveredRequirementIds = FeatureCoverage.Of(epic, steps),
+            // Устаревание финала (фича «История решений» шаг 1): посчитано в BuildCore до Slim;
+            // null — снимок актуален / финал не принят / фича терминальна (поля в JSON нет).
+            FinalStaleRequirements = finalStale,
         }.WithMeta(meta);
     }
 
@@ -1302,6 +1312,9 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         // Покрытие требованиями переживает облегчение (шаг 3A): страницу фичи ответ читает
         // из облегчённого run, расчёт уже сделан в BuildCore до Slim.
         UncoveredRequirementIds = run.UncoveredRequirementIds,
+        // Устаревание финала переживает облегчение (та же семантика, что UncoveredRequirementIds):
+        // расчёт сделан в BuildCore до Slim, диалог мержа и отказ (шаг 2) читают из облегчённого run.
+        FinalStaleRequirements = run.FinalStaleRequirements,
     }.WithMeta(run.Meta);
 
     // ─── Б2: хелперы и вычислители цепочек/возвратов/линий ─────────────────────────────────
@@ -2224,6 +2237,49 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         && final.Status == TaskItemStatus.Done
         && IsAcceptance(final.Verification?.Verdict);
 
+    // ─── Устаревание финала (фича «История решений», шаг 1) ─────────────────────────────────
+    // Мерж разрешён, когда финал принят И его снимок (final.Acceptance, R-копии AssembleFinal/
+    // SyncOpenFinalRequirements) содержит каждое требование эпика (epic.Acceptance) с тем же
+    // текстом. IsFinalAccepted не меняется: «принят» — единый предикат о вердикте, «снимок
+    // актуален» — отдельная ось (устаревание), вторая правда о принятии здесь не заводится.
+
+    // Отставшие требования: по каждому R эпика ищет в снимке R-копию с тем же Id (единственный
+    // источник выражения копии — AcceptanceRules.EpicProjection): нет → Change="added"; есть,
+    // но отличается от проекции (SameCriteria — текст или Covers) → Change="changed"; Id/Text —
+    // актуальное требование эпика, порядок — порядок эпика. null — снимок актуален или финал не
+    // принят. Пустого списка не бывает.
+    public static List<FeatureStaleRequirement>? FinalStaleRequirements(TaskItem epic, TaskItem? final)
+    {
+        if (!IsFinalAccepted(final)) return null;
+        List<FeatureStaleRequirement>? stale = null;
+        foreach (var r in epic.Acceptance)
+        {
+            var copy = final!.Acceptance.FirstOrDefault(c => c.Id == r.Id);
+            if (copy is not null && AcceptanceRules.SameCriteria([copy], [AcceptanceRules.EpicProjection(r)]))
+                continue;
+            (stale ??= []).Add(new FeatureStaleRequirement(r.Id, r.Text, copy is null ? "added" : "changed"));
+        }
+        return stale;
+    }
+
+    // «Готов к мержу»: финал принят И снимок актуален (устаревания нет). Единая точка правды
+    // о готовности к мержу — гард запуска и диалог мержа (шаг 2) читают её, не копию условия.
+    public static bool IsReadyToMerge(TaskItem epic, TaskItem? final) =>
+        IsFinalAccepted(final) && FinalStaleRequirements(epic, final) is null;
+
+    // Текст отказа (шаг 2 — гард мержа и диалог): Id через запятую; свыше 8 — первые 8 и
+    // «и ещё N». Вызывается только при непустом устаревании (пустого списка не бывает).
+    public static string FinalStaleText(IReadOnlyList<FeatureStaleRequirement> stale)
+    {
+        var ids = stale.Select(s => s.Id).ToList();
+        var listed = ids.Count > 8 ? ids.Take(8).ToList() : ids;
+        var idList = string.Join(", ", listed);
+        if (ids.Count > 8) idList += $", и ещё {ids.Count - 8}";
+        return $"Финал устарел: финальное ревью принято по другим требованиям — {idList} "
+            + "в его приёмке нет или их текст изменился. Переоткройте финал и примите его заново "
+            + "по текущим требованиям либо уберите лишнее из эпика.";
+    }
+
     // ─── Пауза фичи (W4-HOLD-G, R-HOLD-G2) — единая точка правды ───────────────────────────
     // «Пауза» — явное удержание человека (manual/queue): фичу не вести. Формула одна — для
     // гейта запуска (TaskManager.FeatureHoldRefusal), состояния (ComputeState), сторожа
@@ -2304,7 +2360,8 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
     // not_started → idle (W4-HOLD-B1, разрез §1).
     // Чистая функция от полей эпика (в т.ч. Hold)/merge/тревог/«сейчас» — на ней золотые тесты
     // (FeatureProjectorTests). hasExplicitWait — явный wait (AwaitingHumanSince), КРОМЕ вычисленного
-    // «мерж» (тот → merge_pending).
+    // «мерж» (тот → merge_pending). ready — финал принят и снимок актуален: merge_pending читает
+    // ready, TerminalState — finalAccepted (устаревание не переводит merged/closed в «не готовы»).
     // Волна после мержа: шаг/доработка (не снятые), заведённые строго после закрытия ПОСЛЕДНЕГО
     // мержа, либо — при двух и более мержах — любая незакрытая работа, заведённая после
     // предыдущего (повторный мерж с открытой работой фичу не смерживает).
@@ -2323,6 +2380,7 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         TaskItem epic,
         TaskItem? merge,
         bool finalAccepted,
+        bool ready,
         bool hasStopped,
         bool hasExplicitWait,
         int nowCount,
@@ -2353,9 +2411,11 @@ public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? start
         if (IsDraft(epic)) return FeatureStates.Draft;
         // 7. merging: merge-задача запущена (InProgress) — мерж идёт.
         if (merge is not null && merge.Status == TaskItemStatus.InProgress) return FeatureStates.Merging;
-        // 8. merge_pending: финал принят, merge-задачи нет ИЛИ она создана, но не запущена
-        //    (Todo) — ждёт согласия/запуска (тревога «мерж», как и у merge is null).
-        if (finalAccepted && (merge is null || merge.Status == TaskItemStatus.Todo)) return FeatureStates.MergePending;
+        // 8. merge_pending: финал принят И снимок актуален (ready — устаревший финал в merge_pending
+        //    не входит, фича «История решений» шаг 1), merge-задачи нет ИЛИ она создана, но не
+        //    запущена (Todo) — ждёт согласия/запуска (тревога «мерж», как и у merge is null).
+        //    TerminalState выше читает finalAccepted (merged/closed — история, не готовность).
+        if (ready && (merge is null || merge.Status == TaskItemStatus.Todo)) return FeatureStates.MergePending;
         // 9. running: Now не пуст (идут задачи).
         if (nowCount > 0) return FeatureStates.Running;
         // 10. not_started: ни одна задача фичи не стартовала.

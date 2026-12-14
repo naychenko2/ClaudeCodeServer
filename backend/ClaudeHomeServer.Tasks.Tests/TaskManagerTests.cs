@@ -2067,6 +2067,113 @@ public class TaskManagerTests : IDisposable
             .WithMessage("*Фича ещё не готова к мержу*");
     }
 
+    // ─── Б-cl-2: устаревший финал (фича «История решений», шаг 2) ────────────────────────────
+    // Гард role=merge (создание и смена роли на merge) читает FeatureProjector.IsReadyToMerge:
+    // финал принят И его снимок (final.Acceptance, R-копии) актуален. Требования эпика,
+    // изменённые после приёмки (добавлен R / изменился текст), устаривают финал — гард отвечает
+    // FinalStaleText (называет, каких R нет или чей текст изменился), а не «финал не принят».
+    // Та же правда, что у проектора (BuildCore: ready) и диалога мержа (409 final_stale).
+
+    // Хелпер: эпик (R1, R2) + принятый финал (снимок R1, R2) — финал актуален. Финал сначала
+    // создаётся открытым (AssembleFinal копирует требования эпика), затем закрывается:
+    // Done + вердикт accepted + свидетельства по каждому R (гейт EnsureClosable).
+    private (TaskItem Epic, TaskItem Final) CreateAcceptedFinalEpic(string ownerId)
+    {
+        var epic = _sut.Create(null, ownerId, new CreateTaskRequest("эпик", Role: TaskRoles.Feature,
+            Acceptance: [new AcceptanceCriterion("R1", "первое"), new AcceptanceCriterion("R2", "второе")]));
+        var final = _sut.Create(null, ownerId, new CreateTaskRequest("финал",
+            FeatureId: epic.Id, Role: TaskRoles.Final));
+        var closed = _sut.Update(final.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done,
+            Verification: new TaskVerification { Verdict = TaskVerdicts.Accepted },
+            Evidence: [new AcceptanceEvidence("R1", "прогон", "ок"),
+                       new AcceptanceEvidence("R2", "прогон", "ок")]))!;
+        return (epic, closed);
+    }
+
+    // Устаривание финала: R3 добавлен в эпик после приёмки. Закрытый финал не синхронизируется
+    // (SyncOpenFinalRequirements ведёт только открытые) — снимок R1, R2 отстаёт от эпика.
+    private void MakeFinalStale(TaskItem epic) =>
+        _sut.Update(epic.Id, new UpdateTaskRequest(Acceptance:
+            [new AcceptanceCriterion("R1", "первое"), new AcceptanceCriterion("R2", "второе"),
+             new AcceptanceCriterion("R3", "третье")]));
+
+    // 7h. tasks_create role=merge, финал устарел (принят, но снимок отстаёт — R3 добавлен после
+    // приёмки) ⇒ FinalStaleText с R3; задача не создана.
+    [Fact]
+    public void Create_Merge_ФиналУстарел_Отказ()
+    {
+        var (epic, _) = CreateAcceptedFinalEpic("u");
+        MakeFinalStale(epic);
+
+        var act = () => _sut.Create(null, "u", new CreateTaskRequest("мерж",
+            FeatureId: epic.Id, Role: TaskRoles.Merge));
+
+        act.Should().Throw<InvalidOperationException>()
+            .WithMessage("*Финал устарел*")
+            .WithMessage("*R3*");
+        _sut.GetByOwner("u").Count(t => t.FeatureId == epic.Id && t.Role == TaskRoles.Merge)
+            .Should().Be(0, "отказ не создаёт задачу");
+    }
+
+    // 7i. update: смена роли НА merge при устаревшем финале ⇒ FinalStaleText; роль не сменена.
+    [Fact]
+    public void Update_РольНаMerge_ФиналУстарел_Отказ()
+    {
+        var (epic, _) = CreateAcceptedFinalEpic("u");
+        MakeFinalStale(epic);
+        // Обычная задача фичи (роль step) — цель смены роли на merge.
+        var step = _sut.Create(null, "u", new CreateTaskRequest("шаг",
+            FeatureId: epic.Id, Role: TaskRoles.Step, StepRef: "Ш1"));
+
+        var act = () => _sut.Update(step.Id, new UpdateTaskRequest(Role: TaskRoles.Merge));
+
+        act.Should().Throw<InvalidOperationException>()
+            .WithMessage("*Финал устарел*")
+            .WithMessage("*R3*");
+        _sut.GetById(step.Id)!.Role.Should().Be(TaskRoles.Step, "отказ не меняет роль");
+    }
+
+    // 7j. FeatureMergeLaunchRefusal (гейт запуска мержа — зовётся TaskExecutionService на двух
+    // дверях): устарел → FinalStaleText; не принят → «Финал не принят: мерж преждевременно»;
+    // готов → null; не merge-задача и нет эпика → null.
+    [Fact]
+    public void FeatureMergeLaunchRefusal_Устарел_НеПринят_Готов()
+    {
+        // ── Готов → null: merge создан, пока снимок ещё актуален (гард создания его пропускает),
+        // устаревание случилось потом — это состояние гонки на момент запуска.
+        var (epic, _) = CreateAcceptedFinalEpic("u-refusal");
+        var merge = _sut.Create(null, "u-refusal", new CreateTaskRequest("мерж",
+            FeatureId: epic.Id, Role: TaskRoles.Merge));
+        _sut.FeatureMergeLaunchRefusal(merge).Should().BeNull("финал принят, снимок актуален");
+
+        // ── Устарел → FinalStaleText (называет R3): единственный текст об устаревании — тот же,
+        // что у гарда role=merge (7h) и диалога мержа (409 final_stale).
+        MakeFinalStale(epic);
+        _sut.FeatureMergeLaunchRefusal(merge)
+            .Should().Be(FeatureProjector.FinalStaleText(
+                [new FeatureStaleRequirement("R3", "третье", "added")]),
+                "текст отказа один — FinalStaleText");
+
+        // ── Не принят → «Финал не принят: мерж преждевременно» (финал разпринят: вердикт →
+        // returned; устаревание не считается — IsFinalAccepted единый предикат).
+        var (notAccEpic, final) = CreateAcceptedFinalEpic("u-notacc");
+        var merge2 = _sut.Create(null, "u-notacc", new CreateTaskRequest("мерж",
+            FeatureId: notAccEpic.Id, Role: TaskRoles.Merge));
+        _sut.Update(final.Id, new UpdateTaskRequest(
+            Verification: new TaskVerification { Verdict = TaskVerdicts.Returned }));
+        _sut.FeatureMergeLaunchRefusal(merge2).Should().Be("Финал не принят: мерж преждевременно");
+
+        // ── Не merge-задача → null (гейт остальному не мешает).
+        var step = _sut.Create(null, "u-notacc", new CreateTaskRequest("шаг",
+            FeatureId: notAccEpic.Id, Role: TaskRoles.Step, StepRef: "Ш1"));
+        _sut.FeatureMergeLaunchRefusal(step).Should().BeNull();
+
+        // ── Нет эпика: висячий FeatureId (эпик не найден) → null (отдельный дефект трекера,
+        // блокировать из-за него работу не надо — та же семантика, что у FeatureHoldRefusal).
+        var dangling = new TaskItem { Role = TaskRoles.Merge, FeatureId = "ghost-epic", OwnerId = "u-notacc" };
+        _sut.FeatureMergeLaunchRefusal(dangling).Should().BeNull();
+    }
+
     [Fact]
     public void Create_ПривязаннаяРольСНесуществующимFeatureId_Отказ()
     {

@@ -32,6 +32,11 @@ namespace ClaudeHomeServer.Tasks.Tests;
 //  • убрать `run.Merge is null &&` — красный ровно «МержЗаведён…»;
 //  • убрать `run.ClosedTailKeys.Count > 0` — красные «ХвостаНет…» и «СнятиеХвоста…»
 //    (строка с нулём появилась бы там, где хвоста уже нет).
+//
+// Шаг 4 (устаревание финала в голосе, фича «История решений»), мутация:
+//  • убрать ветку FinalStaleRequirements (FeatureVoiceReminderContributor) — краснеет ровно
+//    «ФиналУстарел_НапоминаетПереоткрытьФинал»: остальные три теста устаревания проверяют
+//    молчание и удалением строки не задеваются.
 public class FeatureVoiceReminderContributorTests : IDisposable
 {
     private const string Owner = "u";
@@ -337,6 +342,97 @@ public class FeatureVoiceReminderContributorTests : IDisposable
         var section = await Build(KeyChat);
         section.Should().NotBeNull("голос не записан — строка о голосе остаётся");
         section!.Text.Should().NotContain("закрытых непринятых", "хвост снят — ключи пусты, повод гаснет сам");
+    }
+
+    // ─── Шаг 4 (фича «История решений»): устаревание финала в том же хвосте ────────────────
+
+    // Строка именно об устаревании финала: её начало — «Финал фичи»; строки о голосе
+    // («Голос(а) фичи»), о трекере («В трекере фичи») и о хвосте («У фичи») под этот
+    // префикс не попадают.
+    private static string FinalStaleLine(PromptSection? section)
+    {
+        section.Should().NotBeNull();
+        return section!.Text.Split('\n').Single(l => l.StartsWith("Финал фичи"));
+    }
+
+    // Эпик с требованиями и ключевым чатом. Требования нужны, потому что снимок финала
+    // (AssembleFinal копирует R при создании role=final) сравнивается именно с этим набором.
+    private TaskItem NewFeatureWithRequirements(params (string Id, string Text)[] r)
+    {
+        var epic = _tasks.Create(null, Owner, new CreateTaskRequest("Сводка фичи",
+            Role: TaskRoles.Feature,
+            Acceptance: r.Select(x => new AcceptanceCriterion(x.Id, x.Text)).ToList()));
+        epic.ExecutorLaunchedBySessionId = KeyChat;
+        return epic;
+    }
+
+    // R3, R4 добавлены в эпик после закрытия финала: закрытые финалы не синхронизируются
+    // (сходимость — только открытые, SyncOpenFinalRequirements), снимок отстаёт →
+    // run.FinalStaleRequirements = [R3, R4], change=added, порядок — порядок эпика.
+    private void AddRequirementsAfterAcceptance(string epicId) =>
+        _tasks.Update(epicId, new UpdateTaskRequest(Acceptance:
+            [new AcceptanceCriterion("R1", "первое"), new AcceptanceCriterion("R2", "второе"),
+             new AcceptanceCriterion("R3", "третье"), new AcceptanceCriterion("R4", "четвёртое")]));
+
+    // Устаревший финал: строка дословно из постановки — X название эпика, Id требований
+    // через запятую в порядке run. Мутация «убрать ветку» — краснеет ровно этот тест (c2).
+    [Fact]
+    public async Task ФиналУстарел_НапоминаетПереоткрытьФинал()
+    {
+        var epic = NewFeatureWithRequirements(("R1", "первое"), ("R2", "второе"));
+        AcceptedFinal(epic.Id);
+        AddRequirementsAfterAcceptance(epic.Id);
+
+        var line = FinalStaleLine(await Build(KeyChat));
+
+        line.Should().Be(
+            "Финал фичи «Сводка фичи» устарел: требования R3, R4 финал не принимал — мерж закрыт. "
+            + "Переоткрой финал (tasks_update: status inProgress), запусти его принятие заново "
+            + "(tasks_run_executor) или приведи эпик в соответствие с тем, что финал проверял.",
+            "строка дословно из постановки: X — название эпика, Id — через запятую в порядке run");
+    }
+
+    // Снимок актуален (все R-копии на месте): FinalStaleRequirements null — повода нет.
+    [Fact]
+    public async Task ФиналАктуален_ОбУстареванииМолчит()
+    {
+        var epic = NewFeatureWithRequirements(("R1", "первое"), ("R2", "второе"));
+        AcceptedFinal(epic.Id);   // снимок R1, R2 скопирован при создании — актуален
+
+        var section = await Build(KeyChat);
+        section.Should().NotBeNull("голос не записан — строка о голосе остаётся");
+        section!.Text.Should().NotContain("Финал фичи", "финал принят, снимок актуален — повода нет");
+    }
+
+    // Финал не принят (вердикт returned): устаревание — свойство принятого финала,
+    // FinalStaleRequirements null при любом снимке — повода нет.
+    [Fact]
+    public async Task ФиналНеПринят_ОбУстареванииМолчит()
+    {
+        var epic = NewFeatureWithRequirements(("R1", "первое"), ("R2", "второе"));
+        var final = _tasks.Create(null, Owner, new CreateTaskRequest("финал",
+            Role: TaskRoles.Final, FeatureId: epic.Id));
+        final.Status = TaskItemStatus.Done;
+        final.CompletedAt = DateTime.UtcNow.AddHours(-3);
+        final.Verification = new TaskVerification { Verdict = TaskVerdicts.Returned };
+        AddRequirementsAfterAcceptance(epic.Id);
+
+        var section = await Build(KeyChat);
+        section.Should().NotBeNull();
+        section!.Text.Should().NotContain("Финал фичи",
+            "финал не принят — устаревание не считается, повода нет");
+    }
+
+    // Закрытая фича строку не получает — существующий отсев (brief.Kind Closed) выше строки.
+    [Fact]
+    public async Task ЗакрытаяФича_ОбУстареванииМолчит()
+    {
+        var epic = NewFeatureWithRequirements(("R1", "первое"), ("R2", "второе"));
+        AcceptedFinal(epic.Id);
+        AddRequirementsAfterAcceptance(epic.Id);
+        epic.Status = TaskItemStatus.Done;
+
+        (await Build(KeyChat)).Should().BeNull("закрытая фича молчит — отсев выше строки");
     }
 
     // ─── Посев под виды FeatureTracker ─────────────────────────────────────────────────────

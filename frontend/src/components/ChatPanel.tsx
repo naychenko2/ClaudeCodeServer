@@ -355,7 +355,7 @@ function userRequestHistory(items: ChatItem[]): string[] {
 }
 
 export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader: onOpenReaderProp, onOpenTaskAside: onTaskAsideProp, pendingMessage, onPendingMessageSent, onSessionUpdated, onProjectUpdated, onSubjectsChanged, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader, pocket, onOpenPanels, panelsBadge, onBranchChat, issueReturnSink }: Props) {
-  const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, outbox, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
+  const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, outbox, composerRestore, consumeRestore, send: rawSend, retryLocalSend, removeLocalSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
   // Участник общего проекта не запускает ходы и не отвечает агенту (бэк откажет): все входы
   // вне композера идут через гейт в точке отправки, а не каждый со своей проверкой
   const projectRef = useRef(project);
@@ -3665,16 +3665,19 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
 
         {/* Слой «Отправляется…» (LS-1): ручная отправка показана сразу — до исхода хаба.
             Записи живут вне items (ChatState.outbox): исход заменяет показ, дублей нет.
-            Стоит после очереди — в самом низу ленты: только что отправленная реплика
-            последняя. Стек Provider'ов — тот же, что у ленты (ChatFeedProviders, один
-            набор feedStackValues): реплика рендерится так же, как отрисует её лента
-            после 'started', — в детском чате ссылки и внешние картинки по-детски с
-            первого кадра (§8 п.5; контракт LocalSendList.tsx:51-52 — «после исхода она
-            не меняет облик»). Слой виден всем, включая детей: это собственный ввод
-            человека, а не серверный контент (filterChildFeed его не касается — он вне
-            ленты). */}
+            Отказ соединения (LS-2) — запись 'unconfirmed' с кнопками «Повторить»
+            (retryLocalSend) и «Убрать» (removeLocalSend): переотправка только по
+            клику, автоповторов нет. Стоит после очереди — в самом низу ленты: только
+            что отправленная реплика последняя. Стек Provider'ов — тот же, что у ленты
+            (ChatFeedProviders, один набор feedStackValues): реплика рендерится так же,
+            как отрисует её лента после 'started', — в детском чате ссылки и внешние
+            картинки по-детски с первого кадра (§8 п.5; контракт Markdown-в-пузыре
+            LocalSendList — «после исхода она не меняет облик»). Слой виден всем,
+            включая детей: это собственный ввод человека, а не серверный контент
+            (filterChildFeed его не касается — он вне ленты). */}
         <ChatFeedProviders values={feedStackValues}>
-          <LocalSendList outbox={outbox} sessionId={session.id} />
+          <LocalSendList outbox={outbox} sessionId={session.id}
+            onRetry={retryLocalSend} onRemove={removeLocalSend} />
         </ChatFeedProviders>
 
         {/* Баннер прерванной сессии — в конце ленты, после истории. Возобновление — НА МЕСТЕ:

@@ -1,9 +1,12 @@
-// === Слой «Отправляется…» (LS-1): мгновенный показ ручной отправки ===
+// === Слой «Отправляется…» (LS-1) и отказ связи (LS-2) ===
 // Реплика, отправленная человеком (useSession.send, auto=false), показывается сразу —
 // не дожидаясь исхода хаба (join + SendMessage могут занять сотни миллисекунд).
 // Записи живут вне items (ChatState.outbox, lib/chatReducer): исход заменяет показ —
 // 'started' тем же setState становится user_message в хвосте items, остальные исходы
-// ('queued', 'queued-preempted', 'refused', ошибка транспорта) запись просто снимают.
+// ('queued', 'queued-preempted', 'refused', отказ хаба) запись просто снимают.
+// Отказ соединения при sendMessage (LS-2) — исход неизвестен: запись становится
+// 'unconfirmed' и показывает честный текст с кнопками «Повторить»/«Убрать»; гасится
+// сверкой с сервером (реплика дошла — карточки нет) или кликом человека.
 // Не персистится: в PERSISTED_KINDS и историю не входит, вкладку не покидает.
 //
 // Рендерится в самом низу ленты — после очереди (ChatPanel, сразу за PendingMessageList):
@@ -11,9 +14,11 @@
 // собственный ввод человека, а не серверный контент (filterChildFeed его не касается).
 //
 // Пузырь — тот же UserMessageBubble, что и у подтверждённой реплики (ChatItemView),
-// но без строки действий: реплика ещё не отправлена, копировать и ветвиться не от чего.
+// но без строки действий: у 'sending' реплика ещё не отправлена, копировать и
+// ветвиться не от чего; у 'unconfirmed' действия не нужны — под пузырём свои кнопки.
 import { useContext } from 'react';
 import { C, FONT, FS, SP } from '../../lib/design';
+import { Button } from '../ui/Button';
 import { UserMessageBubble } from './ChatItemView';
 import { MarkdownContent } from './MarkdownContent';
 import { AttachmentThumb } from './AttachmentThumb';
@@ -26,22 +31,35 @@ interface Props {
   outbox: LocalSend[];
   // ID чата — миниатюрам картинок-вложений (та же ручка, что у пузырей ленты)
   sessionId: string;
+  // LS-2: действия для записей 'unconfirmed' — клик передаёт localId записи
+  // («Повторить» → useSession.retryLocalSend, «Убрать» → useSession.removeLocalSend)
+  onRetry?: (localId: string) => void;
+  onRemove?: (localId: string) => void;
 }
 
 // Пустой слой не занимает места: в ленте не появляется вовсе
-export function LocalSendList({ outbox, sessionId }: Props) {
+export function LocalSendList({ outbox, sessionId, onRetry, onRemove }: Props) {
   if (outbox.length === 0) return null;
   return (
     <div data-testid="local-send-list"
       style={{ display: 'flex', flexDirection: 'column', gap: SP.xs, marginTop: SP.sm }}>
-      {outbox.map(ls => <LocalSendRow key={ls.localId} send={ls} sessionId={sessionId} />)}
+      {outbox.map(ls => (
+        <LocalSendRow key={ls.localId} send={ls} sessionId={sessionId}
+          onRetry={onRetry} onRemove={onRemove} />
+      ))}
     </div>
   );
 }
 
-function LocalSendRow({ send, sessionId }: { send: LocalSend; sessionId: string }) {
-  // Проект и дерево хода — для подписей вложений, как у пузыря ленты: ChatPanel провайдит
-  // их под слоем (эти контексты лежат вне цепочки Provider'ов ленты)
+function LocalSendRow({ send, sessionId, onRetry, onRemove }: {
+  send: LocalSend;
+  sessionId: string;
+  onRetry?: (localId: string) => void;
+  onRemove?: (localId: string) => void;
+}) {
+  // Проект и дерево хода — для подписей вложений, как у пузыря ленты: ChatPanel
+  // заворачивает слой в тот же стек Provider'ов, что и ленту (ChatFeedProviders),
+  // — облик реплики не меняется ни до, ни после исхода
   const project = useContext(ChatProjectContext);
   const treePath = useContext(ChatTreePathContext);
   return (
@@ -69,16 +87,34 @@ function LocalSendRow({ send, sessionId }: { send: LocalSend; sessionId: string 
           </div>
         )}
       </UserMessageBubble>
-      {/* Строка состояния: честное «Отправляется…» до исхода хаба. Исход заменяет показ —
-          строка уходит вместе с записью (started — реплика станет пузырём в ленте,
-          остальные — запись снята) */}
-      <span data-testid="local-send-status" style={{
-        display: 'inline-flex', alignItems: 'center', gap: 5,
-        fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.sans, whiteSpace: 'nowrap',
-      }}>
-        <span className="tool-spinner" style={{ width: 10, height: 10, borderWidth: 1.5 }} />
-        Отправляется…
-      </span>
+      {send.state === 'unconfirmed' ? (
+        <>
+          {/* LS-2: исход неизвестен (обрыв на sendMessage). Текст честный: реплика
+              могла дойти — тогда она уже в ленте, и карточку достаточно убрать.
+              Ни «отклонено», ни «не принято» здесь быть не может: отказа не было */}
+          <span data-testid="local-send-unconfirmed" style={{
+            fontSize: FS.xs, color: C.textSecondary, fontFamily: FONT.sans,
+            textAlign: 'right', maxWidth: 420,
+          }}>
+            Отправка не подтверждена — связь прервалась. Если реплика уже есть в ленте, просто уберите эту карточку.
+          </span>
+          <div style={{ display: 'flex', gap: SP.sm }}>
+            <Button size="sm" variant="ghostFilled" onClick={() => onRetry?.(send.localId)}>Повторить</Button>
+            <Button size="sm" variant="ghostFilled" onClick={() => onRemove?.(send.localId)}>Убрать</Button>
+          </div>
+        </>
+      ) : (
+        /* Строка состояния: честное «Отправляется…» до исхода хаба. Исход заменяет
+           показ — строка уходит вместе с записью (started — реплика станет пузырём
+           в ленте, остальные — запись снята) */
+        <span data-testid="local-send-status" style={{
+          display: 'inline-flex', alignItems: 'center', gap: 5,
+          fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.sans, whiteSpace: 'nowrap',
+        }}>
+          <span className="tool-spinner" style={{ width: 10, height: 10, borderWidth: 1.5 }} />
+          Отправляется…
+        </span>
+      )}
     </div>
   );
 }

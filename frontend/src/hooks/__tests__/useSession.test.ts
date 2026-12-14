@@ -95,13 +95,18 @@ vi.mock('../../lib/api', () => ({
 // lib/offline за stub'ан — путь ловится как есть. importOriginal сохраняет OfflineError
 // и readStoredUserId для остальной обвязки (defaultPersona); сам request в этих тестах
 // не зовётся: api-слой хука замоканный выше.
-const { preemptUrlCalls } = vi.hoisted(() => ({
+const { preemptUrlCalls, meUserId } = vi.hoisted(() => ({
   preemptUrlCalls: [] as Array<{ url: string; options?: Record<string, unknown> }>,
+  // «Мой» владелец в хранилище (LS-2, сверка unconfirmed): по умолчанию null —
+  // ровно то же, что возвращает настоящий readStoredUserId в окружении node
+  // (хранилища нет), прежние тесты идут как прежде; LS-2-тесты выставляют value
+  meUserId: { value: null as string | null },
 }));
 vi.mock('../../lib/offline', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../lib/offline')>();
   return {
     ...actual,
+    readStoredUserId: () => meUserId.value,
     request: (url: string, options?: Record<string, unknown>) => {
       preemptUrlCalls.push({ url, options });
       return Promise.resolve(undefined);
@@ -203,6 +208,7 @@ async function leaveMidTurn(sid: string) {
 beforeEach(() => {
   // Снимок «я» — модульный стор: без сброса детство протекло бы в следующий кейс
   clearMe(); // взрослый по умолчанию: прежние тесты идут взрослым путём
+  meUserId.value = null; // владелец в хранилище (LS-2) — без протечки между тестами
   m.chatsTail.mockClear();
   m.sessionsTail.mockClear();
   m.getHistory.mockReset();
@@ -2910,7 +2916,7 @@ describe('useSession: мгновенный показ ручной отправ�
       ...initialChatState(),
       isJoined: true, isWaiting: true,
       items: [{ kind: 'user_message', text: 'привет' }],
-      outbox: [{ localId: 'ls-999', text: 'привет', attachedPaths: [], mode: null, state: 'sending' }],
+      outbox: [{ localId: 'ls-999', text: 'привет', attachedPaths: [], mode: null, seen: 0, state: 'sending' }],
       historyBytes: 1 * MB,
     });
     // Восемь холодных лент по 4 МиБ: весовой бюджет (24 МиБ) превышен — выселение идёт
@@ -2966,6 +2972,326 @@ describe('useSession: мгновенный показ ручной отправ�
     st = chat.render();
     expect(st.outbox).toHaveLength(0);
     expect(st.items.filter(i => i.kind === 'user_message' && i.text === 'делай')).toHaveLength(2);
+    chat.unmount();
+  });
+});
+
+// Отказ и обрыв ручной отправки (LS-2): три ветки catch send (упавший join / отказ
+// хаба HubException / иное отклонение sendMessage), исход 'refused' с возвратом
+// текста в композер, состояние 'unconfirmed' при неизвестном исходе и его сверка
+// с сервером (правило 1 — live-событие, правило 2 — очередь, правило 3 — снимок).
+// Инвариант: ни один путь не переотправляет реплику сам — только клик «Повторить»;
+// текст ручной реплики не теряется — composerRestore с append.
+describe('useSession: отказ и обрыв ручной отправки (LS-2)', () => {
+  type Outcome = 'started' | 'queued' | 'queued-preempted' | 'refused';
+
+  // Ошибка транспорта: НЕ содержит маркер «HubException: » — исход неизвестен
+  const TRANSPORT_ERROR = 'Failed to invoke. The connection state changed';
+
+  // Отправка, упавшая на транспорте: запись остаётся 'unconfirmed'
+  const droppedSend = async (chat: ReturnType<typeof openChat>, text = 'делай',
+    paths: string[] = [], mode?: string) => {
+    m.sendMessage.mockRejectedValueOnce(new Error(TRANSPORT_ERROR));
+    await chat.first.send(text, paths, mode);
+    const rec = chat.render().outbox[0];
+    expect(rec, 'после обрыва запись на месте').toBeTruthy();
+    expect(rec.state).toBe('unconfirmed');
+    return rec!;
+  };
+
+  // --- Исход 'refused': снятие записи и composerRestore (текст, вложения, режим) ---
+
+  it('LS2-T6a: refused — карточка ошибки ПРИШЛА ДО ответа хаба: слой пуст, одна карточка, restore', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    const gate = deferred<Outcome>();
+    m.sendMessage.mockReturnValueOnce(gate.promise);
+    const p = chat.first.send('привет', ['/p/shot.png'], 'plan');
+
+    // Живой сервер шлёт карточку отказа ДО возврата исхода
+    m.messageHandlers.forEach(h => h({ type: 'error', sessionId: sid, text: 'Реплика не принята', canRetry: false }));
+    gate.resolve('refused');
+    await p;
+
+    const st = chat.render();
+    expect(st.outbox).toHaveLength(0);            // слой пуст — запись снята
+    expect(st.items.filter(i => i.kind === 'error')).toHaveLength(1); // карточка серверная, одна
+    expect(st.items.filter(i => i.kind === 'user_message')).toHaveLength(0); // своего баллона нет
+    expect(st.composerRestore).toMatchObject({
+      text: 'привет', attachedPaths: ['/p/shot.png'], mode: 'plan', append: true,
+    });
+    chat.unmount();
+  });
+
+  it('LS2-T6b: refused — карточка ошибки ПОСЛЕ ответа хаба: та же картина', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    const gate = deferred<Outcome>();
+    m.sendMessage.mockReturnValueOnce(gate.promise);
+    const p = chat.first.send('привет', ['/p/shot.png'], 'plan');
+    gate.resolve('refused');
+    await p;
+
+    // До прихода карточки: слой уже пуст, restore уже стоит
+    let st = chat.render();
+    expect(st.outbox).toHaveLength(0);
+    expect(st.composerRestore).toMatchObject({ text: 'привет', attachedPaths: ['/p/shot.png'], mode: 'plan' });
+
+    m.messageHandlers.forEach(h => h({ type: 'error', sessionId: sid, text: 'Реплика не принята', canRetry: false }));
+    st = chat.render();
+    expect(st.items.filter(i => i.kind === 'error')).toHaveLength(1);
+    expect(st.outbox).toHaveLength(0);
+    chat.unmount();
+  });
+
+  // --- Ветки catch: HubException и упавший join — error-карточка + restore ---
+
+  it('LS2-T15: HubException из SendMessage — error-карточка, composerRestore, слой пуст', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    m.sendMessage.mockRejectedValueOnce(new Error(
+      "An unexpected error occurred invoking 'SendMessage' on the server. HubException: not_chat_author: Только автор хода или владелец проекта"));
+    await chat.first.send('привет', ['/p/shot.png'], 'plan');
+
+    const st = chat.render();
+    expect(st.outbox).toHaveLength(0);
+    expect(st.isWaiting).toBe(false);
+    const errs = st.items.filter(i => i.kind === 'error') as Extract<ChatItem, { kind: 'error' }>[];
+    expect(errs).toHaveLength(1);
+    expect(errs[0].text).toContain('Ошибка отправки');
+    expect(st.composerRestore).toMatchObject({
+      text: 'привет', attachedPaths: ['/p/shot.png'], mode: 'plan', append: true,
+    });
+    chat.unmount();
+  });
+
+  it('LS2-T15b: падение join до sendMessage — error-карточка, composerRestore, отправки в хаб не было', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    m.joinSession.mockRejectedValueOnce(new Error('Соединение потеряно'));
+    await chat.first.send('привет', ['/p/shot.png'], 'plan');
+
+    expect(m.sendMessage, 'до sendMessage дело не дошло').not.toHaveBeenCalled();
+    const st = chat.render();
+    expect(st.outbox).toHaveLength(0);
+    expect(st.isWaiting).toBe(false);
+    expect(st.items.filter(i => i.kind === 'error')).toHaveLength(1);
+    expect(st.composerRestore).toMatchObject({
+      text: 'привет', attachedPaths: ['/p/shot.png'], mode: 'plan', append: true,
+    });
+    chat.unmount();
+  });
+
+  it('LS2-T15a: send(auto=true) после падения join — composerRestore не ставится', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    m.joinSession.mockRejectedValueOnce(new Error('Соединение потеряно'));
+    await chat.first.send('авто-вход', [], undefined, { auto: true });
+
+    const st = chat.render();
+    expect(st.composerRestore, 'авто-ввод не возвращается в композер').toBe(null);
+    expect(st.items.filter(i => i.kind === 'error')).toHaveLength(1); // карточка — как и была
+    expect(st.outbox).toHaveLength(0);
+    chat.unmount();
+  });
+
+  // --- Правило 3 (снимок): реконнект, возврат в чат, reloadHistory ---
+
+  it('LS2-T10: обрыв → unconfirmed; реконнект со снимком, где реплика есть — запись снята, в ленте один экземпляр', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    const rec = await droppedSend(chat);
+    expect(rec).toMatchObject({ text: 'делай', seen: 0, state: 'unconfirmed' });
+    expect(chat.render().isWaiting, 'isWaiting не понижен: ход мог стартовать на сервере').toBe(true);
+
+    // Реконнект: снимок с нашей репликой
+    m.getHistory.mockResolvedValue([{ kind: 'user_message', text: 'делай' }]);
+    await m.reconnectHandlers[0]!();
+    await flush();
+
+    const st = chat.render();
+    expect(st.outbox).toHaveLength(0); // сверка сняла запись
+    expect(st.items.filter(i => i.kind === 'user_message' && i.text === 'делай')).toHaveLength(1);
+    chat.unmount();
+  });
+
+  it('LS2-T10b: обрыв в холодном чате, возврат через joinAndLoadHistory — реплика есть: снята; реплики нет: остаётся', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+    await droppedSend(chat);
+    chat.unmount(); // чат стал холодным: запись живёт в модульном сторе
+
+    // Возврат с пустым снимком (реплики нет): запись остаётся
+    m.getHistory.mockResolvedValue([]);
+    const back1 = openChat(sid);
+    await flush();
+    expect(back1.render().outbox).toHaveLength(1);
+    expect(back1.render().outbox[0].state).toBe('unconfirmed');
+    back1.unmount();
+
+    // Возврат со снимком, где реплика есть: запись снята
+    m.getHistory.mockResolvedValue([{ kind: 'user_message', text: 'делай' }]);
+    const back2 = openChat(sid);
+    await flush();
+    const st = back2.render();
+    expect(st.outbox).toHaveLength(0);
+    expect(st.items.filter(i => i.kind === 'user_message' && i.text === 'делай')).toHaveLength(1);
+    back2.unmount();
+  });
+
+  it('LS2-T10c: сверка через reloadHistory (replay статуса active) — снимок с репликой гасит запись', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+    await droppedSend(chat);
+
+    m.getHistory.mockResolvedValue([{ kind: 'user_message', text: 'делай' }]);
+    emitStatus(sid, 'active'); // конец хода — свежая перезагрузка истории
+    await flush();
+
+    const st = chat.render();
+    expect(st.outbox).toHaveLength(0);
+    expect(st.items.filter(i => i.kind === 'user_message' && i.text === 'делай')).toHaveLength(1);
+    chat.unmount();
+  });
+
+  it('LS2-T11: unconfirmed переживает реконнект, если в снимке реплики нет', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+    await droppedSend(chat);
+
+    // Снимок применён (в ленте другие записи), но нашей реплики в нём нет
+    m.getHistory.mockResolvedValue([{ kind: 'text', text: 'ответ агента' }]);
+    await m.reconnectHandlers[0]!();
+    await flush();
+
+    const st = chat.render();
+    expect(st.outbox).toHaveLength(1);
+    expect(st.outbox[0]).toMatchObject({ text: 'делай', state: 'unconfirmed' });
+    expect(st.items.filter(i => i.kind === 'text' && i.text === 'ответ агента')).toHaveLength(1); // снимок всё же применён
+    chat.unmount();
+  });
+
+  // --- Правило 2 (очередь): pending_messages с kind 'user' ---
+
+  it('LS2-T12: обрыв, затем pending_messages с kind user, тем же текстом и моим senderUserId — запись снята', async () => {
+    meUserId.value = 'u-me';
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+    await droppedSend(chat);
+
+    m.messageHandlers.forEach(h => h({
+      type: 'pending_messages', sessionId: sid,
+      items: [{ id: 'pm-1', text: 'делай', enqueuedAt: new Date().toISOString(), kind: 'user', senderUserId: 'u-me' }],
+    }));
+
+    const st = chat.render();
+    expect(st.outbox).toHaveLength(0); // сервер реплику принял в очередь — исход известен
+    expect(st.pending).toHaveLength(1); // карточка очереди остаётся единственным показом
+    chat.unmount();
+  });
+
+  // --- Правило 1 (live): user_message в ленте ---
+
+  it('LS2-T13: live user_message моей реплики с тем же текстом гасит unconfirmed, чужая — нет', async () => {
+    meUserId.value = 'u-me';
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+    await droppedSend(chat);
+
+    // Чужая (другой senderUserId) с тем же текстом — НЕ гасит
+    m.messageHandlers.forEach(h => h({ type: 'user_message', sessionId: sid, text: 'делай', senderUserId: 'u-other' }));
+    let st = chat.render();
+    expect(st.outbox).toHaveLength(1);
+    expect(st.outbox[0].state).toBe('unconfirmed');
+
+    // Моя (senderUserId = мой) — гасит
+    m.messageHandlers.forEach(h => h({ type: 'user_message', sessionId: sid, text: 'делай', senderUserId: 'u-me' }));
+    st = chat.render();
+    expect(st.outbox).toHaveLength(0);
+    expect(st.items.filter(i => i.kind === 'user_message')).toHaveLength(2); // обе живые реплики в ленте
+    chat.unmount();
+  });
+
+  // --- Действия слоя: «Повторить» / «Убрать» ---
+
+  it('LS2-A1: «Повторить» зовёт send с тем же текстом и вложениями и ставит запись sending; «Убрать» снимает запись', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+    const rec = await droppedSend(chat, 'делай', ['/p/shot.png'], 'plan');
+    m.sendMessage.mockClear();
+
+    // «Повторить»: send с тем же текстом, вложениями и режимом (ответ хаба в полёте —
+    // записью 'sending' можно воспользоваться до исхода)
+    const gate = deferred<Outcome>();
+    m.sendMessage.mockReturnValueOnce(gate.promise);
+    const p = chat.first.retryLocalSend(rec.localId);
+    await flush(); // микро-таски join'а отработали: sendMessage уже позван, исход — в полёте
+    let st = chat.render();
+    expect(st.outbox, 'старая карточка снята, новая заведена').toHaveLength(1);
+    expect(st.outbox[0]).toMatchObject({ text: 'делай', attachedPaths: ['/p/shot.png'], mode: 'plan', state: 'sending' });
+    expect(m.sendMessage).toHaveBeenCalledWith(sid, 'делай', ['/p/shot.png'], 'plan', false);
+    gate.resolve('started');
+    await p;
+    st = chat.render();
+    expect(st.outbox).toHaveLength(0);
+    expect(st.items.filter(i => i.kind === 'user_message' && i.text === 'делай')).toHaveLength(1);
+
+    // «Убрать»: запись снимается, переотправки нет
+    m.sendMessage.mockRejectedValueOnce(new Error(TRANSPORT_ERROR));
+    await chat.first.send('убери меня');
+    const rec2 = chat.render().outbox[0];
+    expect(rec2.state).toBe('unconfirmed');
+    chat.first.removeLocalSend(rec2.localId);
+    st = chat.render();
+    expect(st.outbox).toHaveLength(0);
+    expect(m.sendMessage, '«Убрать» не отправляет').toHaveBeenCalledTimes(2); // провал + повтор
+    chat.unmount();
+  });
+
+  // c2 (гонка): два параллельных «Повторить» по одному localId — один send.
+  // Мутация «убрать проверку наличия записи по localId» краснит РОВНО здесь:
+  // второй вызов ушёл бы в send снова (вызовов 2, записей 2).
+  it('LS2-R1: гонка — два параллельных retryLocalSend с одним localId: один send, одна новая запись', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+    const rec = await droppedSend(chat);
+    m.sendMessage.mockClear();
+
+    // Хаб в полёте: первый клик синхронно снял старую карточку — второй не находит что повторять
+    const gate = deferred<Outcome>();
+    m.sendMessage.mockReturnValueOnce(gate.promise);
+    const p1 = chat.first.retryLocalSend(rec.localId);
+    const p2 = chat.first.retryLocalSend(rec.localId);
+
+    const stMid = chat.render();
+    expect(stMid.outbox, 'новая запись одна').toHaveLength(1);
+    expect(stMid.outbox[0].state).toBe('sending');
+
+    gate.resolve('started');
+    await Promise.all([p1, p2]);
+    expect(m.sendMessage, 'переотправка ровно одна').toHaveBeenCalledTimes(1);
+    const st = chat.render();
+    expect(st.outbox).toHaveLength(0);
+    expect(st.items.filter(i => i.kind === 'user_message' && i.text === 'делай')).toHaveLength(1);
     chat.unmount();
   });
 });

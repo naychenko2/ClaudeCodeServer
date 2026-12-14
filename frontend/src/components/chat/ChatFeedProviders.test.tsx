@@ -2,7 +2,7 @@
 // запись «sending» в слое обязана рендериться так же, как её отрисует лента после
 // 'started' — в детском чате markdown-ссылка текстом без <a>, внешняя картинка подписью
 // alt без <img> (детская лента, §8 п.5; contexts.ts ChildFeedContext, контракт
-// LocalSendList.tsx:51-52). До доработки слой ChatPanel завёртывался только в
+// Markdown-в-пузыре LocalSendList). До доработки слой ChatPanel завёртывался только в
 // проект/дерево/сессию: в детском чате реплика меняла облик после исхода хаба.
 // Стек вынесен в ChatFeedProviders — тесты ниже: облик слоя под детским/взрослым
 // контекстом и сторож ChatPanel (слой и лента обёрнуты ОДНИМ стеком, без второй копии).
@@ -55,7 +55,7 @@ const values: ChatFeedProviderValues = {
 const sending: LocalSend = {
   localId: 'ls-1',
   text: '[отчёт](https://example.com) ![котик](https://e.com/a.png)',
-  attachedPaths: [], mode: null, state: 'sending',
+  attachedPaths: [], mode: null, seen: 0, state: 'sending',
 };
 
 const renderLayer = (childFeed: boolean): string => renderToStaticMarkup(createElement(
@@ -91,11 +91,12 @@ describe('ChatFeedProviders: слой «Отправляется…» под п�
 
   it('ChatPanel заворачивает ленту и слой в ОДИН стек ChatFeedProviders, второй копии нет', () => {
     const src = chatPanelSrc;
-    // Лента: стек рендерит feedNodes
-    expect(src).toMatch(/<ChatFeedProviders values=\{feedStackValues\}>\{feedNodes\}<\/ChatFeedProviders>/);
+    // Лента: стек рендерит feedNodes. Сторож не должен зависеть от форматирования
+    // (однострочный JSX или переносы/атрибуты) — между тегами допустим любой пробел
+    expect(src).toMatch(/<ChatFeedProviders\s+values=\{feedStackValues\}>\s*\{feedNodes\}\s*<\/ChatFeedProviders>/);
     // Слой: тот же стек (один набор значений) обёртывает LocalSendList — мутация
     // «вернуть слою отдельные Provider'ы» или «убрать обёртку у слоя» краснит это
-    expect(src).toMatch(/<ChatFeedProviders values=\{feedStackValues\}>\s*<LocalSendList\b/);
+    expect(src).toMatch(/<ChatFeedProviders\s+values=\{feedStackValues\}>\s*<LocalSendList\b/);
     // Стек не задублирован внутри ChatPanel: инлайновая цепочка Provider'ов не вернулась
     expect(count(src, /<FalCostContext\.Provider\b/g), 'в ChatPanel вторая копия стека провайдеров').toBe(0);
   });

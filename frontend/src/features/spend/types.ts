@@ -413,6 +413,15 @@ export interface SubscriptionUsage {
   // Прогноз по живым окнам этой подписки (limitType → WindowPaceInfo): полный ответ
   // /api/usage. Лёгкий scope=limits — без прогноза (null)
   windowPaces?: Record<string, WindowPaceInfo> | null;
+  // Маршруты аутентификации (SUB-2KEY): authRoute — ЭФФЕКТИВНЫЙ маршрут хода сейчас
+  // ("oauth" | "api" | null — запись не обслужит ход ни одним маршрутом); hasFallbackApiKey —
+  // у записи задан резервный API-ключ (второй маршрут поверх OAuth); apiRouteDown —
+  // API-маршрут недоступен (исчерпание кредитов либо негодный ключ). По этим полям
+  // карточка показывает, по какому маршруту идёт ход, и состояние обоих. У записей без
+  // резервного ключа поля пустые/false — прежняя картина.
+  authRoute?: string | null;
+  hasFallbackApiKey?: boolean;
+  apiRouteDown?: boolean;
 }
 
 // Пометка «модель недоступна на подписке». reason — «model_no_access» (нет доступа по

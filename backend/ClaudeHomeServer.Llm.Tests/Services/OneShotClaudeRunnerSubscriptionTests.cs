@@ -132,6 +132,74 @@ public class OneShotClaudeRunnerSubscriptionTests : IDisposable
         env!.Keys.Should().Equal("CLAUDE_CODE_MAX_CONTEXT_TOKENS");
     }
 
+    // --- Резервный API-ключ для ФОНА (хвост ревью b5ef6e28) ---
+
+    // Запись с двумя ключами: OAuth — основной маршрут, FallbackApiKey — резервный.
+    // Флаг ApiFallbackForBackground включается явно; по умолчанию резерв для фона выключен.
+    private (OneShotClaudeRunner Runner, ClaudeSubscriptionPool Pool) MkRunnerTwoKey(
+        bool apiFallbackForBackground)
+    {
+        var dict = new Dictionary<string, string?>
+        {
+            ["DataPath"] = Path.Combine(_tempDir, "projects.json"),
+            [$"{ClaudeSubscriptionPool.Section}:second:OAuthToken"] = "token-second",
+            [$"{ClaudeSubscriptionPool.Section}:second:FallbackApiKey"] = "sk-ant-fallback-second",
+            [$"{ClaudeSubscriptionPool.Section}:ApiFallbackForBackground"] =
+                apiFallbackForBackground ? "true" : "false",
+        };
+        var config = TestConfig.Build(dict);
+        var pool = new ClaudeSubscriptionPool(config);
+        var runner = new OneShotClaudeRunner(new LlmProviderRegistry(config), TestLauncherFactory.Instance,
+            config, subscriptionPool: pool);
+        return (runner, pool);
+    }
+
+    [Fact]
+    public void ФоновыйOneShot_OAuthВыбыл_РезервныйКлючПоУмолчаниюНеИспользуется()
+    {
+        // Фоновые one-shot не жгут API-кредиты, пока резерв не включён явно
+        // (ClaudeSubscriptions:ApiFallbackForBackground). Env — null: вызов не стартует,
+        // а не уходит без подписочного env на учётку хоста.
+        var (runner, pool) = MkRunnerTwoKey(apiFallbackForBackground: false);
+        pool.MarkExhausted("second", DateTime.UtcNow.AddHours(2));
+
+        var (env, poolSubKey) = runner.ResolveEnv("sonnet");
+
+        env.Should().BeNull("резервный API-ключ для фона выключен по умолчанию");
+        poolSubKey.Should().BeNull();
+    }
+
+    [Fact]
+    public void ФоновыйOneShot_ФлагApiFallbackForBackground_РазрешаетРезервныйКлюч()
+    {
+        var (runner, pool) = MkRunnerTwoKey(apiFallbackForBackground: true);
+        pool.MarkExhausted("second", DateTime.UtcNow.AddHours(2));
+
+        var (env, poolSubKey) = runner.ResolveEnv("sonnet");
+
+        poolSubKey.Should().Be("second");
+        env!["CLAUDE_CONFIG_DIR"].Should().Contain("sub-second",
+            "резерв — тот же профиль записи, непрерывность хода не рвётся");
+        env.Should().ContainKey("ANTHROPIC_AUTH_TOKEN", "API-маршрут едет API-ключом");
+        env.Should().NotContainKey("CLAUDE_CODE_OAUTH_TOKEN",
+            "OAuth-токен в env API-маршрута не кладётся");
+    }
+
+    [Fact]
+    public void ФоновыйOneShot_ОбаМаршрутаМертвы_ОтказБезEnv()
+    {
+        // Pick (последний рубеж) вернул запись, но обслуживать ход нечем: ResolveAuth == null —
+        // отказ, процесс не стартует (обязательный пункт 2 ревью b5ef6e28).
+        var (runner, pool) = MkRunnerTwoKey(apiFallbackForBackground: true);
+        pool.MarkExhausted("second", DateTime.UtcNow.AddHours(2));
+        pool.MarkApiExhausted("second", DateTime.UtcNow.AddHours(1));
+
+        var (env, poolSubKey) = runner.ResolveEnv("sonnet");
+
+        env.Should().BeNull();
+        poolSubKey.Should().BeNull();
+    }
+
     // --- RecordSpend: атрибуция расхода выбранной подписке, а не всегда "claude" ---
 
     [Fact]

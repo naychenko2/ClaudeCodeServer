@@ -75,9 +75,18 @@ describe('planUpsertBody — дата ручного остатка (R-К2)', ()
     expect(b.remainingAsOf).toBe('2026-12-03');
   });
 
-  it('пустой остаток и квотная единица — даты нет', () => {
+  it('пустой остаток — даты нет', () => {
     expect(planUpsertBody(draft({ remaining: '' }), undefined, draft(), [], TODAY).remainingAsOf).toBeNull();
-    expect(planUpsertBody(draft({ unit: 'quota', remaining: '40' }), undefined, draft(), [], TODAY).remainingAsOf).toBeNull();
+  });
+
+  // SUB-2KEY §C: у квотной записи (подписка) остаток кредитов — ручной снимок, и он
+  // едет в тело вместе с датой фиксации: бэкенд пробрасывает его в карточку
+  // (ProviderPlanService.WithQuota). Лимита за период у квоты по-прежнему нет.
+  it('квотная единица — ручной остаток кредитов едет с датой, лимита нет', () => {
+    const b = planUpsertBody(draft({ unit: 'quota', remaining: '40' }), undefined, draft(), [], TODAY);
+    expect(b.remaining).toBe(40);
+    expect(b.remainingAsOf).toBe('2026-12-03');
+    expect(b.limit).toBeNull();
   });
 });
 

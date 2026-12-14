@@ -568,6 +568,14 @@ public sealed class ProviderPlanService(
             Verdict = verdict,
             WindowPace = pace,
             WindowUsedPct = usedPct,
+            // Ручной остаток кредитов (SUB-2KEY §C): у квотного плана системного остатка
+            // нет (прогноз — по окнам), поэтому наружу идёт ТОЛЬКО ручной снимок админа
+            // (Remaining/RemainingAsOf плана), с подписанным источником "manual" — тот же
+            // wire-name, что у прогнозного пути. Нет записи — null: карточка покажет
+            // «неизвестно», а не ноль и не выдуманное число. Дата (RemainingAsOf) уже
+            // проброшена в status на инициализации.
+            Remaining = plan.Remaining,
+            RemainingSource = plan.Remaining is null ? null : "manual",
         };
     }
 

@@ -3122,6 +3122,18 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                         details = $"[Win32:{w32.NativeErrorCode}]{ex.Message}";
                         text = TurnFailureText.ForException(ex);
                     }
+                    else if (ex is SubscriptionRouteRefusedException)
+                    {
+                        // Мёртвый маршрут подписки (SUB-2KEY, находка 3 ревью 59eb0e06): маркер —
+                        // первым токеном Details, по образцу DeviceExecRefusedException. Адаптер
+                        // по нему даёт класс RouteDead, и ротация уровня 1 уводит ход на живую
+                        // соседнюю подписку пула (в master чат, закреплённый на исчерпанной
+                        // подписке, при живом соседе переезжал тихо). Соседей нет — в ленту
+                        // приходит тот же человеческий отказ (Text не меняется, маркер живёт
+                        // в Details — как у Device/SliceFrozen).
+                        details = TurnErrorClassifier.SubscriptionRouteDeadMarker + ex.Message;
+                        text = TurnFailureText.ForException(ex);
+                    }
                     else
                     {
                         details = ex.Message;
@@ -5360,10 +5372,21 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
             var sub = _subscriptionPool.All.FirstOrDefault(s => s.Key == Info.Provider);
             if (sub?.Enabled == true)
             {
-                var oauthEnv = _providers?.BuildOAuthCliEnv(sub.Key, sub.OAuthToken, sub.ApiKey, EffectiveModel);
-                if (oauthEnv is not null)
-                    foreach (var (k, v) in oauthEnv)
-                        envOverrides[k] = v;
+                // Маршрут (SUB-2KEY): OAuth-маршрут, либо API — основной ApiKey записи
+                // «только API» и резервный FallbackApiKey, когда OAuth-маршрут недоступен.
+                // ResolveAuth == null — запись не может обслужить ход ни одним маршрутом:
+                // ЯВНЫЙ ОТКАЗ запуска (обязательный пункт 2 ревью b5ef6e28). Раньше блок
+                // просто пропускался, и CLI стартовал без CLAUDE_CONFIG_DIR/токена — ход
+                // уходил на учётку хоста (~/.claude/.credentials.json) чужой квотой.
+                // Исключение ловится в SendMessageAsync, текст отказа — TurnFailureText.
+                var auth = _subscriptionPool.ResolveAuth(sub.Key);
+                if (auth is null)
+                    throw new SubscriptionRouteRefusedException(TurnFailureText.SubscriptionRouteDead(sub.Key));
+                var oauthEnv = _providers?.BuildOAuthCliEnv(sub.Key, auth.OAuthToken, auth.ApiKey, EffectiveModel);
+                if (oauthEnv is null)
+                    throw new SubscriptionRouteRefusedException(TurnFailureText.SubscriptionRouteDead(sub.Key));
+                foreach (var (k, v) in oauthEnv)
+                    envOverrides[k] = v;
             }
         }
 
@@ -5396,9 +5419,15 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                 // записи (setup-token → CLAUDE_CODE_OAUTH_TOKEN, API-ключ → ANTHROPIC_*). Профиль —
                 // изолированный «sub-{key}»: у песочницы-ребёнка RewriteProfileEnv переписывает его
                 // на профиль ребёнка ({ProfilesHostDir}/{childId}/…), хостовая учётка до хода не доезжает.
-                var childEnv = _providers?.BuildOAuthCliEnv(childRoute.Pool!.Key, childRoute.Pool.OAuthToken,
-                    childRoute.Pool.ApiKey, EffectiveModel)
-                    ?? throw new ChildRouteRefusedException(ChildRoute.RefusedTextNoGuardians);
+                // Маршрут (SUB-2KEY) резолвится так же, как у родителя: когда OAuth-маршрут
+                // записи предмета мёртв, урок идёт по резервному API-ключу в том же профиле.
+                var childPool = childRoute.Pool!;
+                var childAuth = _subscriptionPool?.ResolveAuth(childPool.Key);
+                var childEnv = childAuth is not null
+                    ? _providers?.BuildOAuthCliEnv(childPool.Key, childAuth.OAuthToken,
+                        childAuth.ApiKey, EffectiveModel)
+                    : null;
+                if (childEnv is null) throw new ChildRouteRefusedException(ChildRoute.RefusedTextNoGuardians);
                 foreach (var (k, v) in childEnv)
                     envOverrides[k] = v;
             }

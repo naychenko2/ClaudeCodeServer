@@ -1455,6 +1455,221 @@ public class FallbackLlmSessionAdapterTests
         pool.IsExhausted("acc-a").Should().BeTrue();
     }
 
+    // Пул с записью ДВУМЯ ключами (SUB-2KEY, уровень 0): у первой — резервный API-ключ
+    // поверх OAuth, остальные — обычные подписки одного пула (кандидаты ротации, если
+    // уровень 0 выключен). Ключи — плейсхолдеры, не секреты.
+    private static ClaudeSubscriptionPool BuildPoolTwoKey(string fallbackKey, params string[] plainKeys)
+    {
+        var dict = new Dictionary<string, string?>
+        {
+            [$"ClaudeSubscriptions:{fallbackKey}:OAuthToken"] = $"token-{fallbackKey}",
+            [$"ClaudeSubscriptions:{fallbackKey}:FallbackApiKey"] = $"sk-ant-fallback-{fallbackKey}",
+        };
+        foreach (var key in plainKeys)
+            dict[$"ClaudeSubscriptions:{key}:OAuthToken"] = $"token-{key}";
+        return new ClaudeSubscriptionPool(new ConfigurationBuilder().AddInMemoryCollection(dict).Build());
+    }
+
+    // Ядро фичи (обязательный пункт 1 ревью b5ef6e28): отказ RateLimit на OAuth-маршруте
+    // записи с FallbackApiKey — следующая попытка на ТОМ ЖЕ ключе, по API-маршруту:
+    // тот же профиль (транскрипт не переносится, история на месте), без ротации на другую
+    // подписку и без маркера в ленте (IsProviderSwitch=false). Мутация «блок уровня 0
+    // выключен» краснит этот тест: ход уходит на ротацию в acc-b.
+    [Fact]
+    public async Task Уровень0_RateLimitНаOAuth_ПродолжаетТемЖеКлючомПоApiМаршруту()
+    {
+        var baseDir = Path.Combine(Path.GetTempPath(), "ccs_fb_level0_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(baseDir);
+        try
+        {
+            var providers = BuildProvidersInDir(baseDir);
+            var pool = BuildPoolTwoKey("acc-a", "acc-b");
+            var rootPath = Path.Combine(baseDir, "workdir");
+            Directory.CreateDirectory(rootPath);
+            const string csid = "csid-level0";
+            var flat = TranscriptMigrator.FlattenCwd(rootPath);
+            var accAFile = Path.Combine(baseDir, "claude-profiles", "sub-acc-a", "projects", flat, csid + ".jsonl");
+            var accBFile = Path.Combine(baseDir, "claude-profiles", "sub-acc-b", "projects", flat, csid + ".jsonl");
+            Directory.CreateDirectory(Path.GetDirectoryName(accAFile)!);
+            File.WriteAllText(accAFile, "QUESTION");
+
+            var session = new Session { Model = "sonnet", Provider = "acc-a", ClaudeSessionId = csid };
+            var inner = new FakeInnerAdapter(session);
+            var sut = new FallbackLlmSessionAdapter(inner, () => session.Model,
+                msg => { lock (_downstream) _downstream.Add(msg); return Task.CompletedTask; },
+                pool, providers, rootPath, launcher: null, initialProfileRoot: null,
+                isChildTurn: () => false,
+                effectiveChain: () => new[] { "sonnet" });
+            inner.Sink = sut.HandleMessageAsync;
+            // acc-a × OAuth — 429 (исчерпание окна). Уровень 0: следующая попытка — тот же
+            // acc-a по API-маршруту; ответ CLI ложится В ТОТ ЖЕ профиль sub-acc-a.
+            inner.Scripts.Enqueue(() => inner.Emit(ApiError("429")));
+            inner.Scripts.Enqueue(() =>
+            {
+                File.AppendAllText(accAFile, "\nANSWER");
+                inner.Emit(Success());
+            });
+
+            await sut.SendMessageAsync("сделай");
+            await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал");
+            await WaitForAsync(() => !sut.FallbackTurnActive, "restore");
+
+            // Следующая попытка — на том же ключе: без ротации на acc-b (уровень 0 выше уровня 1)
+            inner.Attempts.Should().HaveCount(2);
+            inner.Attempts[0].Should().Be(("acc-a", "sonnet"));
+            inner.Attempts[1].Should().Be(("acc-a", "sonnet"),
+                "уровень 0: следующая попытка на том же ключе по API-маршруту, а не ротация на acc-b");
+            session.Provider.Should().Be("acc-a", "чат остаётся на своей подписке");
+            session.Model.Should().Be("sonnet", "смена маршрута моделью не лечится и модель не меняет");
+            // Маршрут действительно перевёлся в Api, креденшалы следующей попытки — резервный ключ
+            pool.IsExhausted("acc-a").Should().BeTrue("отказ лимита пометил OAuth-маршрут записи");
+            pool.ResolveRoute("acc-a").Should().Be(ClaudeSubRoute.Api);
+            var auth = pool.ResolveAuth("acc-a")!;
+            auth.Route.Should().Be(ClaudeSubRoute.Api);
+            auth.ApiKey.Should().Be("sk-ant-fallback-acc-a");
+            auth.OAuthToken.Should().BeEmpty("OAuth-токен в env API-маршрута не кладётся");
+            // Смена маршрута тиха: маркера в ленте нет (IsProviderSwitch=false)
+            Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty(
+                "смена маршрута того же ключа не тип поставщика — маркер не показывается");
+            // Транскрипт не переносился: копия в профиле acc-b не появилась, история в acc-a на месте
+            File.Exists(accBFile).Should().BeFalse(
+                "уровень 0 не переносит транскрипт — профиль тот же, переносить нечего");
+            File.ReadAllText(accAFile).Should().Contain("ANSWER",
+                "свежий ответ лёг в тот же профиль sub-acc-a — история чата на месте");
+        }
+        finally { if (Directory.Exists(baseDir)) Directory.Delete(baseDir, recursive: true); }
+    }
+
+    // Тот же уровень 0 для auth-отказа (401): OAuth-маршрут помечен auth-dead, следующая
+    // попытка — на том же ключе по API-маршруту. Мутация «блок уровня 0 выключен» краснит
+    // этот тест: уровень 1 auth-dead-подписки пропускает, ход уходит по цепочке/финалу.
+    [Fact]
+    public async Task Уровень0_AuthFailureНаOAuth_ПродолжаетТемЖеКлючомПоApiМаршруту()
+    {
+        var baseDir = Path.Combine(Path.GetTempPath(), "ccs_fb_level0_auth_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(baseDir);
+        try
+        {
+            var providers = BuildProvidersInDir(baseDir);
+            var pool = BuildPoolTwoKey("acc-a", "acc-b");
+            var rootPath = Path.Combine(baseDir, "workdir");
+            Directory.CreateDirectory(rootPath);
+            const string csid = "csid-level0-auth";
+            var flat = TranscriptMigrator.FlattenCwd(rootPath);
+            var accAFile = Path.Combine(baseDir, "claude-profiles", "sub-acc-a", "projects", flat, csid + ".jsonl");
+            var accBFile = Path.Combine(baseDir, "claude-profiles", "sub-acc-b", "projects", flat, csid + ".jsonl");
+            Directory.CreateDirectory(Path.GetDirectoryName(accAFile)!);
+            File.WriteAllText(accAFile, "QUESTION");
+
+            var session = new Session { Model = "sonnet", Provider = "acc-a", ClaudeSessionId = csid };
+            var inner = new FakeInnerAdapter(session);
+            var sut = new FallbackLlmSessionAdapter(inner, () => session.Model,
+                msg => { lock (_downstream) _downstream.Add(msg); return Task.CompletedTask; },
+                pool, providers, rootPath, launcher: null, initialProfileRoot: null,
+                isChildTurn: () => false,
+                effectiveChain: () => new[] { "sonnet" });
+            inner.Sink = sut.HandleMessageAsync;
+            inner.Scripts.Enqueue(() => inner.Emit(ApiError("401")));   // acc-a × OAuth — auth-отказ
+            inner.Scripts.Enqueue(() =>
+            {
+                File.AppendAllText(accAFile, "\nANSWER");
+                inner.Emit(Success());
+            });
+
+            await sut.SendMessageAsync("сделай");
+            await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал");
+            await WaitForAsync(() => !sut.FallbackTurnActive, "restore");
+
+            inner.Attempts.Should().HaveCount(2);
+            inner.Attempts[1].Should().Be(("acc-a", "sonnet"),
+                "auth-отказ на OAuth-маршруте — тоже уровень 0: тот же ключ, API-маршрут");
+            session.Provider.Should().Be("acc-a");
+            pool.IsAuthDead("acc-a").Should().BeTrue("auth-отказ пометил OAuth-маршрут записи негодным");
+            pool.ResolveRoute("acc-a").Should().Be(ClaudeSubRoute.Api,
+                "резервный API-ключ жив — маршрут записи перевёлся в Api");
+            var auth = pool.ResolveAuth("acc-a")!;
+            auth.Route.Should().Be(ClaudeSubRoute.Api);
+            auth.ApiKey.Should().Be("sk-ant-fallback-acc-a");
+            Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty(
+                "смена маршрута тиха — маркер не показывается");
+            File.Exists(accBFile).Should().BeFalse("транскрипт не переносился — профиль тот же");
+            File.ReadAllText(accAFile).Should().Contain("ANSWER");
+        }
+        finally { if (Directory.Exists(baseDir)) Directory.Delete(baseDir, recursive: true); }
+    }
+
+    // Отказ хода на мёртвом маршруте записи (SUB-2KEY, находка 3 ревью 59eb0e06): раньше
+    // отказ уходил как неизвестный класс (None → fail-closed), и чат, закреплённый на
+    // исчерпанной подписке, вместо переезда на живую соседнюю получал отказ. Теперь —
+    // класс RouteDead (маркер в Details ставит ClaudeSession), ротация уровня 1 уводит
+    // ход на соседа тихо. Мутация «проверка маркера в классификаторе убрана» краснит
+    // этот тест: попытка одна, ход завершается честным отказом вместо ротации.
+    [Fact]
+    public async Task ОтказМёртвогоМаршрута_РотируетНаЖивуюСоседнююПодписку()
+    {
+        var pool = BuildPoolTwoKey("acc-a", "acc-b");
+        // Оба маршрута acc-a мертвы: OAuth-окно исчерпано и API-маршрут записи — на лимите.
+        // ResolveAuth(acc-a) == null — ClaudeSession отказал бы ход до запуска CLI.
+        pool.MarkExhausted("acc-a", DateTime.UtcNow.AddHours(2));
+        pool.MarkApiExhausted("acc-a", DateTime.UtcNow.AddHours(1));
+        pool.ResolveAuth("acc-a").Should().BeNull("предусловие: маршрут записи мёртв");
+
+        var (sut, inner) = BuildSut(pool);
+        // Отказ как его шлёт ClaudeSession: Text — человеческий, Details — с маркером.
+        var refusalText = TurnFailureText.SubscriptionRouteDead("acc-a");
+        inner.Scripts.Enqueue(() => inner.Emit(new ErrorMessage(refusalText,
+            Details: TurnErrorClassifier.SubscriptionRouteDeadMarker + refusalText)));
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал");
+
+        // Ротация уровня 1: ход ушёл на живую соседнюю подписку (в master тот же сценарий
+        // с 429 переезжал тихо — поведение восстановлено).
+        inner.Attempts.Should().HaveCount(2);
+        inner.Attempts[0].Should().Be(("acc-a", "sonnet"));
+        inner.Attempts[1].Should().Be(("acc-b", "sonnet"),
+            "класс RouteDead — фолбэковый: ротация на живую соседнюю подписку пула");
+        inner.Info.Provider.Should().Be("acc-b",
+            "чат остаётся на аккаунте, где ход реально прошёл (тихая ротация, как при 429)");
+        Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty(
+            "ротация подписок одного пула тиха — маркер не показывается");
+        Downstream().OfType<ErrorMessage>().Should().BeEmpty(
+            "погашенный отказ провальной попытки в ленту не уходит — ход состоялся на соседе");
+        var result = Downstream().OfType<ResultMessage>().Single();
+        result.Subtype.Should().Be("success");
+    }
+
+    // Единственная подписка пула с мёртвым маршрутом — соседа ротировать некуда: честный
+    // отказ в ленту (тот же текст SubscriptionRouteDead, с ключом записи) и error-финал,
+    // без маркера и без единой второй попытки.
+    [Fact]
+    public async Task ОтказМёртвогоМаршрута_ЕдинственнаяПодписка_ЧестныйОтказ()
+    {
+        var pool = BuildPoolTwoKey("acc-a");
+        pool.MarkExhausted("acc-a", DateTime.UtcNow.AddHours(2));
+        pool.MarkApiExhausted("acc-a", DateTime.UtcNow.AddHours(1));
+        pool.ResolveAuth("acc-a").Should().BeNull("предусловие: маршрут записи мёртв");
+
+        var (sut, inner) = BuildSut(pool);
+        var refusalText = TurnFailureText.SubscriptionRouteDead("acc-a");
+        inner.Scripts.Enqueue(() => inner.Emit(new ErrorMessage(refusalText,
+            Details: TurnErrorClassifier.SubscriptionRouteDeadMarker + refusalText)));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал");
+
+        // Тупик сразу (соседей нет): одна попытка, честный отказ.
+        inner.Attempts.Should().HaveCount(1, "ротировать некуда — второй попытки нет");
+        var refusal = Downstream().OfType<ErrorMessage>().Single();
+        refusal.Text.Should().Contain("не может его обслужить",
+            "человеческая формулировка отказа доходит до ленты");
+        refusal.Text.Should().Contain("acc-a", "ключ записи в тексте отказа");
+        var result = Downstream().OfType<ResultMessage>().Single();
+        result.Subtype.Should().Be("error", "ход не состоялся — финал error, не finished");
+        Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty();
+    }
+
     // M1: rate_limit_event приходит через SessionManager.OnMessageAsync, который
     // своим ходом ВЫЗЫВАЕТ _pool.MarkExhausted и TryPoolFailover. Под фолбэк-оркестрацией
     // ротацией владеет адаптер; если оба отреагируют — на одно событие уйдут ДВА

@@ -406,40 +406,41 @@ export function quotaCardGrid(width: number): QuotaGridLayout {
 // плана»; ошибка планов не превращает заглушки в пустоту: applyPlanResult при сбое
 // сохраняет прочитанный срез, и список перестраивается из него же
 
-export type GridPlaceholderKind = 'orphanPlan' | 'noSnapshots' | 'candidate';
+export type GridPlaceholderKind = 'orphanPlan' | 'candidate';
 
 export interface GridPlaceholder {
   kind: GridPlaceholderKind;
   key: string;
   name: string;
-  // orphanPlan / noSnapshots: план, ради которого заглушка нужна (только чтение + «Удалить план»)
+  // orphanPlan: план, ради которого заглушка нужна (только чтение + «Удалить план»)
   plan: PlanForecastDto | null;
   // candidate: кандидат подписки без карточки («Задать план»)
   candidate: PlanCandidateDto | null;
-  // orphanPlan: провайдер плана выбыл из каталога. false — провайдер известен, а карточки
-  // аккаунта в сетке нет: это разные случаи и разные тексты (placeholderHint)
-  providerGone: boolean;
 }
 
 // Список заглушек сетки карточек:
-// • orphanPlan — план аккаунта без карточки этого аккаунта: пунктирная заглушка,
-//   только чтение + «Удалить план». Провайдер выбыл из каталога — «Провайдер
-//   недоступен.», провайдер известен — «Нет карточки аккаунта…» (placeholderHint);
-// • noSnapshots — план подписки без снимков квоты: карточка «Нет снимков квоты.»
-//   и та же секция оплаты;
+// • orphanPlan — план аккаунта живого провайдера без карточки этого аккаунта:
+//   пунктирная заглушка, только чтение + «Удалить план», хинт «Нет карточки
+//   аккаунта…» (placeholderHint);
 // • candidate — кандидат подписки без карточки (пустой пул): пунктирная с «Задать план».
-// До ответа планов список пуст: карточку не помечаем «без плана» раньше ответа
+// До ответа планов список пуст: карточку не помечаем «без плана» раньше ответа.
+//
+// План БЕЗ живого источника в полосу квот не идёт (хотфикс SUB-2KEY §2): провайдер
+// плана не настроен/выбыл из каталога (kimi, deepseek на проде) или подписки в пуле
+// больше нет (claude-api) — карточка была бы пустой, а план живёт как данные оплаты.
+// Раньше здесь был ещё noSnapshots («план подписки без снимков»): пул-запись всегда
+// присутствует в usage.subscriptions, поэтому заглушка срабатывала только на планах
+// выбывших записей — ровно тот дефект, который убирает этот хотфикс.
 export function gridPlaceholders(opts: {
   plansKnown: boolean;
   providerPlans: PlanForecastDto[];
-  subscriptionPlans: PlanForecastDto[];
   candidates: PlanCandidateDto[];
   // есть ли карточка АККАУНТА плана в сетке — по точному ключу: ключ плана и ключ
   // карточки совпадают (план и настройка оплаты у каждого аккаунта свои)
   hasProviderCard: (plan: PlanForecastDto) => boolean;
-  // известен ли провайдер каталогу: ключ провайдера плана (providerKey; у старого бэка —
-  // ключ до «#»). Ложь — «Провайдер недоступен.», истина — «Нет карточки аккаунта…»
-  hasProvider: (providerKey: string) => boolean;
+  // жив ли источник провайдера плана: в каталоге И настроен (ключ задан). Ложь —
+  // плана в полосе квот нет (хотфикс SUB-2KEY §2)
+  isProviderLive: (providerKey: string) => boolean;
   // есть ли у подписки карточка — по точному ключу аккаунта (карточки живут в
   // usage.subscriptions; displayName — отображаемый текст, не идентификатор)
   hasSubCard: (key: string) => boolean;
@@ -449,28 +450,47 @@ export function gridPlaceholders(opts: {
   for (const p of opts.providerPlans) {
     if (opts.hasProviderCard(p)) continue;
     const providerKey = p.providerKey || providerKeyOf(p.key);
-    out.push({
-      kind: 'orphanPlan', key: p.key, name: p.displayName, plan: p, candidate: null,
-      providerGone: !opts.hasProvider(providerKey),
-    });
-  }
-  for (const p of opts.subscriptionPlans) {
-    if (!opts.hasSubCard(p.key)) out.push({ kind: 'noSnapshots', key: p.key, name: p.displayName, plan: p, candidate: null, providerGone: false });
+    if (!opts.isProviderLive(providerKey)) continue;
+    out.push({ kind: 'orphanPlan', key: p.key, name: p.displayName, plan: p, candidate: null });
   }
   for (const c of opts.candidates) {
-    if (c.kind === 'subscription' && !opts.hasSubCard(c.key)) out.push({ kind: 'candidate', key: c.key, name: c.displayName, plan: null, candidate: c, providerGone: false });
+    if (c.kind === 'subscription' && !opts.hasSubCard(c.key)) out.push({ kind: 'candidate', key: c.key, name: c.displayName, plan: null, candidate: c });
   }
   return out;
 }
 
-// Хинт заглушки плана аккаунта: «Провайдер недоступен.» — только когда выбыл сам
-// провайдер; известному провайдеру без карточки аккаунта — текст спеки (план сохранён,
-// дату и сумму оплаты показываем). Провайдер на месте — «Провайдер недоступен» врёт
+// Хинт заглушки плана аккаунта — текст спеки (план сохранён, дату и сумму оплаты
+// показываем). Заглушки без живого источника в список не попадают (gridPlaceholders),
+// поэтому случай «Провайдер недоступен.» сюда больше не приходит
 export function placeholderHint(ph: GridPlaceholder): string | undefined {
   if (ph.kind !== 'orphanPlan') return undefined;
-  return ph.providerGone
-    ? 'Провайдер недоступен.'
-    : 'Нет карточки аккаунта — по нему не пришли окна и баланс. План сохранён: дату и сумму оплаты показываем.';
+  return 'Нет карточки аккаунта — по нему не пришли окна и баланс. План сохранён: дату и сумму оплаты показываем.';
+}
+
+// === Строка «API-кредиты» на поверхности карточки (хотфикс SUB-2KEY §3) ===
+// Остаток API-кредитов подписки с резервным ключом — РУЧНОЙ снимок админа: у квотной
+// записи системного остатка нет, бэкенд подписывает ручной snapshot remainingSource
+// "manual" (ProviderPlanService.WithQuota). В секции оплаты он был Fact'ом, а в полосе
+// квот карточки не было вовсе — Андрей не видел остаток, пока не раскрывал оплату.
+// Без записи — «не внесены» (не ноль). Выдуманных чисел и валюты нет: без валюты в
+// записи сумма — «—» (тот же гард, что у «Остатка кредитов» в ProviderPaymentSection).
+export interface ApiCreditsView {
+  entered: boolean;
+  // Сумма с валютой плана; без валюты в записи — «—»
+  valueText: string;
+  // «на 10 дек.» — дата фиксации ручного остатка; без даты — undefined
+  asOfText?: string;
+}
+
+export function apiCreditsView(plan: PlanForecastDto | null | undefined, today: Date): ApiCreditsView {
+  if (!plan || plan.remaining == null || plan.remainingSource !== 'manual') {
+    return { entered: false, valueText: 'не внесены' };
+  }
+  return {
+    entered: true,
+    valueText: plan.currency ? formatAmount(plan.remaining, { unit: 'money', currency: plan.currency }) : '—',
+    asOfText: plan.remainingAsOf ? `на ${formatDate(plan.remainingAsOf, today)}` : undefined,
+  };
 }
 
 // Соединение плана с карточкой квоты — только по точному ключу аккаунта. Ключ плана
@@ -692,7 +712,11 @@ export function usageVerdict(row: PlanForecastDto, today: Date): PlanVerdictView
 // начала отсчёта — часть источника, не дата платежа
 export function usageRemainingText(row: PlanForecastDto, today: Date): string | null {
   if (row.remaining === null || row.remaining === undefined) return null;
-  const amount = formatAmount(row.remaining, { unit: 'money', currency: row.currency ?? 'USD' });
+  // Хвост ревью 59eb0e06 (находка 5): валюта не выдумывается — без валюты в записи
+  // остаток показывается «—», а не подставным «$» (formatAmount без валюты подставляет «$»).
+  const amount = row.currency
+    ? formatAmount(row.remaining, { unit: 'money', currency: row.currency })
+    : '—';
   if (row.remainingSource === 'manual' && row.remainingAsOf) {
     return `${amount} · ручной остаток на ${formatDate(row.remainingAsOf, today)}`;
   }
@@ -923,10 +947,12 @@ export function planUpsertBody(
     limitStartDate: null,
     // Ноль отличается от пустого поля: parseNum('0') = 0 идёт как значение.
     // Дата фиксации — явное поле волны 2 (оба пустые либо заполнены вместе, validate);
-    // untouched сохранённого ручного — его дата, не сегодняшняя
-    remaining: isQuotaUnit ? null : rem,
-    remainingAsOf: isQuotaUnit ? null
-      : rem === null ? null
+    // untouched сохранённого ручного — его дата, не сегодняшняя.
+    // Остаток едет и у квотной записи (SUB-2KEY §C): у подписки «остаток кредитов» —
+    // ручной снимок API-кредитов, бэкенд пробрасывает его в карточку (ProviderPlanService.
+    // WithQuota); лимита за период у квоты по-прежнему нет.
+    remaining: rem,
+    remainingAsOf: rem === null ? null
       : untouched ? editing!.remainingAsOf ?? null
       : draft.remainingDate || fmtDay(today),
     autoRenew: draft.autoRenew,

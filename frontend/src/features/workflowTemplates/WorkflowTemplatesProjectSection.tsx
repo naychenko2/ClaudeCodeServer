@@ -41,7 +41,16 @@ export function WorkflowTemplatesProjectSection({ project }: { project: Project 
     try {
       const list = await workflowTemplatesApi.listTemplates(project.id);
       setEntries(list);
-      setSelectedKey(prev => prev ?? (list.length > 0 ? `${list[0].scope}:${list[0].template.id}` : null));
+      // Успех снимает ошибку при любом keep: иначе успешный ретрай оставляет
+      // секцию застрявшей на ошибке при уже загруженных данных (вердикт 9847e6d0).
+      setLoadError(null);
+      // Выбор переживает перезагрузку, только если строка ещё в списке: после
+      // удаления шаблона prev-ключ устаревает, откат — на первую строку списка
+      // (иначе подсветка исчезает тихо, вердикт 9847e6d0, кандидат 3).
+      setSelectedKey(prev => {
+        const first = list.length > 0 ? `${list[0].scope}:${list[0].template.id}` : null;
+        return prev != null && list.some(t => `${t.scope}:${t.template.id}` === prev) ? prev : first;
+      });
     } catch (e) {
       setLoadError(e instanceof Error && e.message ? e.message : 'Не удалось загрузить шаблоны');
     }
@@ -63,8 +72,10 @@ export function WorkflowTemplatesProjectSection({ project }: { project: Project 
     : `${entries.length} ${pluralRu(entries.length, 'шаблон', 'шаблона', 'шаблонов')}`;
 
   // Строка пикера: имя с тегами (встроенный/копия — как у редактора) и мета B08.
-  // Выбор — aria-current + подсветка; повторный клик по выбранной не гасит:
-  // список короток, «ничего не выбрано» здесь не нужно.
+  // Выбор чисто визуальный: подсветка и data-selected. Без aria-current —
+  // «активного» шаблона проекта на сервере нет, скринридер прочёл бы первую
+  // строку «текущей» (вердикт 9847e6d0, кандидат 2). Повторный клик по
+  // выбранной не гасит: список короток, «ничего не выбрано» здесь не нужно.
   const renderRow = (t: WorkflowTemplate, scope: WorkflowTemplateScope) => {
     const key = `${scope}:${t.id}`;
     const selected = selectedKey === key;
@@ -75,7 +86,7 @@ export function WorkflowTemplatesProjectSection({ project }: { project: Project 
         type="button"
         data-testid="project-template-row"
         data-scope={scope}
-        aria-current={selected ? 'true' : undefined}
+        data-selected={selected ? 'true' : undefined}
         onClick={() => setSelectedKey(key)}
         style={{
           display: 'flex', flexDirection: 'column', gap: SP.xxs, width: '100%',

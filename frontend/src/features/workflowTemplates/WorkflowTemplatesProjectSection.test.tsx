@@ -1,7 +1,7 @@
 // Секция «Процессы» карточки проекта (задача 98ae1ccf): сводка аккордеона
 // «N шаблон/шаблона/шаблонов», компактный пикер (listTemplates(projectId),
-// имена и мета B08, выбор строки aria-current) и окно правки: до клика
-// редактора нет, после — смонтирован с пропсами проекта; закрытие окна
+// имена и мета B08, выбор строки — подсветка data-selected) и окно правки: до
+// клика редактора нет, после — смонтирован с пропсами проекта; закрытие окна
 // перечитывает список. Редактор застаблен стабом (его монтаж проверяют
 // тесты самого редактора). Окно — портал Modal в document.body.
 //
@@ -9,7 +9,11 @@
 // — summary не считается или форма множества неверна → падает кейс сводки;
 // — listTemplates зовётся без projectId → падает кейс пикера (область);
 // — кнопка «Открыть в окне» не монтирует редактор → падает кейс окна;
-// — onClose без перечитывания → падает счётчик запросов в кейсе окна.
+// — onClose без перечитывания → падает счётчик запросов в кейсе окна;
+// — снять setLoadError(null) при успешной загрузке → падает кейс ретрая
+//   (вердикт 9847e6d0, кандидат 1);
+// — сохранять устаревший selectedKey после исчезновения строки → падает
+//   кейс отката выбора.
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
 import type { Project } from '../../types';
@@ -110,7 +114,7 @@ afterEach(() => {
 afterAll(() => { uninstallFakeDom(); });
 
 describe('секция «Процессы» карточки проекта: выбор в карточке, правка в окне', () => {
-  it('пикер: listTemplates(projectId), строки областей с метой B08; выбор строки — aria-current', async () => {
+  it('пикер: listTemplates(projectId), строки областей с метой B08; выбор строки — data-selected', async () => {
     vi.mocked(workflowTemplatesApi.listTemplates).mockResolvedValue([globalFull, projectOwn]);
     const container = mountSection();
     await flush();
@@ -128,10 +132,52 @@ describe('секция «Процессы» карточки проекта: в�
     expect(rows).toHaveLength(2);
     expect(rows[0].getAttribute('data-scope')).toBe('global');
     expect(rows[1].getAttribute('data-scope')).toBe('project');
-    expect(rows[0].getAttribute('aria-current')).toBe('true');
+    expect(rows[0].getAttribute('data-selected')).toBe('true');
     await click(rows[1]);
-    expect(rows[0].getAttribute('aria-current')).toBe(null);
-    expect(rows[1].getAttribute('aria-current')).toBe('true');
+    expect(rows[0].getAttribute('data-selected')).toBe(null);
+    expect(rows[1].getAttribute('data-selected')).toBe('true');
+  });
+
+  // Кейс ретрая — код дословно из вердикта 9847e6d0 (кандидат 1, major):
+  // успешный ретрай обязан снимать ошибку загрузки.
+  it('ретрай после ошибки показывает список', async () => {
+    vi.mocked(workflowTemplatesApi.listTemplates)
+      .mockRejectedValueOnce(new Error('сбой сети'))
+      .mockResolvedValueOnce([globalFull, projectOwn]);
+    const container = mountSection();
+    await flush();
+    expect(allText(container)).toContain('сбой сети');
+    const retry = findNodeByAttr(container, 'data-testid', 'retry-templates');
+    expect(retry, 'нет кнопки «Повторить»').toBeTruthy();
+    await click(retry!);
+    expect(allText(container)).toContain('Полный цикл');
+    expect(allText(container)).not.toContain('сбой сети');
+  });
+
+  // Вердикт 9847e6d0 (кандидат 3, minor): после удаления шаблона строка
+  // выбора исчезает — selectedKey откатывается на первую строку списка.
+  it('после перезагрузки без строки выбор откатывается на первую', async () => {
+    vi.mocked(workflowTemplatesApi.listTemplates).mockResolvedValue([globalFull, projectOwn]);
+    const container = mountSection();
+    await flush();
+    const rows = collect('project-template-row', container);
+    expect(rows).toHaveLength(2);
+    await click(rows[1]);
+    expect(rows[1].getAttribute('data-selected')).toBe('true');
+
+    // Закрытие окна перечитывает список; проектной строки больше нет
+    vi.mocked(workflowTemplatesApi.listTemplates).mockResolvedValue([globalFull]);
+    const open = findNodeByAttr(container, 'data-testid', 'open-templates-window');
+    expect(open, 'нет кнопки «Открыть в окне»').toBeTruthy();
+    await click(open!);
+    const close = findNodeByAttr(bodyRoot(), 'aria-label', 'Закрыть');
+    expect(close, 'нет крестика окна').toBeTruthy();
+    await click(close!);
+    const fresh = collect('project-template-row', container);
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0].getAttribute('data-scope')).toBe('global');
+    expect(fresh[0].getAttribute('data-selected')).toBe('true');
+    expect(allText(container)).toContain('Своих процессов в проекте пока нет');
   });
 
   it('сводка аккордеона: «N шаблон/шаблона/шаблонов» по числу шаблонов области', async () => {

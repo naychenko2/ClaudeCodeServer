@@ -210,6 +210,12 @@ test('назад/вперёд браузера: снимок восстанав�
 test('мобильная ширина 360: каталог специальностей и аватарки ролей видны', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   const errors = await openAs(page, '/#/specialties');
+  // Шаг H (М2): список на мобиле — выдвижной ящик из кармана; окно ящика — 8 строк,
+  // раскрываем «Показать ещё», чтобы проверить полный каталог
+  const pocket = page.getByRole('button', { name: /Открыть каталог/ });
+  if (await pocket.isVisible().catch(() => false)) await pocket.click();
+  const more = page.getByRole('button', { name: /Показать ещё/ });
+  if (await more.isVisible().catch(() => false)) await more.click();
   const rows = page.getByTestId('specialty-row');
   await expect.poll(async () => rows.count(), { message: 'каталог на мобиле отрисован' }).toBeGreaterThan(9);
   await expect.poll(async () => page.evaluate(() =>

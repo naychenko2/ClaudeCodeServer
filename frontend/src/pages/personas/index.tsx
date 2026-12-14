@@ -14,10 +14,10 @@
 //   персоны», «Настроить» в обзоре; вердикт 2b2205d7, п.1);
 // • третья область «Специальности» — переход в собственный раздел хаба: реальный
 //   переключает хост-экран (onOpenSpecialties), студия лишь просит об этом.
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Users } from 'lucide-react';
-import type { Persona, Project, Session } from '../../types';
-import { C, FONT, FS, ISLAND, R, SP } from '../../lib/design';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ChevronDown, Copy, PanelLeft, Pencil, Plus, Trash2, User, Users } from 'lucide-react';
+import type { Persona, Project, Session, SpecialtyCatalogEntry } from '../../types';
+import { C, FONT, FS, R, SP } from '../../lib/design';
 import { PageCanvas } from '../../components/ui/PageCanvas';
 import { Island } from '../../components/ui/Island';
 import { IslandScaffold } from '../../components/ui/IslandScaffold';
@@ -26,16 +26,17 @@ import { PERSONAS_KEYS } from '../workspace/panelCatalog';
 import { personasPanels } from '../workspace/panelStackState';
 import { Button } from '../../components/ui/Button';
 import { IconButton } from '../../components/ui/IconButton';
+import { ListRow } from '../../components/ui/ListRow';
 import { Modal } from '../../components/ui/Modal';
 import { PillSwitch } from '../../components/ui/PillSwitch';
 import { EmptyState } from '../../components/ui/EmptyState';
-import { ICON_STROKE } from '../../components/ui/icons';
+import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { useIsMobile, useWindowWidth, TABLET_WIDE_MIN } from '../../lib/breakpoints';
 import { ensurePersonasLoaded, usePersonas, bumpPersonas } from '../../lib/personas';
 import { useMe } from '../../lib/defaultPersona';
 import { personaLabel } from '../../lib/personaDisplay';
 import { useAllProjects } from '../../features/projects/useAllProjects';
-import { useSpecialtyCatalog } from '../../lib/specialties';
+import { specialtyOf, useSpecialtyCatalog } from '../../lib/specialties';
 import { canPersona, personaRole } from '../../features/personas/personaRights';
 import { PersonaForm } from '../../features/personas/PersonaForm';
 import { AGENT_COLORS } from '../../components/AgentSelector';
@@ -51,7 +52,11 @@ import { api } from '../../lib/api';
 import { showToast } from '../../lib/toast';
 import { getNav, navPush } from '../../lib/nav';
 import { PersonaAvatar } from '../../components/personas/PersonaAvatar';
-import { PersonasRail, PersonasRailPanel } from './shell/PersonasRail';
+import { PersonasRailPanel, RAIL_PAGE, usePersonaRowActions } from './shell/PersonasRail';
+import { PersonaRow } from './shell/PersonaRow';
+import {
+  CatalogDrawer, CatalogStatTile, type CatalogChip, type CatalogRowData, type CatalogSheetAction,
+} from './shell/CatalogDrawer';
 import { PersonaProfile, type PersonaTab } from './shell/PersonaProfile';
 import {
   catalogGroups, defaultAssistant, globalPersonas, personaNumbers, teamCatalog, teamLead, teamPersonas,
@@ -129,8 +134,13 @@ export function PersonasStudio({
   const [listMode, setListMode] = useState<GlobalListMode>('global');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(initialPersonaId);
-  // На мобиле рейл и содержимое — два экрана: detail вытесняет список.
-  const [detail, setDetail] = useState<boolean>(!!initialPersonaId);
+  // Ящик каталога на мобиле (шаг H, М2): локальное состояние экрана — выбор
+  // записи живёт в selectedId и адресе, как на десктопе; фокус после закрытия
+  // возвращается на кнопку-«карман» (pocketRef)
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const pocketRef = useRef<HTMLButtonElement>(null);
+  // Окно строк ящика: первые RAIL_PAGE, сброс при смене области, режима и поиска
+  const [drawerLimit, setDrawerLimit] = useState(RAIL_PAGE);
   // Раздел визитки персоны: null — визитка, иначе вкладка «Разделов персоны»
   const [section, setSection] = useState<PersonaTab | null>(initialSection);
   // Правка карточки (PersonaForm): открывается «Открыть студию персоны» и
@@ -180,10 +190,21 @@ export function PersonasStudio({
   const canChatTeam = !!project && canPersona(role, 'chat', project);
   const canLeadTeam = !!project && canPersona(role, 'makeLead', project);
 
+  // «+» студии и мастер создания — один источник для панели (F), кармана и
+  // ящика (H): зона по умолчанию зависит от области и проекта
+  const canCreateNow = area === 'global' || canCreateTeam;
+  const newScopePick = useCallback(() => {
+    setNewScope(area === 'team' && !project ? 'global' : area === 'team' ? 'project' : 'global');
+  }, [area, project]);
+  // Действия строк мобильного ящика — тот же хук, что у десктопной панели
+  // (шаг F, И1): права canPersona, busy на id, тосты при ошибках
+  const rowActions = usePersonaRowActions({
+    project, projects, canCreate: canCreateNow, numbers, onNew: newScopePick,
+  });
+
   // ——— Действия ———
   const openPersona = useCallback((p: Persona) => {
     setSelectedId(p.id);
-    setDetail(true);
     setSection(null);
     setEditing(false);
     if (p.scope === 'global') setArea('global');
@@ -200,7 +221,6 @@ export function PersonasStudio({
   useEffect(() => {
     if (!selectStamp || !initialPersonaId) return;
     setSelectedId(initialPersonaId);
-    setDetail(true);
     setSection(initialSection);
     setEditing(false);
     const p = allPersonas.find(x => x.id === initialPersonaId);
@@ -214,7 +234,7 @@ export function PersonasStudio({
   }, [selectStamp]);
 
   const openHome = useCallback(() => {
-    setSelectedId(null); setDetail(true); setSection(null); setEditing(false);
+    setSelectedId(null); setSection(null); setEditing(false);
   }, []);
 
   const talk = useCallback((p: Persona) => { void talkToPersona(p, nav); }, [nav]);
@@ -236,7 +256,6 @@ export function PersonasStudio({
     setEditing(false);
     if (p.id !== selectedId) {
       setSelectedId(p.id);
-      setDetail(true);
       if (p.scope === 'global') setArea('global');
       else if (project && p.projectId === project.id) setArea('team');
     }
@@ -270,8 +289,7 @@ export function PersonasStudio({
     if (v === 'specialties') { openSpecialties(); return; }
     setArea(v);
     setSelectedId(null);
-    setDetail(!isMobile);
-  }, [openSpecialties, isMobile]);
+  }, [openSpecialties]);
 
   const makeDefault = useCallback(async (p: Persona) => {
     try {
@@ -299,8 +317,6 @@ export function PersonasStudio({
   }, [openSession]);
 
   // ——— Метрики и раскладка ———
-  const railVisible = !isMobile || !detail;
-  const centerVisible = !isMobile || detail;
   const scopeTabs = area === 'global'
     ? [{ value: 'overview' as const, label: 'Обзор' }, { value: 'activity' as const, label: 'Активность' }]
     : [{ value: 'overview' as const, label: 'Обзор' }, { value: 'memory' as const, label: 'Память' }, { value: 'activity' as const, label: 'Активность' }];
@@ -311,17 +327,14 @@ export function PersonasStudio({
     else setTeamTab(v as TeamTab);
   };
 
-  const toolbar = (
+  // Ряд студии (табы Обзор/Активность, «К визитке», «Закрыть») — десктопный.
+  // На мобиле (шаг H, М2) у студии своего заголовка нет: единственный — шапка
+  // хаба, а под ней строка-карман каталога и «+»
+  const toolbar = isMobile ? null : (
     <div style={{
       display: 'flex', alignItems: 'center', gap: SP.sm, flexWrap: 'wrap',
       padding: `${SP.sm}px ${SP.lg}px`, borderBottom: `1px solid ${C.borderLight}`, flexShrink: 0,
     }}>
-      {isMobile && detail && (
-        <IconButton size="sm" ariaLabel="Назад к списку" title="Назад" variant="ghost"
-          onClick={() => { setDetail(false); setSelectedId(null); }}>
-          <ArrowLeft size={16} strokeWidth={ICON_STROKE} color={C.textSecondary} />
-        </IconButton>
-      )}
       {!selected && (
         <PillSwitch
           value={activeTab}
@@ -407,6 +420,23 @@ export function PersonasStudio({
           onOpenStudio={openStudio}
           onOpenTab={openTab}
           onTalk={talk}
+        />
+      );
+    }
+    // Мобильный старт без выбранной записи (шаг H, М2) — обзор раздела:
+    // сводка, недавние и карточка-подсказка, а не список и не «Выберите…»
+    if (isMobile) {
+      return (
+        <PersonasMobileOverview
+          allPersonas={allPersonas}
+          assistants={assistants}
+          numbers={numbers}
+          specialtyCatalog={specialtyCatalog}
+          area={area}
+          project={project}
+          onOpenPersona={openPersona}
+          onOpenSpecialties={openSpecialties}
+          onNewGlobal={() => setNewScope('global')}
         />
       );
     }
@@ -502,8 +532,8 @@ export function PersonasStudio({
     );
   };
 
-  // Одно описание каталога на обе ветки: мобильный остров (старый PersonasRail)
-  // и десктопную панель (PersonasRailPanel, М1)
+  // Описание каталога для десктопной панели (PersonasRailPanel, М1); мобильный
+  // ящик (шаг H) собирает строки из тех же groups/query/listMode отдельно
   const railCatalog = {
     area, project, groups, query,
     onQueryChange: setQuery,
@@ -513,8 +543,8 @@ export function PersonasStudio({
     homeActive: !selected,
     onOpenHome: openHome,
     onOpenPersona: openPersona,
-    onNew: () => setNewScope(area === 'team' && !project ? 'global' : area === 'team' ? 'project' : 'global'),
-    canCreate: area === 'global' || canCreateTeam,
+    onNew: newScopePick,
+    canCreate: canCreateNow,
     numbers,
   };
 
@@ -531,45 +561,237 @@ export function PersonasStudio({
     </Island>
   );
 
+  // ——— Мобильный ящик каталога (шаг H, М2) ———
+
+  // Карман показывает, где ты: имя выбранной записи или область со счётчиком
+  const pocketLabel = selected
+    ? personaLabel(selected, numbers.get(selected.id))
+    : (area === 'team' ? 'Команда' : 'Глобальные');
+  const pocketCount = selected ? null : (area === 'team' ? team.length : assistants.length);
+  const drawerTitle = area === 'team'
+    ? `Команда${project?.name ? ` · ${project.name}` : ''}`
+    : 'Персоны';
+
+  // Окно строк ящика: плоский срез групп, первые drawerLimit (как панель, RAIL_PAGE)
+  const flatPersonas = groups.flatMap(g => g.personas);
+  const drawerHidden = Math.max(0, flatPersonas.length - drawerLimit);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- сброс окна ящика при смене области, режима и поиска
+  useEffect(() => { setDrawerLimit(RAIL_PAGE); }, [area, listMode, query]);
+
+  // Закрытие ящика возвращает фокус на карман: фокус не должен падать в body
+  const closeCatalog = useCallback(() => {
+    setCatalogOpen(false);
+    pocketRef.current?.focus();
+  }, []);
+
+  // Тап по строке: запись открывается сразу, ящик закрывается (М2)
+  const pickFromDrawer = useCallback((p: Persona) => {
+    openPersona(p);
+    closeCatalog();
+  }, [openPersona, closeCatalog]);
+
+  // Заметка пустого каталога под строкой «Обзор» (тексты — как у панели, М1)
+  const drawerEmptyNote = flatPersonas.length === 0 ? (
+    query.trim() !== '' ? (
+      <div style={{ padding: `${SP.lg}px ${SP.sm}px`, display: 'flex', flexDirection: 'column', gap: SP.xs, alignItems: 'flex-start' }}>
+        <b style={{ fontFamily: FONT.serif, fontSize: FS.lg, fontWeight: 600, color: C.textHeading }}>
+          Никого не нашли
+        </b>
+        <span style={{ fontFamily: FONT.sans, fontSize: FS.sm, color: C.textSecondary }}>
+          Поиск идёт по имени и роли в области «{area === 'team' ? 'Команда' : 'Глобальные'}».
+        </span>
+        <button
+          type="button"
+          onClick={() => setQuery('')}
+          style={{
+            border: 'none', background: 'transparent', padding: 0, cursor: 'pointer',
+            fontFamily: FONT.sans, fontSize: FS.sm, fontWeight: 600, color: C.accent,
+          }}
+        >
+          Сбросить
+        </button>
+      </div>
+    ) : (
+      <div style={{ padding: `${SP.lg}px ${SP.sm}px` }}>
+        <small style={{ fontFamily: FONT.sans, fontSize: FS.sm, color: C.textSecondary }}>
+          Никого не нашли.
+        </small>
+      </div>
+    )
+  ) : null;
+
+  // Режим каталога «Глобальные/Все» — чипы 32 в ящике (только область «Глобальные»)
+  const modeChips: CatalogChip[] | undefined = area === 'global' ? [
+    { key: 'global', label: 'Глобальные', active: listMode === 'global', onPress: () => setListMode('global') },
+    { key: 'all', label: 'Все', active: listMode === 'all', onPress: () => setListMode('all') },
+  ] : undefined;
+
+  // Пункты шторки строки — те же, что меню десктопа (шаг F), с той же матрицей
+  // прав (И1): у читателя проекта шторка не открывается вовсе («⋮» не рисуется)
+  const sheetActionsFor = (p: Persona): CatalogSheetAction[] | undefined => {
+    const rights = rowActions.rightsOf(p);
+    if (!rights.edit && !rights.duplicate && !rights.remove) return undefined;
+    const acts: CatalogSheetAction[] = [];
+    if (rights.create) {
+      acts.push({
+        key: 'new', label: 'Новая персона',
+        icon: <Plus size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />,
+        onSelect: () => rowActions.onAction('new', p),
+      });
+    }
+    if (rights.duplicate) {
+      acts.push({
+        key: 'duplicate', label: 'Дублировать',
+        icon: <Copy size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />,
+        onSelect: () => rowActions.onAction('duplicate', p),
+      });
+    }
+    if (rights.edit) {
+      acts.push({
+        key: 'rename', label: 'Переименовать', hint: 'F2',
+        icon: <Pencil size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />,
+        onSelect: () => rowActions.onAction('rename', p),
+      });
+    }
+    if (rights.remove) {
+      acts.push({
+        key: 'delete', label: 'Удалить…', hint: 'Del', danger: true,
+        icon: <Trash2 size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />,
+        onSelect: () => rowActions.onAction('delete', p),
+      });
+    }
+    return acts;
+  };
+
+  // Строки ящика: первая — «Обзор» (возврат к обзору раздела), дальше персоны
+  // в порядке групп каталога; строку рисует PersonaRow (isMobile: 56, «⋮» 40)
+  const drawerRows: CatalogRowData[] = [
+    {
+      key: '__home',
+      name: 'Обзор',
+      render: () => (
+        <ListRow
+          isMobile
+          avatar={
+            <span aria-hidden style={{
+              width: 32, height: 32, borderRadius: R.md, flexShrink: 0,
+              background: C.bgSelected, color: C.textSecondary,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+            }}>
+              {area === 'global'
+                ? <User size={16} strokeWidth={ICON_STROKE} />
+                : <Users size={16} strokeWidth={ICON_STROKE} />}
+            </span>
+          }
+          name="Обзор"
+          subtitle="сводка раздела"
+          selected={!selected}
+          ariaLabel="Обзор"
+          onOpen={() => { openHome(); closeCatalog(); }}
+        />
+      ),
+    },
+    ...flatPersonas.slice(0, drawerLimit).map(p => ({
+      key: p.id,
+      name: personaLabel(p, numbers.get(p.id)),
+      avatar: <PersonaAvatar persona={p} size={32} />,
+      actions: sheetActionsFor(p),
+      render: (openActions: () => void, sheetOpen: boolean) => (
+        <PersonaRow
+          persona={p}
+          number={numbers.get(p.id)}
+          current={p.id === selectedId}
+          isMobile
+          onRequestActions={openActions}
+          sheetOpen={sheetOpen}
+          actions={{
+            rights: rowActions.rightsOf(p),
+            onAction: rowActions.onAction,
+            onRename: rowActions.onRename,
+            onRenameCancel: rowActions.onRenameCancel,
+            renaming: rowActions.renamingId === p.id,
+          }}
+          onOpen={() => pickFromDrawer(p)}
+        />
+      ),
+    })),
+  ];
+
   const shell = (
     <>
-      {/* Мобильная шапка 56 (десктопный ряд шаг F убрал: области — чип панели,
-          «Закрыть» — тулбар центра). Мобильную ветку забирает шаг H (М2) */}
-      {isMobile && (
-        <header style={{
-          height: 56, flexShrink: 0, display: 'flex', alignItems: 'center', gap: SP.md,
-          padding: `0 ${SP.lg}px`,
-        }}>
-          <PillSwitch<StudioArea | 'specialties'>
-            value={area}
-            options={[
-              { value: 'global', label: 'Глобальные' },
-              { value: 'team', label: 'Команда' },
-              { value: 'specialties', label: 'Специальности' },
-            ]}
-            onChange={pickArea}
-            isMobile={isMobile}
-          />
-          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: SP.sm }}>
+      {isMobile ? (
+        /* Мобильная ветка (шаг H, М2): строка-карман 48 под шапкой хаба
+           (единственный заголовок — у хаба), контент — обзор раздела или
+           открытая запись; список — выдвижной ящик CatalogDrawer */
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+          <div style={{
+            height: 48, flexShrink: 0, display: 'flex', alignItems: 'center', gap: SP.xs,
+            padding: `0 ${SP.xs}px`,
+          }}>
+            <button
+              ref={pocketRef}
+              type="button"
+              aria-label="Открыть каталог персон"
+              onClick={() => setCatalogOpen(true)}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: SP.xs,
+                height: 40, maxWidth: '70%', padding: `0 ${SP.sm}px`,
+                border: 'none', borderRadius: R.lg, background: 'transparent',
+                cursor: 'pointer', fontFamily: FONT.sans, fontSize: FS.md, fontWeight: 600,
+                color: C.textHeading, whiteSpace: 'nowrap', overflow: 'hidden',
+              }}
+            >
+              <PanelLeft size={20} strokeWidth={ICON_STROKE} color={C.textSecondary} style={{ flexShrink: 0 }} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{pocketLabel}</span>
+              {pocketCount != null && (
+                <span style={{ fontSize: FS.sm, fontWeight: 500, color: C.textMuted }}>{pocketCount}</span>
+              )}
+              <ChevronDown size={16} strokeWidth={ICON_STROKE} color={C.textSecondary} style={{ flexShrink: 0 }} />
+            </button>
+            <div style={{ flex: 1 }} />
             {onClose && (
               <Button variant="ghost" size="xs" onClick={onClose}>Закрыть</Button>
             )}
+            {canCreateNow && (
+              <IconButton
+                size="lg"
+                isMobile
+                title="Новая персона"
+                ariaLabel="Новая персона"
+                // Единственное залитое действие строки (как «+» панели, М1)
+                style={{ background: C.accent, color: C.onAccent }}
+                onClick={newScopePick}
+              >
+                <Plus size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />
+              </IconButton>
+            )}
           </div>
-        </header>
-      )}
-
-      {isMobile ? (
-        /* Мобильная ветка без изменений до шага H: список — отдельный экран */
-        <div style={{
-          flex: 1, minHeight: 0, display: 'flex', gap: ISLAND.gap,
-          padding: `${ISLAND.gap}px ${ISLAND.pad}px ${ISLAND.pad}px`,
-        }}>
-          {railVisible && (
-            <Island bg={C.bgPanel} style={{ width: '100%', flexShrink: 0 }}>
-              <PersonasRail {...railCatalog} isMobile />
-            </Island>
+          {centerIsland}
+          {catalogOpen && (
+            <CatalogDrawer
+              onClose={closeCatalog}
+              ariaLabel="Каталог персон"
+              title={drawerTitle}
+              searchPlaceholder="Роль, имя или адрес…"
+              query={query}
+              onQueryChange={setQuery}
+              createLabel="Персона"
+              onCreate={canCreateNow ? newScopePick : undefined}
+              areas={[
+                { key: 'global', label: 'Глобальные' },
+                { key: 'team', label: 'Команда' },
+                { key: 'specialties', label: 'Специальности' },
+              ]}
+              activeArea={area}
+              onAreaPick={v => pickArea(v as StudioArea | 'specialties')}
+              chips={modeChips}
+              rows={drawerRows}
+              hiddenCount={drawerHidden}
+              onShowMore={() => setDrawerLimit(flatPersonas.length)}
+              listNote={drawerEmptyNote}
+            />
           )}
-          {centerVisible && centerIsland}
+          {rowActions.deleteDialog}
         </div>
       ) : (
         /* Десктоп (шаг F, М1): список персон — панель `personasList` на рельсе
@@ -668,6 +890,114 @@ export function PersonasStudio({
     );
   }
   return <PageCanvas project={project ?? undefined}>{shell}</PageCanvas>;
+}
+
+// ——— Мобильный обзор раздела (шаг H, М2) ———
+
+// Старт без выбранной записи (М2): обзор раздела на холсте — заголовок,
+// три плитки-сводки, «Недавние» (три строки 56) и карточка-подсказка
+// с действием. Данные — из уже загруженных сторов, новых запросов нет.
+function PersonasMobileOverview({
+  allPersonas, assistants, numbers, specialtyCatalog, area, project,
+  onOpenPersona, onOpenSpecialties, onNewGlobal,
+}: {
+  allPersonas: readonly Persona[];
+  assistants: Persona[];
+  numbers: ReadonlyMap<string, number>;
+  specialtyCatalog: readonly SpecialtyCatalogEntry[] | null;
+  area: StudioArea;
+  project: Project | null;
+  onOpenPersona: (p: Persona) => void;
+  onOpenSpecialties: () => void;
+  onNewGlobal: () => void;
+}) {
+  // «Проектов с командой» — число проектов, у которых есть хотя бы одна
+  // проектная персона (список проектов студии не опрашивает заново)
+  const projectsWithTeam = new Set(
+    allPersonas.filter(p => p.scope === 'project' && p.projectId).map(p => p.projectId),
+  ).size;
+  // Роли без персон: записи реестра (кроме «Не задана»), по которым никто
+  // не работает по эффективному ключу
+  const uncovered = specialtyCatalog
+    ? specialtyCatalog.filter(e => e.key !== 'none' && !allPersonas.some(p => specialtyOf(p) === e.key))
+    : [];
+  // Недавние: три последние по изменению персоны (стор персон уже в памяти)
+  const recent = [...allPersonas]
+    .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+    .slice(0, 3);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: SP.lg }}>
+      <h2 style={{
+        margin: 0, fontFamily: FONT.serif, fontSize: FS.h2, fontWeight: 600,
+        color: C.textHeading,
+      }}>
+        {area === 'team' && project ? `Команда «${project.name}»` : 'Ваши персоны'}
+      </h2>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: SP.sm }}>
+        <CatalogStatTile value={assistants.length} label="глобальных" />
+        <CatalogStatTile value={projectsWithTeam} label="проекта с командой" />
+        <CatalogStatTile value={uncovered.length} label="роли не закрыты" />
+      </div>
+
+      <div style={{
+        background: C.bgCard, border: `1px solid ${C.borderLight}`, borderRadius: R.xxl,
+        padding: SP.xs,
+      }}>
+        <div style={{
+          padding: `${SP.sm}px ${SP.md}px ${SP.xxs}px`, fontFamily: FONT.sans, fontSize: FS.xs,
+          fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color: C.textMuted,
+        }}>
+          Недавние
+        </div>
+        {recent.length === 0 ? (
+          <div style={{ padding: `${SP.md}px`, fontFamily: FONT.sans, fontSize: FS.sm, color: C.textSecondary }}>
+            Персоны появятся здесь, когда вы их создадите.
+          </div>
+        ) : recent.map(p => (
+          <ListRow
+            key={p.id}
+            isMobile
+            avatar={<PersonaAvatar persona={p} size={32} />}
+            name={personaLabel(p, numbers.get(p.id))}
+            subtitle={p.role ?? `@${p.handle}`}
+            ariaLabel={`Персона: ${personaLabel(p, numbers.get(p.id))}`}
+            onOpen={() => onOpenPersona(p)}
+          />
+        ))}
+      </div>
+
+      <div style={{
+        background: C.bgCard, border: `1px solid ${C.borderLight}`, borderRadius: R.xxl,
+        padding: SP.lg, display: 'flex', flexDirection: 'column', gap: SP.sm,
+        alignItems: 'flex-start',
+      }}>
+        {uncovered.length > 0 ? (
+          <>
+            <h4 style={{ margin: 0, fontFamily: FONT.sans, fontSize: FS.md, fontWeight: 600, color: C.textHeading }}>
+              Роли не закрыты
+            </h4>
+            <p style={{ margin: 0, fontFamily: FONT.sans, fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.5 }}>
+              Нет персон по ролям: {uncovered.slice(0, 2).map(e => `«${e.label}»`).join(', ')}
+              {uncovered.length > 2 ? ` и ещё ${uncovered.length - 2}` : ''}.
+            </p>
+            <Button variant="secondary" size="sm" onClick={onOpenSpecialties}>К специальностям</Button>
+          </>
+        ) : (
+          <>
+            <h4 style={{ margin: 0, fontFamily: FONT.sans, fontSize: FS.md, fontWeight: 600, color: C.textHeading }}>
+              Новая персона
+            </h4>
+            <p style={{ margin: 0, fontFamily: FONT.sans, fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.5 }}>
+              Создайте персону — она встанет в каталог и будет подключена к чатам.
+            </p>
+            <Button variant="secondary" size="sm" onClick={onNewGlobal}>Создать персону</Button>
+          </>
+        )}
+      </div>
+    </div>
+  );
 }
 
 // ——— Диалоги действий (не редакторы: маленькие шаги поверх студии) ———

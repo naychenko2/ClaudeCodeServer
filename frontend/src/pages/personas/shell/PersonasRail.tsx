@@ -4,17 +4,16 @@
 //   (SectionChip областей, поиск 24, «+» primary 24), зона поиска 32 в теле,
 //   строки ui/ListRow, «Показать ещё» после 8 строк, действия строки
 //   (дублировать/переименовать/удалить — api.personas + DeletePersonaDialog);
-// • PersonasRail (ниже) — прежний левый остров: мобильная ветка, её забирает
-//   шаг H (выдвижной рельс, М2). До H не тронута.
+// • действия строк вынесены в хук usePersonaRowActions (ниже): тот же набор
+//   зовёт мобильный ящик CatalogDrawer (шаг H, М2) на экране студии. Прежний
+//   мобильный остров PersonasRail на шаге H удалён — список на мобиле стал
+//   выдвижным ящиком, экран-список ушёл.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Plus, Search, User, Users, X } from 'lucide-react';
 import type { CreatePersonaDto, Persona, Project } from '../../../types';
 import { C, FONT, FS, R, SHADOW, SP } from '../../../lib/design';
-import { Button } from '../../../components/ui/Button';
 import { Chip } from '../../../components/ui/Chip';
-import { IconField } from '../../../components/ui/Field';
 import { IconButton } from '../../../components/ui/IconButton';
-import { PillSwitch } from '../../../components/ui/PillSwitch';
 import { PanelHeaderSlot } from '../../../components/ui/PanelHeaderSlot';
 import { SectionChip } from '../../../components/ui/SectionChip';
 import { ICON_SIZE, ICON_STROKE } from '../../../components/ui/icons';
@@ -30,114 +29,9 @@ import { PersonaRow, type PersonaRowRights } from './PersonaRow';
 import { LinkRow } from './parts';
 
 // «Показать ещё N» — после первых RAIL_PAGE строк (М1); окно сбрасывается
-// при смене области, режима и поиска (механика SessionList.renderLimit)
-const RAIL_PAGE = 8;
-
-export function PersonasRail({ area, project, groups, query, onQueryChange, mode, onModeChange,
-  selectedId, homeActive, onOpenHome, onOpenPersona, onNew, canCreate, numbers, isMobile }: {
-  area: StudioArea;
-  project: Project | null;
-  groups: PersonaGroup[];
-  query: string;
-  onQueryChange: (v: string) => void;
-  mode: GlobalListMode;
-  onModeChange: (m: GlobalListMode) => void;
-  selectedId: string | null;
-  homeActive: boolean;
-  onOpenHome: () => void;
-  onOpenPersona: (p: Persona) => void;
-  onNew: () => void;
-  canCreate: boolean;
-  numbers: ReadonlyMap<string, number>;
-  isMobile: boolean;
-}) {
-  const title = area === 'global' ? 'Мои персоны' : (project?.name ?? 'Команда');
-  const empty = groups.every(g => g.personas.length === 0);
-  return (
-    <aside style={{
-      display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0,
-      background: C.bgPanel,
-    }} aria-label="Каталог персон">
-      <div style={{
-        display: 'flex', flexDirection: 'column', gap: SP.sm,
-        padding: SP.md, borderBottom: `1px solid ${C.borderLight}`,
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }}>
-          <strong style={{
-            fontFamily: FONT.sans, fontSize: FS.md, fontWeight: 600, color: C.textHeading,
-            minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-          }}>{title}</strong>
-          {canCreate && (
-            <Button variant="ghost" size="xs" onClick={onNew} title="Новая персона"
-              leftIcon={<Plus size={13} strokeWidth={ICON_STROKE} />} style={{ marginLeft: 'auto' }}>
-              Создать
-            </Button>
-          )}
-        </div>
-        <IconField
-          icon={<Search size={15} strokeWidth={ICON_STROKE} />}
-          value={query}
-          onChange={onQueryChange}
-          placeholder="Роль, имя или адрес…"
-          height={38}
-          radius={R.lg}
-          fontSize={FS.base}
-          isMobile={isMobile}
-        />
-        {area === 'global' && (
-          <PillSwitch<GlobalListMode>
-            value={mode}
-            options={[{ value: 'global', label: 'Глобальные' }, { value: 'all', label: 'Все' }]}
-            onChange={onModeChange}
-            fill
-            isMobile={isMobile}
-          />
-        )}
-      </div>
-
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: SP.sm }}>
-        <LinkRow
-          icon={area === 'global' ? <User size={16} strokeWidth={ICON_STROKE} /> : <Users size={16} strokeWidth={ICON_STROKE} />}
-          title={area === 'global' ? 'Обзор' : 'Командный центр'}
-          hint={area === 'global' ? 'Ассистент и разговоры' : 'Состав, память и активность'}
-          onOpen={onOpenHome}
-          ariaCurrent={homeActive}
-        />
-        {empty ? (
-          <div style={{ padding: `${SP.lg}px ${SP.sm}px`, display: 'flex', flexDirection: 'column', gap: SP.sm }}>
-            <small style={{ fontFamily: FONT.sans, fontSize: FS.sm, color: C.textSecondary }}>
-              Никого не нашли.
-            </small>
-            {query.trim() !== '' && (
-              <Button variant="ghost" size="xs" onClick={() => onQueryChange('')}>Очистить поиск</Button>
-            )}
-          </div>
-        ) : groups.map(g => (
-          <div key={g.key} style={{ marginTop: SP.sm }}>
-            {g.title && (
-              <div style={{
-                padding: `${SP.xs}px ${SP.sm}px`, fontFamily: FONT.sans, fontSize: FS.xs,
-                letterSpacing: '0.04em', textTransform: 'uppercase', color: C.textMuted,
-              }}>{g.title}</div>
-            )}
-            {g.personas.map(p => (
-              <PersonaRow
-                key={p.id}
-                persona={p}
-                number={numbers.get(p.id)}
-                current={p.id === selectedId}
-                isMobile={isMobile}
-                onOpen={() => onOpenPersona(p)}
-              />
-            ))}
-          </div>
-        ))}
-      </div>
-    </aside>
-  );
-}
-
-// ——— Десктоп: тело панели `personasList` (шаг F, М1) ———
+// при смене области, режима и поиска (механика SessionList.renderLimit).
+// Экспорт нужен экрану студии: мобильный ящик каталога режет окно тем же числом
+export const RAIL_PAGE = 8;
 
 // Копия для «Дублировать»: содержимое и зона персоны, имя — «… (копия)».
 // handle НЕ передаётся — бэк генерирует уникальный из нового имени; аватар
@@ -167,6 +61,88 @@ function duplicateDto(p: Persona, num: number | null | undefined): CreatePersona
     allProjectsAccess: p.allProjectsAccess,
   };
 }
+
+// Действия строки каталога — ОДИН набор хендлеров для десктопной панели
+// (PersonasRailPanel, шаг F) и мобильного ящика (CatalogDrawer, шаг H):
+// права — та же матрица canPersona (И1), дублирование/удаление заняты на id
+// (busy), ошибка переименования показана тостом, имя возвращается из стора —
+// rejection наружу не выходит.
+export function usePersonaRowActions(opts: {
+  project: Project | null;
+  projects: readonly Project[];
+  canCreate: boolean;
+  numbers: ReadonlyMap<string, number>;
+  onNew: () => void;
+}) {
+  const { project, projects, canCreate, numbers, onNew } = opts;
+  // Идёт инлайн-правка имени этой строки (М1: F2 / «Переименовать»)
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Persona | null>(null);
+  // «Дублировать»/«Удалить» — одна операция на id (busy), повтор игнорируется
+  const busyRef = useRef<Set<string>>(new Set());
+
+  // Права строк — та же матрица canPersona, что у кнопок студии (И1):
+  // контекст — проект персоны (studioProject), роль — его myRole
+  const rightsOf = useCallback((p: Persona): PersonaRowRights => {
+    const role = personaRole(p, projects);
+    const ctx = studioProject(p, projects)
+      ?? (p.projectId && project && p.projectId === project.id ? project : null);
+    return {
+      edit: canPersona(role, 'editCard', ctx),
+      duplicate: canPersona(role, 'createPersona', ctx),
+      remove: canPersona(role, 'delete', ctx),
+      create: canCreate,
+    };
+  }, [projects, project, canCreate]);
+
+  // Пункты меню строки. Действия пишут в стор персон (bumpPersonas) — выделение
+  // строк не трогают: устаревший ответ (приехал после смены области/выбора)
+  // применяется к стору, строку не выбирает и не выделяет.
+  const onAction = useCallback((a: 'new' | 'duplicate' | 'rename' | 'delete', p: Persona) => {
+    if (a === 'new') { onNew(); return; }
+    if (a === 'rename') { setRenamingId(p.id); return; }
+    if (a === 'delete') { setDeleteTarget(p); return; }
+    // 'duplicate': повтор во время полёта игнорируется — одна операция на id
+    if (busyRef.current.has(p.id)) return;
+    busyRef.current.add(p.id);
+    api.personas.create(duplicateDto(p, numbers.get(p.id)))
+      .then(() => { bumpPersonas(); })
+      .catch(e => { showToast('Персоны', e instanceof Error ? e.message : 'Не удалось дублировать персону.'); })
+      .finally(() => { busyRef.current.delete(p.id); });
+  }, [onNew, numbers]);
+
+  // Переименование: ошибка показана тостом, имя возвращается из стора,
+  // rejection наружу не выходит
+  const onRename = useCallback(async (p: Persona, name: string): Promise<boolean> => {
+    try {
+      await api.personas.update(p.id, { name });
+      bumpPersonas();
+      return true;
+    } catch (e) {
+      showToast('Персоны', e instanceof Error ? e.message : 'Не удалось переименовать персону.');
+      return false;
+    } finally {
+      setRenamingId(null);
+    }
+  }, []);
+
+  const onRenameCancel = useCallback((p: Persona) => {
+    setRenamingId(cur => (cur === p.id ? null : cur));
+  }, []);
+
+  // «Удалить…» — действующий диалог с обработкой дефолта-преемника
+  const deleteDialog = deleteTarget ? (
+    <DeletePersonaDialog
+      persona={deleteTarget}
+      onDeleted={() => { setDeleteTarget(null); bumpPersonas(); }}
+      onCancel={() => { setDeleteTarget(null); }}
+    />
+  ) : null;
+
+  return { rightsOf, onAction, onRename, onRenameCancel, renamingId, deleteDialog };
+}
+
+// ——— Десктоп: тело панели `personasList` (шаг F, М1) ———
 
 // Кнопка-строка «Показать ещё N» (М1): 32, FS.sm/500 C.textSecondary,
 // при наведении — C.bgSelected.
@@ -220,11 +196,8 @@ export function PersonasRailPanel({
   onAreaPick: (v: StudioArea | 'specialties') => void;
 }) {
   const [searchOpen, setSearchOpen] = useState(false);
-  // Идёт инлайн-правка имени этой строки (М1: F2 / «Переименовать»)
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<Persona | null>(null);
-  // «Дублировать»/«Удалить» — одна операция на id (busy), повтор игнорируется
-  const busyRef = useRef<Set<string>>(new Set());
+  // Действия строки — общий хук шагов F и H (права, busy, тосты)
+  const rowActions = usePersonaRowActions({ project, projects, canCreate, numbers, onNew });
 
   // Окно строк: первые RAIL_PAGE; сброс при смене области, режима и поиска
   // (как renderLimit в SessionList)
@@ -237,51 +210,6 @@ export function PersonasRailPanel({
     setSearchOpen(false);
     onQueryChange('');
   }, [onQueryChange]);
-
-  // Права строк — та же матрица canPersona, что у кнопок студии (И1):
-  // контекст — проект персоны (studioProject), роль — его myRole
-  const rightsOf = useCallback((p: Persona): PersonaRowRights => {
-    const role = personaRole(p, projects);
-    const ctx = studioProject(p, projects)
-      ?? (p.projectId && project && p.projectId === project.id ? project : null);
-    return {
-      edit: canPersona(role, 'editCard', ctx),
-      duplicate: canPersona(role, 'createPersona', ctx),
-      remove: canPersona(role, 'delete', ctx),
-      create: canCreate,
-    };
-  }, [projects, project, canCreate]);
-
-  // Пункты меню строки. Действия пишут в стор персон (bumpPersonas) — выделение
-  // строк не трогают: устаревший ответ (приехал после смены области/выбора)
-  // применяется к стору, строку не выбирает и не выделяет.
-  const onAction = useCallback((a: 'new' | 'duplicate' | 'rename' | 'delete', p: Persona) => {
-    if (a === 'new') { onNew(); return; }
-    if (a === 'rename') { setRenamingId(p.id); return; }
-    if (a === 'delete') { setDeleteTarget(p); return; }
-    // 'duplicate': повтор во время полёта игнорируется — одна операция на id
-    if (busyRef.current.has(p.id)) return;
-    busyRef.current.add(p.id);
-    api.personas.create(duplicateDto(p, numbers.get(p.id)))
-      .then(() => { bumpPersonas(); })
-      .catch(e => { showToast('Персоны', e instanceof Error ? e.message : 'Не удалось дублировать персону.'); })
-      .finally(() => { busyRef.current.delete(p.id); });
-  }, [onNew, numbers]);
-
-  // Переименование: ошибка показана тостом, имя возвращается из стора,
-  // rejection наружу не выходит
-  const onRename = useCallback(async (p: Persona, name: string): Promise<boolean> => {
-    try {
-      await api.personas.update(p.id, { name });
-      bumpPersonas();
-      return true;
-    } catch (e) {
-      showToast('Персоны', e instanceof Error ? e.message : 'Не удалось переименовать персону.');
-      return false;
-    } finally {
-      setRenamingId(null);
-    }
-  }, []);
 
   // Подпись команды: чип и пункт меню (М1: «Команда · <проект>»)
   const teamLabel = `Команда${project?.name ? ` · ${project.name}` : ''}`;
@@ -446,11 +374,11 @@ export function PersonasRailPanel({
                     current={p.id === selectedId}
                     onOpen={() => onOpenPersona(p)}
                     actions={{
-                      rights: rightsOf(p),
-                      onAction,
-                      onRename,
-                      onRenameCancel: pr => { setRenamingId(cur => (cur === pr.id ? null : cur)); },
-                      renaming: renamingId === p.id,
+                      rights: rowActions.rightsOf(p),
+                      onAction: rowActions.onAction,
+                      onRename: rowActions.onRename,
+                      onRenameCancel: rowActions.onRenameCancel,
+                      renaming: rowActions.renamingId === p.id,
                     }}
                   />
                 ))}
@@ -464,13 +392,7 @@ export function PersonasRailPanel({
       </div>
 
       {/* «Удалить…» — действующий диалог с обработкой дефолта-преемника */}
-      {deleteTarget && (
-        <DeletePersonaDialog
-          persona={deleteTarget}
-          onDeleted={() => { setDeleteTarget(null); bumpPersonas(); }}
-          onCancel={() => { setDeleteTarget(null); }}
-        />
-      )}
+      {rowActions.deleteDialog}
     </aside>
   );
 }

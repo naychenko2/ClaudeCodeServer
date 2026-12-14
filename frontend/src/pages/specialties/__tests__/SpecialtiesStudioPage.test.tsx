@@ -1,6 +1,7 @@
 // Студия специальностей: витрина списка (поиск, фильтр «Свои», без ключа
 // «Не задана»), визитка с фактами, камера аватара — только админу; мобильная
-// ветка: список → визитка с «Назад». Окружение node: fakeDom (createRoot+act).
+// ветка (шаг H, М2): карман каталога, старт-обзор, запись открывается из
+// выдвижного ящика. Окружение node: fakeDom (createRoot+act).
 // Контент редактора аватара — портал Modal в document.body: его ищем от body;
 // root-ы размонтируются в afterEach (порталы не копятся между тестами).
 //
@@ -8,7 +9,7 @@
 // — HIDDEN_KEYS не скрывает «Не задана» → кейс каталога падает;
 // — фильтр/поиск игнорируются → кейсы фильтрации падают;
 // — камера рисуется не-админу → кейс прав падает (и это дыра, не косметика);
-// — мобильная ветка без «Назад» → кейс мобильной раскладки падает.
+// — ящик не закрывается после выбора → кейс мобильной раскладки падает.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
 
@@ -339,22 +340,47 @@ describe('SpecialtiesStudioPage · визитка и права', () => {
   });
 });
 
+// Шаг H (М2): экран-список и «Назад» ушли — старт это обзор раздела,
+// запись открывается из выдвижного ящика (портал в body) и закрывает его
 describe('SpecialtiesStudioPage · мобильная раскладка', () => {
-  it('≤600px: сначала только список; по тапу — визитка с «Назад»', async () => {
+  it('≤600px: карман и обзор; выбор строки открывает карточку и закрывает ящик', async () => {
     uiRef.isMobile = true;
     vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
     const { container } = await mountPage();
-    expect(rows(container).length).toBe(2);
-    // До выбора карточки нет — визитка не отрисована
-    expect(findNodeByAttr(container as never, 'aria-label', 'Карточка специальности')).toBeNull();
-    await click(rows(container).find(r => rowKey(r) === 'designer')!);
-    const back = findNodeByAttr(container as never, 'data-testid', 'studio-back');
-    expect(back).not.toBeNull();
+    // Старт — обзор раздела, без карточки «Выберите специальность»
+    expect(allText(container)).toContain('Ваши специальности');
+    expect(allText(container)).toContain('Недавние');
+    expect(allText(container), 'карточка «Выберите специальность» вернулась')
+      .not.toContain('Выберите специальность');
+    expect(findNodeByAttr(container as never, 'data-testid', 'studio-back')).toBeNull();
+
+    // Карман каталога: строка 48 под шапкой хаба
+    const pocket = findNodeByAttr(container as never, 'aria-label', 'Открыть каталог специальностей');
+    expect(pocket, 'кнопки-«кармана» нет').not.toBeNull();
+    await click(pocket!);
+
+    // Ящик — портал в document.body: строки каталога внутри него
+    const body = bodyRoot();
+    const dialog = findNodeByAttr(body as never, 'aria-label', 'Каталог специальностей');
+    expect(dialog, 'ящик не открылся').not.toBeNull();
+    const drawerRows = rows(dialog!);
+    expect(drawerRows.length).toBe(2);
+
+    // Выбор строки: карточка открывается сразу, ящик закрывается
+    await click(drawerRows.find(r => rowKey(r) === 'designer')!);
+    expect(findNodeByAttr(container as never, 'aria-label', 'Карточка специальности')).not.toBeNull();
     expect(allText(container)).toContain('Дизайнер');
-    // «Назад» возвращает к каталогу
-    await click(back!);
-    expect(findNodeByAttr(container as never, 'aria-label', 'Карточка специальности')).toBeNull();
-    expect(rows(container).length).toBe(2);
+    expect(findNodeByAttr(body as never, 'aria-label', 'Каталог специальностей'),
+      'ящик не закрылся после выбора').toBeNull();
+
+    // Возврат к обзору — строка «Обзор» ящика
+    await click(pocket!);
+    const dialog2 = findNodeByAttr(body as never, 'aria-label', 'Каталог специальностей')!;
+    const home = findNodeByAttr(dialog2 as never, 'aria-label', 'Обзор');
+    expect(home, 'строки «Обзор» в ящике нет').not.toBeNull();
+    await click(home!);
+    expect(allText(container)).toContain('Ваши специальности');
+    expect(findNodeByAttr(body as never, 'aria-label', 'Каталог специальностей')).toBeNull();
   });
 });
 

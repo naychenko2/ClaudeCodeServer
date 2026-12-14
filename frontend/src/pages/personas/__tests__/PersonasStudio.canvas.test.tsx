@@ -88,23 +88,47 @@ describe('студия на холсте', () => {
     expect(html).not.toContain('Связанные');
   });
 
-  it('мобиле: входа в реестр у рейла нет', () => {
+  // Шаг H (М2): экран-список ушёл — мобильный старт это обзор раздела,
+  // единственный заголовок маршрута остаётся у шапки хаба
+  it('мобиле: старт — обзор раздела; своей шапки у студии нет', () => {
     m.mobile = true;
     m.width = 360;
+    m.personas = [{
+      id: 'g1', ownerId: 'me', name: 'Ольга', handle: 'olga', scope: 'global',
+      avatar: { kind: 'initials' }, memoryEnabled: true,
+      createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+    } as Persona];
     const html = renderStudio({ initialArea: 'global' });
-    // рейл отрисован (выбора нет): под ним раньше стоял вход в реестр
-    expect(html).toContain('Мои персоны');
+    // Старт-обзор вместо списка: заголовок PT Serif и карман каталога
+    expect(html).toContain('Ваши персоны');
+    expect(html).toContain('aria-label="Открыть каталог персон"');
+    // Своего заголовка у студии нет: <header> в её дереве не появляется
+    expect(html).not.toContain('<header');
+    // Входа в реестр по-прежнему нет
     expect(html).not.toContain('Связанные');
   });
 });
 
 describe('корень студии специальностей', () => {
-  // useEffect в SSR не исполняется: каталог не запрашивается, рейл — скелетон.
-  it('корень прозрачный на холсте — своей заливки нет; рейл держит заливку', () => {
+  // useEffect в SSR не исполняется: каталог не запрашивается, список — скелетон.
+  // Ветка задаётся явно: предыдущий кейс оставляет мобильный режим включённым,
+  // а шаг H (М2) изменил мобильную ветку — список больше не остров,
+  // ящик каталога портал и в SSR не рендерится.
+  it('мобильная ветка: корень прозрачный — своей заливки нет; острова-рейла нет', () => {
+    m.mobile = true;
+    m.width = 360;
     const html = renderToStaticMarkup(createElement(SpecialtiesStudioPage, {}));
-    // корневой div: flex:1;min-height:0;display:flex;background:transparent;font-family:…
-    expect(html).toMatch(/display:flex;background:transparent;font-family/);
-    // рейл списка остаётся островом (railStyle background: C.bgPanel)
-    expect(html).toContain('background:var(--c-bg-panel)');
+    // корневой div: flex:1;min-height:0;display:flex;flex-direction:column;background:transparent;…
+    expect(html).toMatch(/display:flex;flex-direction:column;background:transparent/);
+    // прежний остров-рейл списка (aside с заливкой C.bgPanel) на мобиле ушёл:
+    // список — выдвижной ящик-портал (шаг H, М2), в SSR он не рендерится
+    expect(html).not.toContain('<aside');
+  });
+
+  it('десктопная ветка: корень без собственной заливки', () => {
+    m.mobile = false;
+    m.width = 1280;
+    const html = renderToStaticMarkup(createElement(SpecialtiesStudioPage, {}));
+    expect(html).toMatch(/flex:1;min-height:0/);
   });
 });

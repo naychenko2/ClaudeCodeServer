@@ -20,10 +20,11 @@ import { api, collectConsoleErrors, login, type Api } from './helpers';
 // Маркеры раскладки (не CSS-догадки, а видимые элементы):
 //   shellMobile  — нижний таббар `nav[aria-label="Разделы"]` (App монтирует только при
 //                  ширине ≤ MOBILE_MAX — 600 на :80, 640 на dev);
-//   студия персон: рейл `aside[aria-label="Каталог персон"]`, визитка `[data-testid="profile-studio"]`,
-//                  мобильный возврат `[aria-label="Назад к списку"]`;
-//   специальности: каталог `[data-testid="specialty-row"]`, карточка `section[aria-label="Карточка специальности"]`,
-//                  мобильный возврат `[data-testid="studio-back"]`.
+//   студия персон: рейл `aside[aria-label="Каталог персон"]` (старый бандл) / ящик из
+//                  кармана «Открыть каталог персон» (шаг H, М2), визитка `[data-testid="profile-studio"]`;
+//   специальности: каталог `[data-testid="specialty-row"]` (aside или ящик из кармана),
+//                  карточка `section[aria-label="Карточка специальности"]`.
+//                  «Назад к списку» и studio-back в продукт больше не входят (шаг H).
 
 function repoRoot(): string {
   let d = process.cwd();
@@ -146,18 +147,47 @@ async function errorCount(page: Page): Promise<number> {
   return ((page as unknown as { __errors?: string[] }).__errors ?? []).length;
 }
 
-// Выбор персоны из каталога с учётом мобильной оболочки: на мобиле студия — два
-// экрана (деталь вытесняет список), поэтому сначала возвращаемся к списку кнопкой
-// «Назад к списку». Возвращает false, если строки каталога так и не видно.
-async function pickPersona(page: Page, index: number): Promise<boolean> {
-  const row = page.locator('aside[aria-label="Каталог персон"] button[data-persona-id]').nth(index);
-  if (!(await row.isVisible().catch(() => false))) {
-    const back = page.locator('[aria-label="Назад к списку"]');
-    if (await back.isVisible().catch(() => false)) {
-      await back.click();
-      await page.waitForTimeout(300);
+// Строки каталога персон. Шаг H (М2): на мобиле список — выдвижной ящик, строки
+// видны только в открытом ящике (открывается карманом «Открыть каталог персон»).
+// Спек гоняется по обоим бандлам (прод :80 — рельс в aside, дев — ящик), поэтому
+// область выбирается по видимости, а не по ширине.
+async function personaCatalogRows(page: Page) {
+  const aside = page.locator('aside[aria-label="Каталог персон"] button[data-persona-id]');
+  if (await aside.first().isVisible().catch(() => false)) return aside;
+  const drawer = page.locator('[role="dialog"][aria-label="Каталог персон"]');
+  if (!(await drawer.isVisible().catch(() => false))) {
+    const pocket = page.getByRole('button', { name: 'Открыть каталог персон' });
+    if (await pocket.isVisible().catch(() => false)) {
+      await pocket.click();
+      await expect(drawer).toBeVisible({ timeout: 10_000 });
     }
   }
+  return drawer.locator('button[data-persona-id]');
+}
+
+// Строки каталога специальностей — та же двойственность: aside (старый бандл)
+// или ящик из кармана (шаг H, М2).
+async function specialtyCatalogRows(page: Page) {
+  const rows = page.locator('[data-testid="specialty-row"]');
+  if (await rows.first().isVisible().catch(() => false)) return rows;
+  const pocket = page.getByRole('button', { name: /Открыть каталог/ });
+  if (await pocket.isVisible().catch(() => false)) {
+    await pocket.click();
+    await expect(page.locator('[role="dialog"]')).toBeVisible({ timeout: 10_000 });
+  }
+  return page.locator('[data-testid="specialty-row"]');
+}
+
+// Выбор персоны из каталога: старый бандл на мобиле — деталь вытесняет список,
+// возврат кнопкой «Назад к списку»; новый бандл (шаг H, М2) — ящик из кармана
+// (его открывает personaCatalogRows). Возвращает false, если строка не видна.
+async function pickPersona(page: Page, index: number): Promise<boolean> {
+  const back = page.locator('[aria-label="Назад к списку"]');
+  if (await back.isVisible().catch(() => false)) {
+    await back.click();
+    await page.waitForTimeout(300);
+  }
+  const row = (await personaCatalogRows(page)).nth(index);
   if (!(await row.isVisible().catch(() => false))) return false;
   await row.click();
   await page.waitForTimeout(300);
@@ -205,7 +235,7 @@ test('A. Матрица первичной загрузки: ширина × р�
     // Персоны: свежая загрузка → выбор первой персоны.
     {
       const page = await openAt(browser, w, '#/personas');
-      const row = page.locator('aside[aria-label="Каталог персон"] button[data-persona-id]').first();
+      const row = (await personaCatalogRows(page)).first();
       await expect(row).toBeVisible({ timeout: 20_000 });
       await row.click();
       await page.waitForTimeout(300);
@@ -216,7 +246,7 @@ test('A. Матрица первичной загрузки: ширина × р�
     // Специальности: свежая загрузка → выбор первой строки.
     {
       const page = await openAt(browser, w, '#/specialties');
-      const row = page.locator('[data-testid="specialty-row"]').first();
+      const row = (await specialtyCatalogRows(page)).first();
       await expect(row).toBeVisible({ timeout: 20_000 });
       await row.click();
       await page.waitForTimeout(300);
@@ -232,7 +262,7 @@ test('B. Переходы на планшетной ширине: обычный
   for (const w of TRANSITION_WIDTHS) {
     const page = await openAt(browser, w, '#/personas');
     // 1) обычный вход: каталог
-    await expect(page.locator('aside[aria-label="Каталог персон"] button[data-persona-id]').first()).toBeVisible({ timeout: 20_000 });
+    await expect((await personaCatalogRows(page)).first()).toBeVisible({ timeout: 20_000 });
     note(await measure(page, { scenario: 'B', step: '1 обычный вход (список)' }));
     // 2) выбрана персона (визитка)
     await pickPersona(page, 0);
@@ -270,7 +300,7 @@ test('C. Переходы на планшетной ширине: вход че�
   test.setTimeout(600_000);
   for (const w of TRANSITION_WIDTHS) {
     const page = await openAt(browser, w, '#/personas');
-    await expect(page.locator('aside[aria-label="Каталог персон"] button[data-persona-id]').first()).toBeVisible({ timeout: 20_000 });
+    await expect((await personaCatalogRows(page)).first()).toBeVisible({ timeout: 20_000 });
     await pickPersona(page, 0);
     // 1) вход через правку
     const edit = editButton(page);
@@ -295,7 +325,7 @@ test('C. Переходы на планшетной ширине: вход че�
 test('D. Живой resize (складка): 800 → 400 → 800 и внутри правки', async ({ browser }) => {
   test.setTimeout(300_000);
   const page = await openAt(browser, 800, '#/personas');
-  const first = page.locator('aside[aria-label="Каталог персон"] button[data-persona-id]').first();
+  const first = (await personaCatalogRows(page)).first();
   await expect(first).toBeVisible({ timeout: 20_000 });
   await first.click();
   await page.waitForTimeout(300);
@@ -340,7 +370,7 @@ test('F. Фактический порог оболочки и согласов�
   const scan: Row[] = [];
   for (const w of BOUNDARY_WIDTHS) {
     const page = await openAt(browser, w, '#/specialties');
-    await expect(page.locator('[data-testid="specialty-row"]').first()).toBeVisible({ timeout: 20_000 });
+    await expect((await specialtyCatalogRows(page)).first()).toBeVisible({ timeout: 20_000 });
     const src = await page.evaluate(() => ({
       innerWidth: window.innerWidth,
       clientWidth: document.documentElement.clientWidth,

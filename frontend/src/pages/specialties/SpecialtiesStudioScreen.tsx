@@ -76,6 +76,10 @@ export function SpecialtiesStudioScreen({ auth, onLogout, onHubTab }: {
     setLegacy(true);
   }, []);
 
+  // Переход в «Персоны» (сегменты области мобильного ящика, шаг H): реальный
+  // переключает хост хаба, студия через navPush адрес бы лишь переписала
+  const openPersonas = useCallback(() => { onHubTab('personas'); }, [onHubTab]);
+
   // Вход в СОЗДАНИЕ специальности (#/specialties/new): в мастере кнопка жила в
   // витрине (SpecialtyListView, onCreate) — в студии её не было вовсе
   // (остаток 3e17a8a0, возврат QA-2). Тот же приём, что openRoleEdit:
@@ -97,6 +101,7 @@ export function SpecialtiesStudioScreen({ auth, onLogout, onHubTab }: {
         onSelectKey={onSelectKey}
         onEditRole={openRoleEdit}
         onCreateSpecialty={openCreate}
+        onOpenPersonas={openPersonas}
       />
     </PageCanvas>
   );

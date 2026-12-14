@@ -76,7 +76,7 @@ function RenameField({ initial, onCancel, onCommit }: {
   );
 }
 
-export function PersonaRow({ persona, number, lead, current, subtitle, onOpen, isMobile, actions }: {
+export function PersonaRow({ persona, number, lead, current, subtitle, onOpen, isMobile, actions, onRequestActions, sheetOpen }: {
   persona: Persona;
   number?: number | null;
   // Руководитель команды / ассистент по умолчанию — галочка в строке.
@@ -88,6 +88,13 @@ export function PersonaRow({ persona, number, lead, current, subtitle, onOpen, i
   isMobile?: boolean;
   // Действия строки (шаг F): без них строка — обычный выбор (хабы, мобильный рейл)
   actions?: PersonaRowActions;
+  // Режим шторки (шаг H, М2): «⋮», правый клик, Shift+F10 и долгое нажатие зовут
+  // этот колбэк вместо локального ui/Menu — экран открывает MobileSheet с теми же
+  // действиями. Задан — Menu здесь не рисуется.
+  onRequestActions?: () => void;
+  // Шторка действий этой строки открыта (шаг H): строка подсвечена, «⋮» видна
+  // и не выпадает из Tab-порядка (тот же гард К1, что у menuAnchor на десктопе)
+  sheetOpen?: boolean;
 }) {
   // Якорь открытого меню строки (anchor-режим ui/Menu — портал в body)
   const [menuAnchor, setMenuAnchor] = useState<DOMRect | null>(null);
@@ -130,8 +137,10 @@ export function PersonaRow({ persona, number, lead, current, subtitle, onOpen, i
         selected={!!current}
         // М1: открытое меню держит строку подсвеченной, а «⋮» — включённой,
         // пока мышь не вернулась к строке и меню не закрыто (эталон —
-        // SpecialtiesStudioPage.tsx, menuOpen={rowMenu?.key === e.key})
-        menuOpen={menuAnchor != null}
+        // SpecialtiesStudioPage.tsx, menuOpen={rowMenu?.key === e.key}).
+        // Шаге H к этому состоянию добавляется открытая шторка действий:
+        // иначе «⋮» строки под шторкой выпадала бы из Tab-порядка (гард К1)
+        menuOpen={menuAnchor != null || sheetOpen === true}
         isMobile={isMobile}
         ariaLabel={`Персона: ${rowName}`}
         readOnly={!!actions && !actions.rights.edit}
@@ -145,9 +154,13 @@ export function PersonaRow({ persona, number, lead, current, subtitle, onOpen, i
           />
         ) : undefined}
         onOpen={onOpen}
-        onMenuOpen={actions ? anchor => setMenuAnchor(anchor) : undefined}
+        // Режим шторки (шаг H): триггер меню зовёт колбэк экрана, якорь не нужен
+        // (MobileSheet не позиционируется); иначе — локальный Menu с якорем
+        onMenuOpen={actions
+          ? (onRequestActions ? () => onRequestActions() : anchor => setMenuAnchor(anchor))
+          : undefined}
       />
-      {menuAnchor && actions && (
+      {menuAnchor && actions && !onRequestActions && (
         <Menu anchor={menuAnchor} onClose={() => setMenuAnchor(null)}>
           {actions.rights.create && (
             <MenuItem

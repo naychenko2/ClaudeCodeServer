@@ -32,8 +32,8 @@
 // визитка по очереди (её забирает шаг H); десктоп — IslandScaffold: рельс
 // панелей по краям, центр студии прозрачный (шаг C).
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Camera, ChevronLeft, CloudOff, Copy, Filter, LayoutGrid, Pencil, Plus, Search, Trash2 } from 'lucide-react';
-import type { SpecialtyCatalogEntry, SpecialtyPromptSectionsCatalog } from '../../types';
+import { Camera, ChevronDown, CloudOff, Copy, Filter, LayoutGrid, PanelLeft, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import type { Persona, SpecialtyCatalogEntry, SpecialtyPromptSectionsCatalog } from '../../types';
 import { C, FONT, FS, R, SHADOW, SP } from '../../lib/design';
 import { api } from '../../lib/api';
 import { useIsMobile } from '../../lib/breakpoints';
@@ -46,7 +46,7 @@ import {
 } from '../../lib/specialties';
 import {
   Button, ConfirmDialog, EmptyState, IconButton, IslandScaffold, ListRow, Menu, MenuItem, MenuSep,
-  PanelHeaderSlot, SkeletonRow, TextField, usePanelElement, usePanelHeaderHold,
+  PanelHeaderSlot, TextField, usePanelElement, usePanelHeaderHold,
 } from '../../components/ui';
 import { PillSwitch } from '../../components/ui/PillSwitch';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
@@ -59,6 +59,9 @@ import { SPECIALTIES_KEYS } from '../workspace/panelCatalog';
 import { SpecialtyAvatarFace } from './SpecialtyAvatarFace';
 import { SpecialtyAvatarStudio } from './SpecialtyAvatarStudio';
 import type { SpecialtyAvatarStateDto } from './specialtyAvatarApi';
+import {
+  CatalogDrawer, CatalogStatTile, type CatalogChip, type CatalogRowData, type CatalogSheetAction,
+} from '../personas/shell/CatalogDrawer';
 
 // Запись каталога студии: плюс поле avatar из admin-API аватара специальности
 // (шаг 3 эпика, 9e48600ef). В типах features/specialties поля ещё нет — там
@@ -77,7 +80,7 @@ const RENDER_PAGE = 8;
 // только свои записи реестра
 type SpecialtyFilter = 'all' | 'builtin' | 'custom';
 
-export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRole, onCreateSpecialty }: {
+export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRole, onCreateSpecialty, onOpenPersonas }: {
   /** Ключ, открываемый при монтировании: диплинк #/specialties/{key}. */
   initialKey?: string | null;
   /** Выбор строки и «Назад» на мобиле — хосту, чтобы тот обновил адрес. */
@@ -87,6 +90,9 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
   /** Вход в создание специальности (#/specialties/new) — хосту
       (остаток 3e17a8a0, возврат QA-2: в студии кнопки создания не было). */
   onCreateSpecialty?: () => void;
+  /** Переход в раздел «Персоны» (сегменты области ящика на мобиле, шаг H) —
+      реальный переключает хост хаба, студия адрес бы лишь переписала. */
+  onOpenPersonas?: () => void;
 } = {}) {
   const isMobile = useIsMobile();
   const me = useMe();
@@ -109,6 +115,11 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
   const pickFilter = (v: SpecialtyFilter) => { setFilter(v); setRenderLimit(RENDER_PAGE); };
   const [searchOpen, setSearchOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
+  // Ящик каталога на мобиле (шаг H, М2): локальное состояние экрана; выбор
+  // записи — состояние студии и адрес, как на десктопе. Фокус после закрытия
+  // возвращается на кнопку-«карман» (pocketRef), не в body
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const pocketRef = useRef<HTMLButtonElement>(null);
   // Меню действий строки: ключ и якорь-DOMRect от «⋮»/ПКМ/Shift+F10
   const [rowMenu, setRowMenu] = useState<{ key: string; anchor: DOMRect } | null>(null);
   // Инлайн-переименование строки (F2 или пункт меню): ключ записи под правкой
@@ -390,33 +401,8 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
       style={{ flex: 1, minWidth: 0, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}
       aria-label="Карточка специальности"
     >
-      {isMobile && (
-        <div style={{
-          flex: 'none', display: 'flex', alignItems: 'center', gap: SP.sm,
-          padding: `${SP.sm}px ${SP.md}px`, borderBottom: `1px solid ${C.borderLight}`,
-        }}>
-          <button
-            type="button"
-            data-testid="studio-back"
-            aria-label="Назад к каталогу"
-            onClick={() => select(null)}
-            style={{
-              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-              width: 40, height: 40, borderRadius: R.md,
-              border: 'none', background: 'transparent', color: C.textSecondary, cursor: 'pointer',
-            }}
-          >
-            <ChevronLeft size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
-          </button>
-          <div style={{
-            fontFamily: FONT.serif, fontSize: FS.md, fontWeight: 600,
-            color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap', flex: 1, minWidth: 0,
-          }}>
-            {selected?.label ?? 'Специальности'}
-          </div>
-        </div>
-      )}
+      {/* Мобильной шапки со «назад» больше нет (шаг H, М2): запись открывается
+          сразу из ящика, возврат к обзору — строка «Обзор» ящика или карман */}
 
       {loadError ? null
         : !selected ? (
@@ -583,134 +569,255 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
     />
   ) : null;
 
-  // === Мобильная ветка — как была (её забирает шаг H) ===
-  const railStyle: CSSProperties = {
-    flex: '1 1 auto',
-    minWidth: 0,
-    display: 'flex',
-    flexDirection: 'column',
-    background: C.bgPanel,
-    minHeight: 0,
-  };
-
+  // === Мобильная ветка (шаг H, М2): строка-карман 48, обзор или карточка ===
   if (isMobile) {
+    // Закрытие ящика возвращает фокус на карман: фокус не должен падать в body
+    const closeCatalog = () => {
+      setCatalogOpen(false);
+      pocketRef.current?.focus();
+    };
+    // Тап по строке: запись открывается сразу, ящик закрывается (М2)
+    const pickEntry = (key: string) => { select(key); closeCatalog(); };
+
+    // Пункты шторки строки — те же, что меню десктопа (шаг G); права —
+    // админ (И1): у своей — создание, дублирование, переименование, удаление;
+    // у встроенной — «Дублировать как свою» и создание, переименование и
+    // удаление видны, но выключены (видно, почему нельзя)
+    const sheetActionsFor = (e: StudioEntry): CatalogSheetAction[] | undefined => {
+      if (!isAdmin) return undefined;
+      if (e.custom) {
+        return [
+          { key: 'new', label: 'Новая специальность', icon: <Plus size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />, onSelect: create },
+          { key: 'duplicate', label: 'Дублировать', icon: <Copy size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />, onSelect: () => { void duplicate(e); } },
+          { key: 'rename', label: 'Переименовать', hint: 'F2', icon: <Pencil size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />, onSelect: () => setRenameKey(e.key) },
+          { key: 'delete', label: 'Удалить…', hint: 'Del', danger: true, icon: <Trash2 size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />, onSelect: () => setDeleteTarget(e) },
+        ];
+      }
+      return [
+        { key: 'duplicate', label: 'Дублировать как свою', icon: <Copy size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />, onSelect: () => { void duplicate(e); } },
+        { key: 'new', label: 'Новая специальность', icon: <Plus size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />, onSelect: create },
+        { key: 'rename', label: 'Переименовать', icon: <Pencil size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />, disabled: true, onSelect: () => {} },
+        { key: 'delete', label: 'Удалить…', danger: true, icon: <Trash2 size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />, disabled: true, onSelect: () => {} },
+      ];
+    };
+
+    // Строки ящика: первая — «Обзор» (возврат к обзору раздела), дальше
+    // каталог в окне renderLimit («Показать ещё N» — то же состояние, что у
+    // десктопной панели; сброс при смене поиска и фильтра уже есть выше)
+    const shownEntries = (visible ?? []).slice(0, renderLimit);
+    const drawerHidden = Math.max(0, (visible ?? []).length - renderLimit);
+    const visibleCount = (entries ?? []).filter(e => !HIDDEN_KEYS.has(e.key)).length;
+
+    const specDrawerRows: CatalogRowData[] = [
+      {
+        key: '__home',
+        name: 'Обзор',
+        render: () => (
+          <ListRow
+            isMobile
+            avatar={
+              <span aria-hidden style={{
+                width: 32, height: 32, borderRadius: R.md, flexShrink: 0,
+                background: C.bgSelected, color: C.textSecondary,
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+              }}>
+                <LayoutGrid size={16} strokeWidth={ICON_STROKE} />
+              </span>
+            }
+            name="Обзор"
+            subtitle="сводка раздела"
+            selected={!selectedKey}
+            ariaLabel="Обзор"
+            onOpen={() => { select(null); closeCatalog(); }}
+          />
+        ),
+      },
+      ...shownEntries.map(e => ({
+        key: e.key,
+        name: e.label,
+        avatar: <SpecialtyAvatarFace catalog={e} roleKey={e.key} avatar={e.avatar} size={32} />,
+        // Подзаголовок шторки встроенной записи объясняет выключенные пункты
+        subtitle: e.custom ? undefined : 'Встроенная специальность',
+        actions: sheetActionsFor(e),
+        render: (openActions: () => void, sheetOpen: boolean) => (
+          <div
+            data-testid="specialty-row"
+            data-key={e.key}
+            // F2 — переименовать, Del — удалить (пути шага И1; только у своей
+            // записи и только админу — у встроенной оба действия закрыты)
+            onKeyDown={ev => {
+              if (!isAdmin || !e.custom || renameKey === e.key) return;
+              if (ev.key === 'F2') { ev.preventDefault(); setRenameKey(e.key); }
+              else if (ev.key === 'Delete' || ev.key === 'Del') { ev.preventDefault(); setDeleteTarget(e); }
+            }}
+          >
+            <ListRow
+              avatar={<SpecialtyAvatarFace catalog={e} roleKey={e.key} avatar={e.avatar} size={32} />}
+              name={e.label}
+              subtitle={rowSubtitle(e)}
+              selected={e.key === selectedKey}
+              // Шторка действий открыта: строка подсвечена, «⋮» не выпадает
+              // из Tab-порядка (гард К1 — тот же проп, что у десктопа, строка 352)
+              menuOpen={sheetOpen}
+              readOnly={!isAdmin}
+              editing={renameKey === e.key}
+              editSlot={
+                <RenameField
+                  initial={e.label}
+                  onCancel={() => setRenameKey(null)}
+                  onSave={label => { void commitRename(e, label); }}
+                />
+              }
+              ariaLabel={e.label}
+              isMobile
+              onOpen={() => pickEntry(e.key)}
+              onMenuOpen={isAdmin ? openActions : undefined}
+            />
+          </div>
+        ),
+      })),
+    ];
+
+    // Заметка под списком: ошибка загрузки, загрузка каталога, пустая выдача
+    const specListNote = loadError ? (
+      <EmptyState
+        error
+        icon={<CloudOff size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+        title={loadError}
+        subtitle="Каталог специальностей не загрузился."
+        onRetry={load}
+      />
+    ) : visible === null ? (
+      <div aria-label="Загрузка каталога">
+        <ListRow name="" skeleton />
+        <ListRow name="" skeleton />
+        <ListRow name="" skeleton />
+        <ListRow name="" skeleton />
+      </div>
+    ) : visible.length === 0 ? (
+      <EmptyState
+        icon={<Search size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
+        title="Ничего не найдено"
+        subtitle={query.trim()
+          ? 'Другой запрос или сбросьте фильтр.'
+          : filter === 'builtin' ? 'Встроенных специальностей нет.'
+          : filter === 'custom' ? 'Своих специальностей пока нет — создайте через «+».'
+          : 'Каталог пуст.'}
+      />
+    ) : null;
+
+    // Чипы фильтра 32 (М2): Все / Встроенные / Свои. Общее с десктопным
+    // поповером состояние `filter` не режет мобильный список без индикатора:
+    // у каждого значения есть свой чип
+    const specChips: CatalogChip[] = ([
+      { value: 'all', label: 'Все' },
+      { value: 'builtin', label: 'Встроенные' },
+      { value: 'custom', label: 'Свои' },
+    ] as { value: SpecialtyFilter; label: string }[]).map(f => ({
+      key: f.value, label: f.label, active: filter === f.value,
+      testId: `studio-filter-${f.value}`, onPress: () => pickFilter(f.value),
+    }));
+
     return (
       <div style={{
-        flex: 1, minHeight: 0, display: 'flex',
+        flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
         background: 'transparent', fontFamily: FONT.sans, color: C.textPrimary,
       }}>
-        {!selectedKey && (
-          <aside style={railStyle} aria-label="Каталог специальностей">
-            <div style={{
-              padding: `${SP.md}px ${SP.md}px ${SP.sm}px`,
-              display: 'flex', flexDirection: 'column', gap: SP.sm,
-              borderBottom: `1px solid ${C.borderLight}`,
-            }}>
-              <TextField
-                value={query}
-                onChange={changeQuery}
-                placeholder="Найти специальность"
-                ariaLabel="Найти специальность"
-              />
-              <div style={{ display: 'flex', gap: SP.xs }}>
-                {([
-                  { value: 'all', label: 'Все' },
-                  { value: 'custom', label: 'Свои' },
-                ] as { value: SpecialtyFilter; label: string }[]).map(f => (
-                  <button
-                    key={f.label}
-                    type="button"
-                    data-testid={`studio-filter-${f.value}`}
-                    aria-pressed={filter === f.value}
-                    onClick={() => pickFilter(f.value)}
-                    style={{
-                      padding: `${SP.xs}px ${SP.md}px`,
-                      borderRadius: R.max,
-                      border: filter === f.value ? `1.5px solid ${C.accent}` : `1px solid ${C.border}`,
-                      background: filter === f.value ? C.accentLight : 'transparent',
-                      color: filter === f.value ? C.accent : C.textSecondary,
-                      fontFamily: FONT.sans, fontSize: FS.sm, fontWeight: 600,
-                      cursor: 'pointer', minHeight: 32,
-                    }}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-              {/* Вход в создание специальности (админ-гейт, как «Редактировать роль»):
-                  в мастере кнопка жила в витрине (SpecialtyListView, onCreate) —
-                  остаток 3e17a8a0, возврат QA-2. Ведёт в старую форму #/specialties/new */}
-              {isAdmin && (
-                <Button
-                  variant="primary" size="md" dataTestId="studio-create-button"
-                  onClick={create}
-                >
-                  + Новая специальность
-                </Button>
-              )}
-            </div>
+        {/* Строка экрана 48: кнопка-«карман» (значок, имя области или записи,
+            счётчик, шеврон 16) и «+» 40 — создание без захода в ящик */}
+        <div style={{
+          height: 48, flexShrink: 0, display: 'flex', alignItems: 'center', gap: SP.xs,
+          padding: `0 ${SP.xs}px`,
+        }}>
+          <button
+            ref={pocketRef}
+            type="button"
+            aria-label="Открыть каталог специальностей"
+            onClick={() => setCatalogOpen(true)}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: SP.xs,
+              height: 40, maxWidth: '70%', padding: `0 ${SP.sm}px`,
+              border: 'none', borderRadius: R.lg, background: 'transparent',
+              cursor: 'pointer', fontFamily: FONT.sans, fontSize: FS.md, fontWeight: 600,
+              color: C.textHeading, whiteSpace: 'nowrap', overflow: 'hidden',
+            }}
+          >
+            <PanelLeft size={20} strokeWidth={ICON_STROKE} color={C.textSecondary} style={{ flexShrink: 0 }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{selected?.label ?? 'Специальности'}</span>
+            {!selected && entries != null && (
+              <span style={{ fontSize: FS.sm, fontWeight: 500, color: C.textMuted }}>{visibleCount}</span>
+            )}
+            <ChevronDown size={16} strokeWidth={ICON_STROKE} color={C.textSecondary} style={{ flexShrink: 0 }} />
+          </button>
+          <div style={{ flex: 1 }} />
+          {/* Вход в создание специальности (админ-гейт, как «Редактировать
+              роль»): остаток 3e17a8a0, возврат QA-2 — в ящике и строке */}
+          {isAdmin && (
+            <IconButton
+              size="lg"
+              isMobile
+              title="Новая специальность"
+              ariaLabel="Новая специальность"
+              style={{ background: C.accent, color: C.onAccent }}
+              onClick={create}
+            >
+              <Plus size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />
+            </IconButton>
+          )}
+        </div>
 
-            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `${SP.xs}px 0 ${SP.md}px` }}>
-              {loadError ? (
-                <EmptyState
-                  error
-                  icon={<CloudOff size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
-                  title={loadError}
-                  subtitle="Каталог специальностей не загрузился."
-                  onRetry={load}
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: `${SP.xs}px ${SP.md}px ${SP.xxl}px` }}>
+          <div style={{ maxWidth: 640, margin: '0 auto' }}>
+            {selected
+              ? card
+              : (
+                <SpecialtiesMobileOverview
+                  entries={entries}
+                  allPersonas={allPersonas}
+                  isAdmin={isAdmin}
+                  onSelect={key => select(key)}
+                  onOpenCatalog={() => setCatalogOpen(true)}
+                  onCreate={create}
                 />
-              ) : visible === null ? (
-                // Загрузка каталога: три строки-скелетона, не пустота
-                <div aria-label="Загрузка каталога">
-                  <SkeletonRow /><SkeletonRow /><SkeletonRow />
-                </div>
-              ) : visible.length === 0 ? (
-                <EmptyState
-                  icon={<Search size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />}
-                  title="Ничего не найдено"
-                  subtitle={query.trim()
-                    ? 'Другой запрос или сбросьте фильтр «Свои».'
-                    : 'Каталог пуст.'}
-                />
-              ) : (
-                visible.map(e => (
-                  <button
-                    key={e.key}
-                    type="button"
-                    data-testid="specialty-row"
-                    data-key={e.key}
-                    aria-current={e.key === selectedKey}
-                    onClick={() => select(e.key)}
-                    style={{
-                      display: 'flex', alignItems: 'center', gap: SP.md,
-                      padding: `${SP.sm}px ${SP.md}px`,
-                      margin: `0 ${SP.xs}px`,
-                      borderRadius: R.md,
-                      border: 'none', cursor: 'pointer', textAlign: 'left',
-                      background: e.key === selectedKey ? C.accentMuted : 'transparent',
-                      color: C.textPrimary,
-                      fontFamily: FONT.sans,
-                    }}
-                  >
-                    <SpecialtyAvatarFace catalog={e} roleKey={e.key} avatar={e.avatar} size={36} />
-                    <span style={{ minWidth: 0, flex: 1 }}>
-                      <b style={{ display: 'block', fontSize: FS.md, fontWeight: 600 }}>
-                        {e.label}
-                      </b>
-                      {e.custom && (
-                        <small style={{ fontSize: FS.xs, color: C.textSecondary }}>
-                          {rowSubtitle(e)}
-                        </small>
-                      )}
-                    </span>
-                  </button>
-                ))
               )}
-            </div>
-          </aside>
+          </div>
+        </div>
+
+        {catalogOpen && (
+          <CatalogDrawer
+            onClose={closeCatalog}
+            ariaLabel="Каталог специальностей"
+            title="Специальности"
+            searchPlaceholder="Найти специальность"
+            query={query}
+            onQueryChange={changeQuery}
+            createLabel={isAdmin ? 'Специальность' : undefined}
+            onCreate={isAdmin ? create : undefined}
+            areas={[
+              { key: 'global', label: 'Глобальные' },
+              { key: 'team', label: 'Команда' },
+              { key: 'specialties', label: 'Специальности' },
+            ]}
+            activeArea="specialties"
+            onAreaPick={key => { if (key !== 'specialties') onOpenPersonas?.(); }}
+            chips={specChips}
+            rows={specDrawerRows}
+            hiddenCount={drawerHidden}
+            onShowMore={() => setRenderLimit((visible ?? []).length)}
+            listNote={specListNote}
+          />
         )}
-        {selectedKey && card}
         {avatarEditor}
+        {deleteTarget && (
+          <ConfirmDialog
+            title="Удалить специальность?"
+            subtitle={`Запись реестра «${deleteTarget.label}» будет удалена. Занятую персонами запись сервер не удаляет.`}
+            confirmLabel="Удалить"
+            confirmVariant="danger"
+            onConfirm={() => { void confirmDelete(); }}
+            onCancel={() => setDeleteTarget(null)}
+          />
+        )}
       </div>
     );
   }
@@ -981,3 +1088,112 @@ const factLabel: CSSProperties = {
   letterSpacing: '0.06em', color: C.textMuted, marginBottom: SP.xxs,
   fontFamily: FONT.sans,
 };
+
+// ——— Мобильный обзор раздела (шаг H, М2) ———
+
+// Старт без выбранной записи: обзор на холсте — заголовок, три плитки-сводки,
+// «Недавние» (три строки 56) и карточка-подсказка «Свои без персон» с
+// действием. Карточки «Выберите специальность» больше нет. Данные — из уже
+// загруженных каталога и стора персон, новых запросов нет.
+function SpecialtiesMobileOverview({
+  entries, allPersonas, isAdmin, onSelect, onOpenCatalog, onCreate,
+}: {
+  entries: StudioEntry[] | null;
+  allPersonas: readonly Persona[];
+  isAdmin: boolean;
+  onSelect: (key: string) => void;
+  onOpenCatalog: () => void;
+  onCreate: () => void;
+}) {
+  const list = (entries ?? []).filter(e => !HIDDEN_KEYS.has(e.key));
+  const builtin = list.filter(e => !e.custom).length;
+  const custom = list.filter(e => e.custom);
+  // Свои записи, по которым пока никто не работает (эффективный ключ персоны)
+  const ownWithoutPersonas = custom.filter(e => !allPersonas.some(p => specialtyOf(p) === e.key));
+  // «Недавние»: первые записи реестра — у каталога специальностей нет дат
+  // изменения, порядок реестра и есть порядок добавления
+  const recent = list.slice(0, 3);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: SP.lg }}>
+      <h2 style={{
+        margin: 0, fontFamily: FONT.serif, fontSize: FS.h2, fontWeight: 600,
+        color: C.textHeading,
+      }}>
+        Ваши специальности
+      </h2>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: SP.sm }}>
+        <CatalogStatTile value={list.length} label="всего" />
+        <CatalogStatTile value={builtin} label="встроенных" />
+        <CatalogStatTile value={custom.length} label="своих" />
+      </div>
+
+      <div style={{
+        background: C.bgCard, border: `1px solid ${C.borderLight}`, borderRadius: R.xxl,
+        padding: SP.xs,
+      }}>
+        <div style={{
+          padding: `${SP.sm}px ${SP.md}px ${SP.xxs}px`, fontFamily: FONT.sans, fontSize: FS.xs,
+          fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color: C.textMuted,
+        }}>
+          Недавние
+        </div>
+        {recent.length === 0 ? (
+          <div style={{ padding: `${SP.md}px`, fontFamily: FONT.sans, fontSize: FS.sm, color: C.textSecondary }}>
+            Записи появятся здесь, когда каталог загрузится.
+          </div>
+        ) : recent.map(e => (
+          <ListRow
+            key={e.key}
+            isMobile
+            avatar={<SpecialtyAvatarFace catalog={e} roleKey={e.key} avatar={e.avatar} size={32} />}
+            name={e.label}
+            subtitle={e.custom
+              ? (() => {
+                const base = baseLabelOf(entries, e.base);
+                return base ? `Своя · база «${base}»` : 'Своя';
+              })()
+              : e.description}
+            ariaLabel={e.label}
+            onOpen={() => onSelect(e.key)}
+          />
+        ))}
+      </div>
+
+      <div style={{
+        background: C.bgCard, border: `1px solid ${C.borderLight}`, borderRadius: R.xxl,
+        padding: SP.lg, display: 'flex', flexDirection: 'column', gap: SP.sm,
+        alignItems: 'flex-start',
+      }}>
+        {ownWithoutPersonas.length > 0 ? (
+          <>
+            <h4 style={{ margin: 0, fontFamily: FONT.sans, fontSize: FS.md, fontWeight: 600, color: C.textHeading }}>
+              Свои без персон
+            </h4>
+            <p style={{ margin: 0, fontFamily: FONT.sans, fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.5 }}>
+              По ролям {ownWithoutPersonas.slice(0, 2).map(e => `«${e.label}»`).join(', ')}
+              {ownWithoutPersonas.length > 2 ? ` и ещё ${ownWithoutPersonas.length - 2}` : ''} пока
+              никто не работает — назначьте персону или закройте роль новой специальностью.
+            </p>
+          </>
+        ) : (
+          <>
+            <h4 style={{ margin: 0, fontFamily: FONT.sans, fontSize: FS.md, fontWeight: 600, color: C.textHeading }}>
+              Новая специальность
+            </h4>
+            <p style={{ margin: 0, fontFamily: FONT.sans, fontSize: FS.sm, color: C.textSecondary, lineHeight: 1.5 }}>
+              Своя запись реестра — роль с умениемми, аватаром и базой поведения.
+            </p>
+          </>
+        )}
+        {isAdmin ? (
+          <Button variant="secondary" size="sm" onClick={onCreate}>Создать специальность</Button>
+        ) : (
+          <Button variant="secondary" size="sm" onClick={onOpenCatalog}>Открыть каталог</Button>
+        )}
+      </div>
+    </div>
+  );
+}
+

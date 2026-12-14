@@ -152,20 +152,32 @@ describe('клики студии', () => {
     act(() => root.unmount());
   });
 
-  it('мобильная раскладка: список → профиль → «Назад» к списку', () => {
+  // Шаг H (М2): экран-список и «Назад к списку» ушли — старт это обзор
+  // раздела, запись открывается из выдвижного ящика и закрывает его
+  it('мобильная раскладка: карман и обзор; строка из ящика открывает запись', () => {
     m.mobile = true;
     m.width = 360;
     const { root, container } = mount(<PersonasStudio project={PROJECT} initialArea="team" />);
-    // Пока деталь не открыта, на экране рейл-каталог, а не хаб
-    expect(textOf(container)).toContain('Мастерская');
-    expect(textOf(container)).not.toContain('Руководитель проекта');
+    // Старт — обзор раздела (область команды с проектом), не список
+    expect(textOf(container)).toContain('Команда «Мастерская»');
+    expect(textOf(container)).not.toContain('Назад к списку');
+    // Карман каталога в строке 48
+    const pocket = findNodeByAttr(container, 'aria-label', 'Открыть каталог персон');
+    expect(pocket).not.toBeNull();
 
-    click(findNodeByAttr(container, 'data-persona-id', 't1'));
+    click(pocket!);
+    // Ящик — портал в document.body
+    const body = (globalThis as unknown as { document: { body: unknown } }).document.body;
+    const dialog = findNodeByAttr(body as never, 'aria-label', 'Каталог персон');
+    expect(dialog, 'ящик не открылся').not.toBeNull();
+    const row = findNodeByAttr(dialog as never, 'data-persona-id', 't1');
+    expect(row, 'строка каталога не нарисована').not.toBeNull();
+    click(row!);
+
+    // Запись открыта сразу, ящик закрыт, имя — в кармане
     expect(textOf(container)).toContain('Разделы персоны');
-    const back = findNodeByAttr(container, 'aria-label', 'Назад к списку');
-    expect(back).not.toBeNull();
-    click(back);
-    expect(textOf(container)).not.toContain('Разделы персоны');
+    expect(findNodeByAttr(body as never, 'aria-label', 'Каталог персон')).toBeNull();
+    expect(textOf(pocket!)).toContain('Светлана');
     act(() => root.unmount());
   });
 

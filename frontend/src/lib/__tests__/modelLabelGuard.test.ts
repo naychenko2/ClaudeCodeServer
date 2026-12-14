@@ -81,7 +81,7 @@ const ALLOW: { file: string; line: number; snippet: string; reason: string }[] =
     reason: 'модели генерации картинок (каталог площадки ImageGeneration, не /api/models): то же, что у ImageGenNote',
   },
   {
-    file: 'features/modelsSpend/QuotasTab.tsx', line: 1120,
+    file: 'features/modelsSpend/QuotasTab.tsx', line: 1131,
     snippet: '${m.name} (с ${m.cliVersion}',
     reason: 'модели опроса CLI-провайдера (/models/claude-cli, newModels): у опроса нет поля Name каталога, подпись опроса и есть имя',
   },

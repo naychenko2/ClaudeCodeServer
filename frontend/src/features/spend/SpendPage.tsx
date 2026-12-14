@@ -7,7 +7,7 @@
 // (consumeSpendContext), а при прямом заходе (#/spend без события) — дефолт.
 import { useEffect, useState } from 'react';
 import type { SubsystemTabProps } from '../../lib/subsystems/registryCore';
-import { HubHeader, PageCanvas, subsystemTabValue } from 'aihome_shell/kit';
+import { HubHeader, PageCanvas, subsystemTabValue, useIsMobile } from 'aihome_shell/kit';
 import { consumeSpendContext, type SpendOpenContext } from '../../lib/spendContract';
 import { api } from 'aihome_shell/kit';
 import { SpendScreen } from './SpendScreen';
@@ -19,6 +19,10 @@ import { SpendScreen } from './SpendScreen';
 // «Назад» мобильной шапки ведёт в «Ещё» — разделы второго эшелона открываются
 // оттуда (screens-hub.md «Расход»: «назад» → «Ещё»)
 export function SpendPage({ auth, onLogout, onHubTab, ctx = {}, onClose = () => onHubTab('more') }: SubsystemTabProps & { ctx?: SpendOpenContext; onClose?: () => void }) {
+  // И3: на мобиле шапку 56 с «назад» рисует SpendScreen (свой владелец заголовка
+  // «Расход») — шапка хаба HubHeader здесь только на десктопе и планшете, иначе
+  // заголовок раздела рисовали бы два владельца подряд
+  const isMobile = useIsMobile();
   // useState-инициализатор: вызывается один раз при первом mount.
   // consumeSpendContext() возвращает stashed context (и обнуляет stash)
   // либо null (ничего не заложено — прямой заход).
@@ -40,7 +44,9 @@ export function SpendPage({ auth, onLogout, onHubTab, ctx = {}, onClose = () => 
   }, []);
   return (
     <PageCanvas>
-      <HubHeader value={subsystemTabValue('spend')} onTab={onHubTab} auth={auth} onLogout={onLogout} />
+      {!isMobile && (
+        <HubHeader value={subsystemTabValue('spend')} onTab={onHubTab} auth={auth} onLogout={onLogout} />
+      )}
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         <SpendScreen ctx={effCtx} isAdmin={auth.role === 'admin'} sharedOwner={roles.owner} sharedMember={roles.member} onClose={onClose} embedded />
       </div>

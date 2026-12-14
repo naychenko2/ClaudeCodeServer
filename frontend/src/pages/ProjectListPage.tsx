@@ -13,7 +13,7 @@ import { PROJECTS_KEYS } from './workspace/panelCatalog';
 import { Button, Chip, EmptyState, IslandScaffold, Notice } from '../components/ui';
 import { PageCanvas } from '../components/ui/PageCanvas';
 import { ICON_SIZE } from '../components/ui/icons';
-import { MobileToolbarHeader, PillSwitch } from '../components/Toolbar';
+import { PillSwitch } from '../components/Toolbar';
 import { IconButton } from '../components/ui';
 import type { HubTabValue } from '../components/HubTabs';
 import { HubHeader } from '../components/HubHeader';
@@ -568,22 +568,20 @@ export function ProjectListPage({ onOpen, onLogout, auth, onHubTab, accessNotice
   return (
     // Дудл-фон и на мобиле — под списком проектов
     <PageCanvas>
-      <HubHeader value="projects" onTab={onHubTab} auth={auth!} onLogout={onLogout} />
-      {/* Мобильный заголовок раздела (каркас Г, шапка 56 «раздел»): до таббара Ф3
-          навигация хаба живёт в HubHeader, заголовок и главное действие — здесь */}
-      {!wide && (
-        <MobileToolbarHeader
-          title="Проекты"
-          actions={online ? (
-            <IconButton
-              isMobile size="lg" ariaLabel="Добавить проект" title="Добавить проект"
-              onClick={() => setActiveDialog({ type: 'add' })}
-            >
-              <Plus size={ICON_SIZE.md} strokeWidth={2} />
-            </IconButton>
-          ) : undefined}
-        />
-      )}
+      {/* И3: мобильный заголовок раздела и «+» рисует HubHeader (мобильная ветка
+          шапки) — свой MobileToolbarHeader у страницы больше нет, владелец один */}
+      <HubHeader
+        value="projects" onTab={onHubTab} auth={auth!} onLogout={onLogout}
+        mobileTitle="Проекты"
+        mobileActions={online ? (
+          <IconButton
+            isMobile size="lg" ariaLabel="Добавить проект" title="Добавить проект"
+            onClick={() => setActiveDialog({ type: 'add' })}
+          >
+            <Plus size={ICON_SIZE.md} strokeWidth={2} />
+          </IconButton>
+        ) : undefined}
+      />
       {/* Поле экрана — SP.lg (16), как на макете хаба */}
       <div style={{ maxWidth: 640, width: '100%', margin: '0 auto', display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, padding: `0 ${SP.lg}px` }}>
         {revokedBanner && <div style={{ flexShrink: 0, paddingTop: 12 }}>{revokedBanner}</div>}

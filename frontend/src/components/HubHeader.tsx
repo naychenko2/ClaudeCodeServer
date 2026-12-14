@@ -1,4 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import type { ReactNode, KeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { Activity, Bell, ChevronRight, ExternalLink, House, Puzzle, Settings, Users } from 'lucide-react';
 import type { AuthState, Project } from '../types';
 import { C, FONT, R, TB } from '../lib/design';
@@ -55,6 +56,18 @@ interface Props {
   onOpenProjectSettings?: () => void;
   // Клик по стопке аватаров участников: настройки проекта на «Участниках»
   onOpenMembers?: () => void;
+  // Мобильная шапка раздела (инвариант И3: на мобиле заголовок рисует ровно один
+  // владелец): разделы-экраны второго эшелона передают сюда СВОЙ заголовок, цели
+  // справа и «назад» — HubHeader подставляет их в MobileToolbarHeader. Без пропсов
+  // мобильная ветка ведёт себя как раньше (заголовок таба, колокольчик и аватар).
+  // Десктоп эти пропсы игнорирует.
+  mobileTitle?: ReactNode;
+  // Цели справа: встают ПЕРЕД колокольчиком и аватаром (порядок двух последних не менять)
+  mobileActions?: ReactNode;
+  // Задан — мобильная шапка становится вложенной (стрелка «назад» слева)
+  mobileOnBack?: (e: ReactMouseEvent | KeyboardEvent) => void;
+  // Полное имя «назад» для скринридера вложенного вида
+  mobileBackLabel?: string;
 }
 
 // Событие открытия продуктовой истории — слушает App (overlay на верхнем уровне)
@@ -77,7 +90,7 @@ export const productHistorySeenKey = (userId?: string | null) =>
 
 // Верхняя шапка-хаб главной страницы: логотип слева, переключатель «Чаты | Проекты» по центру,
 // аватар/меню справа. На мобилке логотип и URL-бейдж скрыты (не помещаются).
-export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenExternal, project, onOpenProjectSettings, onOpenMembers }: Props) {
+export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenExternal, project, onOpenProjectSettings, onOpenMembers, mobileTitle, mobileActions, mobileOnBack, mobileBackLabel }: Props) {
   const isMobile = useIsMobile();
   // Планшет (601–1199): вкладки хаба занимают всю ширину центра, и текст логотипа
   // «Home AI» рядом с крошкой проекта уже не помещается — левая секция обрезается.
@@ -386,7 +399,7 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
   // тронут — его шапка берёт tabLabel('calendar') = «Календарь».
   const modules = useModules();
   const modId = isModuleTab(value) ? moduleIdOf(value) : null;
-  const mobileTitle = modId
+  const defaultMobileTitle = modId
     ? modules.find(m => m.id === modId)?.displayName ?? tabLabel(value)
     : value === 'calendar' ? 'Задачи' : tabLabel(value);
 
@@ -400,9 +413,16 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
           монтирует App. Компакт-табы и «⋯ Разделы» ушли вместе с мобильной веткой. */}
       {isMobile && (
         <MobileToolbarHeader
-          title={mobileTitle}
+          // И3: заголовок/цели/«назад» из пропсов раздела (один владелец заголовка
+          // на мобиле) — без пропсов дефолтная подпись таба
+          title={mobileTitle ?? defaultMobileTitle}
+          onBack={mobileOnBack}
+          backLabel={mobileBackLabel}
           actions={
             <>
+              {/* Цели раздела — перед колокольчиком и аватаром; порядок двух
+                  последних зафиксирован спекой (guidelines, порядок шапки) */}
+              {mobileActions}
               {/* Колокол → шторка уведомлений (Х5): бейдж и тело шторки живут в
                   NotificationsSheet; переход в раздел #/notifications на мобиле
                   заменён шторкой, раздел остаётся десктопным маршрутом */}

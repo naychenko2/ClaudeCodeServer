@@ -87,6 +87,8 @@ import { ToolGroupBlock, AgentActionsBlock, itemKey, type ActivityEntry } from '
 import { splitAgentResultTail } from '../lib/agentTail';
 import { ChatItemView, FileChangedRow, shouldHideAbortBanner } from './chat/ChatItemView';
 import { PendingMessageList } from './chat/PendingMessageView';
+import { LocalSendList } from './chat/LocalSendList';
+import { followChat } from '../lib/chatFollow';
 import { readStoredUserId } from '../lib/offline';
 import { canCancelPending } from '../features/projects/members/messageAuthor';
 import { type ToolUseItem } from './chat/ToolUseView';
@@ -352,7 +354,7 @@ function userRequestHistory(items: ChatItem[]): string[] {
 }
 
 export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader: onOpenReaderProp, onOpenTaskAside: onTaskAsideProp, pendingMessage, onPendingMessageSent, onSessionUpdated, onProjectUpdated, onSubjectsChanged, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader, pocket, onOpenPanels, panelsBadge, onBranchChat, issueReturnSink }: Props) {
-  const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
+  const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, outbox, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
   // Участник общего проекта не запускает ходы и не отвечает агенту (бэк откажет): все входы
   // вне композера идут через гейт в точке отправки, а не каждый со своей проверкой
   const projectRef = useRef(project);
@@ -1108,6 +1110,16 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     bottomRef, scrollRef, contentRef, composerWrapRef, composerH,
     showScrollDown, scrolled, atBottomRef, handleMessagesScroll, scrollToBottom, scrollByUserRef,
   } = useChatScroll(session.id, items, isHistoryLoading, online, earlierActive);
+  // Слой «Отправляется…» (LS-1) живёт ВНЕ items — авто-докрутка useChatScroll (по items)
+  // его не видит. Появление новой записи (длина выросла) — тот же сигнал, что у своего
+  // сообщения: прыгаем вниз и снова прилипаем; дальнейший рост контента держит наблюдатель
+  // контента useChatScroll. Реакция на длину, а не на сам массив: запись, снятая исходом,
+  // ленту не двигает — её место занимает пузырёк реплики в items (докрутка по items).
+  const outboxLenRef = useRef(outbox.length);
+  useEffect(() => {
+    if (outbox.length > outboxLenRef.current) followChat(session.id);
+    outboxLenRef.current = outbox.length;
+  }, [outbox, session.id]);
   // K5: выдача билета возврата в момент ухода из чата. Якорь — data-feed-index
   // верхнего видимого элемента ленты (у записей чата нет стабильного id; индекс
   // стабилен, пока реплики добавляются в хвост). Сбой измерения не роняет уход:
@@ -3636,6 +3648,21 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
           canCancelItem={p => canCancelPending(project, p.senderUserId, readStoredUserId())}
           onCancel={online ? handleCancelPending : undefined}
           onPreempt={online && isWaiting && !turnDenied && workLoopState == null ? preemptForPending : undefined} />
+
+        {/* Слой «Отправляется…» (LS-1): ручная отправка показана сразу — до исхода хаба.
+            Записи живут вне items (ChatState.outbox): исход заменяет показ, дублей нет.
+            Стоит после очереди — в самом низу ленты: только что отправленная реплика
+            последняя. Provider'ы — те же, что у ленты: вложения резолвят пути через
+            проект/дерево, markdown-картинки — через сессию. Слой виден всем, включая
+            детей: это собственный ввод человека, а не серверный контент (filterChildFeed
+            его не касается — он вне ленты). */}
+        <ChatProjectContext.Provider value={projectCtx}>
+          <ChatSessionContext.Provider value={session.id}>
+            <ChatTreePathContext.Provider value={treePathCtx}>
+              <LocalSendList outbox={outbox} sessionId={session.id} />
+            </ChatTreePathContext.Provider>
+          </ChatSessionContext.Provider>
+        </ChatProjectContext.Provider>
 
         {/* Баннер прерванной сессии — в конце ленты, после истории. Возобновление — НА МЕСТЕ:
             обычный ход «Продолжи» в эту же сессию (бэкенд резюмирует транскрипт через --resume),

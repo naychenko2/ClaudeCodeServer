@@ -79,6 +79,13 @@ export interface ChatState {
   // очередь полным снимком, и подмешивать её в ленту пришлось бы вставками-удалениями.
   // Рендерятся «призраками» после ленты; в историю не попадают.
   pending: PendingChatMessage[];
+  // Мгновенный показ ручной отправки (LS-1): записи «Отправляется…» — слой рендерится после
+  // ленты и очереди (ChatPanel → LocalSendList). Запись создаёт только send(auto=false),
+  // синхронно с isWaiting, до joinTracked; исход хаба заменяет показ — started тем же setState
+  // превращает запись в user_message в хвосте items, остальные (queued, queued-preempted,
+  // refused, транспортная ошибка) запись просто снимают. Вне items и PERSISTED_KINDS: не
+  // персистится, в сверку с историей не участвует, вкладку не покидает. См. LocalSend.
+  outbox: LocalSend[];
   // Разовая команда композеру вернуть прерванное сообщение (composer_restore). null —
   // команды не было (или она уже отработана); хранится в состоянии, чтобы Composer отработал
   // его эффектом по seq, и гасится сразу после применения — см. consumeComposerRestore.
@@ -112,6 +119,24 @@ export interface PendingChatMessage {
   senderUserId?: string;
 }
 
+// Запись мгновенного показа ручной отправки (LS-1): реплика, отправленная человеком,
+// ещё не получившая исход хаба. Живёт вне items (ChatState.outbox): показ снимается
+// исход-результатом — started становится user_message в хвосте items тем же setState,
+// queued / queued-preempted / refused / транспортная ошибка — запись просто снимается.
+// Переход — по localId, не по тексту: две отправки одного текста в полёте — разные
+// записи, и ответ снимает свою. Не персистится: в PERSISTED_KINDS и историю не входит,
+// вкладку не покидает (перезагрузка страницы теряет слой — как всё живое состояние).
+export interface LocalSend {
+  // Клиентский id записи (счётчик модуля useSession): под ним исход снимает запись
+  localId: string;
+  text: string;
+  attachedPaths: string[];
+  mode: string | null;
+  // Единственное состояние шага LS-1: «отправляется». 'unconfirmed' (обрыв со спорным
+  // исходом и сверка с сервером) — предмет шага LS-2
+  state: 'sending';
+}
+
 // Команда композеру подставить прерванное сообщение (событие composer_restore).
 // seq монотонно растёт — два подряд одинаковых payload тоже должны срабатывать в эффекте.
 export interface ComposerRestore {
@@ -122,7 +147,7 @@ export interface ComposerRestore {
 }
 
 export function initialChatState(): ChatState {
-  return { items: [], isWaiting: false, rateLimits: {}, isCompacting: false, promptSuggestion: null, pending: [], composerRestore: null };
+  return { items: [], isWaiting: false, rateLimits: {}, isCompacting: false, promptSuggestion: null, pending: [], outbox: [], composerRestore: null };
 }
 
 // Гасит разовую команду composer_restore после того, как её отработали Composer (текст,

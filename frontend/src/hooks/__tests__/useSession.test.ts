@@ -2734,3 +2734,238 @@ describe('noteCompanionSwitchIn: разделитель и заморозка а
     chat.unmount();
   });
 });
+
+// ── LS-1: мгновенный показ ручной отправки — слой «Отправляется…» ──
+// Ручная отправка (send, auto=false) заводит запись ChatState.outbox СИНХРОННО с isWaiting,
+// до joinTracked; исход хаба заменяет показ: started — тем же setState снимает запись и
+// добавляет user_message в хвост items, остальные (queued, queued-preempted, refused,
+// catch) запись снимают. Переход — по localId, не по тексту. Запись не покидает вкладку
+// (вне items и PERSISTED_KINDS) и защищает ленту от выселения, пока висит.
+describe('useSession: мгновенный показ ручной отправки (LS-1)', () => {
+  type Outcome = 'started' | 'queued' | 'queued-preempted' | 'refused';
+
+  it('LS1-T1: запись «Отправляется…» видна до ответа sendMessage, в items реплики нет', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    const gate = deferred<Outcome>();
+    m.sendMessage.mockReturnValueOnce(gate.promise);
+    const p = chat.first.send('привет');
+    // Join успел, ответ sendMessage ещё в полёте: запись видна до ответа хаба.
+    // Синхронность («до joinTracked») — отдельный кейс LS1-T2
+    await flush();
+    const st = chat.render();
+    expect(st.outbox).toHaveLength(1);
+    expect(st.outbox[0]).toMatchObject({ text: 'привет', state: 'sending' });
+    expect(st.items.some(i => i.kind === 'user_message')).toBe(false);
+    expect(st.isWaiting).toBe(true); // композер заблокирован тем же setState
+
+    gate.resolve('started');
+    await p;
+    expect(chat.render().outbox).toHaveLength(0);
+    chat.unmount();
+  });
+
+  it('LS1-T2: задержка joinSession — показ до разрешения, после started один user_message и пустой слой', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    // Хаб подвешен: send записал слой, но до sendMessage ещё не дошёл
+    const joinGate = deferred<void>();
+    m.joinSession.mockReturnValueOnce(joinGate.promise);
+    const p = chat.first.send('привет');
+    await flush();
+    expect(chat.render().outbox).toHaveLength(1);
+    expect(chat.render().items.some(i => i.kind === 'user_message')).toBe(false);
+    expect(m.sendMessage).not.toHaveBeenCalled(); // до ответа хаба дело не дошло
+
+    joinGate.resolve();
+    await p;
+    const st = chat.render();
+    expect(st.outbox).toHaveLength(0);
+    expect(st.items.filter(i => i.kind === 'user_message')).toHaveLength(1);
+    expect(st.items.at(-1)).toMatchObject({ kind: 'user_message', text: 'привет' });
+    chat.unmount();
+  });
+
+  it('LS1-T3: started — один баллон с текстом и attachedPaths', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    await chat.first.send('делай', ['/p/shot.png']);
+    const st = chat.render();
+    expect(st.outbox).toHaveLength(0);
+    const balloons = st.items.filter(i => i.kind === 'user_message');
+    expect(balloons).toHaveLength(1);
+    expect(balloons[0]).toMatchObject({ kind: 'user_message', text: 'делай', attachedPaths: ['/p/shot.png'] });
+    chat.unmount();
+  });
+
+  it('LS1-T4: queued — pending_messages до ответа, после ответа слой пуст и одна карточка очереди', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    const gate = deferred<Outcome>();
+    m.sendMessage.mockReturnValueOnce(gate.promise);
+    const p = chat.first.send('делай');
+
+    // Сервер уже поставил реплику в очередь и разослал снимок — ДО возврата исход-результата
+    m.messageHandlers.forEach(h => h({
+      type: 'pending_messages', sessionId: sid,
+      items: [{ id: 'pm-1', text: 'делай', enqueuedAt: new Date().toISOString(), kind: 'user' }],
+    }));
+    expect(chat.render().pending).toHaveLength(1); // карточку дала очередь
+    expect(chat.render().outbox).toHaveLength(1);  // слой ещё на месте: исход не пришёл
+
+    gate.resolve('queued');
+    await p;
+    const st = chat.render();
+    expect(st.outbox).toHaveLength(0); // исход снял запись — двойного показа нет
+    expect(st.pending).toHaveLength(1); // показ реплики остаётся единственный — карточка очереди
+    chat.unmount();
+  });
+
+  it('LS1-T5: queued-preempted — слой пуст, отметка «Прервано» одна', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    m.sendMessage.mockResolvedValueOnce('queued-preempted');
+    await chat.first.send('делай, не спрашивай');
+    const st = chat.render();
+    expect(st.outbox).toHaveLength(0);
+    expect(st.items.filter(i => i.kind === 'interrupted')).toHaveLength(1);
+    chat.unmount();
+  });
+
+  it('LS1-T7: повтор одного текста — две записи в полёте, после started два баллона', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    const p1 = chat.first.send('делай');
+    const p2 = chat.first.send('делай');
+    // Две отправки — две РАЗНЫЕ записи (разные localId), даже при одинаковом тексте
+    const outbox = chat.render().outbox;
+    expect(outbox).toHaveLength(2);
+    expect(new Set(outbox.map(o => o.localId)).size).toBe(2);
+
+    await Promise.all([p1, p2]); // 'started' по умолчанию у обеих
+    const st = chat.render();
+    expect(st.outbox).toHaveLength(0);
+    expect(st.items.filter(i => i.kind === 'user_message' && i.text === 'делай')).toHaveLength(2);
+    chat.unmount();
+  });
+
+  it('LS1-T8: смена чата — запись не переносится в соседний, ответ приходит в свой', async () => {
+    const sidA = nextSid();
+    const sidB = nextSid();
+    const chatA = openChat(sidA);
+    await flush();
+
+    const gate = deferred<Outcome>();
+    m.sendMessage.mockReturnValueOnce(gate.promise);
+    const pA = chatA.first.send('привет');
+    expect(chatA.render().outbox).toHaveLength(1);
+
+    // Открыли соседний чат: его слой пуст — запись не «переехала» вместе с вкладкой
+    const chatB = openChat(sidB);
+    await flush();
+    expect(chatB.render().outbox).toHaveLength(0);
+
+    // Ответ приходит в свою сессию: запись A снята, баллон — в ленте A
+    gate.resolve('started');
+    await pA;
+    expect(chatA.render().outbox).toHaveLength(0);
+    expect(chatA.render().items.filter(i => i.kind === 'user_message')).toHaveLength(1);
+    expect(chatB.render().outbox).toHaveLength(0);
+    expect(chatB.render().items.some(i => i.kind === 'user_message')).toBe(false);
+    chatA.unmount();
+    chatB.unmount();
+  });
+
+  it('LS1-T9: auto=true — записи нет (инвариант: запись создаёт только send(auto=false))', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    await chat.first.send('авто-вход', [], undefined, { auto: true });
+    const st = chat.render();
+    expect(st.outbox).toHaveLength(0);
+    // И опережающего баллона по-прежнему нет: авто-ввод сервер сам рассылает user_message
+    expect(st.items.filter(i => i.kind === 'user_message')).toHaveLength(0);
+    chat.unmount();
+  });
+
+  it('LS1-T14: холодная лента с незавершённой отправкой не выселяется', async () => {
+    const { _store } = __test;
+    const sid = nextSid();
+    const MB = 1024 * 1024;
+    // Цель: холодная (без зрителя) живая лента с записью в outbox — send её не дождался
+    _store.set(sid, {
+      ...initialChatState(),
+      isJoined: true, isWaiting: true,
+      items: [{ kind: 'user_message', text: 'привет' }],
+      outbox: [{ localId: 'ls-999', text: 'привет', attachedPaths: [], mode: null, state: 'sending' }],
+      historyBytes: 1 * MB,
+    });
+    // Восемь холодных лент по 4 МиБ: весовой бюджет (24 МиБ) превышен — выселение идёт
+    for (let i = 0; i < 8; i++)
+      _store.set(`cold_ls1_${sid}_${i}`, { ...initialChatState(), historyBytes: 4 * MB });
+
+    // Триггер: открыть чат и тут же уйти — cleanup последнего зрителя зовёт evictColdSessions.
+    // Ушедший — «последняя покинутая» (свежайшая метка), его не трогает ни один предел
+    const trig = nextSid();
+    const chat = openChat(trig);
+    await flush();
+    chat.unmount();
+
+    // Цель — самая старая из холодных (метка 0, вставлена первой): выселение доходит до неё
+    const st = _store.get(sid);
+    expect(st, 'лента с отправкой выселена вовсе').toBeTruthy();
+    expect(st!.isShell, 'лента с отправкой сброшена до оболочки').toBeFalsy();
+    expect(st!.outbox).toHaveLength(1);
+    expect(st!.items).toHaveLength(1);
+
+    // Уборка следов теста из модульного стора
+    for (let i = 0; i < 8; i++) _store.delete(`cold_ls1_${sid}_${i}`);
+    _store.delete(sid);
+  });
+
+  // c2 (гонка): две отправки ОДНОГО текста в полёте, ответы в обратном порядке. Снятие
+  // записи идёт по localId — ответ снимает свою запись, чужую не трогает. Мутация «снимать
+  // по тексту» делает первый ответ красным ровно здесь: снялись бы обе записи.
+  it('LS1-T7R: две отправки одного текста в полёте — ответы в обратном порядке, исход по localId', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    const gateA = deferred<Outcome>();
+    const gateB = deferred<Outcome>();
+    m.sendMessage.mockImplementationOnce(() => gateA.promise).mockImplementationOnce(() => gateB.promise);
+    const pA = chat.first.send('делай');
+    const pB = chat.first.send('делай');
+    expect(chat.render().outbox).toHaveLength(2);
+    const firstId = chat.render().outbox[0]!.localId; // запись первой отправки
+
+    // Ответ ПЕРОЙ приходит первым (обратный порядок): снимает свою запись — первая остаётся
+    gateB.resolve('started');
+    await pB;
+    let st = chat.render();
+    expect(st.outbox).toHaveLength(1);
+    expect(st.outbox[0]!.localId, 'снята не своя запись').toBe(firstId);
+    expect(st.items.filter(i => i.kind === 'user_message')).toHaveLength(1);
+
+    // Ответ второй: слой пуст, в ленте два баллона
+    gateA.resolve('started');
+    await pA;
+    st = chat.render();
+    expect(st.outbox).toHaveLength(0);
+    expect(st.items.filter(i => i.kind === 'user_message' && i.text === 'делай')).toHaveLength(2);
+    chat.unmount();
+  });
+});

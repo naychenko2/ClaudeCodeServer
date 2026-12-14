@@ -8,7 +8,7 @@ import { applyHistoryReply, applyRenormalize, cursorQuery, earlierQuery, type Hi
 import { denialCodeOf, denialTextOf } from '../features/projects/members/participantGate';
 import { showToast } from '../lib/toast';
 import { getMeSnapshot } from '../lib/defaultPersona';
-import { applyServerMessage, serverHistoryNewer, resolveCardsFromHistory, adoptServerHistory, historyTurnFinished, initialChatState, consumeComposerRestore, teamImplementSnapshot, turnAlreadyEnded, type ChatState, type PendingChatMessage, type ComposerRestore } from '../lib/chatReducer';
+import { applyServerMessage, serverHistoryNewer, resolveCardsFromHistory, adoptServerHistory, historyTurnFinished, initialChatState, consumeComposerRestore, teamImplementSnapshot, turnAlreadyEnded, type ChatState, type PendingChatMessage, type ComposerRestore, type LocalSend } from '../lib/chatReducer';
 
 // --- Модульный персистентный стор ---
 // Состояние живёт на уровне модуля и переживает переключение между сессиями.
@@ -375,6 +375,10 @@ function evictColdSessions() {
     // ссылке и после снятия отбрасывается (инвариант «курсор ⇔ лента» разъехался бы на
     // время полёта). Следующая вычистка возьмёт её по новому кругу
     if (_earlierInFlight.has(sid)) continue;
+    // Лента с незавершённой отправкой (LS-1) не выселяется и не сбрасывается до «оболочки»:
+    // запись «Отправляется…» ещё не получила исход хаба, а выселение потеряло бы мгновенный
+    // показ без результата. Следующая вычистка возьмёт её после прихода исхода.
+    if (s.outbox.length > 0) continue;
     const live = s.isWaiting || s.isJoined;
     if (live && s.isShell) continue; // живая оболочка брать нечего: вес уже 0, лента уже снята
     if (live) {
@@ -480,6 +484,19 @@ function reconcile(sid: string) {
 // внутри этого окна описывает состояние ДО нашего хода, и понижающий статус (ход ещё не
 // стартовал) не должен гасить оптимистичный isWaiting и дёргать reloadHistory.
 const _sending = new Set<string>();
+
+// Счётчик id записей мгновенного показа (LS-1): localId уникален в пределах вкладки —
+// две отправки одного текста в полёте — РАЗНЫЕ записи, и исход снимает свою (переход
+// по localId, не по тексту).
+let _localSendSeq = 0;
+
+// Снимает запись «Отправляется…» по localId (LS-1). Записи нет (ответ после вытеснения
+// из стора) — подписчиков не будим: prev той же ссылкой.
+function dropLocalSend(sid: string, localId: string) {
+  setState(sid, prev => prev.outbox.some(o => o.localId === localId)
+    ? { ...prev, outbox: prev.outbox.filter(o => o.localId !== localId) }
+    : prev);
+}
 
 // Ход прерван сервером ради очереди (кнопка «Прервать и отправить» либо исход
 // 'queued-preempted'). Факт держим здесь, а НЕ только отметкой в ленте: лента переживает
@@ -897,7 +914,7 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
     };
   }, [sessionId, projectId, isGroup]);
 
-  const state = sessionId ? getState(sessionId) : { items: [] as ChatItem[], isWaiting: false, isJoined: false, isHistoryLoading: false, isEarlierLoading: false, rateLimits: {} as Record<string, RateLimitInfo>, isCompacting: false, compactNote: undefined as string | undefined, workLoop: undefined as WorkLoopState | undefined, teamImplement: undefined as TeamImplementState | undefined, teamPlanning: undefined as { startedAt: number; personaId?: string | null } | null | undefined, teamWavePulse: undefined as TeamWavePulse | undefined, promptSuggestion: null as string | null, pending: [] as PendingChatMessage[], composerRestore: null as ComposerRestore | null, historyBytes: 0 };
+  const state = sessionId ? getState(sessionId) : { items: [] as ChatItem[], isWaiting: false, isJoined: false, isHistoryLoading: false, isEarlierLoading: false, rateLimits: {} as Record<string, RateLimitInfo>, isCompacting: false, compactNote: undefined as string | undefined, workLoop: undefined as WorkLoopState | undefined, teamImplement: undefined as TeamImplementState | undefined, teamPlanning: undefined as { startedAt: number; personaId?: string | null } | null | undefined, teamWavePulse: undefined as TeamWavePulse | undefined, promptSuggestion: null as string | null, pending: [] as PendingChatMessage[], outbox: [] as LocalSend[], composerRestore: null as ComposerRestore | null, historyBytes: 0 };
   // Ранняя страница запросима (доработка A3): тот же признак, что earlierQuery(), — окно
   // не у начала И есть якорь для сверки fp. Без якоря (первый незавершённый ход на длинной
   // истории) просить нечем: «Показать ранее» не должна быть активной — её клик был бы
@@ -984,42 +1001,65 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
   const send = useCallback(async (text: string, attachedPaths: string[] = [], mode?: string, opts?: { auto?: boolean }) => {
     if (!sessionId) return;
     const auto = opts?.auto ?? false;
-    // Блокируем композер сразу (пошёл обмен с хабом), но баллон НЕ добавляем до исхода —
-    // «честная очередь»: если чат занят, сервер вернёт 'queued', сообщение встанет в видимую
-    // очередь (карточку даст снимок pending_messages), а доставленное вернётся user_message.
-    // Опережающий баллон при queued дал бы зависший дубль — гонка «отправил в момент
-    // завершения хода». promptSuggestion сбрасываем: обычный ход идёт в обход редьюсера.
+    // Мгновенный показ (LS-1): запись «Отправляется…» создаётся СИНХРОННО здесь — до
+    // joinTracked и до ответа хаба, тем же setState, что блокирует композер. Живёт вне
+    // items (ChatState.outbox): исход заменяет показ — 'started' тем же setState превращает
+    // запись в баллон в хвосте items, остальные ('queued', 'queued-preempted', 'refused',
+    // ошибка транспорта) запись просто снимают: 'queued' покажет карточку снимка
+    // pending_messages, отказ — серверная error (контракт b49bb364). Авто-отправки записи
+    // не получают: их ввод сервер сам рассылает user_message, а опережающий баллон при
+    // queued дал бы зависший дубль. promptSuggestion сбрасываем: обычный ход идёт в обход
+    // редьюсера.
+    const localId = auto ? '' : `ls-${++_localSendSeq}`;
     _sending.add(sessionId);
-    setState(sessionId, prev => ({ ...prev, isWaiting: true, promptSuggestion: null }));
+    setState(sessionId, prev => ({
+      ...prev,
+      isWaiting: true,
+      promptSuggestion: null,
+      ...(localId ? { outbox: [...prev.outbox, { localId, text, attachedPaths, mode: mode ?? null, state: 'sending' as const }] } : {}),
+    }));
     try {
       // Всегда подтверждаем членство в группе перед отправкой:
       // защита от потери группы при переподключении или переключении проекта
       await joinTracked(sessionId);
       const outcome = await sendMessage(sessionId, text, attachedPaths, mode, auto);
-      // 'started' — ход запущен: рисуем оптимистичный баллон (как раньше). Авто-ходы и
-      // чужой ручной ввод сервер рассылает user_message в session-группу (наше соединение
-      // исключено через GroupExcept), поэтому дублей здесь нет.
-      // 'queued' — баллон не нужен: карточку даст pending_messages, isWaiting удержит ход.
+      // 'started' — ход запущен: исход заменяет слой — запись снимается по localId (не по
+      // тексту: две отправки одного текста в полёте снимают каждую свою), и тем же setState
+      // баллон встаёт в хвост items (как рисовалось раньше). Авто-ходы и чужой ручной ввод
+      // сервер рассылает user_message в session-группу (наше соединение исключено через
+      // GroupExcept), поэтому дублей здесь нет.
       if (outcome === 'started' && !auto) {
-        setState(sessionId, prev => ({ ...prev, items: [...prev.items, { kind: 'user_message', text, attachedPaths, ts: Date.now() }] }));
+        setState(sessionId, prev => ({
+          ...prev,
+          outbox: prev.outbox.filter(o => o.localId !== localId),
+          items: [...prev.items, { kind: 'user_message', text, attachedPaths, ts: Date.now() }],
+        }));
       }
       // 'queued-preempted' — ради этого сообщения сервер прервал идущий ход (тот ждал ответа
       // человека либо шёл цикл «до готово»). Отмечаем прерывание, как по «Стоп»: убитый ход
       // пришлёт голый exited, и без отметки редьюсер счёл бы его аварией «AI завершился
-      // неожиданно». isWaiting держим — ход продолжится доставленным сообщением.
+      // неожиданно». isWaiting держим — ход продолжится доставленным сообщением. Запись
+      // слоя снимается тем же setState (по localId).
       if (outcome === 'queued-preempted') {
         _preempted.add(sessionId);
-        setState(sessionId, prev => turnAlreadyEnded(prev.items)
-          ? prev
-          : { ...prev, items: [...prev.items, { kind: 'interrupted', ts: Date.now() }] });
+        setState(sessionId, prev => {
+          const base = { ...prev, outbox: prev.outbox.filter(o => o.localId !== localId) };
+          return turnAlreadyEnded(prev.items)
+            ? base
+            : { ...base, items: [...prev.items, { kind: 'interrupted', ts: Date.now() }] };
+        });
+      } else if (!auto && outcome !== 'started') {
+        // 'queued' и 'refused' — запись снимается: карточку очереди даст снимок
+        // pending_messages, отказ нарисует серверная error. Своей ошибки здесь не
+        // добавляем — вторая точка правды об одном отказе (контракт b49bb364).
+        dropLocalSend(sessionId, localId);
       }
       // 'refused' — реплика отклонена ДО приёма в переписку (отказ сферы персоны, ход
       // детского чата не-владельцу): своего баллона нет — такой реплики нет ни в истории,
       // ни в live (ADR-041 И9′), и своей локальной error тоже нет: карточку отказа прислал
       // уже сам сервер событием error, и редьюсер на ней же снимает isWaiting. При порядке
       // «сначала error, потом ответ хаба» флаг снят до этой строки; при обратном — снимет
-      // он же. Дорисовать здесь баллон или ошибку — вторая точка правды об одном отказе
-      // (контракт b49bb364).
+      // он же.
     } catch (err) {
       // JoinSession мог упасть потому, что чат удалён на сервере или у нас нет к нему
       // доступа. Сырой текст HubException («Доступ запрещён» / «Чат не найден») в ленте
@@ -1035,9 +1075,13 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
         : isForbidden
         ? 'Нет доступа к чату.'
         : `Ошибка отправки: ${raw}`;
+      // Запись «Отправляется…» снимается вместе с ошибкой: обмен с хабом не состоялся,
+      // показывать отправку больше нечего (классификация «отказ/обрыв/unconfirmed» —
+      // предмет шага LS-2, здесь поведение как раньше: своя error-карточка).
       setState(sessionId, prev => ({
         ...prev,
         isWaiting: false,
+        outbox: prev.outbox.filter(o => o.localId !== localId),
         items: [...prev.items, {
           kind: 'error' as const,
           text,
@@ -1283,7 +1327,7 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
     sendSetMode(sessionId, mode).catch(() => {});
   }, [sessionId]);
 
-  return { items: state.items, isWaiting: state.isWaiting, isJoined: state.isJoined, isHistoryLoading: state.isHistoryLoading, isEarlierLoading: state.isEarlierLoading === true, earlierRequestable, rateLimits: state.rateLimits, isCompacting: state.isCompacting, compactNote: state.compactNote, liveContextTokens: state.liveContextTokens, workLoop: state.workLoop, teamImplement: state.teamImplement, teamPlanning: state.teamPlanning, teamWavePulse: state.teamWavePulse, promptSuggestion: state.promptSuggestion, pending: state.pending, composerRestore: state.composerRestore, consumeRestore, send, allowPermission, denyPermission, allowAlways, answerQuestion, respondPlan, respondTeamPlan, respondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, changeMode, cancelPending, preemptForPending, loadEarlier };
+  return { items: state.items, isWaiting: state.isWaiting, isJoined: state.isJoined, isHistoryLoading: state.isHistoryLoading, isEarlierLoading: state.isEarlierLoading === true, earlierRequestable, rateLimits: state.rateLimits, isCompacting: state.isCompacting, compactNote: state.compactNote, liveContextTokens: state.liveContextTokens, workLoop: state.workLoop, teamImplement: state.teamImplement, teamPlanning: state.teamPlanning, teamWavePulse: state.teamWavePulse, promptSuggestion: state.promptSuggestion, pending: state.pending, outbox: state.outbox, composerRestore: state.composerRestore, consumeRestore, send, allowPermission, denyPermission, allowAlways, answerQuestion, respondPlan, respondTeamPlan, respondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, changeMode, cancelPending, preemptForPending, loadEarlier };
 }
 
 // Экспорт для тестов: доступ к модульному стору и константам

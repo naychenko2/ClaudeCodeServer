@@ -622,18 +622,24 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
   // (#/specialties/{roleKey}), заводить под панель отдельный сегмент — правка
   // реестра маршрутов хаба; окно ≥900 в постановке разрешено и уже используется
   // студией персон («Команда → Процессы фичи», Modal 1080 — сохранён).
-  const titleRow = (
+  // Финал Н1 (вердикт 1cf94d0d): на мобиле заголовок здесь НЕ рисуется —
+  // его несёт шапка хаба (MobileToolbarHeader); строка нужна мобиле только
+  // админу (кнопка), у не-админа она была бы пустой — не рисуем полосу
+  // с bgCard и рамкой без содержимого.
+  const titleRow = (isMobile && !isAdmin) ? null : (
     <div style={{
       flexShrink: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: SP.sm,
       padding: isMobile ? `${SP.sm}px ${SP.md}px` : `${SP.sm}px ${SP.lg}px`,
       background: C.bgCard, borderBottom: `1px solid ${C.borderLight}`,
     }}>
-      <span style={{
-        fontFamily: FONT.serif, fontWeight: 600,
-        fontSize: isMobile ? FS.lg : FS.xl, color: C.textHeading,
-      }}>
-        Специальности
-      </span>
+      {!isMobile && (
+        <span style={{
+          fontFamily: FONT.serif, fontWeight: 600,
+          fontSize: FS.xl, color: C.textHeading,
+        }}>
+          Специальности
+        </span>
+      )}
       {isAdmin && (
         <Button
           variant="ghostFilled" size="sm" dataTestId="studio-workflows-button"

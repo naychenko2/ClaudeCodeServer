@@ -9,7 +9,9 @@
 // — HIDDEN_KEYS не скрывает «Не задана» → кейс каталога падает;
 // — фильтр/поиск игнорируются → кейсы фильтрации падают;
 // — камера рисуется не-админу → кейс прав падает (и это дыра, не косметика);
-// — ящик не закрывается после выбора → кейс мобильной раскладки падает.
+// — ящик не закрывается после выбора → кейс мобильной раскладки падает;
+// — заголовок возвращается в titleRow на мобиле → падает кейс шапки про
+//  единственный заголовок (Н1, вердикт 1cf94d0d).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
 
@@ -506,5 +508,27 @@ describe('SpecialtiesStudioPage · шапка: «Процессы фичи»', (
     expect(btn, 'на мобиле кнопки «Процессы фичи» нет').toBeTruthy();
     await click(btn!);
     expect(collect('admin-panel-stub', bodyRoot())).toHaveLength(1);
+  });
+
+  // Финал Н1 (вердикт 1cf94d0d): на мобиле заголовок «Специальности» в строке
+  // студии дублировал шапку хаба (MobileToolbarHeader несёт то же слово).
+  // Точный текст «Специальности» в мобильном старте — подпись-карман
+  // (имя области, дефолт «Специальности»); заголовок titleRow был вторым.
+  // У не-админа строка не рисуется вовсе — счётчик тот же, кнопки нет.
+  it('мобильная ветка: заголовок «Специальности» рисуется один раз — без дубля в строке шапки', async () => {
+    uiRef.isMobile = true;
+    vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
+    const sheetTitles = (c: WalkNode) =>
+      textNodes(c as never).filter(t => t.trim() === 'Специальности').length;
+    const { container } = await mountPage();
+    expect(sheetTitles(container), 'заголовок продублирован в строке шапки (Н1)').toBe(1);
+
+    uiRef.role = 'user';
+    const second = await mountPage();
+    expect(sheetTitles(second.container), 'у не-админа строка исчезла, карман на месте').toBe(1);
+    expect(
+      findNodeByAttr(second.container as never, 'data-testid', 'studio-workflows-button'),
+      'кнопка видна не-админу',
+    ).toBeNull();
   });
 });

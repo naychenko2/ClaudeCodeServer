@@ -170,6 +170,30 @@ public sealed class SplitHostManagerTests
     }
 
     [Fact]
+    public void РазборТома_ОбвязкаРазбираетКакПродакшен()
+    {
+        // Кан.7 RP-2A1e: обвязка зовёт разбор продакшена (SplitMountPolicy.TryParseVolumeHost/
+        // Tail), а не свою эвристику. Трудные формы прежде разбирались LastIndexOf(":/") и
+        // расходились: «a:/x:ro» эвристика резала на «a» + «/x» и теряла отказ, а продакшен
+        // читает эту строку как диск-префикс «a:/x» с хвостом «ro» — контейнерного пути нет.
+
+        // Диск-префикс с режимом без контейнерного пути — отказ продакшена, а не тихий маунт:
+        // границей становится «:» перед режимом, хвост «ro» не абсолютен («a:/x:ro»).
+        var act = () => SplitArgs.Volumes(["-v", "a:/x:ro"]);
+        act.Should().Throw<InvalidOperationException>()
+            .WithMessage("*контейнерный путь «ro»*",
+                "границу держит первое двоеточие после диск-префикса — как в политике");
+
+        // Двоеточие внутри хостовой части: граница — ПЕРВОЕ двоеточие после диск-префикса,
+        // поэтому хвост «b:/work:ro» не контейнерный путь — отказ fail-closed, а не разбор
+        // по последнему «:/» (кан.4 RP-2A1e). Обвязка обязана дать тот же отказ.
+        var act2 = () => SplitArgs.Volumes(["-v", @"C:\stand\a:b:/work:ro"]);
+        act2.Should().Throw<InvalidOperationException>()
+            .WithMessage("*контейнерный путь «b:/work»*",
+                "внутри токена не режем: граница хоста/контейнера — первое двоеточие после диск-префикса");
+    }
+
+    [Fact]
     public void ВнутреннийClaude_ИзКопииСтенда()
     {
         // У9: внутренняя роль исполняет сверенную по SHA-256 копию бинарника из корня стенда,
@@ -191,6 +215,39 @@ public sealed class SplitHostManagerTests
             "исполняется копия бинарника, примонтированная к /opt/claude, а не бинарник образа из PATH");
         exec.Skip(container + 2).Should().Equal(ReferenceArgs,
             "аргументы хода идут после пути бинарника");
+    }
+
+    [Fact]
+    public async Task ВнутреннийClaude_ArgvДоставленВStartInner()
+    {
+        // Кан.6 RP-2A1e: утверждение собранного argv не доказывало, что до StartInnerAsync
+        // (SplitHostManager.cs:653 → :665 → :433) дошёл именно он — фейковая фабрика молча
+        // принимала любой набор. Здесь argv пишет сама фабрика, а ожидание строится из данных
+        // запроса (окружение хода, имя контейнера, ReferenceArgs), а не из BuildInnerExecArgs:
+        // сдвиг argv на элемент по пути доставки красит этот тест.
+        using var stand = new SplitHostTestStand();
+        var innerFactory = new FakeSplitInnerFactory();
+        var manager = new SplitHostManager(
+            Options(stand), new FakeSplitDocker(), innerFactory, new FakePeerReader(OwnerPeer()));
+        var request = Request();
+
+        await using var session = await manager.StartAsync(request);
+
+        var plan = manager.ActivePlan(session.SessionKey)!;
+        var delivered = innerFactory.StartedArgs.Should().ContainSingle(
+            "внутренний процесс пары поднимается ровно один раз").Subject;
+
+        var expected = new List<string> { "exec", "-i", "-w", SplitMountPolicy.ProfileContainerPath };
+        foreach (var (key, value) in SplitLaunchPolicy.BuildEnv(Env()))
+            expected.AddRange(["-e", $"{key}={value}"]);
+        expected.Add(plan.InnerName);
+        expected.Add("/opt/claude");
+        expected.AddRange(ReferenceArgs);
+
+        delivered.Should().Equal(expected,
+            "в StartInnerAsync ушёл ровно собранный argv exec: исполняется копия бинарника из корня стенда (/opt/claude), а не «claude» из PATH образа");
+        delivered.Should().Equal(manager.BuildInnerExecArgs(plan, request.Launch),
+            "доставка не пересобирает argv: точка сборки одна (BuildInnerExecArgs)");
     }
 
     [Fact]
@@ -655,19 +712,15 @@ internal static class SplitArgs
 
     private static SplitMount ParseVolume(string spec)
     {
-        var readOnly = false;
-        var body = spec;
-        var modeColon = body.LastIndexOf(':');
-        if (modeColon >= 0 && body[(modeColon + 1)..] is "ro" or "rw")
-        {
-            readOnly = body[(modeColon + 1)..] == "ro";
-            body = body[..modeColon];
-        }
-
-        // Контейнерный путь абсолютен и идёт после «:»; отделитель ищем последним, чтобы
-        // диск-префикс Windows («C:/…») в хостовой части не был принят за границу.
-        var separator = body.LastIndexOf(":/", StringComparison.Ordinal);
-        return new SplitMount(body[..separator], body[(separator + 1)..], readOnly);
+        // Разбор — тот же, что в продакшене (SplitMountPolicy.TryParseVolumeHost/Tail), а не
+        // своя эвристика: обвязка сверяет маунты другим разбором — это и было расхождением
+        // кан.7 RP-2A1e (LastIndexOf(":/") против первого двоеточия после диск-префикса).
+        // Спецификаторы здесь собираются менеджером, поэтому отказ разбора — ошибка обвязки.
+        if (SplitMountPolicy.TryParseVolumeHost(spec, out var host, out var tail) is { } hostRefusal)
+            throw new InvalidOperationException($"тестовый разбор тома: {hostRefusal}");
+        if (SplitMountPolicy.TryParseVolumeTail(spec, tail, out var containerPath, out var readOnly) is { } tailRefusal)
+            throw new InvalidOperationException($"тестовый разбор тома: {tailRefusal}");
+        return new SplitMount(host, containerPath, readOnly);
     }
 }
 
@@ -782,6 +835,9 @@ internal sealed class FakeSplitInnerFactory : ISplitInnerProcessFactory
 {
     public List<FakeSplitInnerProcess> Processes { get; } = [];
 
+    /// <summary>Argv, дошедший до <see cref="StartAsync"/>: снимок на каждый запуск.</summary>
+    public List<IReadOnlyList<string>> StartedArgs { get; } = [];
+
     public TimeSpan? StartDelay { get; set; }
 
     public int AliveCount
@@ -793,7 +849,13 @@ internal sealed class FakeSplitInnerFactory : ISplitInnerProcessFactory
     {
         if (StartDelay is { } delay) await Task.Delay(delay, cancellationToken);
         var process = new FakeSplitInnerProcess();
-        lock (Processes) Processes.Add(process);
+        lock (Processes)
+        {
+            // Доставленный argv пишется снимком: тест утверждает его ПОСЛЕ запуска
+            // (RP-2A1e канд.6) — пересборка рядом с утверждением того не докажет.
+            StartedArgs.Add(args.ToArray());
+            Processes.Add(process);
+        }
         return process;
     }
 }

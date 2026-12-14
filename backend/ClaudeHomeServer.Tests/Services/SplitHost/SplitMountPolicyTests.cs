@@ -370,6 +370,25 @@ public sealed class SplitMountPolicyTests
     }
 
     [Fact]
+    public void ДискПрефиксБезКонтейнернойЧасти_ОтказПоФорме()
+    {
+        // RP-2A1e канд.3: «C:\stand» и «C:/x» — диск-префиксные хостовые пути без контейнерной
+        // части. Прежний отказ называл причину «форма относительных путей» — неверно: у такой
+        // строки нет границы host/container, потому что для неё нужно второе двоеточие.
+        // Отказ обязан назвать именно это, а не относительную форму (последствие — текст
+        // отказа и журнал). Форма «a:/x» (RP-1t п.8) не ослаблена: отказ остаётся, а текст
+        // называет обе возможные причины — по строке эти две формы неразличимы.
+        foreach (var spec in new[] { @"C:\stand", @"C:/x" })
+        {
+            var refusal = SplitMountPolicy.CheckDockerArgs(["-v", spec], SplitHostRole.Inner, WinCtx, Owner);
+            refusal.Should().NotBeNull($"«{spec}» без второго двоеточия — отказ (У9)");
+            refusal.Should().Contain("контейнерной части",
+                "причина для диск-префикса — нет контейнерной части, а не относительная форма");
+            refusal.Should().Contain(spec, "отказ повторяет полученный спецификатор");
+        }
+    }
+
+    [Fact]
     public void ДискПрефиксWindows_ШтатныйТом()
     {
         // bd2ce99b п.9: на Windows любой штатный том строится от хостового пути с
@@ -401,6 +420,53 @@ public sealed class SplitMountPolicyTests
         SplitMountPolicy.CheckDockerArgs(
                 ["-v", @"D:\stand\projects\chat-1:/work"], SplitHostRole.Outer, WinCtx, Owner)
             .Should().NotBeNull("другой диск — не корень стенда (У9)");
+    }
+
+    [Fact]
+    public void РегистрДиска_ОднаКаноническаяФорма()
+    {
+        // Кан.5 RP-2A1e: сверки корня (CheckMountPath) и таблицы (VolumeRefusalOf) — Ordinal,
+        // а буква диска на Windows регистронезависима. Конвенция: политика лексическая и сравнивает строки как
+        // есть, а ОДНУ форму строк поставляет менеджер пары — корень контекста и хостовые пути
+        // маунтов идут из его канонизации (BuildPlan: RealPath → SafePath.Canonical,
+        // CheckedMounts: CanonicalMount), поэтому внутри плана регистр не расходится и ложного
+        // «вне корня стенда» на живом Windows нет. Тест закрепляет обе половины конвенции.
+
+        // (1) Стенд, у которого буква диска в нижнем регистре ВО ВСЕХ путях (одна форма —
+        // как после канонизации из одного источника): тома обеих ролей штатные.
+        var lower = new SplitMountContext(
+            @"c:\stand",
+            @"c:\stand\profiles",
+            @"c:\stand\projects\chat-1",
+            @"c:\stand\sockets\owner\s-abc123def456",
+            @"c:\stand\bin\claude",
+            @"c:\stand\bin\split-claude-stub.mjs",
+            @"c:\stand\config\opencode");
+        foreach (var role in Roles)
+            foreach (var mount in SplitMountPolicy.AllowedMounts(role, lower, Owner))
+                SplitMountPolicy.CheckDockerArgs(
+                        ["-v", $"{mount.HostPath}:{mount.ContainerPath}{(mount.ReadOnly ? ":ro" : "")}"],
+                        role, lower, Owner)
+                    .Should().BeNull($"стенд целиком в одном регистре диска — том {mount.ContainerPath} роли {role} из таблицы");
+
+        // Разделители на проверку пути не влияют: Split режет по «/» и «\», сегменты те же.
+        // Сверка с таблицей остаётся посимвольной — одну форму разделителей даёт менеджер
+        // (Path.Combine), поэтому здесь проверяется именно путь, а не равенство спецификатора.
+        SplitMountPolicy.CheckMount(
+                new SplitMount(@"C:\stand/projects\chat-1", "/work", false), SplitHostRole.Outer, WinCtx, Owner)
+            .Should().BeNull("обратные/смешанные разделители не меняют сегменты пути внутри корня стенда");
+        SplitMountPolicy.CheckMount(
+                new SplitMount("C:/stand/projects/chat-1", "/work", false), SplitHostRole.Outer, WinCtx, Owner)
+            .Should().BeNull("прямые разделители — те же сегменты внутри корня стенда");
+
+        // (2) Сырая строка с ДРУГИМ регистром корня политикой отвергается — и это ровно тот
+        // вход, который согласованность канонизации до политики не пропускает: и корень, и
+        // маунт приходят из одной канонической формы (см. комментарий IsFullyQualifiedHostPath).
+        // Отказ, а не приём: сверка остаётся лексической и регистрозависимой.
+        var mismatch = SplitMountPolicy.CheckDockerArgs(
+            ["-v", @"c:\stand\projects\chat-1:/work"], SplitHostRole.Outer, WinCtx, Owner);
+        mismatch.Should().NotBeNull("сверка корня лексическая: другая форма строки — отказ");
+        mismatch.Should().Contain("вне корня стенда", "причина отказа — несовпадение строки корня, а не форма тома");
     }
 
     [Fact]

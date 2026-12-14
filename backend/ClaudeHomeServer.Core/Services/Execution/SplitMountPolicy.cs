@@ -191,52 +191,22 @@ public static class SplitMountPolicy
     // Затем том сверяется с таблицей роли (OC-2A1): том сверх таблицы — отказ ДО docker run,
     // поэтому набор томов менеджера — ровно AllowedMounts(role, ctx, ownerId). Контейнерный
     // путь и режим нужны именно для этой сверки (раньше они не разбирались как мёртвые).
+    // Порядок проверок (форма → хост → хвост → таблица) задаёт и то, какой текст отказа
+    // увидит человек при двух ошибках сразу; сам разбор формы вынесен в
+    // TryParseVolumeHost/TryParseVolumeTail — их же зовёт тестовая обвязка (RP-2A1e канд.7).
     private static string? VolumeRefusalOf(string spec, SplitHostRole role, SplitMountContext ctx, string ownerId)
     {
         if (spec.Contains(DockerSocketPath, StringComparison.Ordinal))
             return $"Сокет движка контейнеров ({DockerSocketPath}) не монтируется ни одной роли (У9)";
 
-        // Разделитель host/container — двоеточие ПОСЛЕ диск-префикса Windows, если он есть
-        // (bd2ce99b п.9): «C:\stand\proj:/work» отдаёт хосту «C:\stand\proj», а не «C».
-        // Диск-префиксом считается только «X:\» или «X:/» и только при наличии второго
-        // двоеточия: у относительного вида «a:/x» его нет, и он остаётся прежним отказом
-        // «хост-часть не абсолютна» (RP-1t п.8) — разбор не смягчает эту форму.
-        var colon = spec.IndexOf(':');
-        if (IsWindowsDriveRooted(spec))
-        {
-            var next = spec.IndexOf(':', 2);
-            if (next > 0) colon = next;
-        }
-        if (colon <= 0)
-            return $"Спецификатор тома «{spec}» неразбираем: нужен вид host:container[:ro]";
+        if (TryParseVolumeHost(spec, out var host, out var tail) is { } formRefusal)
+            return formRefusal;
 
-        // Одна буква перед первым двоеточием без диск-префикса — хост-часть не абсолютна:
-        // сюда доходит относительный вид «a:/x» (RP-1t п.8: диск-префиксом он не называется,
-        // второго двоеточия у него нет). Windows-путь с диск-префиксом сюда не попадает:
-        // его разделитель найден выше. Хостовые пути пары абсолютные и лежат внутри корня
-        // стенда — относительная форма запрещена
-        if (colon == 1 && char.IsAsciiLetter(spec[0]))
-            return $"Спецификатор тома «{spec}»: хост-часть «{spec[0]}» перед первым двоеточием не абсолютна — форма относительных путей («a:/x») запрещена: хостовый путь пары абсолютный внутри корня стенда (У9)";
-
-        var host = spec[..colon];
         if (CheckMountPath(host, role, ctx, ownerId) is { } pathRefusal)
             return pathRefusal;
 
-        // Хвост «container[:ro|:rw]»: контейнерный путь обязателен и абсолютен, режим —
-        // «ro», «rw» или отсутствует (тогда rw). Иное — отказ, а не тихое приведение.
-        var tail = spec[(colon + 1)..];
-        var readOnly = false;
-        var modeColon = tail.LastIndexOf(':');
-        if (modeColon >= 0)
-        {
-            var mode = tail[(modeColon + 1)..];
-            tail = tail[..modeColon];
-            if (mode == "ro") readOnly = true;
-            else if (mode != "rw")
-                return $"Спецификатор тома «{spec}»: режим «{mode}» не «ro» и не «rw» — набор томов пары только из таблицы (OC-2A1)";
-        }
-        if (!tail.StartsWith('/'))
-            return $"Спецификатор тома «{spec}»: контейнерный путь «{tail}» должен быть абсолютным";
+        if (TryParseVolumeTail(spec, tail, out var containerPath, out var readOnly) is { } tailRefusal)
+            return tailRefusal;
 
         IReadOnlyList<SplitMount> table;
         try
@@ -252,11 +222,73 @@ public static class SplitMountPolicy
 
         if (table.Any(m =>
                 string.Equals(m.HostPath, host, StringComparison.Ordinal) &&
-                string.Equals(m.ContainerPath, tail, StringComparison.Ordinal) &&
+                string.Equals(m.ContainerPath, containerPath, StringComparison.Ordinal) &&
                 m.ReadOnly == readOnly))
             return null;
 
         return $"Том «{spec}» не из таблицы роли {role} (OC-2A1): набор томов пары — ровно SplitMountPolicy.AllowedMounts, лишний том запрещён (У5/У9)";
+    }
+
+    /// <summary>
+    /// Разбор начала спецификатора тома: где кончается хостовая часть (<paramref name="host"/>)
+    /// и с чего начинается хвост «container[:ro|:rw]» (<paramref name="tail"/>). null — форма
+    /// принята, иначе — текст отказа. Единственная точка этой арифметики: сверка томов в тестах
+    /// ходит сюда же, а не своей эвристикой (RP-2A1e канд.7 — тестовая LastIndexOf(":/")
+    /// расходилась с продакшеном на «a:/x:ro» и на хосте с «:» внутри).
+    /// </summary>
+    internal static string? TryParseVolumeHost(string spec, out string host, out string tail)
+    {
+        host = "";
+        tail = "";
+
+        // Разделитель host/container — двоеточие ПОСЛЕ диск-префикса Windows, если он есть
+        // (bd2ce99b п.9): «C:\stand\proj:/work» отдаёт хосту «C:\stand\proj», а не «C».
+        // Диск-префикс — только «X:\»/«X:/»: у относительного вида «a:/x» его нет (RP-1t п.8).
+        var colon = spec.IndexOf(':');
+        if (IsWindowsDriveRooted(spec))
+        {
+            var next = spec.IndexOf(':', 2);
+            if (next > 0) colon = next;
+        }
+        if (colon <= 0)
+            return $"Спецификатор тома «{spec}» неразбираем: нужен вид host:container[:ro]";
+
+        // Одно двоеточие — граница host/container не определена, и по строке эти две формы
+        // неразличимы: «C:\stand» — диск-префикс Windows без контейнерной части (RP-2A1e
+        // канд.3: раньше отказ называл её «относительной формой», и причина была неверной),
+        // «a:/x» — относительная хост-часть, у которой второе двоеточие отсутствует
+        // (RP-1t п.8). Отказ называет обе возможные причины, а не выдаёт одну за другую.
+        if (colon == 1 && char.IsAsciiLetter(spec[0]))
+            return $"Спецификатор тома «{spec}» неразбираем: одного двоеточия мало для вида host:container[:ro]. Если это диск-префикс Windows — контейнерной части нет («C:\\stand»); если это граница host/container — хост-часть не абсолютна, и такая форма относительных путей («a:/x») запрещена: хостовый путь пары абсолютный внутри корня стенда (У9)";
+
+        host = spec[..colon];
+        tail = spec[(colon + 1)..];
+        return null;
+    }
+
+    /// <summary>
+    /// Разбор хвоста тома после хостовой части: контейнерный путь обязателен и абсолютен,
+    /// режим — «ro», «rw» или отсутствует (тогда rw). Иное — отказ, а не тихое приведение.
+    /// null — хвост принят. Общая точка разбора с тестовой обвязкой (RP-2A1e канд.7).
+    /// </summary>
+    internal static string? TryParseVolumeTail(string spec, string tail, out string containerPath, out bool readOnly)
+    {
+        containerPath = "";
+        readOnly = false;
+        var modeColon = tail.LastIndexOf(':');
+        if (modeColon >= 0)
+        {
+            var mode = tail[(modeColon + 1)..];
+            tail = tail[..modeColon];
+            if (mode == "ro") readOnly = true;
+            else if (mode != "rw")
+                return $"Спецификатор тома «{spec}»: режим «{mode}» не «ro» и не «rw» — набор томов пары только из таблицы (OC-2A1)";
+        }
+        if (!tail.StartsWith('/'))
+            return $"Спецификатор тома «{spec}»: контейнерный путь «{tail}» должен быть абсолютным";
+
+        containerPath = tail;
+        return null;
     }
 
     /// <summary>
@@ -375,7 +407,11 @@ public static class SplitMountPolicy
     // политика сверяет чужие хостовые строки и не должна зависеть от ОС раннера (bd2ce99b п.9:
     // на Windows любой штатный том строился от пути с диск-префиксом и получал ложный отказ,
     // Linux-CI молчал). Ложного принятия нет: путь по-прежнему обязан лежать СТРОГО внутри
-    // корня стенда, а сегмент «C:» не совпадёт с корнем иной формы.
+    // корня стенда, а сегмент «C:» не совпадёт с корнем иной формы. Регистр буквы диска
+    // сравнение различает (сверки корня и таблицы — Ordinal): в живом прогоне ложного отказа
+    // нет, потому что и корень контекста, и хостовые пути маунтов собирает менеджер пары из
+    // ОДНОЙ канонизации (BuildPlan: RealPath, CheckedMounts: CanonicalMount) — форму совпадения
+    // закрепляет SplitMountPolicyTests.РегистрДиска_ОднаКаноническаяФорма (RP-2A1e канд.5).
     private static bool IsFullyQualifiedHostPath(string path) =>
         Path.IsPathFullyQualified(path) || IsWindowsDriveRooted(path);
 

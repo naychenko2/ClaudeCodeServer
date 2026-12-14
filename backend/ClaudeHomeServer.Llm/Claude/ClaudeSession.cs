@@ -5342,7 +5342,15 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
             var sub = _subscriptionPool.All.FirstOrDefault(s => s.Key == Info.Provider);
             if (sub?.Enabled == true)
             {
-                var oauthEnv = _providers?.BuildOAuthCliEnv(sub.Key, sub.OAuthToken, sub.ApiKey, EffectiveModel);
+                // Маршрут (SUB-2KEY): OAuth-маршрут, либо API — основной ApiKey записи
+                // «только API» и резервный FallbackApiKey, когда OAuth-маршрут недоступен.
+                // ResolveAuth вернёт null, когда запись не может обслужить ход ни одним
+                // маршрутом — env тогда не накладывается (ход отработает штатный отказ
+                // оркестрации фолбэка, а не тихую подмену креденшалов).
+                var auth = _subscriptionPool.ResolveAuth(sub.Key);
+                var oauthEnv = auth is not null
+                    ? _providers?.BuildOAuthCliEnv(sub.Key, auth.OAuthToken, auth.ApiKey, EffectiveModel)
+                    : null;
                 if (oauthEnv is not null)
                     foreach (var (k, v) in oauthEnv)
                         envOverrides[k] = v;
@@ -5378,9 +5386,15 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                 // записи (setup-token → CLAUDE_CODE_OAUTH_TOKEN, API-ключ → ANTHROPIC_*). Профиль —
                 // изолированный «sub-{key}»: у песочницы-ребёнка RewriteProfileEnv переписывает его
                 // на профиль ребёнка ({ProfilesHostDir}/{childId}/…), хостовая учётка до хода не доезжает.
-                var childEnv = _providers?.BuildOAuthCliEnv(childRoute.Pool!.Key, childRoute.Pool.OAuthToken,
-                    childRoute.Pool.ApiKey, EffectiveModel)
-                    ?? throw new ChildRouteRefusedException(ChildRoute.RefusedTextNoGuardians);
+                // Маршрут (SUB-2KEY) резолвится так же, как у родителя: когда OAuth-маршрут
+                // записи предмета мёртв, урок идёт по резервному API-ключу в том же профиле.
+                var childPool = childRoute.Pool!;
+                var childAuth = _subscriptionPool?.ResolveAuth(childPool.Key);
+                var childEnv = childAuth is not null
+                    ? _providers?.BuildOAuthCliEnv(childPool.Key, childAuth.OAuthToken,
+                        childAuth.ApiKey, EffectiveModel)
+                    : null;
+                if (childEnv is null) throw new ChildRouteRefusedException(ChildRoute.RefusedTextNoGuardians);
                 foreach (var (k, v) in childEnv)
                     envOverrides[k] = v;
             }

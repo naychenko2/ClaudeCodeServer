@@ -306,6 +306,20 @@ export function subscriptionPills(sub: SubscriptionUsage): PillSpec[] {
   if (sub.tier) pills.push({ label: `Тариф: ${sub.tier}`, tone: 'plain' });
   const limits = limitsLabel(sub);
   if (limits) pills.push({ label: limits, tone: 'plain' });
+  // Маршруты аутентификации (SUB-2KEY, требование A9): по какому маршруту идёт ход
+  // сейчас и состояние резервного API-маршрута. Поля приходят только с нового бэка —
+  // у старых снимков (undefined) пилюль нет, карточка не врёт.
+  if (sub.authRoute === 'api') {
+    pills.push({
+      label: sub.apiRouteDown ? 'Маршрут: API-ключ недоступен' : 'Ход идёт по API-ключу (резерв)',
+      tone: sub.apiRouteDown ? 'warn' : 'info',
+    });
+  } else if (sub.authRoute === null && sub.hasFallbackApiKey) {
+    // Оба маршрута записи мертвы: OAuth-окно/токен и API-ключ
+    pills.push({ label: 'Оба маршрута недоступны', tone: 'danger' });
+  } else if (sub.hasFallbackApiKey) {
+    pills.push({ label: 'Резерв: API-ключ', tone: 'plain' });
+  }
   return pills;
 }
 

@@ -36,6 +36,22 @@ public sealed class SubscriptionLimitRecorder(
         activity?.Touch(subscriptionKey);
         if (subscriptionKey is null) return LimitRecordOutcome.Recorded;
 
+        // SUB-2KEY: ход идёт РЕЗЕРВНЫМ API-ключом записи (OAuth-маршрут мёртв, FallbackApiKey
+        // жив). Событие пришло от API-эндпоинта, а не из подписочного окна: состояние
+        // OAuth-маршрута не трогаем — rejected API-окна ложно забанил бы подписку, а
+        // allowed самолечением снял бы ещё не истёкшее исчерпание окна. Доказательство
+        // живости ключа (запрос дошёл до эндпоинта и авторизовался) снимает auth-пометку
+        // API-маршрута.
+        if (pool.IsFallbackApiRoute(subscriptionKey))
+        {
+            if (pool.IsApiAuthDead(subscriptionKey))
+            {
+                pool.ClearApiAuthDead(subscriptionKey);
+                Console.WriteLine($"[SubscriptionLimits] API-ключ подписки «{subscriptionKey}» отвечает ({context}) — снята auth-пометка API-маршрута");
+            }
+            return LimitRecordOutcome.Recorded;
+        }
+
         // P31: событие лимита от подписки — доказательство аутентификации (до лимитов запрос
         // не дошёл бы). Снимаем auth-dead независимо от окна и исчерпания: иначе транзитный 401 +
         // перевход (claude setup-token) выключали подписку до рестарта процесса, хотя токен уже

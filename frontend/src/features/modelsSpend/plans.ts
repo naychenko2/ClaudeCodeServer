@@ -912,10 +912,12 @@ export function planUpsertBody(
     limitStartDate: null,
     // Ноль отличается от пустого поля: parseNum('0') = 0 идёт как значение.
     // Дата фиксации — явное поле волны 2 (оба пустые либо заполнены вместе, validate);
-    // untouched сохранённого ручного — его дата, не сегодняшняя
-    remaining: isQuotaUnit ? null : rem,
-    remainingAsOf: isQuotaUnit ? null
-      : rem === null ? null
+    // untouched сохранённого ручного — его дата, не сегодняшняя.
+    // Остаток едет и у квотной записи (SUB-2KEY §C): у подписки «остаток кредитов» —
+    // ручной снимок API-кредитов, бэкенд пробрасывает его в карточку (ProviderPlanService.
+    // WithQuota); лимита за период у квоты по-прежнему нет.
+    remaining: rem,
+    remainingAsOf: rem === null ? null
       : untouched ? editing!.remainingAsOf ?? null
       : draft.remainingDate || fmtDay(today),
     autoRenew: draft.autoRenew,

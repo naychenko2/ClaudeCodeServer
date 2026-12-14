@@ -107,6 +107,29 @@ describe('подписка: без плана и с планом', () => {
     expect(h).toContain('Изменить план');
   });
 
+  // Остаток кредитов подписки (SUB-2KEY §C): у квотной записи системного остатка нет —
+  // показываем только ручной снимок админа с источником и датой; нет записи — честное
+  // «неизвестно» (не ноль и не выдуманное число).
+  it('подписка: ручной остаток кредитов с датой фиксации', () => {
+    const h = html(spec({
+      plan: basePlan({
+        unit: 'quota', currency: 'USD', amount: 100, limit: null, verdict: 'no_forecast',
+        remaining: 42.5, remainingSource: 'manual', remainingAsOf: '2026-12-01',
+      }),
+    }));
+    expect(h).toContain('Остаток кредитов');
+    expect(h).toContain('42.5');
+    expect(h).toContain('зафиксирован 1 дек.');
+  });
+
+  it('подписка без записи остатка — «неизвестно», числа нет', () => {
+    const h = html(spec({
+      plan: basePlan({ unit: 'quota', currency: null, amount: 100, limit: null, verdict: 'no_forecast' }),
+    }));
+    expect(h).toContain('Остаток кредитов');
+    expect(h).toContain('неизвестно');
+  });
+
   it('выбывший ключ — только чтение, только «Удалить план»', () => {
     const h = html(spec({ plan: basePlan({ requiresConfirmation: true, reason: 'billing_key_gone' }) }));
     expect(h).toContain('Удалить план');

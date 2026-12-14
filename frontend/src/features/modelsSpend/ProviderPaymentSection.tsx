@@ -288,6 +288,20 @@ export function ProviderPaymentSection({ spec }: {
               {formatAmount(plan.remaining, { unit, currency: plan.currency })}
             </Fact>
           )}
+          {/* Остаток кредитов подписки (SUB-2KEY §C): у квотной записи системного остатка
+              нет — наружу идёт только ручной снимок админа с источником и датой (бэкенд
+              подписывает его remainingSource="manual"). Нет записи — честно «неизвестно»,
+              не ноль и не выдуманное число. */}
+          {quota && (
+            <Fact label="Остаток кредитов"
+              note={plan.remaining == null ? undefined
+                : [plan.remainingAsOf ? `зафиксирован ${formatDate(plan.remainingAsOf, today)}` : null,
+                   source?.ageText ?? null].filter(Boolean).join(' · ') || undefined}>
+              {plan.remaining == null
+                ? 'неизвестно'
+                : formatAmount(plan.remaining, { unit: 'money', currency: plan.currency ?? 'USD' })}
+            </Fact>
+          )}
           <Fact label="Продление">{plan.autoRenew ? 'автоматически' : 'вручную'}</Fact>
         </div>
         {quota && (

@@ -229,8 +229,14 @@ public sealed class CliRoute
         var removed = !_pool.IsConfigured(current) && current != ClaudeSubscriptionPool.PrimaryKey
             && Directory.Exists(_providers.GetProfileDir("sub-" + current));
         if (!_pool.IsExhausted(current) && !disabled && !removed) return;
+        // SUB-2KEY: OAuth-маршрут записи мёртв, но у неё жив резервный API-ключ — чат НЕ
+        // фейолверим на другую подписку: следующий ход сам уйдёт по API-маршруту той же
+        // записи (тот же профиль sub-{key}, та же модель, транскрипт на месте).
+        if (_pool.ResolveRoute(current) is not null) return;
         var pick = _pool.Pick(entry.Info.Model);
-        if (pick == current || _pool.IsExhausted(pick)) return; // переключаться некуда
+        // Цель фейловера — запись, которая обслужит ход ХОТЯ БЫ одним маршрутом (SUB-2KEY:
+        // с живым резервным API-ключом — обслужит, даже если OAuth-окно исчерпано).
+        if (pick == current || _pool.ResolveRoute(pick) is null) return; // переключаться некуда
 
         var ownerId = _store.ResolveOwnerId(entry.Info);
         // Локальный проект: транскрипт на устройстве, профиль CLI там один — переносить нечего

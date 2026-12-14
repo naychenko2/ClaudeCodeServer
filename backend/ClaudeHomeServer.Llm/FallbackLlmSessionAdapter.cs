@@ -701,8 +701,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         IReadOnlyList<string> attachedPaths, int agentDepth, bool suppressTasksExecute,
         string? turnModelOverride = null)
     {
-        // Учёт попыток «модель × подписка»: пара не пробуется дважды за ход (ADR §4)
-        var attempted = new HashSet<(string Model, string Key)>();
+        // Учёт попыток «модель × подписка × маршрут» (ADR §4, SUB-2KEY): пара не пробуется
+        // дважды за ход. Маршрут в тройке — у записей с резервным API-ключом (FallbackApiKey)
+        // один и тот же ключ даёт РАЗНЫЕ попытки (OAuth и API): без маршрут-измерения вторая
+        // попытка на том же ключе отскакивала бы об attempted (требование A3 п.5).
+        var attempted = new HashSet<(string Model, string Key, ClaudeSubRoute Route)>();
         // След перепробованных пар — в финальную ошибку (виден в ленте/карточке задачи).
         // Хранится структурой: для ленты берём поставщика и причину, для лога — модель и ключ.
         var trace = new List<AttemptTrace>();
@@ -751,6 +754,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         // Поэтому здесь нельзя звать ProviderKeyFor: он для КАНДИДАТОВ и вправе выбрать
         // подписку пула сам — 429 у claude-1 пометил бы исчерпанной живую claude-2.
         var currentKey = CurrentProviderKey(currentModel);
+        // Маршрут аутентификации текущей пары (SUB-2KEY): OAuth либо API (резервный ключ
+        // записи, либо запись «только API»). Перевышается на верху каждой итерации: после
+        // пометки или ApplyTarget маршрут того же ключа мог смениться. Для ключей вне пула
+        // (сторонние провайдеры) значение не используется — по ним маршрут не резолвится.
+        var currentRoute = _pool.ResolveRoute(currentKey) ?? ClaudeSubRoute.OAuth;
 
         // Снимок «модели × провайдера» на старте хода. Подмены внутри хода пишутся в
         // Info.Model/Provider (процесс попытки пересобирается из них), но в finally исходные
@@ -964,7 +972,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
             {
                 if (_userInterrupted) { turnOutcome = "interrupted"; MarkUnprovenCancelled(turn); await SettleAsync(turn); return; }
 
-                attempted.Add((currentModel, currentKey));
+                // Маршрут попытки перерешаем здесь, а не при смене пары: ключ мог остаться
+                // тем же, а маршрут смениться (отказ OAuth → пометка → API-маршрут, SUB-2KEY).
+                currentRoute = _pool.ResolveRoute(currentKey) ?? currentRoute;
+                attempted.Add((currentModel, currentKey, currentRoute));
 
                 // Допуск к локальному движку — после пробы живости (мёртвый движок уже дал
                 // LocalModelDown без очереди) и по ФАКТИЧЕСКОЙ паре попытки: стартовая подмена
@@ -1152,7 +1163,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                     if (turn.HasSteers())
                     {
                         var (fin, ci, steerNext) = await FinalizeWithSteersAsync(turn, attempted,
-                            substitutions, end, currentModel, currentKey, chain, chainIndex);
+                            substitutions, end, currentModel, currentKey, currentRoute, chain, chainIndex);
                         if (fin == SteerFinalization.Rotated)
                         {
                             // Та же смена пары, что и при обычной ротации: фактическая пара,
@@ -1442,7 +1453,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 // не получит его повторно ни по rate-limit, ни по unreachable (инцидент 2026-08-10:
                 // kimi-k3). Запись наблюдения выше использует тот же реальный размер.
                 var ctx = ContextEstimate();
-                (var next, chainIndex) = await ResolveNextTargetAsync(cls, end, attempted, currentModel, currentKey, chain, chainIndex, ctx);
+                (var next, chainIndex) = await ResolveNextTargetAsync(cls, end, attempted, currentModel, currentKey, currentRoute, chain, chainIndex, ctx);
                 if (next is null)
                 {
                     // Последний живой шаг цепочки на короткой паузе RateLimit (инцидент 2026-12-08,
@@ -1544,6 +1555,8 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 // _effectiveModel() — поэтому именно эта пара попадает в attempted и в след.
                 currentModel = next.Model ?? currentModel;
                 currentKey = next.Key;
+                // Маршрут перерешим на верху цикла (там же и attempted.Add) — здесь не дублируем:
+                // после ApplyTarget состояние пула уже такое, каким будет на следующей итерации.
                 // Запоминаем последнее применённое значение Info — для CAS-восстановления в finally.
                 // anyProviderSwitch накапливаем: за ход могла быть смена поставщика, а затем тихая
                 // ротация подписки (IsProviderSwitch:false) — по накопленному флагу finally решает,
@@ -1863,38 +1876,69 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     // возвращается обновлённым: async-метод не может иметь ref-параметр (CS1988), а сдвиг
     // цепочки обязан доехать до цикла фолбэка.
     private async Task<(FallbackTarget? Next, int ChainIndex)> ResolveNextTargetAsync(FallbackErrorClass cls, AttemptEnd end,
-        HashSet<(string Model, string Key)> attempted, string model, string currentKey,
+        HashSet<(string Model, string Key, ClaudeSubRoute Route)> attempted, string model, string currentKey,
+        ClaudeSubRoute currentRoute,
         IReadOnlyList<string> chain, int chainIndex, int contextEstimate)
     {
         var modelForPool = string.IsNullOrWhiteSpace(model) ? null : model;
         var isNativeClaude = _providers?.ResolveByModel(modelForPool) is null;
 
-        // Лимитные классы помечают подписку исчерпанной в пуле (существующий механизм):
-        // 5xx/обрыв — НЕ помечают, это не квота аккаунта (инцидент 2026-08-02: ложные баны)
+        // Лимитные классы помечают маршрут подписки исчерпанным в пуле (механизм
+        // существующий, но ТЕПЕРЬ по-маршрутно, SUB-2KEY): 5xx/обрыв — НЕ помечают, это не квота
+        // аккаунта (инцидент 2026-08-02: ложные баны). Отказ API-маршрута не трогает
+        // OAuth-маршрут и наоборот (критерий c3): у записей с резервным ключом пометка
+        // API-маршрута не выводит из ротации саму подписку — резерв жив, пока жив.
         if (cls is FallbackErrorClass.RateLimit or FallbackErrorClass.UsageLimit)
         {
             DateTime? resetsAt = null;
             if (end.RateLimitResetsAt is { } s && DateTime.TryParse(s, out var dt))
                 resetsAt = dt.ToUniversalTime();
-            _pool.MarkExhausted(currentKey, resetsAt);
+            _pool.MarkRouteExhausted(currentKey, currentRoute, resetsAt);
         }
-        // AuthFailure подписки пула: протухший OAuth/ключ — пометить аккаунт негодным (MarkAuthDead,
-        // без TTL — токен не воскреснет сам). Сторонний провайдер (isNativeClaude=false) здесь не
-        // помечается: его auth-кулдаун ведёт ProviderHealthRegistry (выше в health-блоке), а этот
-        // метод затем уводит ход на следующий шаг цепочки.
+        // AuthFailure подписки пула: протухший OAuth/ключ — пометить маршрут негодным
+        // (MarkRouteAuthDead, без TTL — токен не воскреснет сам). Сторонний провайдер
+        // (isNativeClaude=false) здесь не помечается: его auth-кулдаун ведёт
+        // ProviderHealthRegistry (выше в health-блоке), а этот метод затем уводит ход на
+        // следующий шаг цепочки.
         else if (cls == FallbackErrorClass.AuthFailure && isNativeClaude)
         {
-            _pool.MarkAuthDead(currentKey);
+            _pool.MarkRouteAuthDead(currentKey, currentRoute);
         }
         // Модель недоступна на ЭТОЙ подписке (нет доступа / кончились кредиты модели) — пометить
         // ПАРУ (подписка × модель), а не всю подписку. Это не квота аккаунта: Sonnet/Opus на той же
         // подписке работают, MarkExhausted увёл бы её из ротации целиком и показал бы ложное
         // «лимит подписки исчерпан» (инцидент 2026-09-09, чат «Анализ документов ВФЛА»). Сторонний
         // провайдер (isNativeClaude=false) пары в пуле не имеет — его здоровье ведёт реестр выше.
+        // API-маршрут (SUB-2KEY): пары — понятие OAuth-маршрута (план × модель), у API-ключа
+        // своего кошелька кредитов модели нет — отказ помечаем недоступностью API-маршрута
+        // с тем же TTL, что у парной пометки; OAuth-маршрут и пары не трогаем (c3).
         else if (cls is FallbackErrorClass.ModelNoAccess or FallbackErrorClass.ModelOutOfCredits
                  && isNativeClaude)
         {
-            _pool.MarkModelUnavailable(currentKey, model, cls);
+            if (currentRoute == ClaudeSubRoute.Api)
+                _pool.MarkApiUnavailable(currentKey, cls);
+            else
+                _pool.MarkModelUnavailable(currentKey, model, cls);
+        }
+
+        // Уровень 0 (SUB-2KEY, требование A3 п.3): на OAuth-маршруте текущей записи отказ
+        // класса лимит/auth — следующая попытка на ТОМ ЖЕ ключе подписки, но по API-маршруту,
+        // до ротации на другие подписки и до цепочки. Резервный ключ принадлежит тому же
+        // аккаунту: модель та же, профиль sub-{key} тот же — транскрипт не переносится,
+        // история чата на месте (критерий c2). Маркировка выше уже перевела ResolveRoute
+        // в Api, если у записи есть живой FallbackApiKey. ContextOverflow обходим: окно —
+        // свойство модели, не маршрута.
+        if (isNativeClaude && currentRoute == ClaudeSubRoute.OAuth
+            && cls != FallbackErrorClass.ContextOverflow
+            && _pool.ResolveRoute(currentKey) == ClaudeSubRoute.Api
+            && !attempted.Contains((model, currentKey, ClaudeSubRoute.Api)))
+        {
+            return (new FallbackTarget(currentKey, null, Label: null,
+                ProfileRoot: ResolveRootFor(currentKey), IsProviderSwitch: false,
+                // Смена маршрута того же ключа тиха (маркер в ленте — только при смене ТИПА
+                // поставщика); причина — в LogDetail для разбора.
+                LogDetail: $"Автофолбэк: {TraceLine(model, currentKey, cls)} → API-ключ (резервный маршрут подписки «{KeyLabel(currentKey)}»)"),
+                chainIndex);
         }
 
         // Уровень 1: ротация подписок пула (только нативные claude-модели; у сторонних пула нет —
@@ -1913,7 +1957,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
             // (транскрипт перенесён им) — тогда не мигрируем повторно и не шлём второй маркер
             var switched = Info.Provider ?? ClaudeSubscriptionPool.PrimaryKey;
             if (switched != currentKey
-                && !attempted.Contains((model, switched))
+                && !attempted.Contains((model, switched, RouteFor(switched)))
                 && !_pool.IsExhausted(switched)
                 && !_pool.IsAuthDead(switched)
                 && _pool.IsPairUsable(switched, modelForPool))
@@ -1925,7 +1969,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
             // — перебираем остальных последовательно; новой логики выбора не заводим (ADR §3)
             foreach (var candidate in SubscriptionCandidates(modelForPool, currentKey))
             {
-                if (attempted.Contains((model, candidate))) continue;
+                if (attempted.Contains((model, candidate, RouteFor(candidate)))) continue;
                 var dstRoot = ResolveRootFor(candidate);
                 if (!TryMigrateTranscript(dstRoot, currentKey, candidate)) continue;
                 // Смена подписки того же пула Claude — тихо: маркер в ленте только при
@@ -1966,7 +2010,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
             {
                 var stepModel = chain[scan];
                 var stepKey = ProviderKeyFor(stepModel);
-                if (attempted.Contains((stepModel, stepKey))) continue;
+                if (attempted.Contains((stepModel, stepKey, RouteFor(stepKey)))) continue;
                 // Провайдер без ключа не обслужит ход — пропуск жёсткий, без fail-open остывших
                 if (!StepConfigured(stepKey)) continue;
                 // Окно кандидата не вместит текущий контекст — пропускаем ЖЁСТКО, без fail-open:
@@ -2066,10 +2110,22 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     private bool StepConfigured(string stepKey) =>
         _providers?.GetByKey(stepKey) is not { Enabled: false };
 
+    // Шаг цепочки на подписке пула: недоступен, когда ни один маршрут записи не обслужит
+    // ход (SUB-2KEY: запись с живым резервным API-ключом — доступна, даже если OAuth-окно
+    // исчерпано; раньше здесь читались только легаси-пометки). Сторонний провайдер — кулдаун.
+    // Ключ вне пула (локальный вход PrimaryKey без записи в конфиге) — прежние легаси-пометки:
+    // ResolveRoute для него null всегда, и без этой ветки шаг цепочки на локальном Claude
+    // считался бы остывшим при пустом пуле.
     private bool StepUnavailable(string stepKey) =>
         IsExternalProvider(stepKey)
             ? ProviderInCooldown(stepKey)
-            : _pool.IsExhausted(stepKey) || _pool.IsAuthDead(stepKey);
+            : _pool.IsConfigured(stepKey)
+                ? _pool.ResolveRoute(stepKey) is null
+                : _pool.IsExhausted(stepKey) || _pool.IsAuthDead(stepKey);
+
+    // Маршрут попытки для ключа-кандидата (SUB-2KEY): подписки пула резолвятся пулом,
+    // прочим ключам маршрут не нужен — OAuth как безразличное значение по умолчанию.
+    private ClaudeSubRoute RouteFor(string key) => _pool.ResolveRoute(key) ?? ClaudeSubRoute.OAuth;
 
     // Шаг цепочки на локальном провайдере с мёртвым эндпоинтом — недоступен для хода: та же
     // проба LocalEndpointProbe (кэш 5 с), что стоит pre-flight'ом на стартовой паре, при Down
@@ -2170,6 +2226,16 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
             if (sub.Key == currentKey) continue;
             if (_pool.IsExhausted(sub.Key) || _pool.IsAuthDead(sub.Key)) continue;
             if (!_pool.SupportsModel(sub.Key, model) || !_pool.IsModelUnavailable(sub.Key, model)) continue;
+            yield return sub.Key;
+        }
+        // Последний шанс уровня 1 по резервному маршруту (SUB-2KEY): у подписки OAuth-маршрут
+        // мёртв, но живой FallbackApiKey — она обслужит ход той же моделью в своём профиле
+        // (sub-{key}), транскрипт переедет штатным переносом. Стоит ПОСЛЕ живых OAuth-кандидатов:
+        // API-маршрут платный (кредиты), здоровый подписочный аккаунт всегда предпочтительнее.
+        foreach (var sub in _pool.All)
+        {
+            if (sub.Key == currentKey) continue;
+            if (!_pool.IsFallbackApiRoute(sub.Key) || !_pool.IsPairUsable(sub.Key, model)) continue;
             yield return sub.Key;
         }
     }
@@ -2572,9 +2638,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     // chainIndex возвращается обновлённым: async-метод не может иметь ref-параметр (CS1988),
     // а сдвиг цепочки при ротации обязан доехать до цикла.
     private async Task<(SteerFinalization Outcome, int ChainIndex, FallbackTarget? Next)> FinalizeWithSteersAsync(FallbackTurn turn,
-        HashSet<(string Model, string Key)> attempted, int substitutions,
-        AttemptEnd end, string currentModel, string currentKey, IReadOnlyList<string> chain,
-        int chainIndex)
+        HashSet<(string Model, string Key, ClaudeSubRoute Route)> attempted, int substitutions,
+        AttemptEnd end, string currentModel, string currentKey, ClaudeSubRoute currentRoute,
+        IReadOnlyList<string> chain, int chainIndex)
     {
         bool unproven;
         lock (turn.Sync) unproven = turn.HasUnprovenSteers();
@@ -2586,7 +2652,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         {
             var ci = chainIndex;
             (var next, ci) = await ResolveNextTargetAsync(FallbackErrorClass.None, end, attempted, currentModel,
-                currentKey, chain, ci, ContextEstimate());
+                currentKey, currentRoute, chain, ci, ContextEstimate());
             if (next is not null)
             {
                 // Расход этой попытки не будет выпущен (следующий BeginAttempt обнуляет

@@ -167,14 +167,18 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
         if (subscriptionPool?.HasExtra != true) return (native, null);
 
         var subKey = subscriptionPool.Pick(model);
-        var sub = subscriptionPool.All.FirstOrDefault(s => s.Key == subKey);
-        var oauthEnv = sub is not null
-            ? llmProviders.BuildOAuthCliEnv(sub.Key, sub.OAuthToken, sub.ApiKey, model)
+        // Маршрут (SUB-2KEY) резолвит пул: фоновый one-shot жжёт API-маршрут (кредиты)
+        // только когда OAuth-маршрут записи мёртв — пока он жив, ResolveAuth возвращает
+        // OAuth (требование A8). Пустой auth — запись не обслужит ход: как раньше, без
+        // подписочного env (ход уйдёт дефолтом CLI либо отработает отказ потребителя).
+        var subAuth = subscriptionPool.ResolveAuth(subKey);
+        var oauthEnv = subAuth is not null
+            ? llmProviders.BuildOAuthCliEnv(subKey, subAuth.OAuthToken, subAuth.ApiKey, model)
             : null;
         if (oauthEnv is null) return (native, null);
 
         foreach (var (k, v) in oauthEnv) native[k] = v;
-        return (native, sub!.Key);
+        return (native, subKey);
     }
 
     // Env запуска = маршрут модели + потолки внутренних повторов CLI (LlmProviders:Retry), как в

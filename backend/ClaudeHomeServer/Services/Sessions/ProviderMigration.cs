@@ -75,6 +75,10 @@ public sealed class ProviderMigration
         if (_llmProviders.ResolveByModel(entry.Info.Model) is not null) return; // уже сторонний
         var current = entry.Info.Provider ?? ClaudeSubscriptionPool.PrimaryKey;
         if (!_subscriptionPool.IsExhausted(current)) return;
+        // SUB-2KEY: у записи жив резервный API-ключ — ход не встала, она обслужится
+        // сменой маршрута. Карточка «Продолжить на…» здесь — ложное «лимит подписки
+        // исчерпан» (критерий приёмки 1), не предлагаем.
+        if (_subscriptionPool.ResolveRoute(current) is not null) return;
 
         var subscriptionOptions = _subscriptionPool.All
             .Where(s => s.Key != current && !_subscriptionPool.IsExhausted(s.Key)

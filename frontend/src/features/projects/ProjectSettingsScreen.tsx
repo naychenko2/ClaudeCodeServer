@@ -7,11 +7,11 @@
 // пусто (локальный проект), загрузка, ошибка с «Повторить».
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
-import { BarChart3, Check, ChevronRight, Cpu, Settings, Trash2 } from 'lucide-react';
+import { BarChart3, Check, ChevronRight, Cpu, Settings, Trash2, Workflow } from 'lucide-react';
 import { ProjectFeature, type Project, type ProjectGroup } from '../../types';
 import { api } from '../../lib/api';
 import { C, FONT, FS, R, SP } from '../../lib/design';
-import { Button, EmptyState, Field, SegmentedControl, TextArea, TextField, Toggle } from '../../components/ui';
+import { Button, EmptyState, Field, Modal, SegmentedControl, TextArea, TextField, Toggle } from '../../components/ui';
 import { MobileSheet } from '../../components/ui/MobileSheet';
 import { MobileToolbarHeader } from '../../components/Toolbar';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
@@ -19,7 +19,10 @@ import { useOnline } from '../../hooks/useOnline';
 import { isLocalProject, useProjectFeature } from '../../lib/projectCapabilities';
 import { FLAGS, useFeature } from '../../lib/featureFlags';
 import { showToast } from '../../lib/toast';
+import { useMe } from '../../lib/defaultPersona';
 import { ProjectModelsScreen } from '../../components/ModelTierPicker';
+import { WorkflowTemplatesEditor } from '../workflowTemplates/WorkflowTemplatesEditor';
+import { canWriteProjectTemplates } from '../workflowTemplates/workflowEditorLogic';
 import { ProjectIconSection } from './ProjectIconSection';
 import { ProjectMapSection } from './dialogs/ProjectMapSection';
 import { ProjectSyncToggle } from '../../components/ProjectSyncToggle';
@@ -105,6 +108,10 @@ function SettingsMain({ project, onClose, onProjectUpdated, onDeleted, onOpenMod
   const online = useOnline();
   const spheresOn = useFeature(FLAGS.spheres);
   const mapAvail = useProjectFeature(project, ProjectFeature.MapHygiene);
+  const me = useMe();
+  // «Процессы» — полноэкранная модалка с редактором шаблонов проекта
+  // (задача 98ae1ccf): на телефоне в настройках секции процессов не было вовсе
+  const [processesOpen, setProcessesOpen] = useState(false);
   const [groupsStatus, setGroupsStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [groups, setGroups] = useState<ProjectGroup[]>([]);
   const [name, setName] = useState(project.name);
@@ -275,6 +282,12 @@ function SettingsMain({ project, onClose, onProjectUpdated, onDeleted, onOpenMod
         {toggleRow('История решений из репозитория', 'Новые записи из ветки ccs/dossiers/v1 появятся сами после git pull', autoImportDossiers, setAutoImportDossiers, { autoImportDossiers }, true)}
       </ListCard>
 
+      {/* Шаблоны процесса фичи: на десктопе секция живёт в карточке EditDialog,
+          на телефоне — эта строка с полноэкранной модалкой (задача 98ae1ccf) */}
+      <ListCard>
+        {entryRow(<Workflow size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} style={{ flexShrink: 0, color: C.textMuted }} />, 'Процессы', () => setProcessesOpen(true), false, true)}
+      </ListCard>
+
       {mapAvail && <ProjectMapSection project={project} />}
       <ProjectSyncToggle projectId={project.id} online={online} />
 
@@ -334,6 +347,26 @@ function SettingsMain({ project, onClose, onProjectUpdated, onDeleted, onOpenMod
           onSuccess={onDeleted}
           onClose={() => setDelOpen(false)}
         />
+      )}
+      {/* Редактор шаблонов во весь экран (MobileSheet тесен для стопки
+          список+этапы): тот же монтаж, что в карточке EditDialog, только
+          fullscreen; правка шаблона не меняет параметры проекта */}
+      {processesOpen && (
+        <Modal
+          size="fullscreen"
+          title={`Процессы · ${project.name}`}
+          onClose={() => setProcessesOpen(false)}
+        >
+          <div style={{ padding: SP.lg }}>
+            <WorkflowTemplatesEditor
+              projectId={project.id}
+              projectName={project.name}
+              canWrite={canWriteProjectTemplates(project.ownerId, me.userId)}
+              isAdmin={me.role === 'admin'}
+              mcpChoices={project.mcpServersOn ?? []}
+            />
+          </div>
+        </Modal>
       )}
     </>
   );

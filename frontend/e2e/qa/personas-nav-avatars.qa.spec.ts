@@ -84,7 +84,19 @@ function assertNoConsoleErrors(errors: string[]): void {
 async function openAs(page: Page, hash: string): Promise<string[]> {
   const errors = collectConsoleErrors(page, { withUrls: true });
   await page.addInitScript(tk => localStorage.setItem('cc_token', tk as string), token);
-  await page.goto(hash);
+  // Сеть песочницы нестабильна (ERR_NETWORK_CHANGED): динамический импорт собственных
+  // чанков приложения может падать («Failed to fetch dynamically imported module»),
+  // и приложение не стартует вовсе — #root пуст. Переходим заново: ошибки среды
+  // неудачной попытки стираем из журнала, чтобы не смешивать их с продуктом.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await page.goto(hash);
+    const booted = await page.waitForFunction(
+      () => (document.getElementById('root')?.childElementCount ?? 0) > 0,
+      undefined, { timeout: 20_000 },
+    ).then(() => true).catch(() => false);
+    if (booted || attempt === 3) break;
+    errors.length = 0;
+  }
   return errors;
 }
 
@@ -104,30 +116,54 @@ test('диплинк: #/specialties открывает каталог, стро�
     if (/\/assets\/[^/]+\.jpg(\?|$)/.test(r.url())) jpg.push({ url: r.url(), status: r.status() });
   });
   const errors = await openAs(page, '/#/specialties');
+  // Поиск рельса — иконка под наведением (М1), а не постоянное поле: поле
+  // «Найти специальность» появляется после клика по иконке (дефект d3b858a6 —
+  // тест искал постоянный placeholder). Якорь наведения — чип области: он
+  // виден и в покое (фикс 61dc32b2), наведение на него включает контролы.
+  await page.locator('[data-testid="studio-area-chip"]').hover();
+  await page.getByRole('button', { name: 'Поиск по специальностям' }).click();
   await expect(page.getByPlaceholder('Найти специальность')).toBeVisible();
+  // Окно рельса — 8 строк (М1): «Показать ещё» рисуется, только если в
+  // каталоге БОЛЬШЕ 8 строк, а после раскрытия окно показывает весь каталог.
+  // Тест независим от объёма данных стенда (хвост D вердикта 1e3aeb02): при
+  // ≤ 8 специальностях кнопки нет, нижние границы строк и аватарок берутся
+  // по отрисованному.
   const rows = page.getByTestId('specialty-row');
-  await expect.poll(async () => rows.count(), { message: 'каталог ролей отрисован' }).toBeGreaterThan(9);
+  await expect(rows.first(), 'каталог ролей отрисован').toBeVisible();
+  const more = page.getByRole('button', { name: /Показать ещё/ });
+  if (await more.isVisible().catch(() => false)) {
+    await more.click();
+    await expect.poll(async () => rows.count(), { message: 'после «Показать ещё» каталог раскрыт' }).toBeGreaterThan(8);
+  }
 
-  // Аватарки специальностей: у строк — <img> из assets/specialties, все реально загрузились
-  await expect.poll(async () => page.evaluate(() =>
-    Array.from(document.images).filter(i => /\/assets\/[^/]+\.jpg/.test(i.currentSrc) && i.naturalWidth > 0).length,
-  ), { message: 'картинки ролей загружены' }).toBeGreaterThan(9);
+  // Аватарки специальностей: ВСЕ <img> из assets/specialties в DOM загружены
+  // (naturalWidth > 0) — и битых нет, и число не зависит от объёма стенда
+  // (встроенные специальности идут с jpg из комплекта продукта)
+  await expect.poll(async () => page.evaluate(() => {
+    const jpgs = Array.from(document.images).filter(i => /\/assets\/[^/]+\.jpg/.test(i.currentSrc));
+    return jpgs.length > 0 && jpgs.every(i => i.naturalWidth > 0);
+  }), { message: 'все аватарки ролей загружены' }).toBe(true);
 
   const broken = await page.evaluate(() =>
     Array.from(document.images)
       .filter(i => /\/assets\/[^/]+\.jpg/.test(i.currentSrc) && i.complete && i.naturalWidth === 0)
       .map(i => i.currentSrc));
   expect(broken, 'битых картинок ролей нет').toEqual([]);
-  expect(jpg.length, 'запросы картинок ролей ушли').toBeGreaterThan(9);
+  // Журнал живой: хотя бы один запрос картинки ушёл — порог без привязки
+  // к числу строк стенда (сильную проверку держат «все загружены» и 200)
+  expect(jpg.length, 'запросы картинок ролей ушли').toBeGreaterThanOrEqual(1);
   expect(jpg.filter(j => j.status !== 200), 'все картинки ролей отданы 200').toEqual([]);
   assertNoConsoleErrors(errors);
 });
 
 test('диплинк: #/personas открывает раздел персон', async ({ page }) => {
   const errors = await openAs(page, '/#/personas');
-  await expect(page.getByRole('heading', { name: 'Персоны', exact: true })).toBeVisible();
-  // Каталог студии — уникальный ориентир раздела (кнопок «Глобальные» две: хаб и каталог)
+  // Заголовка-«Персоны» с ролью heading в DOM нет: шапка хаба — span логотипа,
+  // а раздел открывают рельс каталога плюс хаб глобальной области
+  // (свежая страница без открытого проекта → область «Глобальные», h2 «Мои
+  // помощники»). Ожидание приведено к фактическому DOM (дефект d3b858a6).
   await expect(page.getByRole('complementary', { name: 'Каталог персон' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Мои помощники', exact: true })).toBeVisible();
   assertNoConsoleErrors(errors);
 });
 
@@ -210,6 +246,19 @@ test('назад/вперёд браузера: снимок восстанав�
 test('мобильная ширина 360: каталог специальностей и аватарки ролей видны', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   const errors = await openAs(page, '/#/specialties');
+  // Шаг H (М2): список на мобиле — выдвижной ящик из кармана; окно ящика — 8 строк,
+  // раскрываем «Показать ещё», чтобы проверить полный каталог.
+  // Карман и «Показать ещё» ждём появления: мгновенные isVisible без ожидания
+  // ловят приложение в отрисовке и пропускают открытие ящика / догрузку строк
+  // (дефект d3b858a6 — тест получал 0 строк из гонки pocket.isVisible())
+  const pocket = page.getByRole('button', { name: 'Открыть каталог специальностей', exact: true });
+  await pocket.waitFor({ state: 'visible', timeout: 15_000 });
+  await pocket.click();
+  const drawer = page.getByRole('dialog', { name: 'Каталог специальностей' });
+  await expect(drawer, 'ящик специальностей не открылся из кармана').toBeVisible({ timeout: 10_000 });
+  const more = page.getByRole('button', { name: /Показать ещё/ });
+  await expect(more, '«Показать ещё» не появилась после загрузки строк').toBeVisible({ timeout: 15_000 });
+  await more.click();
   const rows = page.getByTestId('specialty-row');
   await expect.poll(async () => rows.count(), { message: 'каталог на мобиле отрисован' }).toBeGreaterThan(9);
   await expect.poll(async () => page.evaluate(() =>

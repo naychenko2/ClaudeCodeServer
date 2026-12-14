@@ -4,8 +4,9 @@
 // из реестра (mobilePanelBodies.tsx K2). Рельса быстрых мест — фиксированный
 // список области (развилка Q2, решена умолчанием: фиксированные, не
 // персональные), пересечённый с разрешённым набором: П-проект files·tasks·
-// changes·team, П-чат — с chatContext вместо team, Л-чат — files·chatContext·
-// plan·agents. Цели рельсы ≥40 при 360 (IconButton isMobile — каркас Г).
+// changes, П-чат — с chatContext, Л-чат — files·chatContext·plan·agents
+// (E, Q3: «Команда» с рельса убрана — секция проекта). Цели рельсы ≥40 при 360
+// (IconButton isMobile — каркас Г).
 //
 // Одна поверхность (карточка 63a7f85b): имя панели и «назад» даёт общая шапка
 // MobileSheet, тела панелей свой заголовок не рисуют — «окна в окне» нет.
@@ -63,8 +64,13 @@ function titleFor(entry: MobilePanelEntry | undefined, k: string): string {
 const SHEET_SCREEN_TITLES: Partial<Record<string, string>> = {
   graph: 'Граф кода',
   [PROJECT_SHEET_TOOLS]: 'Инструменты',
+  // J (фича b2655510, возврат доступа): у псевдоключа 'overview' нет меты
+  // реестра панелей (в WORKSPACE_KEYS не входит) — без этой записи шапка
+  // рисовала бы сырой ключ вместо «Обзор проекта»
+  overview: 'Обзор проекта',
 };
-const SHEET_SCREEN_KEYS: readonly string[] = ['team', 'skills', 'graph', 'arch', 'preview', PROJECT_SHEET_TOOLS];
+// E (фича b2655510, Q3): 'team' исключён — «Команда» секция проекта, в шторке её тела нет
+const SHEET_SCREEN_KEYS: readonly string[] = ['skills', 'graph', 'arch', 'preview', PROJECT_SHEET_TOOLS];
 // Панели, у которых своя шапка внутри тела осталась (не рельсовые, легаси-путь
 // «назад» с экрана содержимого): общую шапку им не подставляем, иначе было бы две.
 const SHEET_SELF_HEADED: readonly string[] = ['dossiers'];

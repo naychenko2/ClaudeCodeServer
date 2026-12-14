@@ -21,7 +21,6 @@ import type { TaskListFilters } from '../../features/tasks/TasksListFilter';
 import { FileExplorer } from '../../components/FileExplorer';
 import { TasksPanel } from '../../features/tasks/TasksPanel';
 import { ChangesPanelMobile } from '../../components/GitCommitView';
-import { ProjectTeamMobileList } from '../../features/personas/ProjectPersonasPanel';
 import { SkillsMobileList } from '../../components/SkillsPanel';
 import { CodeGraphMobileList } from '../../features/codegraph/CodeGraphPanel';
 import { ArchitectureMobileTree } from '../../features/architecture/ArchitecturePanel';
@@ -42,6 +41,8 @@ import { projectLibraryBody } from './mobileBodies/project';
 import { BroadcastBody } from './mobileBodies/broadcast';
 import { sessionPanelBody, type SessionPanelBodyKey } from './mobileBodies/session';
 import { personalSoundBody } from './mobileBodies/personal';
+// J (фича b2655510, возврат доступа): тело «Обзора проекта» — шов mobileBodies
+import { ProjectOverviewBody, type OverviewNav } from './mobileBodies/overview';
 import { isSubsystemEnabled } from '../../lib/subsystems';
 import type { SessionArtifacts } from '../../hooks/useSessionArtifacts';
 
@@ -99,6 +100,11 @@ export interface MobileBodyCtx {
   setSkillsData: (d: SkillsData | null) => void;
   // Тело панели плагина по динамическому ключу plugin:* (собирает хост)
   pluginFrames?: Record<string, ReactNode>;
+  // Выходы из панели «Обзор проекта» (J, вариант 1): колбэки хозяина — тапы
+  // по чатам/задачам/фичам и смена панели в шторке. Собирает ТОЛЬКО проектный
+  // хост (WorkspacePage): личный набор ключ 'overview' не выдаёт, ChatsPage
+  // его не передаёт — тело без колбэков не рисуется
+  overviewNav?: OverviewNav;
   // Рендер вклада слота workspace-panel-def (characters/voices): тело рисует
   // подсистема, хост передаёт контекст слота
   defRender: (key: string) => ReactNode;
@@ -110,8 +116,6 @@ export interface MobileBodyCtx {
   removeFromKnowledge: (path: string) => Promise<void>;
   attachToChat: ((path: string) => void) | undefined;
   selectTask: (task: Task, autoEdit?: boolean) => void;
-  teamOpenChat: (persona: Persona) => Promise<void>;
-  personaNew: () => void;
   openDocScreen: (path: string) => void;
   openDossierScreen: (file: string | null) => void;
   openDiff: (path: string, staged: boolean, statusLabel: string) => void;
@@ -190,12 +194,9 @@ export const MOBILE_BODIES: Record<string, Body> = {
       onOpenCommit={() => { ctx.requestReturn(); ctx.openCommitForm(); }}
     />
   ),
-  // П7: экраны каталога — team, skills, codegraph, arch, tools, services
-  team: (ctx) => (
-    <SheetBody>
-      <ProjectTeamMobileList project={ctx.project} onOpenChat={ctx.teamOpenChat} onNew={ctx.personaNew} />
-    </SheetBody>
-  ),
+  // П7: экраны каталога — skills, codegraph, arch, tools, services.
+  // E (фича b2655510, Q3): тела 'team' больше нет — «Команда» переехала в секцию
+  // проекта (WorkspacePage), пара ключ-тело удалена с обеих сторон (И4).
   skills: (ctx) => (
     <SheetBody>
       <SkillsMobileList projectId={ctx.project.id} project={ctx.project} onChanged={ctx.setSkillsData} />
@@ -305,6 +306,10 @@ export const MOBILE_BODIES: Record<string, Body> = {
     projectId: ctx.project.id, sessionId: ctx.session?.id ?? null,
     isMobile: true, onClose: ctx.closeSheet,
   }),
+  // J (фича b2655510, возврат доступа, вариант 1): «Обзор проекта» — панель
+  // в шторке (п.5 не отменяем: сегментов «Обзор» нет, онбординг живёт в «Чатах»).
+  // Данные подписаны самим телом (при открытии панели), выходы — ctx.overviewNav
+  overview: (ctx) => <ProjectOverviewBody project={ctx.project} nav={ctx.overviewNav} />,
   // Псевдоключ «Инструменты» (PROJECT_SHEET_TOOLS): у панели нет своей записи в
   // реестре — это экран из каталога, а не панель рельса
   [PROJECT_SHEET_TOOLS]: (ctx) => (

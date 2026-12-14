@@ -293,7 +293,8 @@ describe('M2-S0 K3/K4: рельса и актуальность сохранён
     const entries = resolveMobilePanels(projScope(serverProject, chatA, true), depsAll);
     expect(mobileRailKeys(projScope(serverProject, chatA, true), entries)).toEqual(['files', 'tasks', 'changes', 'chatContext']);
     const projEntries = resolveMobilePanels(projScope(serverProject, chatA, false), depsAll);
-    expect(mobileRailKeys(projScope(serverProject, chatA, false), projEntries)).toEqual(['files', 'tasks', 'changes', 'team']);
+    // E (Q3): «Команда» с рельса П-проекта убрана — секция проекта
+    expect(mobileRailKeys(projScope(serverProject, chatA, false), projEntries)).toEqual(['files', 'tasks', 'changes']);
     // Личная рельса: фиксированные места ∩ набор. W1C подключён — plan/agents
     // в наборе и на рельсе в фиксированном порядке K3 (пересечение, не фиксация)
     const personal = resolveMobilePanels({ kind: 'personal', session: chatA, isAdmin: true }, depsAll);
@@ -309,6 +310,11 @@ describe('M2-S0 K3/K4: рельса и актуальность сохранён
     // Сохранённый ключ, которого нет в наборе (старая раскладка с chats —
     // сегмент проекта, в набор панелей не входит) → files
     expect(resolveSheetPanel('chats', null, entries, 'chatA')).toBe('files');
+    // E (И5, таблица 7.4 вход 3): сохранённая панель 'team' — ключа больше нет
+    // (Q3: «Команда» секция, пара ключ-тело удалена) → откат К4 на первый
+    // разрешённый (И5: сохранённая панель не открывает пустой слой)
+    expect(resolveSheetPanel('team', null, entries, 'chatA')).toBe('files');
+    expect(MOBILE_BODIES.team, 'тело team вернулось в реестр').toBeUndefined();
     // Пустой набор — слоя нет ('')
     expect(resolveSheetPanel('files', null, [], 'chatA')).toBe('');
     // Не-сессионная панель живёт в области, не в чате: другой чат её не сбрасывает
@@ -336,10 +342,44 @@ describe('M2-S0 K3/K4: рельса и актуальность сохранён
     const keys = keysOf(resolveMobilePanels(projScope(serverProject), depsAll));
     expect(keys.length).toBeGreaterThan(5);
     expect(new Set(keys).size).toBe(keys.length);
-    // Все статические ключи набора — из реестра панелей (ключ-самострой не появляется)
+    // Все статические ключи набора — из реестра панелей (ключ-самострой не
+    // появляется). Исключения — псевдоключи, не входящие в WORKSPACE_KEYS по
+    // постановке: '__tools__' (экран каталога) и 'overview' (J, фича b2655510,
+    // возврат доступа: мобильная панель «Обзор проекта», десктоп не трогаем)
     for (const k of keys) {
-      if (k.startsWith('plugin:') || k === '__tools__') continue;
+      if (k.startsWith('plugin:') || k === '__tools__' || k === 'overview') continue;
       expect(WORKSPACE_KEYS).toContain(k);
     }
+  });
+
+  // J (фича b2655510, возврат доступа, вариант 1): «Обзор проекта» — панель
+  // в шторке. Сторож И4 (пара ключ-тело) и И5 (сохранённая панель не открывает
+  // пустой слой) — по образцу существующих ключей
+  it('J: панель overview в наборе взрослого проекта, тело в реестре, у ребёнка и в Л нет', () => {
+    // Обе ветки проектной области (из проекта и из чата): строка есть, заголовок
+    // и место — по постановке; дефолт возврата (keys[0]) не смещён
+    for (const fromChat of [false, true]) {
+      const entries = resolveMobilePanels(projScope(serverProject, chatA, fromChat), depsAll);
+      const e = entries.find(x => x.key === 'overview');
+      expect(e, `строка 'overview' пропала из набора (fromChat=${fromChat})`).toBeTruthy();
+      expect(e!.group).toBe('project');
+      expect(e!.onRail).toBe(false);
+      expect(e!.presentation).toBe('sheet');
+      expect(e!.title).toBe('Обзор проекта');
+      expect(entries[0].key, 'дефолт возврата сместился').toBe('files');
+    }
+    // И4: у строки есть тело в реестре (сторожа а/б пары выше — общие)
+    expect(MOBILE_BODIES.overview, 'у строки overview нет тела в реестре').toBeTypeOf('function');
+    // Ребёнок: детский снимок ключа не содержит (default-deny) — строки нет
+    const child = keysOf(resolveMobilePanels(projScope(serverProject, chatA, true, childSurface), depsAll));
+    expect(child, '«Обзор проекта» прорвался через детский снимок').not.toContain('overview');
+    // Личная область: проектного ключа нет по построению
+    const personal = keysOf(resolveMobilePanels({ kind: 'personal', session: chatA, isAdmin: true }, depsAll));
+    expect(personal, '«Обзор проекта» попал в личную область').not.toContain('overview');
+    // И5: сохранённая панель 'overview' — ключ в наборе, восстанавливается
+    // (не сессионная: чужой чат её не сбрасывает)
+    const entries = resolveMobilePanels(projScope(serverProject, chatA, true), depsAll);
+    expect(resolveSheetPanel('overview', null, entries, null)).toBe('overview');
+    expect(resolveSheetPanel('overview', 'chatA', entries, 'chatB')).toBe('overview');
   });
 });

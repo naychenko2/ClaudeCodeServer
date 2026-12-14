@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { ModelOption } from '../lib/models';
-import { modelProvider, providerLabel, useDefaultModelOption, versionHint, USAGE, type UsageKey } from '../lib/models';
+import { modelProvider, providerLabel, useDefaultModelOption, versionHint, modelNameFor, USAGE, type UsageKey } from '../lib/models';
 import { C, R, FONT, FS, SP } from '../lib/design';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 
@@ -65,11 +65,17 @@ export function WindowBadge({ tokens }: { tokens?: number }) {
   );
 }
 
-// Одна строка-карточка модели. compact — для легаси (только имя + окно, без описания)
+// Одна строка-карточка модели. compact — для легаси (только имя + окно, без описания).
+// options — список строк пикера: по нему modelNameFor находит запись каталога.
 function ModelRow({
-  option, active, compact, onClick,
-}: { option: ModelOption; active: boolean; compact?: boolean; onClick: () => void }) {
+  option, active, compact, options, onClick,
+}: { option: ModelOption; active: boolean; compact?: boolean; options: ModelOption[]; onClick: () => void }) {
   const hint = versionHint(option);
+  // И2: подпись строки — через единственную точку lib/models.ts (modelNameFor: Name
+  // каталога, иначе эвристика по подписи/описанию), не option.label напрямую.
+  // Исключение — пункт «По умолчанию» (value ''): его подпись собирает
+  // defaultModelOption (lib/models.ts), её строка и берёт option.label как есть.
+  const label = option.value ? modelNameFor(option.value, options) : option.label;
   return (
     <button
       type="button"
@@ -88,7 +94,7 @@ function ModelRow({
             color: active ? C.textHeading : C.textPrimary,
             overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           }}>
-            {option.label}
+            {label}
           </span>
           {hint && (
             <span style={{
@@ -152,7 +158,7 @@ export function ModelPicker({ value, options: allOptions, onChange, collapsible 
 
   const renderRows = (list: ModelOption[]) =>
     list.map(o => (
-      <ModelRow key={o.value} option={o} active={o.value === value} onClick={() => handlePick(o.value)} />
+      <ModelRow key={o.value} option={o} options={options} active={o.value === value} onClick={() => handlePick(o.value)} />
     ));
 
   // Свёрнутый вид: выбранная модель одной строкой + «Сменить». Работает, только
@@ -162,7 +168,7 @@ export function ModelPicker({ value, options: allOptions, onChange, collapsible 
     return (
       <div style={{ display: 'flex', alignItems: 'stretch', gap: 8 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <ModelRow option={selected} active onClick={() => setListOpen(true)} />
+          <ModelRow option={selected} options={options} active onClick={() => setListOpen(true)} />
         </div>
         <button
           type="button"
@@ -207,7 +213,7 @@ export function ModelPicker({ value, options: allOptions, onChange, collapsible 
           с моделями Claude. */}
       {defaultOption && (
         <div style={{ paddingBottom: SP.xs, borderBottom: `1px solid ${C.borderLight}`, marginBottom: SP.xs }}>
-          <ModelRow option={defaultOption} active={value === ''} onClick={() => handlePick('')} />
+          <ModelRow option={defaultOption} options={options} active={value === ''} onClick={() => handlePick('')} />
         </div>
       )}
       {keys.map(key => {
@@ -250,6 +256,7 @@ export function ModelPicker({ value, options: allOptions, onChange, collapsible 
                       <ModelRow
                         key={o.value}
                         option={o}
+                        options={options}
                         active={o.value === value}
                         compact
                         onClick={() => handlePick(o.value)}

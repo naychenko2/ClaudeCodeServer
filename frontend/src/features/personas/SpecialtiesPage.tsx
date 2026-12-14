@@ -8,14 +8,11 @@
 // Роутер под-адресов — PersonasSpecialties, здесь только состояние, история и шапка.
 
 import { useCallback, useEffect, useState } from 'react';
-import { ChevronLeft } from 'lucide-react';
 import type { AuthState } from '../../types';
 import type { HubTabValue } from '../../components/HubTabs';
 import { HubHeader } from '../../components/HubHeader';
 import { PageCanvas } from '../../components/ui/PageCanvas';
-import { C, FONT, FS, SP } from '../../lib/design';
-import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import { IconButton } from '../../components/ui/IconButton';
+import { SP } from '../../lib/design';
 import { useIsMobile } from '../../lib/breakpoints';
 import { useMe } from '../../lib/defaultPersona';
 import { useSpecialtyCatalog } from '../../lib/specialties';
@@ -122,30 +119,17 @@ export function SpecialtiesPage({ auth, onLogout, onHubTab }: {
 
   return (
     <PageCanvas style={{ height: '100%' }}>
-      <HubHeader value="specialties" onTab={onHubTab} auth={auth} onLogout={onLogout} />
+      {/* И3: заголовок и «назад» мобильной шапки рисует HubHeader (свой ряд у
+          страницы больше нет). «Назад» — только у визитки роли: у форм (edit/create)
+          своя «Назад» в тулбаре с подтверждением черновика, вторая кнопка в шапке
+          обходила бы его и молча теряла правки. */}
+      <HubHeader
+        value="specialties" onTab={onHubTab} auth={auth} onLogout={onLogout}
+        mobileTitle={viewMode === 'create' ? 'Новая специальность' : (roleLabel ?? 'Специальности')}
+        mobileOnBack={roleKey && viewMode === 'role' ? goList : undefined}
+        mobileBackLabel="Назад"
+      />
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-        {isMobile && (
-          <div style={{
-            flex: 'none', display: 'flex', alignItems: 'center', gap: SP.sm,
-            padding: `${SP.sm}px ${SP.md}px`, borderBottom: `1px solid ${C.borderLight}`,
-          }}>
-            {/* Кнопка «Назад» — только у визитки роли. У форм (edit/create) своя
-                «Назад» в тулбаре с подтверждением черновика: вторая кнопка в шапке
-                обходила бы его и молча теряла правки. */}
-            {roleKey && viewMode === 'role' && (
-              <IconButton onClick={goList} title="Назад" size="lg">
-                <ChevronLeft size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
-              </IconButton>
-            )}
-            <div style={{
-              fontFamily: FONT.serif, fontSize: FS.md, fontWeight: 600,
-              color: C.textHeading, overflow: 'hidden', textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap', flex: 1, minWidth: 0,
-            }}>
-              {viewMode === 'create' ? 'Новая специальность' : (roleLabel ?? 'Специальности')}
-            </div>
-          </div>
-        )}
         {showSectionSwitch && (
           <div style={{ flex: 'none', padding: `${SP.sm}px ${SP.md}px`, display: 'flex' }}>
             <PillSwitch<Section> value={section} onChange={setSection} options={SECTION_OPTIONS} isMobile={isMobile} />

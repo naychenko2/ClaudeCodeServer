@@ -18,7 +18,7 @@ import {
   BookOpen, BookOpenText, ClipboardList, Contact, FolderTree, GitCompare, ListTodo, Bot, User, Users,
   SquareTerminal, AppWindow, MonitorPlay, Network, MessageCircle, NotebookPen, StickyNote, Library, Puzzle,
   TableOfContents, Lightbulb, DraftingCompass, SlidersHorizontal, Mic, Cpu, Plug, FileAudio,
-  ArrowDownToLine, History, Activity, Settings, HardDrive,
+  ArrowDownToLine, History, Activity, Settings, HardDrive, BriefcaseBusiness,
   type LucideIcon,
 } from 'lucide-react';
 import type { BadgeTone } from '../../components/ui/CountBadge';
@@ -78,7 +78,7 @@ export const PANEL_KEYS = [
   // каждый ключ.
   'pluginPanels',
   // Панели разделов хаба
-  'notesList', 'notesGraph', ...WIKI_PANEL_KEYS, 'knowledgeList', 'personasList', 'projectGroups',
+  'notesList', 'notesGraph', ...WIKI_PANEL_KEYS, 'knowledgeList', 'personasList', 'specialtiesList', 'projectGroups',
 ] as const;
 // Статические ключи реестра: все панели продукта, известные на момент компиляции
 export type StaticPanelKey = typeof PANEL_KEYS[number];
@@ -206,6 +206,10 @@ export const PANEL_META: Record<Exclude<PanelKey, 'pluginPanels'>, { title: stri
   wikiSettings:  { title: 'Настройки', Icon: Settings },
   knowledgeList: { title: 'Базы',     Icon: Library },
   personasList:  { title: 'Персоны',  Icon: Users },
+  // Раздел хаба «Специальности» (отделён от «Персон»): рельсная пара витрины
+  // специальностей. Иконка — та же, что у пункта навигации раздела (HubTabs),
+  // и в PANEL_META она у других панелей не занята.
+  specialtiesList: { title: 'Специальности', Icon: BriefcaseBusiness },
   projectGroups: { title: 'Группы',   Icon: FolderTree },
 };
 
@@ -255,6 +259,7 @@ export const PANEL_HOME: Record<PanelKey, Zone> = {
   wikiSettings: 'right',
   knowledgeList: 'left',
   personasList: 'left',
+  specialtiesList: 'left',
   projectGroups: 'left',
 };
 
@@ -331,6 +336,7 @@ export const CHAT_KEYS: readonly PanelKey[] = ['chats', 'plan', 'agents', 'conte
 export const NOTES_KEYS: readonly PanelKey[] = ['notesList', 'notesGraph', ...WIKI_PANEL_KEYS];
 export const KNOWLEDGE_KEYS: readonly PanelKey[] = ['knowledgeList'];
 export const PERSONAS_KEYS: readonly PanelKey[] = ['personasList'];
+export const SPECIALTIES_KEYS: readonly PanelKey[] = ['specialtiesList'];
 export const PROJECTS_KEYS: readonly PanelKey[] = ['projectGroups'];
 
 // Панели ТЕКУЩЕЙ СЕССИИ: их видимость в рельсе считается не по наличию контента,
@@ -412,10 +418,12 @@ export const RAIL_GROUPS: readonly (readonly PanelKey[])[] = [
 ];
 
 // Рельса мобильной шторки панелей проекта (П1 волны мобильного редизайна, решение
-// Андрея): Файлы · Задачи · Изменения · Команда + пятой «Все панели». «Все панели» —
-// не панель, а режим шторки (каталог), поэтому пятой кнопки в этом наборе нет:
+// Андрея): Файлы · Задачи · Изменения + «Все панели». «Все панели» —
+// не панель, а режим шторки (каталог), поэтому лишней кнопки в этом наборе нет:
 // её рисует сама шторка. Порядок — по постановке, как выше.
-export const PROJECT_RAIL_KEYS: readonly StaticPanelKey[] = ['files', 'tasks', 'changes', 'team'];
+// E (фича b2655510, Q3): «Команда» с рельса убрана — она секция проекта
+// («Чаты · Фичи · Задачи · Команда»), вход в неё один.
+export const PROJECT_RAIL_KEYS: readonly StaticPanelKey[] = ['files', 'tasks', 'changes'];
 
 // Каталог «Все панели» проекта: панели воркспейса минус чатные и сессионные.
 // chats — сегмент «Чаты» проекта, chatContext — контекст чата, сессионные

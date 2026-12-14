@@ -41,42 +41,22 @@ import { featureDisplayState, KEY_SESSION_TOOLTIP } from '../lib/chatGroups';
 import { FeatureGlyph } from './chat/feature/FeatureGlyphs';
 import { featureChatRenameKeyOf, isSameRenamePair, requestFeatureChatRename, RENAME_FEATURE_UI, RENAME_FEATURE_REFUSALS, type FeatureChatRenameKey } from './chat/feature/featureChatRename';
 import type { FeatureIndexFeature } from '../types/featureIndex';
-
-// Единый focus-visible ring (клавиатура) для карточки-строки (m1): корень —
-// role="button" tabIndex 0, и нативное кольцо браузера в тёмной теме не видно.
-// SHADOW.focus через :focus-visible (паттерн FeaturePageHeader/SessionList).
-const FOCUS_CLASS = 'cc-chat-card-focus';
-if (typeof document !== 'undefined' && !document.getElementById('cc-chat-card-focus-style')) {
-  const el = document.createElement('style');
-  el.id = 'cc-chat-card-focus-style';
-  el.textContent = `.${FOCUS_CLASS}:focus-visible{outline:none;box-shadow:${SHADOW.focus};}`;
-  // head ?? body: fake-DOM тестов (vi.hoisted) не всегда несёт head — не роняем импорт.
-  (document.head ?? document.body).appendChild(el);
-}
+// Геометрия строк списка и общее кольцо фокуса — из одного модуля ui/listRowGeometry
+// (шаг D фичи рельса персон: примитив ListRow и карточка чата пользуются общим
+// источником, свои копии чисел контур двоили бы). Инжект стиля cc-chat-card-focus
+// живёт там же.
+import {
+  FOCUS_CLASS, ROW_ACTIONS_RIGHT, ROW_ACTION_BOX, ROW_GAP, ROW_MIN_TWO_LINES,
+  ROW_PAD_LEFT, ROW_PAD_Y, ROW_R,
+} from './ui/listRowGeometry';
+// Ретрансляция старым потребителям: дерево чатов (ChatTreeRow) рисует по этой же
+// геометрии рамку цели перетаскивания и считает от зазора вертикальный центр
+// строки, список сессий берёт зазор — обе копии читают из ChatCard
 
 // Ширина правой зоны под лицо собеседника; на её левой кромке стоит столбик действий
 const COMPANION_W = 84;
 
-// Кнопка меню действий (IconButton size="xs") и её отступ от правого края; по
-// вертикали она стоит по центру карточки. Место одно на всех карточках — и с
-// собеседником, и без, чтобы кнопка не прыгала при переходе между чатами
-const ACTION_BOX = 24;
-const ACTIONS_RIGHT = 4;
-
-// Минимальная высота карточки: не меньше двух текстовых строк (название + превью,
-// чтобы чат без последнего сообщения не схлопывался) и не меньше кнопки действий
-const TWO_LINES = 42;
-
-// Геометрия строки списка. Скругление мелкое (R.md) — крупный радиус имеет смысл
-// у обведённой плитки, а под заливкой наведения он размывает левую кромку столбца.
-// Зазор — минимальный: воздух между чатами даёт их собственный padding, а щель
-// нужна лишь чтобы заливки соседних строк не слипались в сплошную полосу.
-// Одно значение на оба слоя свайп-бутерброда — см. комментарий у обёртки.
-// Экспортируются: дерево чатов (ChatTreeRow) рисует по этой же геометрии рамку
-// цели перетаскивания и считает от зазора вертикальный центр строки — со своей
-// копией чисел контур двоился бы
-export const ROW_R = R.md;
-export const ROW_GAP = 2;
+export { ROW_GAP, ROW_R };
 
 // Умеет ли устройство наводить курсор — берём общий useCanHover() из lib/pointer
 // (см. ниже по коду). Своя копия на matchMedia('(hover: none)') здесь и стояла, и
@@ -480,7 +460,7 @@ function ChatCardView({
       lpFired.current = true;
       // Якорь — правый край карточки, там же где «⋮»: меню встанет как от кнопки
       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      setMenu(new DOMRect(r.right - ACTIONS_RIGHT - ACTION_BOX, r.top + (r.height - ACTION_BOX) / 2, ACTION_BOX, ACTION_BOX));
+      setMenu(new DOMRect(r.right - ROW_ACTIONS_RIGHT - ROW_ACTION_BOX, r.top + (r.height - ROW_ACTION_BOX) / 2, ROW_ACTION_BOX, ROW_ACTION_BOX));
     }, 500);
   };
   const killLongPress = () => {
@@ -920,8 +900,8 @@ function ChatCardView({
         : C.bgWhite;
   // Лицо для подложки: у группы — ведущая (первая в составе)
   const backdropPersona = group.length > 1 ? group[0] : persona;
-  const padV = isMobile ? 14 : 11;
-  const minHeight = Math.max(padV * 2 + TWO_LINES, ACTION_BOX + 8);
+  const padV = isMobile ? 14 : ROW_PAD_Y;
+  const minHeight = Math.max(padV * 2 + ROW_MIN_TWO_LINES, ROW_ACTION_BOX + 8);
   // M4 (минор 47): скрытое описание подсказки «ключевой» — aria-describedby корня
   // ведёт на постоянный id (не на Tooltip, который в DOM только когда открыт).
   const isKeyRole = featureRole !== undefined && featureRole.startsWith('ключевой');
@@ -1154,13 +1134,13 @@ function ChatCardView({
           // отдельные longhand-свойства: со shorthand + undefined React обнуляет padding-left
           paddingTop: padV,
           paddingBottom: padV,
-          paddingRight: isMobile ? 16 : 12,
+          paddingRight: isMobile ? 16 : ROW_PAD_LEFT,
           // Отступ слева одинаковый в любом состоянии: акцентная полоса активного чата
           // лежит absolute поверх карточки и всего 4px шириной, а текст начинается с
           // 12/16px — наехать она не может. Прежняя прибавка «под полосу» только толкала
           // название и превью вправо в момент выделения.
           // leadingInset — отступ под контрол ветки в дереве чатов
-          paddingLeft: (isMobile ? 16 : 12) + leadingInset,
+          paddingLeft: (isMobile ? 16 : ROW_PAD_LEFT) + leadingInset,
           borderRadius: ROW_R,
           cursor: 'pointer',
           background: cardBg,
@@ -1495,7 +1475,7 @@ function ChatCardView({
       {showActions && quickCluster && quickButtons.length > 0 && (
         <div style={{
           position: 'absolute', top: '50%', transform: 'translateY(-50%)',
-          right: ACTIONS_RIGHT, zIndex: 2, display: 'flex', alignItems: 'center',
+          right: ROW_ACTIONS_RIGHT, zIndex: 2, display: 'flex', alignItems: 'center',
           background: cardBg, borderRadius: R.lg, boxShadow: SHADOW.card,
         }}>
           {quickButtons.map(k => {
@@ -1523,7 +1503,7 @@ function ChatCardView({
       {!mobileRow && showActions && (
         <div style={{
           position: 'absolute', top: '50%', transform: 'translateY(-50%)',
-          right: quickCluster ? ACTIONS_RIGHT + quickButtons.length * ACTION_BOX : ACTIONS_RIGHT,
+          right: quickCluster ? ROW_ACTIONS_RIGHT + quickButtons.length * ROW_ACTION_BOX : ROW_ACTIONS_RIGHT,
           zIndex: 1, display: 'flex',
         }}>
           <IconButton

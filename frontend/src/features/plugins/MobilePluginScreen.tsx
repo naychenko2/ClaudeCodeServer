@@ -71,6 +71,9 @@ export function MobilePluginScreen({ project, targets, targetKey, personal, chil
     hasHeader: true,
     el: slotEl,
     elLeft: null,
+    // Статической левой зоны у экрана плагина нет: restVisible-контролы
+    // сюда не кладутся (PanelHeaderSlot без цели молча не рендерит портал)
+    elLeftStatic: null,
     elPinned: null,
     hold: () => {},
     panel: headerEl,

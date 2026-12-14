@@ -76,6 +76,9 @@ class FNode {
   // select() у поля ввода (inline-редактор карточки чата выделяет текст при входе
   // в правку): в fakeDom выделения нет — метод нужен, чтобы эффект правки не падал
   select() {}
+  // scrollTo у контейнеров-скроллеров (сброс прокрутки при переходах экранов):
+  // прокрутки в fakeDom нет — no-op, чтобы mount-эффекты не падали
+  scrollTo() {}
   setAttribute(n: string, v: unknown) { this.attributes[n] = String(v); }
   setAttributeNS() {}
   removeAttribute(n: string) { delete this.attributes[n]; }

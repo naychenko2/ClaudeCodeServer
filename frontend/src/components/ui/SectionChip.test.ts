@@ -54,6 +54,20 @@ describe('SectionChip меню', () => {
     expect(list[0].kind === 'item' && list[0].label).toBe('Следовать за открытой страницей');
     expect(list[2].kind === 'item' && list[2].label).toBe(SECTION_CHIP_ALL_LABEL);
   });
+  // Шаг F (рельс персон): у чипа области нет режима «следовать за страницей» —
+  // меню только разделы, ведущий сепаратор к нему не относится
+  it('allowFollow=false — без follow-пункта и ведущего сепаратора; разделы остаются', () => {
+    const pick = vi.fn();
+    const list = sectionMenuItems({ mode: 'section', key: 'aihome' }, OPTIONS, false,
+      'Следовать за открытой страницей', pick, false);
+    expect(list.map((e) => e.kind)).toEqual(['item', 'item']);
+    expect(list.every((e) => e.kind !== 'sep'), 'сепаратор висит над пустотой').toBe(true);
+    expect(itemByLabel(list, 'Следовать за открытой страницей')).toBeUndefined();
+    const first = list[0].kind === 'item' && list[0].label === 'AI Home' ? list[0] : null;
+    expect(first, 'первым стал не раздел').toBeTruthy();
+    first!.onSelect();
+    expect(pick).toHaveBeenCalledWith({ mode: 'section', key: 'aihome' });
+  });
 });
 
 describe('SectionChip триггер', () => {
@@ -68,5 +82,14 @@ describe('SectionChip триггер', () => {
     }));
     expect(section).not.toContain('lucide-link');
     expect(section).toContain('Дом и семья');
+  });
+  // Чип вне вики (рельс персон, шаг F) передаёт свою подсказку — вики-текст чужероден
+  it('title — своя подсказка чипа вне вики', () => {
+    const html = renderToStaticMarkup(createElement(SectionChip, {
+      value: { mode: 'section', key: 'global' }, options: OPTIONS, label: 'Глобальные',
+      title: 'Область каталога', allowFollow: false, onChange: () => {},
+    }));
+    expect(html).toContain('title="Область каталога"');
+    expect(html).not.toContain(SECTION_CHIP_TITLE);
   });
 });

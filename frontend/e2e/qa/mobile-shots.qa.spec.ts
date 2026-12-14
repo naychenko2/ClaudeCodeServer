@@ -91,10 +91,10 @@ test('С-2 · скриншоты ключевых мобильных экран�
   await page.screenshot({ path: `${OUT}/360-chat-new-row.png` });
   await client.del(`/api/chats/${chat.id}`).catch(() => undefined);
 
-  // Проект: обзор + файл
+  // Проект: секция «Чаты» + файл (E п.5: «Обзор» удалён, проект стартует с «Чатов»)
   await page.goto(`/?qa=${Date.now()}#/project/${projectId}`);
   await page.waitForTimeout(4500);
-  await page.screenshot({ path: `${OUT}/360-project-overview.png` });
+  await page.screenshot({ path: `${OUT}/360-project-chats.png` });
   await page.goto(`/?qa=${Date.now()}#/project/${projectId}/file/${encodeURIComponent('big.txt')}`);
   await page.waitForTimeout(5000);
   await page.screenshot({ path: `${OUT}/360-file-big.png` });

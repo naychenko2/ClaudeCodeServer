@@ -1415,8 +1415,12 @@ function createPanelZones(ns: string, opts?: {
   };
 
   function usePanelZones(): PanelZonesApi {
-    const zones = useSyncExternalStore(subscribe, () => _zones);
-    const zoneKeys = useSyncExternalStore(subscribeZoneKeys, () => _zoneKeys);
+    // Третий аргумент (getServerSnapshot) — статический рендер (renderToStaticMarkup
+    // в SSR-тестах разделов): без него React бросает «Missing getServerSnapshot».
+    // Снимок тот же, что клиентский: при чистом localStorage серверный кадр рисует
+    // дефолтную раскладку зоны (у «Персон» — открытую personasList).
+    const zones = useSyncExternalStore(subscribe, () => _zones, () => _zones);
+    const zoneKeys = useSyncExternalStore(subscribeZoneKeys, () => _zoneKeys, () => _zoneKeys);
     return { zones, zoneKeys, ...ops };
   }
 
@@ -1458,9 +1462,17 @@ export const knowledgePanels = createPanelZones('knowledge', {
   defaultZones: { left: [['knowledgeList']] },
   legacySidebar: { modeKey: 'cc_knowledge_sidebar_mode', panelKey: 'knowledgeList' },
 });
-export const personasPanels = createPanelZones('personas', {
+// «Персоны» (шаг R, реестр под рельс): чистый namespace cc_personas-rail_zones
+// и БЕЗ legacySidebar — старый ключ cc_personas_zones мог хранить свёрнутый
+// список (режим прежнего сайдбара cc_personas_sidebar_mode), и его чтение
+// перенесло бы свёртку на новую рельсу. Инвариант: список персон открыт у всех
+// по умолчанию.
+export const personasPanels = createPanelZones('personas-rail', {
   defaultZones: { left: [['personasList']] },
-  legacySidebar: { modeKey: 'cc_personas_sidebar_mode', panelKey: 'personasList' },
+});
+// Раздел хаба «Специальности» — своя раскладка (cc_specialties_zones), тот же паттерн
+export const specialtiesPanels = createPanelZones('specialties', {
+  defaultZones: { left: [['specialtiesList']] },
 });
 export const projectsPanels = createPanelZones('projects', {
   defaultZones: { left: [['projectGroups']] },

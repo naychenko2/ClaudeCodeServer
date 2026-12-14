@@ -153,8 +153,9 @@ function makeCtx(over: Partial<MobileBodyCtx> = {}): MobileBodyCtx {
     defRender: () => null,
     openFileFromTree: () => {}, addFileToKnowledge: async () => {},
     addFolderToKnowledge: async () => {}, removeFromKnowledge: async () => {},
-    attachToChat: undefined, selectTask: () => {}, teamOpenChat: async () => {},
-    personaNew: () => {}, openDocScreen: () => {}, openDossierScreen: () => {},
+    // E: teamOpenChat/personaNew удалены из MobileBodyCtx вместе с телом 'team'
+    attachToChat: undefined, selectTask: () => {},
+    openDocScreen: () => {}, openDossierScreen: () => {},
     openDiff: () => {}, openCommitForm: () => {}, openCommitView: () => {},
     openTaskSession: async () => {}, openDossierTask: () => {}, selectTerminal: () => {},
     createTerminal: () => {}, stopTerminal: () => {}, selectPreview: async () => {},

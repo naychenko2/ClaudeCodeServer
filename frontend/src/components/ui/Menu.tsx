@@ -261,7 +261,7 @@ export function MenuSep() {
 export interface MenuItemAction { icon: ReactNode; title: string; onClick: () => void; disabled?: boolean }
 
 // Единый пункт выпадающего меню.
-export function MenuItem({ icon, iconSize = 15, iconTile, label, hint, hintWrap, onClick, danger, disabled, selected, wrapper, action, actions, isMobile: isMobileProp }: {
+export function MenuItem({ icon, iconSize = 15, iconTile, label, hint, hintWrap, onClick, danger, disabled, ariaDisabled, selected, wrapper, action, actions, isMobile: isMobileProp }: {
   icon?: ReactNode;
   // Габарит слота иконки: миниатюре картинки в меню выбора («Что править?») 15 px мало
   iconSize?: number;
@@ -278,6 +278,10 @@ export function MenuItem({ icon, iconSize = 15, iconTile, label, hint, hintWrap,
   onClick?: (e: MouseEvent) => void;
   danger?: boolean;
   disabled?: boolean;
+  // Видимый, но недоступный пункт (макет М1: «Переименовать» и «Удалить» у
+  // встроенной специальности): aria-disabled рядом с нативным disabled — пункт
+  // остаётся объяснением «почему нельзя», а не пропадает из меню
+  ariaDisabled?: boolean;
   // Атрибуты обёртки пункта: ручка перетаскивания (draggable + обработчики drag'а)
   // у строк, которые можно вытащить из меню. Как у RailIconButton — дырявить API
   // самой кнопки ради этого не стоит.
@@ -306,23 +310,27 @@ export function MenuItem({ icon, iconSize = 15, iconTile, label, hint, hintWrap,
   const [hover, setHover] = useState(false);
   const acts: readonly MenuItemAction[] = [...(action ? [action] : []), ...(actions ?? [])];
   const hasAction = acts.length > 0;
-  const color = disabled ? C.textMuted : (danger ? C.danger : (selected ? C.textHeading : C.textPrimary));
-  const hovered = hover && !disabled;
+  // Выключен пункт или нет — вид один (C.textMuted, без наведения), но
+  // ariaDisabled дополнительно маркирует пункт атрибутом aria-disabled
+  const off = disabled || !!ariaDisabled;
+  const color = off ? C.textMuted : (danger ? C.danger : (selected ? C.textHeading : C.textPrimary));
+  const hovered = hover && !off;
   const style: CSSProperties = {
     display: 'flex', alignItems: 'center', gap: 10, width: '100%', textAlign: 'left',
     // При действии-спутнике фон рисует обёртка: иначе подсветка обрывалась бы
     // ровно перед кнопкой справа
     background: hovered && !hasAction ? C.bgSelected : (!hasAction && selected ? C.accentLight : 'none'),
     border: 'none', borderRadius: R.md,
-    padding: '9px 10px', cursor: disabled ? 'default' : 'pointer', color, fontSize: 13.5, fontFamily: FONT.sans,
-    ...(selected && !disabled ? { fontWeight: 600 } : null),
+    padding: '9px 10px', cursor: off ? 'default' : 'pointer', color, fontSize: 13.5, fontFamily: FONT.sans,
+    ...(selected && !off ? { fontWeight: 600 } : null),
     ...(isMobile ? { minHeight: MENU_ITEM_MOBILE_MIN_HEIGHT } : null),
     ...(hasAction ? { flex: 1, minWidth: 0, paddingRight: 4 } : null),
   };
   const item = (
     <button
       onClick={onClick}
-      disabled={disabled}
+      disabled={off}
+      aria-disabled={ariaDisabled ? 'true' : undefined}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       style={style}
@@ -349,7 +357,7 @@ export function MenuItem({ icon, iconSize = 15, iconTile, label, hint, hintWrap,
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
           <span style={{
             ...(hintWrap ? { overflowWrap: 'anywhere' } : { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),
-            fontSize: FS.xs, color: disabled ? 'inherit' : C.textMuted,
+            fontSize: FS.xs, color: off ? 'inherit' : C.textMuted,
           }}>
             {hint}
           </span>

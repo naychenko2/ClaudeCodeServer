@@ -9,9 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   findNodeByAttr, installFakeDom, mount, reactProps, textNodes, uninstallFakeDom,
 } from '../../../components/chat/__tests__/fakeDom';
-import type { Persona, Project, Session, Task } from '../../../types';
-import type { FeatureIndexFeature } from '../../../types/featureIndex';
-import { reloadTasks } from '../../../lib/tasks';
+import type { Persona, Project, Task } from '../../../types';
 import { setAllSubsystems, SUBSYSTEMS } from '../../../lib/subsystems';
 import { resetGitState } from '../../../lib/git';
 
@@ -22,7 +20,7 @@ const branchesMock = vi.hoisted(() => vi.fn());
 const statusMock = vi.hoisted(() => vi.fn());
 const mockSessions = vi.hoisted(() => [] as unknown[]);
 const mockTasks = vi.hoisted(() => [] as unknown[]);
-// Срез индекса фич для кейсов обзора (состав блоков): тот же приём, что mockTasks
+// Срез индекса фич (сегмент «Фичи» и метки чатов): тот же приём, что mockTasks
 const mockFeatures = vi.hoisted(() => [] as unknown[]);
 // Мок api — Proxy-набор как у WorkspacePage.sheetNav.test: неизвестные ручка/неймспейс
 // возвращают безопасный Promise.resolve(null), переопределённые — тестовые.
@@ -448,7 +446,7 @@ const projectIntro: Project = {
   createdAt: '', updatedAt: '',
 } as Project;
 
-// Задача со стопом исполнителя — карточка «Ждёт вас» в обзоре
+// Задача с ожиданием человека — фоновый состав стора задач (кейсы секций)
 const taskWaiting: Task = {
   id: 'taskW', title: 'Ждёт человека', projectId: 'p1i', status: 'todo', priority: 'medium',
   assignee: 'me', labels: [], subtasks: [], linkedFiles: [], acceptance: [],
@@ -456,76 +454,15 @@ const taskWaiting: Task = {
   createdAt: '', updatedAt: '',
 } as Task;
 
-// ── Фикстуры кейсов состава блоков обзора (проба задачи «Обзор проекта») ──
-// Проект с молчащим онбордингом (introState='done') — в обзор попадают только блоки
-const projectOverview: Project = {
-  id: 'p1o', name: 'Проект Обзора', rootPath: '/projects/an/p1o',
-  ownerId: 'u1', introState: 'done', presetKey: 'docs', defaultPersonaId: null,
-  createdAt: '', updatedAt: '',
-} as Project;
-// Второй проект — для кейса пустого обзора: стор индекса фич module-level и кэширует
-// срез по проекту, свежий ключ исключает гонку «кэш первой проверки → перезапрос»
-const projectOverview2: Project = {
-  id: 'p1p', name: 'Проект Пустого Обзора', rootPath: '/projects/an/p1p',
-  ownerId: 'u1', introState: 'done', presetKey: 'docs', defaultPersonaId: null,
-  createdAt: '', updatedAt: '',
-} as Project;
+// E (п.5): фикстуры кейсов «Обзора» (состав блоков «Ждёт вас»/фичи/ветки,
+// projectOverview*, taskWaitO, defectOpen, defectStopped, chatWaitingO,
+// chatActiveO, featureOpen) удалены осознанно вместе с тестами обзора —
+// компонент ProjectOverviewMobile удалён (таблица 7.3 разреза, путь 7)
 
-// Задача, ждущая человека (тот же предикат «Ждёт вас», что у taskWaiting)
-const taskWaitO: Task = { ...taskWaiting, id: 'taskW2', projectId: 'p1o' };
-// Открытый дефект — третий источник блока «Ждёт вас»
-const defectOpen: Task = {
-  id: 'defectD', title: 'Дефект: вход не работает', projectId: 'p1o', status: 'todo', priority: 'high',
-  kind: 'defect', assignee: 'me', labels: [], subtasks: [], linkedFiles: [], acceptance: [],
-  createdAt: '', updatedAt: '',
-} as Task;
-// Дефект с терминальным отказом исполнителя: бэк ставит ожидание любой задаче без
-// фильтра по kind (MarkExecutorStopped / tasks_update awaitingHuman) — проба дедупа
-// «Ждёт вас» (хвост ревью 4bf29dbf): в блоке дефект должен быть РОВНО ОДИН раз
-const defectStopped: Task = {
-  ...defectOpen, id: 'defectS', title: 'Дефект со стопом исполнителя',
-  executorStoppedAt: '2026-12-01T00:00:00Z', executorStopReason: 'исполнитель встал',
-} as Task;
-// Чат, где ассистент ждёт ответа человека (status 'waiting' — предикат ChatList)
-const chatWaitingO: Session = {
-  id: 'sWaitO', name: 'Чат ждёт ответа', status: 'waiting', projectId: 'p1o',
-  messageCount: 2, lastMessage: 'жду вашего решения', createdAt: '', updatedAt: '',
-} as Session;
-// Обычный активный чат — в обзор не должен попасть (список чатов убран)
-const chatActiveO: Session = {
-  id: 'sActO', name: 'Обычный чат', status: 'active', projectId: 'p1o',
-  messageCount: 1, createdAt: '', updatedAt: '',
-} as Session;
-// Строка индекса: открытая идущая фича со стадией и рельсом
-const featureOpen = {
-  featureId: 'fO', title: 'Фича: обзор', projectId: 'p1o', bucket: 'running', state: 'running',
-  attention: null,
-  rail: [
-    { key: 'cut', state: 'done', tone: null },
-    { key: 'plan', state: 'active', tone: 'run' },
-  ],
-  chips: ['running'], stepsAccepted: 1, stepsTotal: 8, loops: 0, now0: null,
-  lastActivityAt: '2026-12-09T00:00:00Z', summary: null,
-  keySessionId: null, keyArchived: false, keyProjectId: null,
-} as unknown as FeatureIndexFeature;
-
-// Полный состав активных подсистем (тот же, что у sheetNav.test): «Ждёт вас» и
-// строки «Панели проекта» видны
+// Полный состав активных подсистем (тот же, что у sheetNav.test)
 const SUBSET = [SUBSYSTEMS.tasks, SUBSYSTEMS.git, SUBSYSTEMS.dossiers, SUBSYSTEMS.projectServices, SUBSYSTEMS.knowledge, SUBSYSTEMS.notes];
 
-// Текстовый узел, содержащий подстроку (заголовок карточки «Ждёт вас · N»)
-function findText(root: Node, substr: string): Node | null {
-  let hit: Node | null = null;
-  const walk = (x: Node) => {
-    if (hit) return;
-    if (x.nodeType === 3 && (x.nodeValue ?? '').includes(substr)) { hit = x; return; }
-    for (const c of x.childNodes) walk(c);
-  };
-  walk(root);
-  return hit;
-}
-
-// Сегмент шапки 56 («Обзор · Чаты · Фичи · Задачи»): кнопка с aria-label заголовка
+// Сегмент шапки 56 («Чаты · Фичи · Задачи · Команда»): кнопка с aria-label заголовка
 function clickSegment(container: Node, label: string) {
   const btn = allByAttr(container, 'aria-label', label).find(n => n.nodeName === 'BUTTON');
   expect(btn, `сегмент «${label}» не найден`).toBeTruthy();
@@ -545,7 +482,7 @@ async function mountProject(project: Project) {
   return { root, container };
 }
 
-describe('Р-6/Р-7 · Обзор проекта: ветка в шапке, карточки онбординга в потоке', () => {
+describe('Р-6/E · Проект на телефоне: ветка в шапке, карточки онбординга в потоке «Чатов»', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     const win = globalThis as any;
@@ -695,142 +632,51 @@ describe('Р-6/Р-7 · Обзор проекта: ветка в шапке, ка
     } finally { second.root.unmount(); }
   });
 
-  // Критерий c2: карточки онбординга — только в секции «Обзор»; в «Чатах»,
-  // «Задачах» и «Фичах» их 0. Мутация «оставить карточки в старом месте (братьями
+  // E (фича b2655510, п.5, Q1=А): секции «Обзор» больше нет — карточки онбординга
+  // переехали в поток «Чатов» (критерий c5 задачи E). В остальных секциях
+  // («Задачи», «Фичи», «Команда») их 0. Старый кейс Р-7 («только в «Обзоре»»)
+  // переписан осознанно: он охранял карточки В обзоре, компонент удалён (таблица
+  // 7.3 разреза, путь 7). Мутация «оставить карточки в старом месте (братьями
   // под контентной зоной)» → они видны в любой секции, кейс краснеет
-  it('карточки онбординга — только в «Обзоре», в других секциях их 0 (Р-7)', async () => {
+  it('карточки онбординга — в потоке «Чатов», в других секциях их 0 (E, c5)', async () => {
     const { root, container } = await mountProject(projectIntro);
     try {
       await flush();
-      expect(findNodeByAttr(container, 'data-testid', 'intro-primary'), 'карточки онбординга в обзоре нет').not.toBeNull();
-      for (const section of ['Чаты', 'Задачи', 'Фичи']) {
+      // Стартовая секция — «Чаты» (Е-п.5): карточки видны сразу
+      expect(findNodeByAttr(container, 'data-testid', 'intro-primary'), 'карточки онбординга в потоке «Чатов» нет').not.toBeNull();
+      for (const section of ['Задачи', 'Фичи', 'Команда']) {
         clickSegment(container, section);
         await flush();
         expect(findNodeByAttr(container, 'data-testid', 'intro-primary'), `карточка осталась в секции «${section}»`).toBeNull();
       }
-      clickSegment(container, 'Обзор');
+      clickSegment(container, 'Чаты');
       await flush();
-      expect(findNodeByAttr(container, 'data-testid', 'intro-primary'), 'карточка не вернулась в «Обзор»').not.toBeNull();
+      expect(findNodeByAttr(container, 'data-testid', 'intro-primary'), 'карточка не вернулась в «Чаты»').not.toBeNull();
     } finally { root.unmount(); }
   });
 
-  // Критерий c3, часть DOM: карточка — ПЕРВЫЙ блок содержимого обзора (макет pstart),
-  // а не просто «до „Ждут вас"». Хвост R-Р6: старый ассерт (indexOf(intro) <
-  // indexOf(waiting)) краснел только на переносе {intro} ПОСЛЕ блока, а сдвиг
-  // карточки на вторую-третью позицию между секциями пропускал. Живой замер
-  // 360×780/390×844 (нижняя кромка выше таббара, обзор прокручивается до последней
-  // панели) — Вера/ui_probe, вне этого теста
-  it('карточка онбординга — первый блок содержимого обзора (Р-7)', async () => {
+  // E, c5, часть DOM: карточка — ПЕРВАЯ прокручиваемая карточка потока «Чатов»
+  // (макет М3, слот по образцу ChatList.scrollHeader): первый элемент
+  // скролл-контейнера сегмента, уезжает вместе со списком. Старый кейс Р-7
+  // («первый блок содержимого обзора») переписан осознанно: обзора нет.
+  // Мутация «{intro} второй позицией» (после подписи «Чаты · N») → первый блок
+  // скролла — чужой узел, кейс краснеет
+  it('карточка онбординга — первая прокручиваемая карточка потока «Чатов» (E, c5)', async () => {
     const { root, container } = await mountProject(projectIntro);
     try {
       await flush();
-      const scroll = findNodeByAttr(container, 'data-testid', 'project-overview-scroll');
-      expect(scroll, 'scroll-контейнер обзора не найден').not.toBeNull();
+      const scroll = findNodeByAttr(container, 'data-testid', 'segment-chats-scroll');
+      expect(scroll, 'scroll-контейнер сегмента «Чаты» не найден').not.toBeNull();
       const intro = findNodeByAttr(scroll, 'data-testid', 'intro-primary');
-      expect(intro, 'карточки онбординга внутри обзора нет').not.toBeNull();
-      const waiting = findText(scroll, 'Ждёт вас');
-      expect(waiting, 'карточки «Ждёт вас» в обзоре нет').not.toBeNull();
-      // Первый элемент-ребёнок scroll-контейнера — первый блок обзора; кнопка
-      // «Настроить подробнее» (intro-primary) обязана лежать внутри него.
-      // Мутация «{intro} второй позицией» (перенос после «Ждут вас») → первый
-      // блок — чужой узел, кейс краснеет.
+      expect(intro, 'карточки онбординга внутри потока «Чатов» нет').not.toBeNull();
+      // Первый элемент-ребёнок скролл-контейнера — карточка онбординга
       const firstBlock = scroll.children[0];
-      expect(firstBlock, 'scroll-контейнер обзора пуст — первого блока нет').toBeTruthy();
-      expect(firstBlock.contains(intro), 'карточка онбординга — не первый блок обзора (макет pstart)').toBe(true);
-    } finally { root.unmount(); }
-  });
-
-  // ── Проба задачи «Обзор проекта»: состав блоков мобильного обзора ──
-  // Стор задач module-level и идемпотентен (ensureTasksLoaded не перезагружает):
-  // перед маунтом канонизируем его reloadTasks под нужные моки.
-  it('обзор: «Ждёт вас» (чат, задача, дефект), фичи и ветка есть — списка недавних чатов нет', async () => {
-    mockSessions.length = 0;
-    mockSessions.push(chatWaitingO, chatActiveO);
-    mockTasks.length = 0;
-    mockTasks.push(taskWaitO, defectOpen);
-    mockFeatures.length = 0;
-    mockFeatures.push(featureOpen);
-    branchesMock.mockResolvedValue([{ name: 'feat/overview', current: true }]);
-    await act(async () => { await reloadTasks(); });
-    const { root, container } = await mountProject(projectOverview);
-    try {
-      await flush();
-      const scroll = findNodeByAttr(container, 'data-testid', 'project-overview-scroll');
-      expect(scroll, 'scroll-контейнер обзора не найден').not.toBeNull();
-      const text = textNodes(scroll).join(' ');
-      // «Ждёт вас»: все три источника — в одном блоке
-      expect(text, 'блок «Ждёт вас» не отрисован').toContain('Ждёт вас');
-      expect(text, 'ожидающий чат не в блоке «Ждёт вас»').toContain('Чат ждёт ответа');
-      expect(text, 'задача с ожиданием не в блоке «Ждёт вас»').toContain('Ждёт человека');
-      expect(text, 'открытый дефект не в блоке «Ждёт вас»').toContain('Дефект: вход не работает');
-      // Фичи: заголовок и слово стадии (словарь bucket — общий с сегментом «Фичи»)
-      expect(text, 'карточка фич не в обзоре').toContain('Фича: обзор');
-      expect(text, 'стадия фичи не подписана').toContain('идёт');
-      // Ветка и состояние: имя ветки из стора git
-      expect(text, 'блок «Ветка и состояние» не отрисован').toContain('Ветка и состояние');
-      expect(text, 'текущая ветка не показана').toContain('feat/overview');
-      // Панели — блок, который рисуется всегда
-      expect(text).toContain('Панели проекта');
-      // ПРОБА: списка недавних чатов в обзоре нет. Мутация «вернуть список чатов»
-      // (карточка «Недавние чаты» с топ-2 по updatedAt) → первый ассерт краснеет.
-      expect(text, 'список недавних чатов вернулся в обзор').not.toContain('Недавние чаты');
-      // Обычный (не ожидающий) чат в обзор не просачивается
-      expect(text, 'обычный чат просочился в обзор').not.toContain('Обычный чат');
-    } finally { root.unmount(); }
-  });
-
-  it('обзор: пусто — строка «Всё под контролем», пустых карточек нет', async () => {
-    // Только активный чат: ни ожидающих чатов, ни задач, ни дефектов, ни фич
-    mockSessions.length = 0;
-    mockSessions.push(chatActiveO);
-    mockTasks.length = 0;
-    mockFeatures.length = 0;
-    branchesMock.mockResolvedValue([]);
-    await act(async () => { await reloadTasks(); });
-    const { root, container } = await mountProject(projectOverview2);
-    try {
-      await flush();
-      const scroll = findNodeByAttr(container, 'data-testid', 'project-overview-scroll');
-      expect(scroll, 'scroll-контейнер обзора не найден').not.toBeNull();
-      const text = textNodes(scroll).join(' ');
-      // Пустое состояние «Ждёт вас» — короткая строка, не карточка-рамка
-      expect(text, 'строка «Всё под контролем» не показана при пустоте').toContain('Всё под контролем');
-      expect(text, 'карточка «Ждёт вас» появилась при пустоте').not.toContain('Ждёт вас');
-      // Пустые блоки скрыты: фич и ветки нет (ветка — пустой список стора)
-      expect(text, 'карточка фич появилась при пустоте').not.toContain('Фичи ·');
-      expect(text, 'блок ветки появился без ветки').not.toContain('Ветка и состояние');
-      // Панели рисуются всегда — единственная постоянная карточка
-      expect(text).toContain('Панели проекта');
-    } finally { root.unmount(); }
-  });
-
-  // Хвост ревью 4bf29dbf (major): бэк ставит ожидание любой задаче без фильтра по
-  // kind (MarkExecutorStopped / tasks_update awaitingHuman) — дефект с
-  // executorStoppedAt не должен задваиваться в «Ждёт вас»: один раз, как дефект
-  // (бейдж «дефект»), заголовок считает уникальные. Мутация «снять
-  // kind !== 'defect' из overviewWaitingTasks» → дефект попадает в оба списка:
-  // заголовок «Ждёт вас · 2» и два узла с именем дефекта, кейс краснеет.
-  it('обзор: дефект с executorStoppedAt в «Ждёт вас» ровно один раз (бейдж «дефект»)', async () => {
-    mockSessions.length = 0;
-    mockTasks.length = 0;
-    mockTasks.push(defectStopped);
-    mockFeatures.length = 0;
-    branchesMock.mockResolvedValue([]);
-    await act(async () => { await reloadTasks(); });
-    const { root, container } = await mountProject(projectOverview);
-    try {
-      await flush();
-      const scroll = findNodeByAttr(container, 'data-testid', 'project-overview-scroll');
-      expect(scroll, 'scroll-контейнер обзора не найден').not.toBeNull();
-      const text = textNodes(scroll).join(' ');
-      // Заголовок считает уникальные: один ожидающий элемент — «Ждёт вас · 1»
-      expect(text, 'заголовок «Ждёт вас» насчитал дубль').toContain('Ждёт вас · 1');
-      // Имя дефекта встречается ровно один раз (не в списках ожидания и дефектов сразу)
-      const hits = text.split('Дефект со стопом исполнителя').length - 1;
-      expect(hits, 'дефект задвоился в «Ждёт вас»').toBe(1);
-      // Попал как дефект: бейдж «дефект» есть, бейджа списка ожидания «ждёт вас» нет
-      expect(text, 'дефект без бейджа «дефект»').toContain('дефект');
-      expect(text, 'дефект попал ещё и в список ожидания (бейдж «ждёт вас»)').not.toContain('ждёт вас');
+      expect(firstBlock, 'scroll-контейнер «Чатов» пуст — первого блока нет').toBeTruthy();
+      expect(firstBlock.contains(intro), 'карточка онбординга — не первая прокручиваемая карточка (макет М3)').toBe(true);
+      // И карточка внутри сегмента «Чаты» (не рядом с ним)
+      const segment = findNodeByAttr(container, 'data-testid', 'segment-chats');
+      expect(segment, 'сегмент «Чаты» не найден').not.toBeNull();
+      expect(segment!.contains(intro), 'карточка вне сегмента «Чаты»').toBe(true);
     } finally { root.unmount(); }
   });
 });

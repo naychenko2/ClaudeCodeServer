@@ -469,10 +469,19 @@ export function useDefaultModelOption(usage: UsageKey = USAGE.chatNew): ModelOpt
 // Короткая подпись модели для отображения (id → label). Версионный id Claude (старые
 // сессии, фактическая модель из session_started) подписываем семейством; незнакомый
 // сторонний id показываем как есть.
+// И2: у моделей ЛОКАЛЬНЫХ провайдеров (isLocal — признак с бэка, по ключу не угадываем)
+// подпись сходится на поле Name каталога («Qwen 4 · 500K»): человекочитаемое имя без
+// скобок и технического id. Облако не трогаем: у нелокальных подпись остаётся
+// DisplayName («Роль (Провайдер)») — формат облачных подписей не менялся. Пустой Name
+// у локальной — прежний путь (label, затем семейство).
 export function modelLabel(value?: string | null): string {
   if (!value) return 'По умолчанию';
-  const exact = _models.find(m => m.value === value)?.label;
-  if (exact) return exact;
+  const exact = _models.find(m => m.value === value);
+  if (exact) {
+    const localName = exact.name?.trim();
+    if (localName && _providers[modelProvider(value)]?.isLocal) return localName;
+    if (exact.label) return exact.label;
+  }
   const family = modelFamily(value);
   if (!isClaudeFamily(family)) return value;
   return _models.find(m => m.value === family)?.label ?? FAMILY_LABELS[family];

@@ -10,6 +10,11 @@
 // Плюс снимок 10 экранов студии в обеих темах на 360/1280 и проверка черновика/выхода
 // мастера, привязок, аватара специальности (загрузка/сброс) и наследования роли.
 //
+// Шаг H (выдвижной рельс, М2): узкие ветки хелперов (setArea, personRow,
+// openSpecialtiesFromStudio, openCreateWizard, openScreen) и мобильный сценарий
+// переписаны под ящик-каталог: карман → ящик → запись; «Назад к списку» и
+// studio-back в продукт не входят.
+//
 // Запуск: target=frontend/e2e/qa, env PLAYWRIGHT_BASE_URL=http://127.0.0.1:5601,
 // E2E_USER=admin, E2E_PASS=12345 (docs/operations/qa-stand.md).
 // Скриншоты — в .cc-attachments/qa-personas-<sha8>/ (вне git).
@@ -74,15 +79,62 @@ async function setTheme(page: Page, theme: 'light' | 'dark') {
 }
 
 async function personRow(page: Page, id: string) {
+  // Мобильная ветка (шаг H, М2): список персон — выдвижной ящик; строки видны
+  // только в открытом ящике, поэтому хелпер сначала открывает каталог из кармана.
+  if (!isWide(page)) {
+    const drawer = page.getByRole('dialog', { name: 'Каталог персон' });
+    if (!(await drawer.isVisible())) {
+      await page.getByRole('button', { name: 'Открыть каталог персон' }).click();
+    }
+    await expect(drawer).toBeVisible();
+  }
   const row = page.locator(`[data-persona-id="${id}"]`);
   await expect(row.first()).toBeVisible();
   return row.first();
 }
 
+// Десктоп или мобильная ветка (шаг H: списки — выдвижные ящики, шире 640)
+function isWide(page: Page): boolean {
+  return (page.viewportSize()?.width ?? 1280) > 640;
+}
+
 // Область студии: по умолчанию при открытом проекте — «Команда», глобальные персоны
-// видны только в области «Глобальные». Пилюля шапки студии идёт первой в DOM (до рейла).
+// видны только в области «Глобальные».
+// Десктоп (шаг F, М1): области — SectionChip на шапке панели каталога; пункт меню
+// несёт счётчик («Глобальные · N»), меню — портал в body (в DOM после #root), поэтому
+// .last() — пункт меню, а не сам чип с его подписью.
+// Мобильная ветка (шаг H, М2): области — сегменты ящика-каталога; карман
+// «Открыть каталог персон» открывает ящик, сегмент переключает область,
+// крестик «Закрыть каталог» убирает ящик.
 async function setArea(page: Page, area: 'Глобальные' | 'Команда') {
-  await page.getByRole('button', { name: area, exact: true }).first().click();
+  if (!isWide(page)) {
+    await page.getByRole('button', { name: 'Открыть каталог персон' }).click();
+    await page.getByRole('button', { name: area, exact: true }).first().click();
+    await page.getByRole('button', { name: 'Закрыть каталог' }).click();
+    return;
+  }
+  await page.locator('button[title="Область каталога"]').click();
+  await page.getByRole('button', { name: new RegExp(`^${area}`) }).last().click();
+}
+
+// Переход в «Специальности» из студии: десктоп — меню чипа области (шаг F),
+// мобильная ветка (шаг H, М2) — сегмент ящика: смена раздела переключает хаб,
+// ящик размонтируется вместе с экраном.
+async function openSpecialtiesFromStudio(page: Page) {
+  if (!isWide(page)) {
+    await page.getByRole('button', { name: 'Открыть каталог персон' }).click();
+    await page.getByRole('button', { name: 'Специальности', exact: true }).first().click();
+    return;
+  }
+  await page.locator('button[title="Область каталога"]').click();
+  await page.getByRole('button', { name: /^Специальности/ }).last().click();
+}
+
+// Мастер создания: десктоп (шаг F) — закреплённая «+» в шапке панели каталога,
+// мобильная ветка (шаг H, М2) — «+» строки-кармана; у обеих одна aria-label
+// «Новая персона», на каждый вьюпорт приходится ровно одна.
+async function openCreateWizard(page: Page) {
+  await page.locator('button[aria-label="Новая персона"]').first().click();
 }
 
 async function openPersonaCard(page: Page, id: string, area: 'Глобальные' | 'Команда' = 'Глобальные') {
@@ -98,13 +150,22 @@ async function openScreen(page: Page, key: string) {
     case 'global-overview':
       await openApp(page, '#/personas');
       await setArea(page, 'Глобальные');
-      // На мобиле центр (обзор) открывается строкой рейла «Обзор», не самим разделом.
+      if (!isWide(page)) {
+        // Мобильная ветка (шаг H, М2): старт раздела — сам обзор, рейла больше нет.
+        await expect(page.getByRole('heading', { name: 'Ваши персоны' })).toBeVisible();
+        break;
+      }
       await page.getByRole('button', { name: /^Обзор/ }).first().click();
       await expect(page.getByRole('heading', { name: 'Мои помощники' })).toBeVisible();
       break;
     case 'team-overview':
       await openApp(page, '#/personas');
       await setArea(page, 'Команда');
+      if (!isWide(page)) {
+        // Мобильная ветка (шаг H, М2): старт команды — обзор «Команда «…»».
+        await expect(page.getByRole('heading', { name: /Команда «/ })).toBeVisible();
+        break;
+      }
       await page.getByRole('button', { name: /^Командный центр/ }).first().click();
       await expect(page.getByRole('heading', { name: /Команда «/ })).toBeVisible();
       break;
@@ -132,7 +193,13 @@ async function openScreen(page: Page, key: string) {
       break;
     case 'specialties-catalog':
       await openApp(page, '#/specialties');
-      await expect(page.locator('aside[aria-label="Каталог специальностей"]')).toBeVisible();
+      if (!isWide(page)) {
+        // Мобильная ветка (шаг H, М2): список — ящик-каталог из кармана.
+        await page.getByRole('button', { name: 'Открыть каталог специальностей', exact: true }).click();
+        await expect(page.getByRole('dialog', { name: /Каталог/ })).toBeVisible();
+        break;
+      }
+      await expect(page.locator('[aria-label="Каталог специальностей"]')).toBeVisible();
       break;
     case 'specialty-profile':
       await openApp(page, '#/specialties/designer');
@@ -140,7 +207,7 @@ async function openScreen(page: Page, key: string) {
       break;
     case 'wizard':
       await openApp(page, '#/personas');
-      await page.getByRole('button', { name: 'Создать', exact: true }).first().click();
+      await openCreateWizard(page);
       await expect(page.getByText('С чего начнём?', { exact: true })).toBeVisible();
       break;
     default:
@@ -202,9 +269,9 @@ test('п.1: «Специальности» из студии переключа�
   await openApp(page, '#/personas');
   await expect(page.locator('aside[aria-label="Каталог персон"]')).toBeVisible();
 
-  // Пилюля области студии «Специальности» — реальный переключатель раздела хаба.
-  await page.getByRole('button', { name: 'Специальности', exact: true }).click();
-  await expect(page.locator('aside[aria-label="Каталог специальностей"]')).toBeVisible();
+  // Чип области студии «Специальности» (шаг F) — реальный переключатель раздела хаба.
+  await openSpecialtiesFromStudio(page);
+  await expect(page.locator('[aria-label="Каталог специальностей"]')).toBeVisible();
   await expect(page).toHaveURL(/#\/specialties$/);
   await expect(page.locator('aside[aria-label="Каталог персон"]')).toHaveCount(0);
 
@@ -223,7 +290,7 @@ test('п.1б: мостик «Специальность» визитки вед�
   watchErrors(page, 'п.1б');
   await openPersonaCard(page, globalPersonaId);
   await page.getByTestId('profile-specialty').click();
-  await expect(page.locator('aside[aria-label="Каталог специальностей"]')).toBeVisible();
+  await expect(page.locator('[aria-label="Каталог специальностей"]')).toBeVisible();
   await expect(page).toHaveURL(/#\/specialties\/designer$/);
   await expect(page.getByRole('heading', { name: 'Дизайнер', exact: true })).toBeVisible();
 });
@@ -302,24 +369,35 @@ test('п.5: выбор персоны пишется в адрес, refresh и �
   await expect(page.getByRole('heading', { name: 'Планировщик', exact: true })).toBeVisible();
 });
 
-test('мобила 390: вход в персону, вкладка, назад к списку; специальности назад к каталогу', async ({ page }) => {
+test('мобила 390: вход в персону через ящик-каталог; возврат через строку «Обзор»', async ({ page }) => {
   watchErrors(page, 'mobile');
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp(page, '#/personas');
+  // Старт не пустой: обзор раздела (шаг H, М2). При открытом проекте (cc_open_project
+  // в beforeAll) область по умолчанию «Команда» — стартовый экран обзора команды
+  // «Команда «…»», а не «Ваши персоны» (дефект 7107c98b: ожидание поправлено
+  // на фактическое поведение; «Ваши персоны» — старт области «Глобальные»).
+  await expect(page.getByRole('heading', { name: /Команда «/ })).toBeVisible();
+
   await setArea(page, 'Глобальные');
+  // Хелпер строки сам открывает ящик из кармана; тап закрывает ящик и открывает запись.
   await (await personRow(page, globalPersonaId)).click();
   await expect(page.getByText('Разделы персоны', { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Каталог персон' })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Проактивность', exact: true }).click();
   await expect(page.getByTestId('automation-tab')).toBeVisible();
-  // На мобиле возврат — «Назад к списку»; повторный вход в персону сбрасывает раздел.
-  await page.getByRole('button', { name: 'Назад к списку' }).click();
-  await expect(page.locator('aside[aria-label="Каталог персон"]')).toBeVisible();
+  // «Назад к списку» и studio-back ушли (шаг H): возврат — строка «Обзор» ящика.
+  await page.getByRole('button', { name: 'Открыть каталог персон' }).click();
+  await page.getByRole('button', { name: /^Обзор/ }).first().click();
+  await expect(page.getByRole('heading', { name: 'Ваши персоны' })).toBeVisible();
 
   await openApp(page, '#/specialties/designer');
   await expect(page.getByRole('heading', { name: 'Дизайнер', exact: true })).toBeVisible();
-  await page.getByTestId('studio-back').click();
-  await expect(page.locator('aside[aria-label="Каталог специальностей"]')).toBeVisible();
+  // Возврат к каталогу специальностей — через карман-ящик.
+  await page.getByRole('button', { name: 'Открыть каталог специальностей', exact: true }).click();
+  await page.getByRole('button', { name: /^Обзор/ }).first().click();
+  await expect(page.getByRole('heading', { name: /Ваши специальности/ })).toBeVisible();
 });
 
 test('10 экранов × обе темы × 360/1280: нет горизонтального переполнения, скриншоты', async ({ page }) => {
@@ -352,7 +430,7 @@ test('10 экранов × обе темы × 360/1280: нет горизонт�
 test('мастер: черновик переживает размонтирование, выход спрашивает и очищает', async ({ page }) => {
   watchErrors(page, 'wizard');
   await openApp(page, '#/personas');
-  await page.getByRole('button', { name: 'Создать', exact: true }).first().click();
+  await openCreateWizard(page);
   await expect(page.getByText('С чего начнём?', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Далее', exact: true }).click();
@@ -370,7 +448,7 @@ test('мастер: черновик переживает размонтиров
   // Перезагрузка страницы размонтирует мастер, черновик поднимается при повторном входе.
   await page.reload();
   await openApp(page, '#/personas');
-  await page.getByRole('button', { name: 'Создать', exact: true }).first().click();
+  await openCreateWizard(page);
   await expect(page.getByText('Основа', { exact: true })).toBeVisible();
   await expect(page.getByPlaceholder('Например, Ассистент')).toHaveValue('QA-черновик');
 

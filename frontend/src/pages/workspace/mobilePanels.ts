@@ -1,3 +1,9 @@
+// E (фича b2655510, п.5): «Команда» (ключ team) БОЛЬШЕ НЕ панель мобильной шторки —
+// она стала четвёртой секцией проекта («Чаты · Фичи · Задачи · Команда», Q3: вход один).
+// Пара ключ-тело удалена с обеих сторон (MOBILE_BODY_KEYS ниже и реестр
+// mobilePanelBodies.tsx); сохранённый ключ 'team' откатывается resolveSheetPanel (К4),
+// внешний показ по 'team' ведёт в секцию (WorkspacePage.ensureMobilePanel).
+//
 // K1 (M2-S0, разрез 63897123 §2): ЧИСТЫЙ резолвер разрешённых мобильных панелей —
 // один источник правды для кнопки «Панели», рельса шторки, каталога «Все панели» и
 // внешнего события REVEAL. Без React и без сторов: область приходит аргументом,
@@ -70,10 +76,14 @@ export interface MobilePanelDeps {
 // mobileBodies/broadcast) и сессионные plan/agents/context (W1C,
 // mobileBodies/session — одно тело на обе области: проектную ветку рисует
 // реестр K2, личную — хост ChatsPage).
+// J (фича b2655510, возврат доступа, вариант 1): 'overview' — псевдоключ
+// «Обзора проекта» в шторке (как __tools__): в WORKSPACE_KEYS (десктопный
+// набор) НЕ входит — десктоп не трогаем, в набор взрослого проекта ключ
+// добавляется вручную в projectEntries (пункт ниже)
 export const MOBILE_BODY_KEYS: readonly string[] = [
-  'files', 'tasks', 'changes', 'team', 'skills', 'graph', 'arch', 'knowledge', 'docs',
+  'files', 'tasks', 'changes', 'skills', 'graph', 'arch', 'knowledge', 'docs',
   'dossiers', 'chatContext', 'terminal', 'preview', 'notes', 'video',
-  'plan', 'agents', 'context', PROJECT_SHEET_TOOLS,
+  'plan', 'agents', 'context', 'overview', PROJECT_SHEET_TOOLS,
 ];
 
 // Ключи-модалки: тело — прежняя модалка меню «⋯ Ещё» (тот же гейт isAvailable).
@@ -93,7 +103,9 @@ export const SESSION_PANEL_KEYS: readonly string[] = [...SESSION_KEYS, 'chatCont
 // Ключи, исключённые из проектного набора (как у прежнего projectPanelCatalogKeys):
 // «Чаты» — сегмент проекта, chatContext/сессионные — живут в чате (возвращаются
 // при fromChat), «Оглавление» — центральная зона, pluginPanels — маркер семейства.
-const PROJECT_CATALOG_EXCLUDED: readonly string[] = ['chats', 'chatContext', ...SESSION_KEYS, 'toc', 'pluginPanels'];
+// 'team' (E, Q3) — секция проекта, не панель шторки: исключён из набора явно,
+// чтобы возвращение тела в реестр не поднимало ключ в каталог само собой.
+const PROJECT_CATALOG_EXCLUDED: readonly string[] = ['chats', 'team', 'chatContext', ...SESSION_KEYS, 'toc', 'pluginPanels'];
 
 // Панели, чьи запросы идут на файловую группу устройства: при «устройство не в
 // сети» строка остаётся, но с причиной (featureReason/deviceOfflineLabel).
@@ -102,12 +114,14 @@ const FILE_GROUP_KEYS: readonly string[] = ['files', 'changes', 'terminal', 'pre
 // Фиксированные места рельса (развилка Q2 — фиксированные, не персональные):
 // П-проект, П-чат, Л-чат. Порядок — по постановке; на рельсе остаются только
 // разрешённые ключи (пересечение с набором делает mobileRailKeys).
+// E (Q3): «Команда» с рельса убрана — вход в неё один, секцией проекта; рельс
+// П-проекта и П-чата совпадают по трём первым местам.
 export const MOBILE_RAIL_KEYS: {
   project: readonly string[];
   chat: readonly string[];
   personal: readonly string[];
 } = {
-  project: ['files', 'tasks', 'changes', 'team'],
+  project: ['files', 'tasks', 'changes'],
   chat: ['files', 'tasks', 'changes', 'chatContext'],
   personal: ['files', 'chatContext', 'plan', 'agents'],
 };
@@ -165,6 +179,19 @@ function projectEntries(scope: Extract<MobilePanelScope, { kind: 'project' }>, d
     presentation: presentationOf(k),
     ...(offlineReason && FILE_GROUP_KEYS.includes(k) ? { unavailableReason: offlineReason } : {}),
   }));
+  // J (фича b2655510, возврат доступа, вариант 1): «Обзор проекта» — панель
+  // в шторке («Панели» в шапке проекта и каталог «Все панели»; сегмент «Обзор»
+  // НЕ возвращается — п.5 утверждён, онбординг-карточки не дублируются: в
+  // «Чатах» они первые, шаг E, Q1=А). Псевдоключ, как __tools__: в WORKSPACE_KEYS
+  // не входит (десктопный набор не меняется), матрицу и снимок не проходит —
+  // добавляется в набор ВЗРОСЛОГО проекта явно: детского ключа в снимке нет
+  // (default-deny), у ребёнка сводки по задачам и чатам показывать нечего.
+  // Порядок: после базовых ключей — первый разрешённый (keys[0]) не меняется,
+  // дефолт возврата resolveSheetPanel (К4) остаётся прежним
+  if (!scope.childSurface) {
+    out.push({ key: 'overview', group: 'project', onRail: false, presentation: 'sheet', title: 'Обзор проекта' });
+  }
+
   // Детский снимок (ADR-041, ред. 8): строки plugin:* и псевдоключ «Инструменты»
   // добавляются ПОСЛЕ childWorkspaceKeys, поэтому без проверки снимка обходили бы
   // его: снимок фильтрует только ключи реестра, а маркер pluginPanels в детский

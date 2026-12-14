@@ -102,6 +102,12 @@ interface Props {
   onSubjectsChanged?: (fresh: ProjectSubject[]) => void;
   // Онлайн (M2-B3): мутации online-only. Не передан — живое состояние соединения
   online?: boolean;
+  // E (фича b2655510, Q1=А): карточки онбординга проекта — ПЕРВАЯ прокручиваемая
+  // карточка потока «Чатов» (ProjectIntroCard → LeadCard → IntroDoneStrip по
+  // стадии). Слот по образцу ChatList.scrollHeader (ChatList.tsx:68, :719-721):
+  // первый элемент скролл-контейнера, уезжает вместе со списком и не держит
+  // фиксированный низ. Гейт (взрослый флоу, sidebar-режим) — на вызывающем
+  intro?: ReactNode;
 }
 
 // Аватар 32 в строке чата: кружок с инициалом (персона у чата может не быть)
@@ -120,7 +126,7 @@ function SegmentAvatar({ name }: { name: string }) {
 
 export function ProjectChatsSegment({
   projectId, features = [], currentSessionId = null,
-  createChat, onSelectChat, onSessionsListChanged, project = null, onSubjectsChanged, online: onlineProp,
+  createChat, onSelectChat, onSessionsListChanged, project = null, onSubjectsChanged, online: onlineProp, intro,
 }: Props) {
   const [q, setQ] = useState('');
   // Список чатов проекта: null — ещё не приехал (загрузка), error — отказ
@@ -610,7 +616,10 @@ export function ProjectChatsSegment({
         />
       </div>
 
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+      {/* Область потока. E (Q1=А): intro — первый элемент потока (образец
+          ChatList.tsx:719-721): карточки онбординга уезжают вместе со списком */}
+      <div data-testid="segment-chats-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+        {intro}
         {loading ? (
           // Загрузка — скелеты строк 56 (правило четырёх состояний)
           <div aria-busy="true" aria-label="Загрузка чатов">

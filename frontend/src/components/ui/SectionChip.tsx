@@ -36,10 +36,18 @@ export function sectionMenuItems(
   allowAll: boolean,
   followLabel: string,
   pick: (v: SectionChipValue) => void,
+  // allowFollow=false (шаг F, рельс персон) — меню ТОЛЬКО разделы: у чипа
+  // области нет режима «следовать за страницей», и ведущий сепаратор к нему
+  // не относится. По умолчанию — как было (вики-разделы).
+  allowFollow = true,
 ): MenuEntry[] {
   return [
-    { kind: 'item', label: followLabel, checked: value.mode === 'follow', onSelect: () => pick({ mode: 'follow' }) },
-    { kind: 'sep' },
+    ...(allowFollow
+      ? [
+        { kind: 'item' as const, label: followLabel, checked: value.mode === 'follow', onSelect: () => pick({ mode: 'follow' }) },
+        { kind: 'sep' as const },
+      ]
+      : []),
     ...(allowAll
       ? [{ kind: 'item' as const, label: SECTION_CHIP_ALL_LABEL, checked: value.mode === 'all', onSelect: () => pick({ mode: 'all' as const }) }]
       : []),
@@ -61,13 +69,19 @@ if (typeof document !== 'undefined' && !document.getElementById('cc-section-chip
   document.head.appendChild(el);
 }
 
-export function SectionChip({ value, options, allowAll = true, followLabel = SECTION_CHIP_FOLLOW_LABEL, label, onChange, touch, isMobile }: {
+export function SectionChip({ value, options, allowAll = true, followLabel = SECTION_CHIP_FOLLOW_LABEL, title, allowFollow = true, label, onChange, touch, isMobile }: {
   value: SectionChipValue;
   options: readonly SectionChipOption[];
   // «Все разделы» в меню (по умолчанию есть; снимается там, где панель всегда по одному разделу)
   allowAll?: boolean;
   // подпись follow-пункта меню; по умолчанию — тексты макета
   followLabel?: string;
+  // подсказка чипа: по умолчанию — текст макета вики; чип вне вики (рельс
+  // персон, шаг F) передаёт свою — заголовок SECTION_CHIP_TITLE про вики чужероден
+  title?: string;
+  // пункт «следовать за открытой страницей» в меню (по умолчанию есть; у чипа
+  // области рельса follow-режима нет — снят, шаг F)
+  allowFollow?: boolean;
   // что показать на чипе: вызывающий сам решает подпись (имя раздела, «Все разделы»,
   // имя открытой страницы при follow) — компонент данных вики не знает
   label: string;
@@ -85,14 +99,14 @@ export function SectionChip({ value, options, allowAll = true, followLabel = SEC
   const [hover, setHover] = useState(false);
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const open = anchor != null;
-  const entries = sectionMenuItems(value, options, allowAll, followLabel, (v) => { onChange(v); setAnchor(null); });
+  const entries = sectionMenuItems(value, options, allowAll, followLabel, (v) => { onChange(v); setAnchor(null); }, allowFollow);
   return (
     <>
       <button
         ref={btnRef}
         type="button"
         className={FOCUS_CLASS}
-        title={SECTION_CHIP_TITLE}
+        title={title ?? SECTION_CHIP_TITLE}
         aria-haspopup="menu"
         aria-expanded={open}
         onMouseEnter={() => setHover(true)}

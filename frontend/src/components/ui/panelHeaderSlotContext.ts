@@ -13,8 +13,14 @@ export interface PanelHeaderSlotValue {
   el: HTMLElement | null;
   // Слот СЛЕВА, сразу за названием панели. Нужен переключателям вида: они
   // относятся к самой панели («что показываем»), и у её имени читаются как часть
-  // заголовка, а не как ещё одна кнопка в правой группе действий.
+  // заголовка, а не как ещё одна кнопка в правой группе действий. Гаснет в покое
+  // вместе с контролами (controlsFade PanelShell).
   elLeft: HTMLElement | null;
+  // СТАТИЧЕСКИЙ слот СЛЕВА — той же зоны, но ВНЕ controlsFade: виден и кликабелен
+  // в покое. Для чипа панели (М1 docs/mockups/personas-rail: чип области виден
+  // всегда, скрыты только поиск/фильтр — дефект 61dc32b2). Достигается через
+  // PanelHeaderSlot с restVisible.
+  elLeftStatic: HTMLElement | null;
   // Закреплённый слот справа — контролы, которые НЕ гаснут без курсора. Сюда
   // кладётся главное действие панели («+ Чат», «+ Задача», «+ Проект»): оно
   // должно быть видно всегда, иначе на пустой панели непонятно, чем её наполнить.
@@ -29,7 +35,7 @@ export interface PanelHeaderSlotValue {
   panel?: HTMLElement | null;
 }
 
-const EMPTY: PanelHeaderSlotValue = { hasHeader: false, el: null, elLeft: null, elPinned: null, hold: () => {} };
+const EMPTY: PanelHeaderSlotValue = { hasHeader: false, el: null, elLeft: null, elLeftStatic: null, elPinned: null, hold: () => {} };
 
 export const PanelHeaderSlotContext = createContext<PanelHeaderSlotValue>(EMPTY);
 

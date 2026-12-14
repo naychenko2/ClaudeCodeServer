@@ -149,7 +149,18 @@ async function openApp(page: Page, hash: string, vp: { width: number; height: nu
   await page.setViewportSize(vp);
   await page.addInitScript(t => localStorage.setItem('cc_token', t as string), token);
   await page.addInitScript(t => localStorage.setItem('theme-mode', t as string), theme);
-  await page.goto(`/?qa=${Date.now()}/#${hash}`);
+  // Сеть песочницы нестабильна (ERR_NETWORK_CHANGED): динамический импорт собственных
+  // чанков приложения может падать («Failed to fetch dynamically imported module»),
+  // и приложение не стартует вовсе — #root пуст, дальнейшие клики висят до потолка
+  // теста. Ждём монтирование React и при неудаче переходим заново (до 3 попыток).
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await page.goto(`/?qa=${Date.now()}/#${hash}`);
+    const booted = await page.waitForFunction(
+      () => (document.getElementById('root')?.childElementCount ?? 0) > 0,
+      undefined, { timeout: 20_000 },
+    ).then(() => true).catch(() => false);
+    if (booted) break;
+  }
   await page.waitForTimeout(2500);
 }
 
@@ -189,12 +200,16 @@ async function measureRailPanel(page: Page, vp: { width: number; height: number 
   await shot(page, `p1-panels-sheet-${tag}`);
   // Панель «Файлы» из рельса
   await sheet.locator('button[aria-label="Файлы"]').first().click();
-  const filesTitle = page.locator('[data-testid="files-sheet-title"]');
-  await filesTitle.waitFor({ state: 'visible', timeout: 15000 });
+  // Актуальный DOM (дефект 2c8cf6c9 — устаревший якорь files-sheet-title):
+  // заголовок панели рисует ОБЩАЯ шапка шторки (MobileSheet h2 в
+  // [data-testid="sheet-header"]); files-sheet-title в теле живёт только когда
+  // панель НЕ внутри шторки (мобильный сайдбар). Панель открывается в том же
+  // диалоге «Панели проекта» — меряем его.
+  const filesHeader = sheet.locator('[data-testid="sheet-header"] h2');
+  await expect(filesHeader, 'панель «Файлы» не открылась в шторке').toHaveText('Файлы', { timeout: 15000 });
   await page.waitForTimeout(600);
-  const dlg = page.locator('[role="dialog"]').filter({ has: filesTitle }).first();
-  const fRect = await dlg.boundingBox();
-  const fContent = await dlg.locator('.cc-sheet-content').evaluate(el => ({
+  const fRect = await sheet.boundingBox();
+  const fContent = await sheet.locator('.cc-sheet-content').evaluate(el => ({
     scrollHeight: el.scrollHeight, clientHeight: el.clientHeight,
     canScroll: el.scrollHeight > el.clientHeight,
   })).catch(() => null);
@@ -611,12 +626,14 @@ test('8 · шторка «Файлы»: строки 56, переход раск
   const sheet = page.locator('[role="dialog"][aria-label="Панели проекта"]');
   await sheet.waitFor({ state: 'visible', timeout: 15000 });
   await sheet.locator('button[aria-label="Файлы"]').first().click();
-  await page.locator('[data-testid="files-sheet-title"]').waitFor({ state: 'visible', timeout: 15000 });
+  // Якорь 2c8cf6c9: заголовок панели — в общей шапке шторки (h2), не в теле
+  const filesHeader = sheet.locator('[data-testid="sheet-header"] h2');
+  await expect(filesHeader, 'панель «Файлы» не открылась в шторке').toHaveText('Файлы', { timeout: 15000 });
   await page.waitForTimeout(800);
-  const head = await page.evaluate(() => ({
-    title: document.querySelector('[data-testid="files-sheet-title"]')?.textContent ?? null,
-    crumb: document.querySelector('[data-testid="files-crumb"]')?.textContent ?? null,
-  }));
+  const head = {
+    title: await filesHeader.textContent().catch(() => null),
+    crumb: await sheet.locator('[data-testid="files-crumb"]').first().textContent().catch(() => null),
+  };
   const fileRows = await page.evaluate(() => {
     const vis = (e: HTMLElement) => {
       const st = getComputedStyle(e);
@@ -657,7 +674,14 @@ test('8 · шторка «Файлы»: строки 56, переход раск
     await page.waitForTimeout(1500);
     await page.setViewportSize(W360);
     await page.waitForTimeout(1500);
-    let mobileSheetOk = await page.locator('[data-testid="files-sheet-title"]').isVisible().catch(() => false);
+    // Проверка шторки (якорь 2c8cf6c9): заголовок панели — в общей шапке
+    const filesSheetOpen = async (): Promise<boolean> => {
+      const dlg = page.locator('[role="dialog"][aria-label="Панели проекта"]');
+      if (!(await dlg.isVisible().catch(() => false))) return false;
+      const t = await dlg.locator('[data-testid="sheet-header"] h2').first().textContent().catch(() => null);
+      return (t ?? '').includes('Файлы');
+    };
+    let mobileSheetOk = await filesSheetOpen();
     const keptOpen = mobileSheetOk;
     if (!mobileSheetOk) {
       // Раскладка сменилась и панель закрылась — шторка должна открываться заново без поломок
@@ -669,7 +693,7 @@ test('8 · шторка «Файлы»: строки 56, переход раск
         await sheet2.waitFor({ state: 'visible', timeout: 10000 }).catch(() => undefined);
         await sheet2.locator('button[aria-label="Файлы"]').first().click().catch(() => undefined);
         await page.waitForTimeout(1200);
-        mobileSheetOk = await page.locator('[data-testid="files-sheet-title"]').isVisible().catch(() => false);
+        mobileSheetOk = await filesSheetOpen();
       }
     }
     record('p8_desktop_to_mobile', { mobileSheetOk, keptOpen });

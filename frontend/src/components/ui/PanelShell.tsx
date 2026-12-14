@@ -206,17 +206,20 @@ export function PanelShell({
   // после того, как узел появился в DOM, а значит нужен повторный рендер.
   const [slotEl, setSlotEl] = useState<HTMLDivElement | null>(null);
   const [slotLeftEl, setSlotLeftEl] = useState<HTMLDivElement | null>(null);
+  // Статическая левая зона (PanelHeaderSlot restVisible) — чип панели (М1):
+  // виден в покое, controlsFade его не гасит (дефект 61dc32b2)
+  const [slotLeftStaticEl, setSlotLeftStaticEl] = useState<HTMLDivElement | null>(null);
   const [slotPinnedEl, setSlotPinnedEl] = useState<HTMLDivElement | null>(null);
   const slotValue = useMemo(
-    () => ({ hasHeader: true, el: slotEl, elLeft: slotLeftEl, elPinned: slotPinnedEl, hold, panel: rootEl }),
-    [slotEl, slotLeftEl, slotPinnedEl, hold, rootEl]);
+    () => ({ hasHeader: true, el: slotEl, elLeft: slotLeftEl, elLeftStatic: slotLeftStaticEl, elPinned: slotPinnedEl, hold, panel: rootEl }),
+    [slotEl, slotLeftEl, slotLeftStaticEl, slotPinnedEl, hold, rootEl]);
 
   // Наведение на СЛОТ ловим нативно, а не пропсами React. Контролы приезжают в него
   // порталом, и react-события идут по React-дереву — то есть в саму панель, мимо
   // этого узла: onMouseEnter здесь не срабатывал бы, и панель продолжала уезжать
   // при нажатии на её же кнопки.
   useEffect(() => {
-    const nodes = [slotEl, slotLeftEl, slotPinnedEl].filter((n): n is HTMLDivElement => !!n);
+    const nodes = [slotEl, slotLeftEl, slotLeftStaticEl, slotPinnedEl].filter((n): n is HTMLDivElement => !!n);
     if (!nodes.length) return;
     const on = () => setOverControls(true);
     const off = () => setOverControls(false);
@@ -225,7 +228,7 @@ export function PanelShell({
       n.removeEventListener('mouseenter', on);
       n.removeEventListener('mouseleave', off);
     });
-  }, [slotEl, slotLeftEl, slotPinnedEl]);
+  }, [slotEl, slotLeftEl, slotLeftStaticEl, slotPinnedEl]);
 
   // Действие на иконке: пока курсор на шапке, иконка панели слева подменяется
   // кнопкой и кликается. Так шапка не тратит место на отдельный контрол — ровно
@@ -361,8 +364,16 @@ export function PanelShell({
         // измерить ДОСТУПНОЕ место и убрать лишнее под «⋯». С flexShrink: 0 слот
         // распирало содержимым, шапка обрезала его по своему краю, и лишнее просто
         // пропадало из виду, оставаясь в разметке.
-        leading={<div ref={setSlotLeftEl} draggable={false} onDragStart={e => e.preventDefault()}
-          style={{ flex: '0 1 auto', minWidth: 0, display: 'flex', alignItems: 'center', gap: 4, ...controlsFade }} />}
+        // Левая зона — две ячейки в одной обёртке (обёртка ОДНА: gap шапки не
+        // удваивается, пустые ячейки шириной 0): статическая (restVisible — чип
+        // панели, виден в покое, М1/дефект 61dc32b2) и гаснущая (переключатели
+        // вида — проявляются по наведению, как и раньше)
+        leading={<div style={{ flex: '0 1 auto', minWidth: 0, display: 'flex', alignItems: 'center' }}>
+          <div ref={setSlotLeftStaticEl} draggable={false} onDragStart={e => e.preventDefault()}
+            style={{ flex: '0 1 auto', minWidth: 0, display: 'flex', alignItems: 'center', gap: 4 }} />
+          <div ref={setSlotLeftEl} draggable={false} onDragStart={e => e.preventDefault()}
+            style={{ flex: '0 1 auto', minWidth: 0, display: 'flex', alignItems: 'center', gap: 4, ...controlsFade }} />
+        </div>}
         headerProps={mergedHeaderProps}
       >
         {/* Слот контролов панели: сюда порталом приезжает содержимое PanelHeaderSlot.

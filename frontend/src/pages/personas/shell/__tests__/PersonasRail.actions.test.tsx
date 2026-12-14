@@ -650,7 +650,12 @@ describe('F · шапка панели и поиск (М1)', () => {
     const chip = findNodeByAttr(container as never, 'title', 'Область каталога');
     expect(chip, 'чип области не на шапке').toBeTruthy();
     expect(allText(chip!).trim(), 'подпись чипа').toBe('Глобальные');
-    const search = iconBtn(container, 'Поиск по персонаам');
+    // Чип — в СТАТИЧЕСКОЙ левой зоне (restVisible), а не в гаснущей: в покое
+    // controlsFade держит opacity 0 / maxWidth 0, и чип становился невидим и
+    // не кликабелен (дефект 61dc32b2 — по макету М1 чип виден всегда)
+    const chipCell = (chip as unknown as { parentElement?: { style?: Record<string, string> } }).parentElement;
+    expect(chipCell?.style?.opacity ?? '1', 'чип в гаснущей зоне — в покое невидим (61dc32b2)').not.toBe('0');
+    const search = iconBtn(container, 'Поиск по персонам');
     expect(search, 'иконки поиска нет').toBeTruthy();
     expect((search as unknown as { style: Record<string, string> }).style.width, 'поиск не 24').toBe('24px');
     const plus = iconBtn(container, 'Новая персона');
@@ -682,7 +687,7 @@ describe('F · шапка панели и поиск (М1)', () => {
     // В покое зоны нет: ищем поле по placeholder
     const closed = allInputs(container).find(i => i.getAttribute('placeholder') === 'Роль, имя или адрес…');
     expect(closed, 'поле поиска видно до открытия зоны').toBeUndefined();
-    await clickNode(iconBtn(container, 'Поиск по персонаам')!);
+    await clickNode(iconBtn(container, 'Поиск по персонам')!);
     const input = allInputs(container).find(i => i.getAttribute('placeholder') === 'Роль, имя или адрес…');
     expect(input, 'зона поиска не открылась').toBeTruthy();
     // Зона — 32 (SP.xxl)
@@ -706,7 +711,7 @@ describe('F · шапка панели и поиск (М1)', () => {
 
   it('чип «Глобальные/Все» в ряду поиска — только в области «Глобальные»', async () => {
     const { container, root, props } = await mountPanel();
-    await clickNode(iconBtn(container, 'Поиск по персонаам')!);
+    await clickNode(iconBtn(container, 'Поиск по персонам')!);
     const input = allInputs(container).find(i => i.getAttribute('placeholder') === 'Роль, имя или адрес…')!;
     const zone = (input as unknown as { parentElement: WalkNode }).parentElement;
     const zoneChips = buttons(zone).filter(b => allText(b).trim() === 'Глобальные' || allText(b).trim() === 'Все');

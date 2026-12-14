@@ -64,6 +64,12 @@ export function ListRow({
   const [hover, setHover] = useState(false);
   // Фокус-стоп корня: подсказка состояния по :focus-visible (паттерн ChatCard M1)
   const [focused, setFocused] = useState(false);
+  // Фокус на самой «⋮» (не на строке): шторка действий каталога возвращает фокус
+  // на неё при Esc/крестике (CatalogDrawer.closeSheet, дефект 3165961c). Указатель
+  // с наведением гасит строку без hover/focused — и disabled, на который браузер
+  // только что вернул фокус, сбрасывает его в body. Фокус-зона держит кнопку
+  // включённой и видимой, пока фокус внутри неё.
+  const [menuFocused, setMenuFocused] = useState(false);
   const lpTimer = useRef<number | null>(null);
   const lpFired = useRef(false);
   const lpStart = useRef<{ x: number; y: number } | null>(null);
@@ -103,7 +109,7 @@ export function ListRow({
   // меню) — bgSelected; в покое заливки нет вовсе
   const hovered = canHover && (hover || !!menuOpen);
   const bg = selected ? C.accentMuted : hovered ? C.bgSelected : 'transparent';
-  const showMenuBtn = menuAllowed && (!!menuOpen || !canHover || hover || focused);
+  const showMenuBtn = menuAllowed && (!!menuOpen || !canHover || hover || focused || menuFocused);
 
   return (
     <div
@@ -248,6 +254,15 @@ export function ListRow({
         <div
           data-testid="list-row-menu"
           aria-hidden={!showMenuBtn}
+          // Фокус внутри зоны (программный focus() шторки или Tab с строки):
+          // кнопка остаётся видимой и включённой — disabled на фокусированной
+          // кнопке роняет фокус в body (дефект 3165961c). Гасим, только когда
+          // фокус ушёл из зоны ЦЕЛИКОМ (relatedTarget снаружи)
+          onFocus={() => setMenuFocused(true)}
+          onBlur={e => {
+            const rt = e.relatedTarget as Node | null;
+            if (!rt || !e.currentTarget.contains(rt)) setMenuFocused(false);
+          }}
           style={{
             position: 'absolute', right: ROW_ACTIONS_RIGHT, top: '50%',
             transform: 'translateY(-50%)', display: 'flex',

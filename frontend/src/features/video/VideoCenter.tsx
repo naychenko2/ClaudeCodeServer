@@ -47,8 +47,9 @@ export function VideoCenter() {
   const [slotPinnedEl, setSlotPinnedEl] = useState<HTMLDivElement | null>(null);
   const slotValue = useMemo(
     // hold — заглушка: у содержимого острова нет попапов, которым надо удерживать
-    // контролы видимыми (контролы здесь и так не гаснут)
-    () => ({ hasHeader: true, el: slotEl, elLeft: slotLeftEl, elPinned: slotPinnedEl, hold: () => {} }),
+    // контролы видимыми (контролы здесь и так не гаснут). Статической левой зоны
+    // (restVisible) у центра нет — контент island-каталога её не использует
+    () => ({ hasHeader: true, el: slotEl, elLeft: slotLeftEl, elLeftStatic: null, elPinned: slotPinnedEl, hold: () => {} }),
     [slotEl, slotLeftEl, slotPinnedEl]);
 
   // Escape освобождает центр — привычка та же, что у файла и модалок

@@ -244,6 +244,30 @@ describe('D · ListRow: триггеры меню', () => {
     expect(menuWrap()!.style.opacity, 'скрытая «⋮» не вернула opacity 0').toBe('0');
   });
 
+  // Дефект 3165961c: шторка действий каталога возвращает фокус на «⋮» при
+  // Esc/крестике. Указатель с наведением без hover/focused гасит кнопку —
+  // disabled, на который браузер только что вернул фокус, сбрасывает его в
+  // body. Фокус-зона «⋮» держит кнопку включённой и видимой, пока фокус внутри.
+  it('фокус на «⋮» держит кнопку включённой: возврат фокуса шторки не падает в body', async () => {
+    const row = await render({ onMenuOpen: vi.fn(), onOpen: vi.fn() });
+    // Браузер при программном focus() диспатчит focusin — так фокус
+    // возвращается на «⋮» из CatalogDrawer.closeSheet
+    await act(async () => {
+      menuBtn()!.dispatchEvent(new win.Event('focusin', { bubbles: true, cancelable: true }));
+    });
+    expect(menuBtn()!.disabled, 'включённая «⋮» стала disabled — браузер сбросил бы фокус в body').toBe(false);
+    expect(menuWrap()!.style.opacity, 'сфокусированная «⋮» невидима (opacity 0)').toBe('1');
+    expect(menuWrap()!.getAttribute('aria-hidden'), 'сфокусированная «⋮» скрыта от скринридера').toBe('false');
+    // Фокус ушёл из зоны ЦЕЛИКОМ — кнопка снова скрыта (гард К1 цел)
+    await act(async () => {
+      const e = new win.Event('focusout', { bubbles: true, cancelable: true });
+      (e as unknown as { relatedTarget: unknown }).relatedTarget = doc.body;
+      menuBtn()!.dispatchEvent(e);
+    });
+    expect(menuBtn()!.disabled, '«⋮» осталась включённой после ухода фокуса из зоны').toBe(true);
+    expect(menuWrap()!.style.opacity, 'скрытая «⋮» не вернула opacity 0').toBe('0');
+  });
+
   it('Shift+F10: то же меню с якорем «⋮»', async () => {
     const menuSpy = vi.fn();
     const row = await render({ onMenuOpen: menuSpy });

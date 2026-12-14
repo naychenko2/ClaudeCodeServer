@@ -37,19 +37,25 @@ import { PanelHeaderSlotContext } from './panelHeaderSlotContext';
 //   молча ничего не рендерит — проверяй useHasPanelHeader() и рисуй вариант
 //   контролов в теле панели.
 
-export function PanelHeaderSlot({ children, side = 'right', pinned = false }: {
+export function PanelHeaderSlot({ children, side = 'right', pinned = false, restVisible = false }: {
   children: ReactNode;
   // 'left' — сразу за названием панели: место переключателей вида, которые
   // отвечают на вопрос «что показываем» и читаются как продолжение заголовка.
   // 'right' (по умолчанию) — общая группа действий панели.
   side?: 'left' | 'right';
+  // true — контрол виден и в покое: портал едет в СТАТИЧЕСКУЮ левую зону (сразу
+  // за названием панели), controlsFade PanelShell её не гаснет. Для чипа панели
+  // (М1 docs/mockups/personas-rail: чип области виден всегда, скрыты только
+  // поиск/фильтр — дефект 61dc32b2). Ряд нейтральных иконок так закреплять не
+  // надо — шапка в покое должна оставаться чистой.
+  restVisible?: boolean;
   // true — контролы закреплены: видны всегда, а не только пока курсор на карточке.
   // Только для ГЛАВНОГО действия панели (одна залитая кнопка «+ …»); ряд
   // нейтральных иконок закреплять не надо — шапка в покое должна оставаться
-  // чистой. Сильнее side: закреплённая зона всегда справа.
+  // чистой. Сильнее side и restVisible: закреплённая зона всегда справа.
   pinned?: boolean;
 }) {
-  const { el, elLeft, elPinned } = useContext(PanelHeaderSlotContext);
-  const target = pinned ? elPinned : side === 'left' ? elLeft : el;
+  const { el, elLeft, elLeftStatic, elPinned } = useContext(PanelHeaderSlotContext);
+  const target = pinned ? elPinned : restVisible ? elLeftStatic : side === 'left' ? elLeft : el;
   return target ? createPortal(children, target) : null;
 }

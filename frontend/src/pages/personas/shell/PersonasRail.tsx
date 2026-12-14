@@ -235,10 +235,11 @@ export function PersonasRailPanel({
       aria-label="Каталог персон"
       style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
     >
-      {/* Шапка панели (М1): чип областей — в левом слоте за названием,
-          поиск — первая нейтральная иконка, «+» — единственное закреплённое
-          действие (виден всегда) */}
-      <PanelHeaderSlot side="left">
+      {/* Шапка панели (М1): чип областей — в левом слоте за названием, виден
+          и в покое (restVisible: скрыты только поиск/фильтр — макет М1,
+          дефект 61dc32b2); поиск — первая нейтральная иконка, «+» —
+          единственное закреплённое действие (виден всегда) */}
+      <PanelHeaderSlot side="left" restVisible>
         <SectionChip
           value={{ mode: 'section', key: area }}
           options={areaOptions}
@@ -254,8 +255,8 @@ export function PersonasRailPanel({
           size="xs"
           active={searchOpen}
           expanded={searchOpen}
-          title={searchOpen ? 'Закрыть поиск' : 'Поиск по персонаам'}
-          ariaLabel={searchOpen ? 'Закрыть поиск' : 'Поиск по персонаам'}
+          title={searchOpen ? 'Закрыть поиск' : 'Поиск по персонам'}
+          ariaLabel={searchOpen ? 'Закрыть поиск' : 'Поиск по персонам'}
           onClick={() => { if (searchOpen) closeSearch(); else setSearchOpen(true); }}
         >
           <Search size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />

@@ -144,10 +144,12 @@ export function CatalogDrawer({
   // строки или строка при долгом нажатии), при закрытии — Esc/крестик/фон
   // и после выбора пункта — возвращаем на него. Образец — мобильная ветка
   // ui/Menu (Menu.tsx): синхронный focus() до перерисовки React — пока
-  // sheetOpen держит «⋮» включённой, focus засчитывается; после коммита
-  // на тач-устройстве canHover=false, кнопка остаётся фокус-стопом, и
-  // фокус не падает в body. instanceof HTMLElement здесь не годится: в
-  // тестовом окружении node класса нет — проверяем duck-typing'ом
+  // sheetOpen держит «⋮» включённой, focus засчитывается. После коммита
+  // sheetOpen=false: на тач-устройстве canHover=false — кнопка остаётся
+  // включённой; при указателе с наведением её держит фокус-зона ListRow
+  // (focusin от focus() включает menuFocused — иначе disabled сбрасывал бы
+  // фокус в body, дефект 3165961c). instanceof HTMLElement здесь не годится:
+  // в тестовом окружении node класса нет — проверяем duck-typing'ом
   const sheetOpener = useRef<Element | null>(null);
   const openSheet = (key: string) => {
     sheetOpener.current = typeof document !== 'undefined' ? document.activeElement : null;

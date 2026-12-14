@@ -635,6 +635,59 @@ describe('H · К5: шторка действий возвращает фоку�
     expect(m.personasCreate).toHaveBeenCalledTimes(1);
     expect(activeElement(), 'после выбора фокус не вернулся на «⋮»').toBe(trigger);
   });
+
+  // Дефект 3165961c (мышиный указатель на 360): после Esc/крестика фокус
+  // уходил в body — при указателе с наведением коммит гасил «⋮» (disabled
+  // на фокусированной кнопке браузер сбрасывает в body). Теперь focusin
+  // от focus() в зоне ListRow держит кнопку включённой.
+  it('мышный путь: Esc из шторки — «⋮» остаётся включённой, фокус не падает в body', async () => {
+    installFakeDom();
+    stubEnv(360);
+    const mounted = mount(createElement(PersonasStudio, {
+      project: OWNER, initialArea: 'global',
+    }));
+    roots.push(mounted.root);
+    await flush();
+    const container = mounted.container as unknown as WalkNode;
+    await clickNode(findNodeByAttr(container as never, 'aria-label', 'Открыть каталог персон')!);
+    const dialog = dialogByLabel('Каталог персон')!;
+    const row = personaRowsIn(dialog)[0];
+    const listRow = listRowOf(row)!;
+    // Мышь на строке: «⋮» проявилась (hover, гард К1)
+    await act(async () => {
+      (reactProps(listRow as never)?.onMouseEnter as () => void)?.();
+    });
+    await flush();
+    const trigger = menuButtonOf(row)!;
+    expect(reactProps(trigger as never)?.disabled, '«⋮» не включилась от наведения').toBeFalsy();
+    await clickNode(trigger);
+    expect(dialogByLabel('Действия: Ассистент (Ольга)'), 'шторка не открылась').toBeTruthy();
+    // Оверлей шторки накрыл строку — мышь ушла с неё
+    await act(async () => {
+      (reactProps(listRow as never)?.onMouseLeave as () => void)?.();
+    });
+    await flush();
+    const item = buttonByText(bodyRoot(), 'Дублировать')!;
+    item.focus();
+    pressEscape();
+    // Браузер: closeSheet зовёт opener.focus(), и focus() диспатчит focusin
+    // в зону «⋮». fakeDom событий от focus() не шлёт — воспроизводим вызовом
+    // обработчика зоны (тот же приём, что у клавиатурного пути выше)
+    trigger.focus();
+    const zone = collect(row, n => n.getAttribute('data-testid') === 'list-row-menu')[0]!;
+    await act(async () => {
+      (reactProps(zone as never)?.onFocus as (e: Record<string, unknown>) => void)?.({
+        target: trigger, currentTarget: zone,
+      });
+    });
+    await flush();
+    expect(dialogByLabel('Действия: Ассистент (Ольга)'), 'Esc не закрыл шторку').toBeNull();
+    expect(activeElement(), 'после Esc фокус не вернулся на «⋮»').toBe(trigger);
+    expect(
+      reactProps(trigger as never)?.disabled,
+      'включённая «⋮» стала disabled — в браузере фокус упал бы в body (3165961c)',
+    ).toBeFalsy();
+  });
 });
 
 // ——— И1: права шторки (F, G) ———

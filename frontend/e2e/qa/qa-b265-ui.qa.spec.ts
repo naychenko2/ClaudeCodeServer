@@ -214,7 +214,7 @@ test('1 · десктоп 1280: рельс персон — панель, чип
 
   // Поиск по рельсу: иконка в шапке (в покое скрыта — наводим), поле, очистка
   await aside.hover();
-  const searchBtn = page.locator('button[title="Поиск по персонаам"]');
+  const searchBtn = page.locator('button[title="Поиск по персонам"]');
   rec('persona_search_btn', { count: await searchBtn.count(), title: await searchBtn.first().getAttribute('title').catch(() => null) });
   if (await searchBtn.count()) {
     await searchBtn.first().click();

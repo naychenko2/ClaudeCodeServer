@@ -153,11 +153,20 @@ async function errorCount(page: Page): Promise<number> {
 // область выбирается по видимости, а не по ширине. Обёртка строки — div с
 // [data-persona-id] (шаг F), не button: селектор тег-независим (доработка H, К1).
 async function personaCatalogRows(page: Page) {
-  const aside = page.locator('aside[aria-label="Каталог персон"] [data-persona-id]');
-  if (await aside.first().isVisible().catch(() => false)) return aside;
+  const asideRoot = page.locator('aside[aria-label="Каталог персон"]');
+  const pocket = page.getByRole('button', { name: 'Открыть каталог персон' });
+  // ЖДЁМ появления раскладки, а не мгновенный isVisible (дефект 3fcea093):
+  //  • на мобиле карман ещё не отрисован сразу после загрузки — проверка без
+  //    ожидания пропускала открытие ящика, строки не появлялись (A/F);
+  //  • на десктопной ширине (641+) мгновенная проверка до отрисовки приложения
+  //    даёт false ОБЕИМ ветвям — хелпер уходил в drawer-ветку и зря ждал
+  //    несуществующий карман. Ждём ЛЮБОЙ сигнал раскладки: aside или карман.
+  await asideRoot.or(pocket).first().waitFor({ state: 'visible', timeout: 15_000 }).catch(() => undefined);
+  if (await asideRoot.isVisible().catch(() => false)) {
+    return asideRoot.locator('[data-persona-id]');
+  }
   const drawer = page.locator('[role="dialog"][aria-label="Каталог персон"]');
   if (!(await drawer.isVisible().catch(() => false))) {
-    const pocket = page.getByRole('button', { name: 'Открыть каталог персон' });
     if (await pocket.isVisible().catch(() => false)) {
       await pocket.click();
       await expect(drawer).toBeVisible({ timeout: 10_000 });
@@ -170,8 +179,11 @@ async function personaCatalogRows(page: Page) {
 // или ящик из кармана (шаг H, М2).
 async function specialtyCatalogRows(page: Page) {
   const rows = page.locator('[data-testid="specialty-row"]');
-  if (await rows.first().isVisible().catch(() => false)) return rows;
   const pocket = page.getByRole('button', { name: 'Открыть каталог специальностей', exact: true });
+  // То же ожидание раскладки, что у personaCatalogRows (дефект 3fcea093):
+  // ждём ЛЮБОЙ сигнал — строки десктопного каталога или мобильный карман
+  await rows.first().or(pocket).first().waitFor({ state: 'visible', timeout: 15_000 }).catch(() => undefined);
+  if (await rows.first().isVisible().catch(() => false)) return rows;
   if (await pocket.isVisible().catch(() => false)) {
     await pocket.click();
     await expect(page.locator('[role="dialog"]')).toBeVisible({ timeout: 10_000 });

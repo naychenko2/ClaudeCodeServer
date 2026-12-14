@@ -1350,7 +1350,8 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
         if (!HarnessContract.IsKnown(key))
             throw new InvalidOperationException(
                 $"Неизвестный движок «{key}»: допуск только у "
-                + $"{HarnessContract.ClaudeCode}, {HarnessContract.QwenCode}, {HarnessContract.OpenCodeV2}");
+                + $"{HarnessContract.ClaudeCode}, {HarnessContract.QwenCode}, {HarnessContract.OpenCodeV2}, "
+                + $"{HarnessContract.OpenCodeClaudeAgent}");
         if (!string.IsNullOrEmpty(resumeSessionId))
             throw new InvalidOperationException(
                 $"Движок «{key}» не восстанавливает чат по resumeSessionId: возврат на эталонный "
@@ -1373,7 +1374,7 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
             throw new InvalidOperationException(
                 $"sessions.json: чат {s.Id} — неизвестный ключ движка «{s.HarnessBinding!.HarnessKey}» в привязке "
                 + $"(допуск только у {HarnessContract.ClaudeCode}, {HarnessContract.QwenCode}, "
-                + $"{HarnessContract.OpenCodeV2})");
+                + $"{HarnessContract.OpenCodeV2}, {HarnessContract.OpenCodeClaudeAgent})");
     }
 
     // Канонический корень для области привязки — КОРЕНЬ ПРОЕКТА, ЕДИНАЯ формула на всех
@@ -1421,7 +1422,7 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
         if (!HarnessContract.IsKnown(key))
             throw new InvalidOperationException(
                 $"Неизвестный движок «{harnessKey}»: допуск только у {HarnessContract.ClaudeCode}, "
-                + $"{HarnessContract.QwenCode}, {HarnessContract.OpenCodeV2}");
+                + $"{HarnessContract.QwenCode}, {HarnessContract.OpenCodeV2}, {HarnessContract.OpenCodeClaudeAgent}");
         // Лимиты (контракт соседей H2D): родной ID участвует в построении путей (имя файла
         // транскрипта) — на него действует старый белый список ID Claude (SessionIdGuard).
         if (nativeSessionId is not null && !SessionIdGuard.IsSafe(nativeSessionId))

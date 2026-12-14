@@ -617,4 +617,23 @@ public sealed class HarnessIdentityTests : IDisposable
 
         chat.HarnessBinding.Should().BeNull("все отказы — до записи");
     }
+
+    // OC-2C-prep (задача 7add8596): четвёртый ключ харнесса принят в контракт — допуск
+    // (SessionStore.AdmitHarness/TryBindHarness) и гейт запуска (HarnessLaunchPolicy.RefuseLaunch)
+    // не отвергают opencode-claude-agent как неизвестный. Неизвестный ключ по-прежнему
+    // отвергается (fail-closed), эталонные ключи и Version не тронуты.
+    [Fact]
+    public void HarnessContract_КлючOpencodeClaudeAgent_Известен_ЧужойОтвергается()
+    {
+        HarnessContract.OpenCodeClaudeAgent.Should().Be("opencode-claude-agent");
+        HarnessContract.IsKnown(HarnessContract.OpenCodeClaudeAgent).Should().BeTrue();
+        HarnessContract.IsKnown("opencode-claude-agent").Should().BeTrue();
+        foreach (var known in new[]
+                 { HarnessContract.ClaudeCode, HarnessContract.QwenCode,
+                   HarnessContract.OpenCodeV2, HarnessContract.OpenCodeClaudeAgent })
+            HarnessContract.IsKnown(known).Should().BeTrue();
+        HarnessContract.IsKnown("gpt-code").Should().BeFalse("неизвестный ключ отвергается как прежде");
+        HarnessContract.IsKnown(string.Empty).Should().BeFalse();
+        HarnessContract.IsKnown(null).Should().BeFalse();
+    }
 }

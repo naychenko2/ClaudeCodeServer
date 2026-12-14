@@ -569,31 +569,38 @@ function BranchButton({ onClick, label }: { onClick: () => Promise<unknown>; lab
 // копирование и тап держат состояние, а хуки внутри case недопустимы.
 // Кнопки «что получила модель» тут нет намеренно: она описывает ход целиком и живёт
 // под ответом — там вопрос «на основании чего это написано» и возникает
-function UserMessageBubble({ text, ts, onBranch, children }: {
+// Экспортирован для слоя «Отправляется…» (LS-1, LocalSendList): неподтверждённая реплика
+// рисуется тем же пузырём, чтобы после исхода она не «меняла облик».
+export function UserMessageBubble({ text, ts, onBranch, children, actions = true }: {
   text: string; ts?: number;
   // Заводит ветку ДО этого сообщения пользователя; undefined = кнопка скрыта
   // (нет фичи или чат без user_messages)
   onBranch?: () => Promise<unknown>;
   children: React.ReactNode;
+  // Строка действий под пузырём (копирование, ветвление, время). false — слой
+  // «Отправляется…»: реплика ещё не отправлена, копировать и ветвиться не от чего
+  actions?: boolean;
 }) {
   const { tapped, handleTap } = usePostTap();
   return (
     <div className={`cc-msg${tapped ? ' cc-msg--tapped' : ''}`} onClick={handleTap}
       style={{
-        position: 'relative', maxWidth: '100%', marginBottom: POST_BAR_GAP,
+        position: 'relative', maxWidth: '100%', marginBottom: actions ? POST_BAR_GAP : 0,
         background: C.bgWhite, color: C.textPrimary,
         border: `1px solid ${C.borderLight}`, boxShadow: SHADOW.card,
         borderRadius: '18px 18px 4px 18px', padding: '12px 17px', fontSize: 14,
       }}>
       {children}
       {/* Прижата вправо — по стороне, с которой стоит сам пузырь человека */}
-      <PostActionBar align="right">
-        {onBranch && (
-          <BranchButton onClick={onBranch} label="Ветвление от этого сообщения" />
-        )}
-        <CopyButton text={text} label="Скопировать сообщение" />
-        <PostMeta ts={ts} />
-      </PostActionBar>
+      {actions && (
+        <PostActionBar align="right">
+          {onBranch && (
+            <BranchButton onClick={onBranch} label="Ветвление от этого сообщения" />
+          )}
+          <CopyButton text={text} label="Скопировать сообщение" />
+          <PostMeta ts={ts} />
+        </PostActionBar>
+      )}
     </div>
   );
 }

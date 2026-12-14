@@ -218,7 +218,9 @@ export interface ComposerProps {
   rateWindow?: RateWindow;
   // «Стоп» вернул прерванное сообщение в композер (фича «честная очередь»). Подставляется
   // только в ПУСТОЕ поле — набранный черновик важнее. seq меняется на каждое событие.
-  restore?: { text: string | null; attachedPaths: string[] | null; mode: string | null; seq: number } | null;
+  // append (LS-2): текст дописывается в конец черновика, а не подменяет поле
+  // (поток отказа возвращает реплику, не затирая набранное)
+  restore?: { text: string | null; attachedPaths: string[] | null; mode: string | null; append?: boolean; seq: number } | null;
   // Замена всего списка вложений при restore (родитель владеет attachedFiles).
   onReplaceAttachments?: (paths: string[]) => void;
   // Сигнал «поставь курсор в поле»: растущее число (на стене — фокус колонки).
@@ -936,7 +938,10 @@ function AdultComposer({
     return () => window.removeEventListener('cc-compose-prefill', onPrefill);
   }, [sessionId]);
   // Возврат прерванного сообщения по «Стоп» (фича «честная очередь», событие composer_restore).
-  // Только в ПУСТОЕ поле: набранный черновик пользователя важнее серверного restore.
+  // Без append — только в ПУСТОЕ поле: набранный черновик пользователя важнее серверного
+  // restore. С append (LS-2, поток отказа ручной отправки) текст дописывается в конец
+  // черновика: набранное пока человек не затирается (инвариант: текст ручной реплики
+  // не теряется), правило сложения то же, что у затравки «Спросить Claude про это» выше.
   // Гейт читает сохранённый черновик ЭТОГО чата — тот же источник, что и гейт режима
   // в ChatPanel: живое значение инпута равно ему здесь всегда (эффект синхронизации
   // черновика выше объявлен раньше и пишет его в том же коммите до этого эффекта),
@@ -954,15 +959,31 @@ function AdultComposer({
   useEffect(() => {
     const r = restore;
     if (!r || r.seq === 0) return;
-    if (getDraft(sessionId).trim()) return;          // черновик важнее
+    // Гейт «черновик важнее» — только у замены (LS-2): append дописывается в конец
+    // непустого черновика и его не пропускает
+    if (!r.append && getDraft(sessionId).trim()) return;
     if (r.text == null) return;                      // нечего восстанавливать
     // Ход отправлен голосом и прерван выходом из разговора: возвращать сказанное в поле
     // нельзя. Человек этот текст не печатал и на экран не смотрит, а непустое поле подменит
     // кнопку режима на «Отправить» — войти в разговор снова будет нечем
     if (loopSentRef.current) { loopSentRef.current = false; return; }
-    setText(r.text);
-    if (r.attachedPaths && r.attachedPaths.length > 0 && onReplaceAttachments) {
-      onReplaceAttachments(r.attachedPaths);
+    if (r.append) {
+      const txt = r.text;
+      // Правило Composer.tsx:930 (затравка «Спросить Claude про это»): непустой
+      // черновик не стирается, реплика ложится после разделителя «\n»; черновик
+      // из одних пробелов считается пустым — тот же гейт, что и у замены
+      setText(prev => (prev.trim() ? `${prev}\n${txt}` : txt));
+      if (r.attachedPaths && r.attachedPaths.length > 0) {
+        // Вложения добавляются без дублей: текущие сохраняются, тот же путь
+        // повторно не докладывается (список по-прежнему владеет ChatPanel)
+        const add = r.attachedPaths.filter(p => !attachments.includes(p));
+        if (add.length > 0) onReplaceAttachments?.([...attachments, ...add]);
+      }
+    } else {
+      setText(r.text);
+      if (r.attachedPaths && r.attachedPaths.length > 0 && onReplaceAttachments) {
+        onReplaceAttachments(r.attachedPaths);
+      }
     }
     textareaRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps

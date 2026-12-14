@@ -344,7 +344,7 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
         if (!HarnessContract.IsKnown(harnessKey))
             throw new HarnessNotAvailableException(
                 $"Неизвестный ключ харнесса «{harnessKey}»: известные — claude-code, qwen-code, " +
-                "opencode-v2. Неподдерживаемый выбор не подменяется молча Claude.");
+                "opencode-v2, opencode-claude-agent. Неподдерживаемый выбор не подменяется молча Claude.");
         if (childSnapshot is not null)
             throw new HarnessNotAvailableException(
                 $"Харнесс «{harnessKey}» недоступен на детском маршруте: детский чат идёт только " +

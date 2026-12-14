@@ -60,13 +60,14 @@ public static class HarnessContract
     public const string ClaudeCode = "claude-code";   // эталонный движок и умолчание
     public const string QwenCode = "qwen-code";       // пилот 1 (H3A/H3B), за выключенным флагом
     public const string OpenCodeV2 = "opencode-v2";   // пилот 2 (H4A/H4B), за выключенным флагом
+    public const string OpenCodeClaudeAgent = "opencode-claude-agent"; // OC-ISO: изолированный Claude Agent (OC-2C)
 
     // Версия контракта CCS↔харнесс: инкремент при несовместимом изменении состава событий
     // и команд (член ContractVersion адаптера отдаёт её наружу — в SessionStarted/паспорт).
     public const string Version = "1";
 
     public static bool IsKnown(string? key) =>
-        key is ClaudeCode or QwenCode or OpenCodeV2;
+        key is ClaudeCode or QwenCode or OpenCodeV2 or OpenCodeClaudeAgent;
 }
 
 // Адаптер LLM-провайдера для одной сессии. Контракт — калька публичного API ClaudeSession:

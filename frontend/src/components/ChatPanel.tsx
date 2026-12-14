@@ -73,7 +73,8 @@ import { setChatContext, AI_RECOMPUTE_EVENT } from '../lib/ai/chatContext';
 import { setFabObstacle } from '../lib/ai/fabObstacle';
 import { ChatHeaderBar, type CostStats, type FalCostStats, type ChatPocketData } from './chat/ChatHeaderBar';
 import { computeGlifGenStats } from './chat/glifStats';
-import { ChatProjectContext, ToolLivenessContext, ChatTreePathContext, ChatSessionContext, ChatOpenFileContext, ChatOpenReaderContext, ChatOpenTaskContext, FalCostContext, GlifCostContext, AssistantNameContext, MediaVisibilityContext, PersonaContext, SpeakingItemContext, TeamPlanContext, TeamEscalationContext, ChildFeedContext, type TeamPlanChatContext, type TeamEscalationChatContext } from './chat/contexts';
+import { AssistantNameContext, PersonaContext, type TeamPlanChatContext, type TeamEscalationChatContext } from './chat/contexts';
+import { ChatFeedProviders, type ChatFeedProviderValues } from './chat/ChatFeedProviders';
 import { WaitingIndicator } from './ui/WaitingIndicator';
 import { TurnPlanPill } from './chat/TurnPlanPill';
 import { ListDateDivider } from './ListDateDivider';
@@ -87,6 +88,7 @@ import { ToolGroupBlock, AgentActionsBlock, itemKey, type ActivityEntry } from '
 import { splitAgentResultTail } from '../lib/agentTail';
 import { ChatItemView, FileChangedRow, shouldHideAbortBanner } from './chat/ChatItemView';
 import { PendingMessageList } from './chat/PendingMessageView';
+import { LocalSendList } from './chat/LocalSendList';
 import { readStoredUserId } from '../lib/offline';
 import { canCancelPending } from '../features/projects/members/messageAuthor';
 import { type ToolUseItem } from './chat/ToolUseView';
@@ -352,17 +354,21 @@ function userRequestHistory(items: ChatItem[]): string[] {
 }
 
 export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader: onOpenReaderProp, onOpenTaskAside: onTaskAsideProp, pendingMessage, onPendingMessageSent, onSessionUpdated, onProjectUpdated, onSubjectsChanged, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader, pocket, onOpenPanels, panelsBadge, onBranchChat, issueReturnSink }: Props) {
-  const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
+  const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, outbox, composerRestore, consumeRestore, send: rawSend, retryLocalSend: rawRetryLocalSend, removeLocalSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
   // Участник общего проекта не запускает ходы и не отвечает агенту (бэк откажет): все входы
   // вне композера идут через гейт в точке отправки, а не каждый со своей проверкой
   const projectRef = useRef(project);
   projectRef.current = project;
   const turnDenied = turnDeniedReason(project);
-  const { send, allowPermission, denyPermission, allowAlways, answerQuestion, respondPlan, respondTeamPlan, respondTeamEscalation } = useMemo(() => {
+  // retryLocalSend («Повторить» на карточке «не подтверждено», LS-2) — тоже вход в ход:
+  // он зовёт хуковый send, поэтому гейтится тем же оборотом, что и остальные (финиш
+  // 33e672b91: без него читателю запрос уходил на сервер и возвращался отказом хаба)
+  const { send, retryLocalSend, allowPermission, denyPermission, allowAlways, answerQuestion, respondPlan, respondTeamPlan, respondTeamEscalation } = useMemo(() => {
     const deny = (reason: string) => showToast('Чат', reason);
     const get = () => projectRef.current;
     return {
       send: guardTurnAction(get, rawSend, deny),
+      retryLocalSend: guardTurnAction(get, rawRetryLocalSend, deny),
       allowPermission: guardTurnAction(get, rawAllowPermission, deny, ownerDecisionDeniedReason),
       allowAlways: guardTurnAction(get, rawAllowAlways, deny, ownerDecisionDeniedReason),
       answerQuestion: guardTurnAction(get, rawAnswerQuestion, deny),
@@ -371,7 +377,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       respondTeamPlan: guardTurnAction(get, rawRespondTeamPlan, deny, ownerDecisionDeniedReason),
       respondTeamEscalation: guardTurnAction(get, rawRespondTeamEscalation, deny, ownerDecisionDeniedReason),
     };
-  }, [rawSend, rawAllowPermission, rawDenyPermission, rawAllowAlways, rawAnswerQuestion, rawRespondPlan, rawRespondTeamPlan, rawRespondTeamEscalation]);
+  }, [rawSend, rawRetryLocalSend, rawAllowPermission, rawDenyPermission, rawAllowAlways, rawAnswerQuestion, rawRespondPlan, rawRespondTeamPlan, rawRespondTeamEscalation]);
   // История запросов для листания в композере (Ф1): из items этого чата (useSession
   // привязан к session.id, а Composer ремоунтится по key={session.id}) — данных чужого
   // чата под этот ключ не бывает. Memo по items: массив пересобирается только при
@@ -1103,7 +1109,11 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // по реперу (дефект ee46c84d: два механизма тянули ленту в разные стороны)
   const earlierCycleRef = useRef(false);
   const earlierActive = isEarlierLoading || earlierCycleRef.current;
-  // Скролл-механика ленты (прилипание к низу, восстановление позиции, кнопка «вниз») — hooks/useChatScroll
+  // Скролл-механика ленты (прилипание к низу, восстановление позиции, кнопка «вниз») —
+  // hooks/useChatScroll. Слой outbox («Отправляется…», LS-1) едет на той же механике,
+  // отдельный followChat не нужен: atBottomRef поднимается синхронно в путях отправки,
+  // рост контента держит наблюдатель контента (проверка финала cc6eef33: слой в окне
+  // ленты и без него)
   const {
     bottomRef, scrollRef, contentRef, composerWrapRef, composerH,
     showScrollDown, scrolled, atBottomRef, handleMessagesScroll, scrollToBottom, scrollByUserRef,
@@ -1429,6 +1439,13 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     const switched = modeSessionRef.current !== session.id;
     modeSessionRef.current = session.id;
     const r = composerRestore;
+    // Асимметрия гейтов — осознанная, поведение НЕ меняем (LS-3, кандидат 4
+    // вердикта 4e0309ee): append-текст обходит гейт черновика (Composer дописывает
+    // его даже в непустое поле — затирания нет), а режим ниже не применяется,
+    // пока черновик непуст. Оправдание: append-текст ничего не затирает, а смена
+    // режима — подмена намерения; непустой черновик мог остаться от ручной работы
+    // пользователя со своим режимом. У замены (без append) гейт один для текста
+    // и режима — они согласованы.
     const restored = r && r.seq !== 0 && r.text != null && !getDraft(session.id).trim()
       ? MODES.find(v => v === r.mode) : undefined;
     const target = restored && !isDangerMode(restored) ? restored : null;
@@ -1488,7 +1505,15 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     onAttachedFilesChange([]);
     atBottomRef.current = true; // своё сообщение — прыгаем вниз и снова прилипаем
     // Чипы подсистем над полем ввода отдают свои вложения (пометки картинки агенту).
-    // Не приложилось — сообщение всё равно уходит: текст человека важнее снимка
+    // Не приложилось — сообщение всё равно уходит: текст человека важнее снимка.
+    // Чипы грузятся под await — send (вместе с записью outbox, которая создаётся в
+    // send атомарно с isWaiting) зовётся после цикла: карточка «Отправляется…»
+    // появляется лишь по окончании загрузки пометок. Перенос создания записи до
+    // await-ов не сделан: send потребовал бы переиспользования записи по localId,
+    // а при зависшей загрузке запись навсегда осталась бы в 'sending' (сверка
+    // гасит только 'unconfirmed'). Цена компромисса ограничена: вложения
+    // очищены синхронно выше, текст — композером, send зовётся безусловно
+    // (цикл ловит ошибку каждого чипа) — ничего не теряется
     for (const chip of chipSlot) {
       if (!chip.action?.beforeSend) continue;
       try {
@@ -3026,6 +3051,19 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     return nodes;
   }, [visibleSlice, items, childFeedKinds]);
 
+  // Стек контекстов ленты (ChatFeedProviders) — один набор значений и для ленты, и для
+  // слоя «Отправляется…» ниже: слой обязан рендериться так же, как отрисует его лента
+  // после 'started' (детские ссылки/картинки, открытие файлов и ридера — всё через эти
+  // же значения). Посчитан один раз, чтобы в двух местах использования не разъезжался.
+  const feedStackValues: ChatFeedProviderValues = {
+    falCostByRequest, glifCostByJob, mediaVisibility,
+    project: projectCtx, treePath: treePathCtx, sessionId: session.id,
+    openFile: onOpenFile ?? null, openReader: onOpenReader ?? null,
+    openTaskAside: onOpenTaskAside ?? null,
+    teamPlan: teamPlanCtx, teamEscalation: teamEscalationCtx,
+    speakingItem, toolLiveness: toolLivenessCtx, childFeed: !!childFeedKinds,
+  };
+
   // Подгрузка более ранних сообщений: локальное раскрытие окна на шаг (когда сверху есть
   // загруженные узлы) или, когда оно раскрыто, запрос ранней страницы у сервера (A3).
   const showEarlier = useCallback(() => {
@@ -3537,7 +3575,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
           </>
         )}
 
-        <FalCostContext.Provider value={falCostByRequest}><GlifCostContext.Provider value={glifCostByJob}><MediaVisibilityContext.Provider value={mediaVisibility}><ChatProjectContext.Provider value={projectCtx}><ChatTreePathContext.Provider value={treePathCtx}><ChatSessionContext.Provider value={session.id}><ChatOpenFileContext.Provider value={onOpenFile ?? null}><ChatOpenReaderContext.Provider value={onOpenReader ?? null}><ChatOpenTaskContext.Provider value={onOpenTaskAside ?? null}><TeamPlanContext.Provider value={teamPlanCtx}><TeamEscalationContext.Provider value={teamEscalationCtx}><SpeakingItemContext.Provider value={speakingItem}><ToolLivenessContext.Provider value={toolLivenessCtx}><ChildFeedContext.Provider value={!!childFeedKinds}>{feedNodes}</ChildFeedContext.Provider></ToolLivenessContext.Provider></SpeakingItemContext.Provider></TeamEscalationContext.Provider></TeamPlanContext.Provider></ChatOpenTaskContext.Provider></ChatOpenReaderContext.Provider></ChatOpenFileContext.Provider></ChatSessionContext.Provider></ChatTreePathContext.Provider></ChatProjectContext.Provider></MediaVisibilityContext.Provider></GlifCostContext.Provider></FalCostContext.Provider>
+        <ChatFeedProviders values={feedStackValues}>{feedNodes}</ChatFeedProviders>
 
         {/* Карточка «Готовит план…»: стадия планирования идёт минутами (потолок
             планировщика 300с), и молчащая лента читалась как «всё встало» (прод 2026-08-04).
@@ -3636,6 +3674,23 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
           canCancelItem={p => canCancelPending(project, p.senderUserId, readStoredUserId())}
           onCancel={online ? handleCancelPending : undefined}
           onPreempt={online && isWaiting && !turnDenied && workLoopState == null ? preemptForPending : undefined} />
+
+        {/* Слой «Отправляется…» (LS-1): ручная отправка показана сразу — до исхода хаба.
+            Записи живут вне items (ChatState.outbox): исход заменяет показ, дублей нет.
+            Отказ соединения (LS-2) — запись 'unconfirmed' с кнопками «Повторить»
+            (retryLocalSend) и «Убрать» (removeLocalSend): переотправка только по
+            клику, автоповторов нет. Стоит после очереди — в самом низу ленты: только
+            что отправленная реплика последняя. Стек Provider'ов — тот же, что у ленты
+            (ChatFeedProviders, один набор feedStackValues): реплика рендерится так же,
+            как отрисует её лента после 'started', — в детском чате ссылки и внешние
+            картинки по-детски с первого кадра (§8 п.5; контракт Markdown-в-пузыре
+            LocalSendList — «после исхода она не меняет облик»). Слой виден всем,
+            включая детей: это собственный ввод человека, а не серверный контент
+            (filterChildFeed его не касается — он вне ленты). */}
+        <ChatFeedProviders values={feedStackValues}>
+          <LocalSendList outbox={outbox} sessionId={session.id}
+            onRetry={retryLocalSend} onRemove={removeLocalSend} />
+        </ChatFeedProviders>
 
         {/* Баннер прерванной сессии — в конце ленты, после истории. Возобновление — НА МЕСТЕ:
             обычный ход «Продолжи» в эту же сессию (бэкенд резюмирует транскрипт через --resume),

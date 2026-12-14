@@ -79,6 +79,15 @@ export interface ChatState {
   // очередь полным снимком, и подмешивать её в ленту пришлось бы вставками-удалениями.
   // Рендерятся «призраками» после ленты; в историю не попадают.
   pending: PendingChatMessage[];
+  // Мгновенный показ ручной отправки (LS-1): записи «Отправляется…» — слой рендерится после
+  // ленты и очереди (ChatPanel → LocalSendList). Запись создаёт только send(auto=false),
+  // синхронно с isWaiting, до joinTracked; исход хаба заменяет показ — started тем же setState
+  // превращает запись в user_message в хвосте items, остальные (queued, queued-preempted,
+  // refused, отказ хаба/упавший join) запись просто снимают. Отказ соединения при
+  // sendMessage — исход неизвестен: запись становится 'unconfirmed' и гасится сверкой
+  // с сервером или кнопкой (LS-2). Вне items и PERSISTED_KINDS: не персистится,
+  // вкладку не покидает. См. LocalSend.
+  outbox: LocalSend[];
   // Разовая команда композеру вернуть прерванное сообщение (composer_restore). null —
   // команды не было (или она уже отработана); хранится в состоянии, чтобы Composer отработал
   // его эффектом по seq, и гасится сразу после применения — см. consumeComposerRestore.
@@ -112,17 +121,46 @@ export interface PendingChatMessage {
   senderUserId?: string;
 }
 
+// Запись мгновенного показа ручной отправки (LS-1): реплика, отправленная человеком,
+// ещё не получившая исход хаба. Живёт вне items (ChatState.outbox): показ снимается
+// исход-результатом — started становится user_message в хвосте items тем же setState,
+// queued / queued-preempted / refused / транспортная ошибка — запись просто снимается.
+// Переход — по localId, не по тексту: две отправки одного текста в полёте — разные
+// записи, и ответ снимает свою. Не персистится: в PERSISTED_KINDS и историю не входит,
+// вкладку не покидает (перезагрузка страницы теряет слой — как всё живое состояние).
+export interface LocalSend {
+  // Клиентский id записи (счётчик модуля useSession): под ним исход снимает запись
+  localId: string;
+  text: string;
+  attachedPaths: string[];
+  mode: string | null;
+  // Счёт «моих» реплик с этим текстом на момент отправки (лента + очередь): сверка
+  // гасит 'unconfirmed', когда таких реплик стало БОЛЬШЕ seen — реплика дошла до
+  // сервера. Считает send (useSession) через countMyWithText
+  seen: number;
+  // 'sending' — исход хаба ещё не пришёл (LS-1). 'unconfirmed' (LS-2): sendMessage
+  // отклонён ошибкой соединения/таймаута — исход неизвестен, сервер мог принять
+  // реплику до обрыва; своей error-карточки нет, запись гасит сверка с сервером
+  // (reconcileLocalSends) или кнопка «Убрать»
+  state: 'sending' | 'unconfirmed';
+}
+
 // Команда композеру подставить прерванное сообщение (событие composer_restore).
 // seq монотонно растёт — два подряд одинаковых payload тоже должны срабатывать в эффекте.
 export interface ComposerRestore {
   text: string | null;
   attachedPaths: string[] | null;
   mode: string | null;
+  // Дописать в КОНЕЦ черновика, а не подменить поле (LS-2): потоки отказа возвращают
+  // текст ручной реплики в композер, и набранный пока человек черновик не должен
+  // затираться (инвариант «текст ручной реплики не теряется»). Гейт «черновик важнее»
+  // и разделитель — по правилу Composer.tsx:930 (префилл «Спросить Claude про это»)
+  append?: boolean;
   seq: number;
 }
 
 export function initialChatState(): ChatState {
-  return { items: [], isWaiting: false, rateLimits: {}, isCompacting: false, promptSuggestion: null, pending: [], composerRestore: null };
+  return { items: [], isWaiting: false, rateLimits: {}, isCompacting: false, promptSuggestion: null, pending: [], outbox: [], composerRestore: null };
 }
 
 // Гасит разовую команду composer_restore после того, как её отработали Composer (текст,
@@ -131,6 +169,81 @@ export function initialChatState(): ChatState {
 // текст «воскресал» в поле ввода. Возвращает prev той же ссылкой, если гасить нечего.
 export function consumeComposerRestore<S extends ChatState>(prev: S): S {
   return prev.composerRestore === null ? prev : { ...prev, composerRestore: null };
+}
+
+// === LS-2: сверка записей 'unconfirmed' с сервером ===
+// Отправка упела ошибкой соединения (sendMessage отклонён НЕ отказом хаба): исход
+// неизвестен — сервер мог принять реплику до обрыва. Запись получает state
+// 'unconfirmed'; ни один путь не переотправляет реплику сам (инвариант), поэтому
+// факт «реплика дошла» извлекается из применённых событий и снимков: в ленте
+// (items) или в очереди (pending_messages) появляется «моя» реплика с тем же
+// текстом — запись гаснет. Чистая функция: вызывается после каждого применённого
+// события (onMessage) и применённого снимка (reloadHistory, реконнект,
+// joinAndLoadHistory — см. useSession).
+
+// «Моя ручная реплика» в ленте: ввод человека, а не автоматика, агент (chats_send),
+// персона, доклад из другого чата или служебная заметка. Пустой senderUserId тоже
+// «мой»: реплики этого устройства и история до поля senderUserId авторства не несут.
+export function isMyManualMessage(item: ChatItem, myUserId: string | null): boolean {
+  if (item.kind !== 'user_message') return false;
+  if (item.auto || item.viaAgent || item.systemDirective) return false;
+  if (item.senderPersonaId || item.senderOrigin || item.staffNote) return false;
+  return !item.senderUserId || item.senderUserId === myUserId;
+}
+
+// «Моя» запись снимка очереди: kind 'user' — человек (агентские chats_send не наши);
+// правило senderUserId то же, что у ленты
+export function isMyPendingMessage(p: PendingChatMessage, myUserId: string | null): boolean {
+  if (p.kind !== 'user') return false;
+  return !p.senderUserId || p.senderUserId === myUserId;
+}
+
+// Число «моих» реплик с этим текстом: лента + очередь. Ровно та же мера, чем seen
+// записи на момент отправки, — иначе сверка сравнивал бы несравнимое. Считаем по
+// всему массиву. Про окно честно: снимок сервера — окно ~100 записей, живая
+// лента дописывается в хвост. Обычно доставленная реплика в окно попадает —
+// сверка срабатывает на событиях и снимках сразу после доставки; но между
+// отправкой и снимком в ленту могло встать много нового, и реплика из окна
+// выпадает — сверка роста не увидит, 'unconfirmed' не погасится, запись
+// разрешит человек («Повторить»/«Убрать»).
+export function countMyWithText(state: ChatState, text: string, myUserId: string | null): number {
+  let n = 0;
+  for (const it of state.items)
+    if (it.kind === 'user_message' && it.text === text && isMyManualMessage(it, myUserId)) n++;
+  for (const p of state.pending)
+    if (p.text === text && isMyPendingMessage(p, myUserId)) n++;
+  return n;
+}
+
+// Гасит 'unconfirmed'-записи, чья реплика дошла до сервера: «моих» реплик с текстом
+// записи стало больше seen (число на момент отправки). Несколько записей с одним
+// текстом гасятся СТАРЕЙШИМИ первыми, каждая потребляет одну найденную реплику
+// (одна доставка — одна карточка: остальные ждут следующего события/снимка — гасить
+// обе по одной доставке было бы догадкой, какая из двух отправок дошла). Без
+// 'unconfirmed'-записей или без роста счётчика возвращает prev той же ссылкой —
+// подписчиков не будим.
+export function reconcileLocalSends<S extends ChatState>(prev: S, myUserId: string | null): S {
+  if (!prev.outbox.some(o => o.state === 'unconfirmed')) return prev;
+  const outbox: (LocalSend | null)[] = prev.outbox.slice();
+  let changed = false;
+  // Счётчик найденных «моих» реплик по каждому тексту: гашение уменьшает его на 1
+  const availByText = new Map<string, number>();
+  for (let i = 0; i < outbox.length; i++) {
+    const rec = outbox[i];
+    if (!rec || rec.state !== 'unconfirmed') continue;
+    let avail = availByText.get(rec.text);
+    if (avail === undefined) {
+      avail = countMyWithText(prev, rec.text, myUserId);
+      availByText.set(rec.text, avail);
+    }
+    if (avail > rec.seen) {
+      outbox[i] = null;
+      changed = true;
+      availByText.set(rec.text, avail - 1);
+    }
+  }
+  if (!changed) return prev;
+  return { ...prev, outbox: outbox.filter((o): o is LocalSend => o !== null) };
 }
 
 // Сообщение истории с сервера: сериализованный ChatItem без клиентских UI-полей

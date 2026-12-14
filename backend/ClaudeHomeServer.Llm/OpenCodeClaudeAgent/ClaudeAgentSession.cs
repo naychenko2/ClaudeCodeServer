@@ -1,0 +1,644 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Protocol;
+using ClaudeHomeServer.Services.Execution;
+using ClaudeHomeServer.Services.Llm.Gateway;
+using ClaudeHomeServer.Services.Llm.OpenCode;
+
+namespace ClaudeHomeServer.Services.Llm.OpenCodeClaudeAgent;
+
+// =================================================================================================
+// Адаптер харнесса «opencode-claude-agent» (OC-ISO, шаг OC-2B; эпик 25d6beae, задача
+// c22442db). Четвёртый ключ: OpenCode V2 (наружный контейнер) + неизменённый Claude Code
+// (внутренний контейнер) — ОТДЕЛЬНЫЙ адаптер, а не режим внутри «opencode-v2» и не наследник
+// эталонного адаптера Claude: своя пара файлов в OpenCodeClaudeAgent/, события — только через
+// LlmSessionContext.OnMessage штатными ServerMessage, без имитации Claude-JSONL и без фолбэка
+// (контракт H2C: адаптер возвращается реестром КАК ЕСТЬ).
+//
+// Композиция H4A-компонентов как есть (карточка: файлы OpenCode/* в master, без правок):
+//  • ClaudeAgentProcess — запуск пары через шов ISplitHostLauncher, токен хода на жизнь пары,
+//    готовность/версия /api/info; внутри — HTTP-клиент OpenCodeProcess (ApiBaseUrlOverride);
+//  • OpenCodeEvents — SSE /api/event → ServerMessage с фильтрами области/векасти/поколения/
+//    закрытия;
+//  • OpenCodeControl / OpenCodeRecovery — контрольная плоскость и восстановление (права
+//    once/reject, формы, inbox-уточнение, сжатие — как у H4B).
+//
+// Конкурентность (карточка OC-2B):
+//  • два одновременных вызова (два чата одного владельца) — ДВЕ пары и два сокета: ключ
+//    сессии «владелец/сессия» не пересекается (U13);
+//  • ответ на разрешение — по «чат, ход, попытка, requestId»: claim-ключ адаптера составной,
+//    а claim'ы СБРАСЫВАЮТСЯ на новой попытке (старый requestId новой попытки не блокирует);
+//  • устаревший ответ: смерть СТАРОЙ попытки (после переподключения/смены Generation) отбрасывается
+//    по сверке поколения — защёлка и терминал НОВОЙ попытки не трогаются (U12 + гонка);
+//  • отказ операции: обрыв моста, docker exec или SSE гасит пару — ход кончается ERROR, не
+//    finished (OnProcessDiedAsync: ErrorMessage без ResultMessage(success)); исключение
+//    наружу не выходит (ожидатель терминала разрешается, а не падает).
+//
+// защёлка (M2B/U12): после обрыва пары автоматический повтор хода ЗАПРЕЩЁН — SendMessage
+// отказывает, пока не будет явный новый запуск (StartAsync новой попытки сбрасывает защёлку).
+//
+// Границы шага: resume и запись привязки (BindNativeSession) — OC-3A (здесь привязка только
+// читается — для отказов: чужой ключ — отказ, свой ключ с родным ID — «resume зона OC-3A»);
+// гейт и регистрация в реестре — OC-2C; удаление и ветка истории — OC-3D (ClaudeAgentHistory:
+// ветка/правка-откат — явный Unsupported). Фоновые one-shot не переключаются.
+// =================================================================================================
+public sealed class ClaudeAgentSession : ILlmSessionAdapter
+{
+    private readonly Session _info;
+    private readonly LlmSessionContext _context;
+    private readonly ISplitHostLauncher? _launcher;
+    private readonly ServerTurnGateway? _serverGateway;
+    private readonly string? _apiBaseUrl;
+    private readonly TimeSpan _readyTimeout;
+    private readonly string? _resolvedModel;
+    private readonly IReadOnlyDictionary<string, string>? _serverEnv;
+
+    private ClaudeAgentProcess? _process;
+    private OpenCodeEvents? _events;
+    private OpenCodeControl? _control;
+    private OpenCodeRecovery? _recovery;
+    private string? _nativeSessionId;
+    private string _model = "";
+    private int _disposed;
+    // Поколение попытки: растёт на КАЖДОМ новом запуске. Асинхронные хвосты старой попытки
+    // (сторож смерти) несут снимок и отбрасываются при расхождении (устаревший ответ).
+    private long _generation;
+    // Защёлка обрыва (U12/M2B): 1 — пара погасла вне запроса, автоматический повтор хода
+    // запрещён; сбрасывается ТОЛЬКО явным новым запуском (StartAsync).
+    private int _faultLatched;
+    private long _submittedTurnSeq;
+
+    // Заявки ответов: составной ключ «чат|ход|попытка|requestId» (карточка OC-2B) —
+    // повторный клик и поздний кадр прежнего прогона не плодят второго POST в тег.
+    private readonly ConcurrentDictionary<string, byte> _permissionClaims =
+        new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _formClaims =
+        new(StringComparer.Ordinal);
+
+    // Шов двойника (только тесты, гонка ClaudeAgentRace): задержка ПЕРЕД сверкой поколения
+    // в стороже смерти — детерминированная точка разрыва «смерть — перезапуск — поздняя
+    // смерть». В проде не подаётся (обычный путь: сверка без задержки).
+    internal volatile Func<Task>? DeathWatchDelay;
+
+    // serverEnv — унаследованное/провайдерное окружение, из которого пара собирает среду
+    // внутреннего Claude (allow-list SplitLaunchPolicy отбрасывает секреты — c3);
+    // проводка — OC-2C.
+    public ClaudeAgentSession(Session info, LlmSessionContext context,
+        ISplitHostLauncher? launcher = null, ServerTurnGateway? serverGateway = null,
+        string? apiBaseUrl = null, TimeSpan? readyTimeout = null, string? resolvedModel = null,
+        IReadOnlyDictionary<string, string>? serverEnv = null)
+    {
+        _info = info;
+        _context = context;
+        _launcher = launcher;
+        _serverGateway = serverGateway;
+        _apiBaseUrl = apiBaseUrl;
+        _readyTimeout = readyTimeout ?? TimeSpan.FromSeconds(90);
+        _resolvedModel = resolvedModel;
+        _serverEnv = serverEnv;
+    }
+
+    public Session Info => _info;
+
+    public string HarnessKey => ClaudeAgentHarness.Key;
+
+    // Возможности пилота — объявляется ТОЛЬКО доказанное (карточка c4: проверка Admit):
+    // запуск пары, события, права once/reject, формы, inbox-уточнение и сжатие — на
+    // контрольной плоскости H4B (переиспользуемой как есть); режим плана, субагенты/
+    // потомки, effort-переключение, режимы прав, картинки, MCP-тулсеты — за границей шага
+    // (false, а не «наверное есть»: одного false достаточно, чтобы возможность погасла).
+    public LlmCapabilities Capabilities => LlmCapabilitiesCatalog.Claude with
+    {
+        Provider = ClaudeAgentHarness.Key,
+        DisplayName = "Claude Agent (split)",
+        HarnessKey = ClaudeAgentHarness.Key,
+        SupportsPlanMode = false,
+        SupportsCompact = true,
+        SupportsMidTurnInput = true,
+        SupportsAgents = false,
+        SupportsEffort = false,
+        SupportsPermissionModes = false,
+        SupportsImages = false,
+        SupportsMcp = false,
+        TierStrong = null,
+        TierMedium = null,
+        TierWeak = null,
+    };
+
+    // Родной ID сессии OpenCode пары (свой формат тега «ses», не id чата CCS; не средство
+    // аутентификации). До создания сессии — null: неизвестная родная сессия ≠ успешное
+    // восстановление (контракт H2C).
+    public string? NativeSessionId => _nativeSessionId;
+
+    public bool HasLiveTurn => _events?.RunActive == true;
+    public bool HasQueuedTurn => _events?.HasQueuedItem == true;
+    public bool OrchestrationActive => false;
+    public bool HasPendingBg => false;
+    public bool HasTrackedBg => false;
+    public bool HasTrackedCommandBg => false;
+    public bool IsContinuationInFlight => false;
+    public int CurrentTurnAgentDepth => 0;
+    public bool CurrentTurnSuppressTasksExecute => false;
+    public long SubmittedTurnSeq => Interlocked.Read(ref _submittedTurnSeq);
+
+    // Защёлка видна вызывающему (SessionManager/TurnProcessHost): чат после обрыва пары
+    // не «занят ходом» — он ждёт явного нового запуска.
+    internal bool FaultLatched => Volatile.Read(ref _faultLatched) == 1;
+
+    // Швы тестов (internal — граница сборки, не публичный контракт):
+    //  • IssuedTurnToken — токен хода живой пары (проверка c3: секрета и токена в запросе
+    //    к шву НЕТ — сверяется содержимое запроса, а не только формулировка);
+    //  • IsPermissionPending — висит ли карточка прав в ledger текущей попытки
+    //    (детерминированное ожидание доставки ephemeral-кадра в тестах).
+    internal string? IssuedTurnToken => _process?.IssuedTurnToken;
+    internal bool IsPermissionPending(string requestId) => _events?.IsPendingPermission(requestId) == true;
+
+    // ─── Жизненный цикл ─────────────────────────────────────────────────────────────────────
+
+    public async Task StartAsync()
+    {
+        if (Volatile.Read(ref _disposed) == 1)
+            throw new ObjectDisposedException(nameof(ClaudeAgentSession));
+
+        // Мёртвая пара — НОВАЯ попытка (явное действие, не авто-повтор): старый ход
+        // завершается честной ошибкой (обрыв — не «успех»), потоки событий старой попытки
+        // гасятся, claim'ы и защёлка сбрасываются. Живая пара — идемпотентный выход.
+        var existing = _process;
+        if (existing is not null)
+        {
+            if (!existing.HasDied) return;
+            if (_events is not null) await _events.OnProcessDiedAsync().ConfigureAwait(false);
+            if (_events is not null) await _events.DisposeAsync().ConfigureAwait(false);
+            await existing.DisposeAsync().ConfigureAwait(false);
+            _events = null;
+            _control = null;
+            _recovery = null;
+            _nativeSessionId = null;
+            _permissionClaims.Clear();
+            _formClaims.Clear();
+            Interlocked.Exchange(ref _faultLatched, 0);
+        }
+
+        var ownerId = _context.OwnerId ?? _info.OwnerId;
+        if (string.IsNullOrWhiteSpace(ownerId))
+            throw new ClaudeAgentLaunchRefusedException(
+                "Не определён владелец хода чата: харнесс «" + ClaudeAgentHarness.Key + "» "
+                + "запускается только для чатов с владельцем (изоляция per-owner — пара "
+                + "контейнеров на область владелец × чат, U13).");
+
+        // Привязка движка: чат, закреплённый за ЧУЖИМ движком, сюда не пускаем (смешения
+        // родных историй между движками нет). Своя привязка с родным ID — resume это зона
+        // OC-3A: в OC-2B привязка не читается и не пишется, молчаливого создания новой
+        // сессии поверх привязанной (подмены контекста) тоже нет — явный отказ.
+        var bindingKey = _info.HarnessBinding?.HarnessKey?.Trim();
+        if (!string.IsNullOrEmpty(bindingKey)
+            && !string.Equals(bindingKey, ClaudeAgentHarness.Key, StringComparison.Ordinal))
+            throw new ClaudeAgentLaunchRefusedException(
+                $"Чат привязан к движку «{bindingKey}»: харнесс «{ClaudeAgentHarness.Key}» "
+                + "не запускается — возврат на эталонный или другой движок это НОВЫЙ чат, а не "
+                + "замена движка у существующего (смешения родных историй нет).");
+        if (_info.HarnessBinding is { } bound
+            && string.Equals(bound.HarnessKey?.Trim(), ClaudeAgentHarness.Key, StringComparison.Ordinal)
+            && !string.IsNullOrWhiteSpace(bound.NativeSessionId))
+            throw new ClaudeAgentLaunchRefusedException(
+                "В привязке чата уже есть родная сессия движка: восстановление (resume) — зона "
+                + "OC-3A. В OC-2B привязка не читается: новая сессия поверх привязанной не "
+                + "создаётся (молчаливая подмена контекста недопустима).");
+
+        var model = !string.IsNullOrWhiteSpace(_resolvedModel) ? _resolvedModel!
+            : !string.IsNullOrWhiteSpace(_info.Model) ? _info.Model!
+            : throw new ClaudeAgentLaunchRefusedException(
+                "Харнесс «" + ClaudeAgentHarness.Key + "» запускается только с явной моделью "
+                + "хода: проводка эффективной модели маршрута — зона OC-2C (умолчание сервера "
+                + "пилоту не выдаётся — это была бы тихая подмена маршрута).");
+        _model = model;
+
+        var generation = Interlocked.Increment(ref _generation);
+        var process = new ClaudeAgentProcess(new ClaudeAgentProcessOptions
+        {
+            OwnerId = ownerId,
+            ChatId = _info.Id,
+            RootPath = _context.RootPath,
+            Model = model,
+            Launcher = _launcher,
+            Gateway = _serverGateway,
+            ApiBaseUrl = _apiBaseUrl,
+            ReadyTimeout = _readyTimeout,
+            ServerEnv = _serverEnv,
+        });
+        _process = process;
+        // Отказ запуска (шов/шлюз/адрес/версия/готовность) — ДО создания сессии и до любой
+        // отправки: пара гасится внутри ClaudeAgentProcess.StartAsync (своим catch),
+        // здесь остаток запуска закрывается dispose'ом (ноль сирот).
+        try
+        {
+            await process.StartAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            await DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+
+        // Сторож смерти единственный, и порядок эмиссий детерминирован: сначала события
+        // (честный обрыв активного хода), потом ExitedMessage в ленту. Снимок поколения —
+        // для отбрасывания смерти СТАРОЙ попытки (переподключение/смена попытки).
+        _ = WatchDeathAsync(process, generation);
+
+        // Родная сессия движка: свой id (идемпотентное создание по id — повтор безопасен),
+        // формат тега «ses» ( голый Guid реальным сервером отклоняется). Resume здесь НЕТ
+        // (OC-3A): привязка не читается, каждая попытка — новая сессия движка.
+        // Провал создания: пара УЖЕ жива — гасим её ПЕРЕД throw (отзыв токена + остановка
+        // пары): ноль запусков — ноль остатков.
+        try
+        {
+            _nativeSessionId = await CreateNativeSessionAsync(process).ConfigureAwait(false);
+        }
+        catch
+        {
+            await DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+
+        await _context.OnMessage(new SessionStartedMessage(
+            _nativeSessionId, false, _model, _info.Mode.ToWireToken(),
+            _context.RootPath, ToolCount: 0, McpServers: null,
+            Provider: ClaudeAgentHarness.Key, Capabilities, TurnWorktree: null,
+            // Факты движка: ключ пилота и версия контракта CCS↔харнесс.
+            HarnessKey: ClaudeAgentHarness.Key, ContractVersion: HarnessContract.Version)).ConfigureAwait(false);
+
+        // Подписка на события — после создания родной сессии: кадры адресуются её id.
+        var events = new OpenCodeEvents(process.Server, _nativeSessionId, _context.OnMessage, UpstreamOfRoute);
+        _events = events;
+
+        // Контрольная плоскость и восстановление — H4B как есть (единственный владелец
+        // провала — OpenCodeRecovery; окно log.synced→SSE закрыто подпиской до чтения).
+        var control = new OpenCodeControl(process.Server, _nativeSessionId);
+        _control = control;
+        var recovery = new OpenCodeRecovery(process.Server, control, events, _context.OnMessage);
+        _recovery = recovery;
+        events.OnStreamGap = () => recovery.ReplayGapAsync(CancellationToken.None);
+
+        await events.StartAsync().ConfigureAwait(false);
+    }
+
+    private async Task WatchDeathAsync(ClaudeAgentProcess process, long generation)
+    {
+        await process.DiedTask.ConfigureAwait(false);
+        // Намеренное погашение (dispose/отказ запуска) — не смерть: ленту не трогать.
+        if (Volatile.Read(ref _disposed) == 1) return;
+        // Шов двойника (тесты): точка разрыва гонки — задержка ПЕРЕД сверкой поколения.
+        if (DeathWatchDelay is not null)
+        {
+            try { await DeathWatchDelay().ConfigureAwait(false); }
+            catch { /* сбой шова — сверка поколения выполняется как обычно */ }
+        }
+        // Сверка поколения: смерть СТАРОЙ попытки (после смены попытки/переподключения)
+        // отбрасывается — защёлка и терминал НОВОЙ попытки не трогаются, ExitedMessage
+        // старой попытки в ленту новой не уходит (устаревший ответ, U12).
+        if (Volatile.Read(ref _generation) != generation) return;
+        // Защёлка обрыва: ход автоматически не повторяется — нужен явный новый запуск.
+        Interlocked.Exchange(ref _faultLatched, 1);
+        var events = _events;
+        if (events is not null) await events.OnProcessDiedAsync().ConfigureAwait(false);
+        try { await _context.OnMessage(new ExitedMessage()).ConfigureAwait(false); }
+        catch { /* ExitedMessage клиенту — best-effort */ }
+    }
+
+    private async Task<string> CreateNativeSessionAsync(ClaudeAgentProcess process)
+    {
+        // Паттерн тега: Session.ID — «^ses» (openapi.json v2.5.1); тело создания — как у H4A
+        // (идемпотентность по id; модель маршрута провайдера пары — «claude-agent» не
+        // используется: учётные данных у провайдера нет, ход идёт через внутренний Claude).
+        var nativeId = OpenCodeContract.NewSessionId();
+        var body = new Dictionary<string, object?>
+        {
+            ["id"] = nativeId,
+            ["model"] = new Dictionary<string, string>
+            {
+                ["providerID"] = ClaudeAgentHarness.ProviderKey,
+                ["id"] = _model,
+            },
+        };
+        using var response = await process.Server
+            .SendAsync(HttpMethod.Post, OpenCodeContract.SessionsPath, body, CancellationToken.None)
+            .ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException(
+                $"Сервер OpenCode пары не создал сессию: HTTP {(int)response.StatusCode}.");
+        var text = await response.Content.ReadAsStringAsync(CancellationToken.None).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(text);
+        if (doc.RootElement.ValueKind == JsonValueKind.Object
+            && doc.RootElement.TryGetProperty("id", out var idEl)
+            && idEl.ValueKind == JsonValueKind.String && idEl.GetString() is { Length: > 0 } returned)
+            return returned;
+        return nativeId;
+    }
+
+    // ─── Ход ────────────────────────────────────────────────────────────────────────────────
+
+    public async Task SendMessageAsync(string text, IReadOnlyList<string>? attachedPaths = null,
+        int agentDepth = 0, bool suppressTasksExecute = false, string? turnModelOverride = null)
+    {
+        if (_disposed is 1 || _events is null || _process is null || _nativeSessionId is null)
+            throw new InvalidOperationException(
+                "Сессия пары не запущена: StartAsync не вызывался или завершился отказом.");
+        // Защёлка обрыва (U12/M2B): после смерти пары ход НЕ повторяется автоматически —
+        // явный отказ; новый запуск (StartAsync) — только явное действие, не retry.
+        if (Volatile.Read(ref _faultLatched) == 1)
+            throw new InvalidOperationException(
+                "Пара контейнеров сессии погасла (обрыв): ход автоматически не повторяется — "
+                + "нужен явный новый запуск сессии (защёлка U12).");
+        // Делегированный ход: агентские тулзы пилот не подключает — ход агента из другого
+        // чата сюда не ведём, отказ явный, а не тихое исполнение без урезания.
+        if (agentDepth > 0)
+            throw new InvalidOperationException(
+                "Делегированные ходы (chats_send, agentDepth > 0) харнессом «"
+                + ClaudeAgentHarness.Key + "» пока не поддерживаются: агентские тулзы пилота "
+                + "не подключены.");
+        // Смена модели хода в OC-2B не поддерживается (switchModel — контрольная плоскость
+        // пары, но походовая проводка override — вне шага): явный отказ, не тихий игнор.
+        if (turnModelOverride is not null)
+            throw new InvalidOperationException(
+                "Смена модели на лету харнессом «" + ClaudeAgentHarness.Key + "» пока не "
+                + "поддерживается: модель хода фиксирована при запуске пары.");
+        // Второй ход отклоняется от ArmRun ДО терминала (занятость заявлена атомарно —
+        // гонка двух отправок отклоняется второй; образец H4A, блокер C-H4A-4).
+        if (_events.RunBusy)
+            throw new InvalidOperationException(
+                "У сессии пары уже идёт ход: повторная отправка во время активного хода "
+                + "отклонена (терминал один на ход/попытку).");
+
+        // Постановка хода — через контрольную плоскость H4B как есть: id сообщения
+        // «msg_» — ключ идемпотентности; неизвестный исход НЕ повторяется действием,
+        // а сверяется по истории (RecoveryRace).
+        var messageId = OpenCodeContract.NewMessageId();
+        var body = new Dictionary<string, object?> { ["id"] = messageId, ["text"] = text };
+        if (attachedPaths is { Count: > 0 })
+        {
+            var files = new List<Dictionary<string, string>>();
+            foreach (var path in attachedPaths)
+            {
+                if (!Uri.TryCreate(path, UriKind.Absolute, out var uri))
+                    throw new InvalidOperationException(
+                        $"Путь вложения не абсолютный: {path} — OpenCode принимает file: URI.");
+                files.Add(new Dictionary<string, string> { ["uri"] = uri.AbsoluteUri });
+            }
+            body["files"] = files;
+        }
+
+        var control = _control
+            ?? throw new InvalidOperationException("Контрольная плоскость пары не создана (StartAsync).");
+        _events.ArmRun();
+        Interlocked.Increment(ref _submittedTurnSeq);
+        var submit = await control
+            .SubmitPromptAsync($"{OpenCodeContract.SessionsPath}/{_nativeSessionId}/prompt",
+                body, CancellationToken.None)
+            .ConfigureAwait(false);
+        if (submit == OpenCodePromptSubmit.Refused)
+        {
+            // Явный отказ сервера (4xx): действие не состоялось — ожидатель не висит вечно.
+            _events.CancelRun();
+            throw new InvalidOperationException(
+                "Сервер OpenCode пары отклонил постановку хода (4xx): ход не отправлен.");
+        }
+        if (submit == OpenCodePromptSubmit.Unknown)
+        {
+            // Исход неизвестен (5xx/обрыв ПОСЛЕ отправки): ПОВТОР ДЕЙСТВИЯ ЗАПРЕЩЁН —
+            // сверка постановки по сохранённому ID с историей (RecoveryRace).
+            var exists = await control.MessageExistsAsync(messageId, CancellationToken.None)
+                .ConfigureAwait(false);
+            if (exists == false)
+            {
+                _events.CancelRun();
+                throw new InvalidOperationException(
+                    "Постановка хода не состоялась: сервер пары не ответил, и сообщение с этим "
+                    + "id в истории сессии отсутствует.");
+            }
+            if (exists is null)
+            {
+                _events.CancelRun();
+                throw new InvalidOperationException(
+                    "Исход постановки хода неизвестен: сервер пары не ответил, и история "
+                    + "сессии недоступна для сверки — явная остановка вместо повтора действия.");
+            }
+            // exists == true: ход принят движком — ждём терминал.
+        }
+        // Терминал один на ход: успех/отказ/прерывание приходят из потока событий
+        // (durable); смерть пары рвёт ход честной ОШИБКОЙ (OnProcessDiedAsync) — обрыв
+        // не «успех», исключение наружу не выходит (ожидатель разрешается терминалом).
+        await _events.WaitForTerminalAsync(CancellationToken.None).ConfigureAwait(false);
+    }
+
+    // «Стоп»: POST /interrupt БЕЗ resume=true + отмена висящих форм (образец H4B/H4A):
+    // best-effort, без исключения в вызывающего (гасим намеренно).
+    public void Interrupt()
+    {
+        var control = _control;
+        var events = _events;
+        if (control is null || events is null) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await control.InterruptAsync().ConfigureAwait(false);
+                foreach (var formId in events.PendingFormIds)
+                {
+                    try
+                    {
+                        await control.CancelFormAsync(formId, "Ход остановлен пользователем", CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine(
+                            $"[ClaudeAgentSession] Форма {formId} не отменена при остановке: {ex.Message}");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(
+                    $"[ClaudeAgentSession] Interrupt не доставлен ({control.SessionId}): {ex.Message}");
+            }
+        });
+    }
+
+    // ─── Операции управления (OpenCodeControl H4B как есть) ─────────────────────────────────
+
+    public async Task CompactAsync()
+    {
+        var control = _control ?? throw new InvalidOperationException(
+            "Сессия пары не запущена: StartAsync не вызывался или завершился отказом.");
+        await control.CompactAsync(OpenCodeContract.NewMessageId(), CancellationToken.None)
+            .ConfigureAwait(false);
+    }
+
+    // Ответ на права: behavior allow|deny|allow_always → decision once|reject.
+    // «Всегда» В ТЕГ не уходит (инвариант H4B, c4: СубагентНеНаследуетAlways): бессрочное
+    // разрешение помнит CCS, тегу посылается ОДНОВРЕМЕННОЕ разрешение текущего запроса.
+    // Просроченный ответ (requestId вне ledger: карточка не заявлена этому поколению,
+    // урегулирована движком или отменена) — ноль действий. Claim-ключ составной
+    // «чат|ход|попытка|requestId» (карточка OC-2B): claim'ы новой попытки не наследуют
+    // claim'ы старой, повторный клик — одно решение на requestId.
+    public void RespondPermission(string requestId, string behavior)
+    {
+        var control = _control;
+        var events = _events;
+        if (control is null || events is null) return; // до StartAsync отвечать некуда
+        if (!events.IsPendingPermission(requestId))
+        {
+            Console.Error.WriteLine(
+                $"[ClaudeAgentSession] Ответ на право просрочен ({requestId}): запрос не висит — ноль действий.");
+            return;
+        }
+        var decision = behavior switch
+        {
+            "allow" => "once",
+            "deny" => "reject",
+            // «Всегда» — не наследуется: тегу уходит однократность (c4).
+            "allow_always" => "once",
+            _ => null,
+        };
+        if (decision is null)
+        {
+            Console.Error.WriteLine(
+                $"[ClaudeAgentSession] Неизвестный behavior права '{behavior}' — явный отказ (не молчаливое согласие).");
+            return;
+        }
+        var claimKey = ClaimKey(requestId);
+        if (!_permissionClaims.TryAdd(claimKey, 0)) return;
+        var captured = decision;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await control.ReplyPermissionAsync(requestId, captured, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // Сбой доставки: claim снимается — повтор с валидным решением доходит до тега.
+                _permissionClaims.TryRemove(claimKey, out _);
+                Console.Error.WriteLine(
+                    $"[ClaudeAgentSession] Ответ на право не доставлен ({requestId}): {ex.Message}");
+            }
+        });
+    }
+
+    // Ответ на вопрос (форму): toolUseId — id формы тега, updatedInputJson — {"answers": {...}}.
+    // Отмена — ОТДЕЛЬНАЯ операция (зовётся из Interrupt). Просроченный ответ — ноль
+    // действий; claim — один на форму в пределах попытки (ключ составной, как у прав).
+    public void AnswerQuestion(string toolUseId, string updatedInputJson)
+    {
+        var control = _control;
+        var events = _events;
+        if (control is null || events is null) return;
+        if (!events.IsPendingForm(toolUseId))
+        {
+            Console.Error.WriteLine(
+                $"[ClaudeAgentSession] Ответ на вопрос просрочен ({toolUseId}): форма не висит — ноль действий.");
+            return;
+        }
+        var claimKey = ClaimKey(toolUseId);
+        if (!_formClaims.TryAdd(claimKey, 0)) return;
+        var json = updatedInputJson;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await control.ReplyFormAsync(toolUseId, json, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _formClaims.TryRemove(claimKey, out _);
+                Console.Error.WriteLine($"[ClaudeAgentSession] Ответ на вопрос не доставлен ({toolUseId}): {ex.Message}");
+            }
+        });
+    }
+
+    // План: режима плана у пилота нет (SupportsPlanMode=false) — no-op по контракту H2C,
+    // не молчаливое одобрение.
+    public void RespondPlan(string requestId, bool approve, string? feedback) { }
+
+    // Режимы прав на лету: живого канала смены режима у пары нет — честный false.
+    public bool TrySetPermissionModeLive(ClaudeMode mode) => false;
+
+    // Смена модели (switchModel контрольной плоскости): true — запрос ОТПРАВЛЕН живому
+    // серверу пары. Чужой провайдер — отказ ДО отправки (ParseModelRef), тихой подмены нет.
+    public bool TrySetModelLive(string model)
+    {
+        var control = _control;
+        if (control is null || Volatile.Read(ref _disposed) == 1) return false;
+        try { OpenCodeControl.ParseModelRef(model); }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ClaudeAgentSession] Смена модели отклонена: {ex.Message}");
+            return false;
+        }
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await control.SwitchModelAsync(model, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[ClaudeAgentSession] Модель не переключена ({model}): {ex.Message}");
+            }
+        });
+        return true;
+    }
+
+    // Уточнение ИДУЩЕГО хода: inbox-постановка delivery=steer (как у H4B). TurnEnded —
+    // живого хода нет; неизвестный исход — Unconfirmed (повтор действия запрещён).
+    public async Task<SteerOutcome> TrySteerAsync(string text, string steerId)
+    {
+        var control = _control;
+        var events = _events;
+        if (control is null || events is null) return SteerOutcome.Unsupported;
+        if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(steerId))
+            return SteerOutcome.Unsupported;
+        if (!events.RunActive) return SteerOutcome.TurnEnded;
+        return await control
+            .SteerAsync(text, OpenCodeContract.ToTagMessageId(steerId), "steer", CancellationToken.None)
+            .ConfigureAwait(false);
+    }
+
+    public bool HasSteerEcho(string steerId) =>
+        _events?.HasSteerEcho(OpenCodeContract.ToTagMessageId(steerId)) == true;
+
+    // Составной claim-ключ «чат|ход|попытка|requestId» (карточка OC-2B): чат — instance
+    // адаптера (Id в ключ для наглядности журнала), ход — номер поданного хода, попытка —
+    // поколение. Claim'ы старой попытки новой попытке не мешают (словари чистятся при
+    // перезапуске, а generation-компонента не даёт ключам столкнуться).
+    private string ClaimKey(string requestId) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{_info.Id}|{Interlocked.Read(ref _submittedTurnSeq)}"
+            + $"|{Volatile.Read(ref _generation)}|{requestId}");
+
+    // ─── Уборка ─────────────────────────────────────────────────────────────────────────────
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        // Сначала события (фильтр «закрыто» + отмена ридера + разблокировка ожидающих),
+        // потом пара: гашение контейнеров и отзыв токена хода.
+        if (_events is not null) await _events.DisposeAsync().ConfigureAwait(false);
+        if (_process is not null) await _process.DisposeAsync().ConfigureAwait(false);
+        GC.SuppressFinalize(this);
+    }
+
+    // Фактический маршрут шлюза живого токена (учётка/модель хода в ResultMessage) —
+    // источник правды тот же, что у H4A: ServerTurnGateway.CurrentRoute.
+    private (string? Provider, string? Model)? UpstreamOfRoute()
+    {
+        var turnId = _process?.GatewayTurnId;
+        if (turnId is null || _serverGateway is null) return null;
+        return _serverGateway.CurrentRoute(turnId) is { } route
+            ? (route.ProviderKey ?? route.SubscriptionKey,
+               route.Kind == GatewayUpstreamKind.Provider ? route.Model : null)
+            : null;
+    }
+}

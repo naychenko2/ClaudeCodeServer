@@ -89,6 +89,33 @@ describe('ChatFeedProviders: слой «Отправляется…» под п�
     expect(html).toContain('data-testid="local-send-list"');
   });
 
+  // LS-3 (хрупкий сторож «детский+проект» из 7dfbfae8): кейсы выше рендерили слой
+  // при project=null, а вложения с подписью от проекта не проверялись вовсе —
+  // мутация «LocalSendRow перестал читать ChatProjectContext» краснела бы только
+  // на картинках. Кейс: project != null + childFeed=true + вложение-не-картинка —
+  // подпись в ленте берётся из relPathTree(project.rootPath), детский облик
+  // markdown-ссылки сохраняется. Облик тот же, что в ленте, при том же стеке.
+  it('детский контекст с проектом: подпись вложения от rootPath проекта, markdown-ссылка текстом', () => {
+    const html = renderToStaticMarkup(createElement(
+      ChatFeedProviders, {
+        values: { ...values, childFeed: true, project: { id: 'p1', rootPath: '/repo' } },
+        children: createElement(LocalSendList, {
+          outbox: [{ ...sending, attachedPaths: ['/repo/dir/report.md'] }],
+          sessionId: 's1',
+        }),
+      },
+    ));
+    // Детский облик: кликабельных ссылок и загружаемых картинок нет
+    expect(count(html, /<a\b/g), 'в детском слое появилась кликабельная ссылка').toBe(0);
+    expect(count(html, /<img\b/g), 'в детском слое появилась картинка').toBe(0);
+    // Проект потреблён: подпись — путь ОТНОСИТЕЛЬНО rootPath проекта, как в ленте.
+    // Мутация «слой не читает ChatProjectContext» краснит эту строку: fallback
+    // (без проекта) дал бы голый basename 'report.md'.
+    expect(html).toContain('dir/report.md');
+    expect(html).not.toContain('/repo/dir/report.md');
+    expect(html).toContain('data-testid="local-send"');
+  });
+
   it('ChatPanel заворачивает ленту и слой в ОДИН стек ChatFeedProviders, второй копии нет', () => {
     const src = chatPanelSrc;
     // Лента: стек рендерит feedNodes. Сторож не должен зависеть от форматирования

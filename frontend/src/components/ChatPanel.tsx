@@ -1442,6 +1442,13 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     const switched = modeSessionRef.current !== session.id;
     modeSessionRef.current = session.id;
     const r = composerRestore;
+    // Асимметрия гейтов — осознанная, поведение НЕ меняем (LS-3, кандидат 4
+    // вердикта 4e0309ee): append-текст обходит гейт черновика (Composer дописывает
+    // его даже в непустое поле — затирания нет), а режим ниже не применяется,
+    // пока черновик непуст. Оправдание: append-текст ничего не затирает, а смена
+    // режима — подмена намерения; непустой черновик мог остаться от ручной работы
+    // пользователя со своим режимом. У замены (без append) гейт один для текста
+    // и режима — они согласованы.
     const restored = r && r.seq !== 0 && r.text != null && !getDraft(session.id).trim()
       ? MODES.find(v => v === r.mode) : undefined;
     const target = restored && !isDangerMode(restored) ? restored : null;

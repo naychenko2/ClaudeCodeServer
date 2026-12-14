@@ -3105,6 +3105,28 @@ describe('useSession: отказ и обрыв ручной отправки (LS
     chat.unmount();
   });
 
+  // LS-3 (кандидат 9 из 4f44d8de): мутация guard'а «!auto» в ветке 'unconfirmed'
+  // эквивалентна — по пустому слою auto-отправки map не находит что менять. Тест
+  // фиксирует ПОВЕДЕНИЕ ветки auto+обрыв, а не мутацию: записи для сверки нет,
+  // error-карточка соврала бы (сервер мог принять реплику), isWaiting держится
+  // до серверного события или реконнекта.
+  it('LS2-T15c: send(auto=true) с транспортной ошибкой — записи нет, error-карточки нет, isWaiting держится', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    // Ошибка транспорта без маркера «HubException: » — исход неизвестен
+    m.sendMessage.mockRejectedValueOnce(new Error(TRANSPORT_ERROR));
+    await chat.first.send('авто-вход', [], undefined, { auto: true });
+
+    const st = chat.render();
+    expect(st.outbox, 'записи для auto-отправки не создаётся').toHaveLength(0);
+    expect(st.items.filter(i => i.kind === 'error'), 'error-карточка соврала бы — реплика могла дойти').toHaveLength(0);
+    expect(st.isWaiting, 'isWaiting держим: ход мог стартовать на сервере').toBe(true);
+    expect(st.composerRestore, 'авто-ввод не возвращается в композер').toBe(null);
+    chat.unmount();
+  });
+
   // c2 (гонка, LS-2-доработка): две параллельные отправки, обе joinTracked ждут один
   // упавший старт соединения — оба catch проходят в одном macrotask, и одиночный слот
   // composerRestore показал бы композеру только последний текст. Мутация «оставить
@@ -3348,6 +3370,36 @@ describe('useSession: отказ и обрыв ручной отправки (LS
     const st = chat.render();
     expect(st.outbox).toHaveLength(0);
     expect(st.items.filter(i => i.kind === 'user_message' && i.text === 'делай')).toHaveLength(1);
+    chat.unmount();
+  });
+
+  // LS-3 (guard из 4f44d8de, фиксация поведения hook'а, не разметки): повтор —
+  // ручка только 'unconfirmed'. По 'sending' исход уже в пути — retryLocalSend
+  // no-op: ни переотправки, ни подмены записи. Мутация «убрать проверку
+  // состояния» краснит ровно этот кейс.
+  it('LS2-R2: retryLocalSend по записи "sending" — no-op: переотправки нет, запись не подменена', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    // Запись ещё 'sending': sendMessage в полёте (исход не пришёл)
+    const gate = deferred<Outcome>();
+    m.sendMessage.mockReturnValueOnce(gate.promise);
+    const p = chat.first.send('делай');
+    await flush(); // join отработал, sendMessage позван — исход в полёте
+    const rec = chat.render().outbox[0];
+    expect(rec.state).toBe('sending');
+
+    m.sendMessage.mockClear();
+    await chat.first.retryLocalSend(rec.localId);
+    expect(m.sendMessage, 'no-op: переотправки нет').not.toHaveBeenCalled();
+    const stMid = chat.render();
+    expect(stMid.outbox, 'запись не снята и не подменена').toHaveLength(1);
+    expect(stMid.outbox[0].localId).toBe(rec.localId);
+
+    gate.resolve('started');
+    await p;
+    expect(chat.render().outbox).toHaveLength(0); // исход первой отправки отработал штатно
     chat.unmount();
   });
 });

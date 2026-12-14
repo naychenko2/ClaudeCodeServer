@@ -381,7 +381,9 @@ function evictColdSessions() {
     if (_earlierInFlight.has(sid)) continue;
     // Лента с незавершённой отправкой (LS-1) не выселяется и не сбрасывается до «оболочки»:
     // запись «Отправляется…» ещё не получила исход хаба, а выселение потеряло бы мгновенный
-    // показ без результата. Следующая вычистка возьмёт её после прихода исхода.
+    // показ без результата. Следующая вычистка возьмёт её, когда запись снимут: у 'sending'
+    // это приход исхода, у 'unconfirmed' (LS-2 — исхода не бывает) — сверка с сервером
+    // или клик человека («Повторить»/«Убрать»).
     if (s.outbox.length > 0) continue;
     const live = s.isWaiting || s.isJoined;
     if (live && s.isShell) continue; // живая оболочка брать нечего: вес уже 0, лента уже снята
@@ -1048,7 +1050,6 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
     // seen (LS-2) — число «моих» реплик с этим текстом на момент отправки (лента +
     // очередь): база сверки. У авто-отправки записи нет — считать нечего
     const seen = auto ? 0 : countMyWithText(getState(sessionId), text, readStoredUserId());
-    _sending.set(sessionId, (_sending.get(sessionId) ?? 0) + 1);
     setState(sessionId, prev => ({
       ...prev,
       isWaiting: true,
@@ -1083,6 +1084,12 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
     // Дошло ли дело до sendMessage: от него зависит классификация отказа в catch
     let sentToHub = false;
     try {
+      // Инкремент — ПЕРВОЙ строкой в try (LS-3, кандидат 5 вердикта 4e0309ee):
+      // парный ему декремент живёт в finally этой же отправки, и между ними не
+      // остаётся бросаемого кода. Инкремент ДО try (у setState с мгновенным
+      // показом) — структурная хрупкость: throw в этом промежутке оставил бы
+      // фантомный «полёт» в счётчике, и чужой isWaiting вечно не понижался бы.
+      _sending.set(sessionId, (_sending.get(sessionId) ?? 0) + 1);
       // Всегда подтверждаем членство в группе перед отправкой:
       // защита от потери группы при переподключении или переключении проекта
       await joinTracked(sessionId);
@@ -1157,8 +1164,12 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
         // Ветки 1: обмен с хабом не состоялся или сервер отказал — показывать
         // «отправляется» больше нечего. Но isWaiting не понижаем, пока летит ДРУГАЯ
         // отправка (LS-2-доработка): её ход мог стартовать на сервере, и ложное
-        // «ожидания нет» разблокирует композер посреди чужого полёта. Счёт снимается
-        // в finally ЭТОЙ отправки — здесь она ещё в счётчике, «другая» = > 1.
+        // «ожидания нет» разблокирует композер посреди чужого полёта. Но гейт уже,
+        // чем можно подумать: _sending считает только ЖИВЫЕ промисы send() (join или
+        // sendMessage ещё не вернулись). Ход, уже стартовавший на сервере (send
+        // вернул исход), и 'unconfirmed'-запись в счётчик не входят — там флаг
+        // держат серверные события и сверка. Счёт снимается в finally ЭТОЙ
+        // отправки — здесь она ещё в счётчике, «другая» = > 1.
         const othersInFlight = (_sending.get(sessionId) ?? 0) > 1;
         setState(sessionId, prev => ({
           ...prev,
@@ -1196,11 +1207,14 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
   // Страж гонки — проверка наличия записи по localId: первый вызов синхронно снимает
   // старую карточку (send заведёт на её место новую «Отправляется…» с ДРУГИМ
   // localId), параллельный второй клик уже ничего не находит — no-op. Один localId —
-  // один send.
+  // один send. Гейт состояния (LS-3, guard из 4f44d8de): переотправка только по
+  // 'unconfirmed' — по 'sending' исход уже в пути, повтор был бы дублем. Гейт
+  // держит инвариант в хуке, а не в разметке (слой не рисует кнопку для 'sending',
+  // но вызывающий код не должен на это полагаться).
   const retryLocalSend = useCallback(async (localId: string) => {
     if (!sessionId) return;
     const rec = getState(sessionId).outbox.find(o => o.localId === localId);
-    if (!rec) return;
+    if (!rec || rec.state !== 'unconfirmed') return;
     dropLocalSend(sessionId, localId);
     await send(rec.text, rec.attachedPaths, rec.mode ?? undefined);
   }, [sessionId, send]);

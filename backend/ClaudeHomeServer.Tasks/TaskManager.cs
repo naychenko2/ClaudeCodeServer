@@ -460,15 +460,19 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     }
 
     // След доставки подсказки оркестратору после доклада (фича 446f75cc, пилот A/B): запись
-    // report_hint — TaskId, этап (поле Stage), источник base/stage/stale (поле Reason), длина
-    // текста подсказки (поле HintLength). Kind НЕ входит в DelegatorReactionSubscriber.ActivityKinds:
-    // запись — не действие фичи, след молчания report_silent она не гасит и продвижение не считает.
+    // report_hint — TaskId, этап (поле Stage), источник outcome/stage/base/stale (поле Reason),
+    // ключ исхода (поле HintOutcome), длина текста подсказки (поле HintLength). Kind НЕ входит
+    // в DelegatorReactionSubscriber.ActivityKinds: запись — не действие фичи, след молчания
+    // report_silent она не гасит и продвижение не считает.
     // Доработка 52f0bb64 (вердикт 5f6615c0): featureId/stageId/source передаёт вызывающий —
     // захвачены при сборке блока ДО await отправки. Журнал не перечитывает состояние задачи:
     // конкурентный tasks_update в окне отправки (сброс FeatureId, смена эпика) не должен ни
     // молча терять запись доставленной подсказки (недоучёт A/B), ни писать Reason,
-    // противоречащий доставленному тексту.
-    public void AppendReportHintJournal(TaskItem task, string featureId, string? stageId, string source, int length)
+    // противоречащий доставленному тексту. То же и для исхода (контракт v1 §7): outcome —
+    // Замороженный ключ из ReportHint.Outcome, вычисленный при сборке; из задачи при записи
+    // он не перечитывается.
+    public void AppendReportHintJournal(TaskItem task, string featureId, string? stageId,
+        string source, int length, string? outcome = null)
     {
         if (task.Role == TaskRoles.Feature) return;
         AppendJournal(task.OwnerId ?? "", featureId, new FeatureJournalEntry
@@ -479,6 +483,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             Stage = stageId,
             Reason = source,
             HintLength = length,
+            HintOutcome = outcome,
         });
     }
 

@@ -78,7 +78,8 @@ public sealed record FeatureJournalEntry
     /// при переполнении пишутся, как переходы (не turn).
     /// report_hint — адресату реакции передана подсказка оркестратора после доклада
     /// (фича 446f75cc, пилот A/B): <see cref="Stage"/> — id этапа, <see cref="Reason"/> —
-    /// источник base/stage/stale, <see cref="HintLength"/> — длина текста. Вне
+    /// источник outcome/stage/base/stale, <see cref="HintOutcome"/> — ключ исхода задачи
+    /// (или отсутствует), <see cref="HintLength"/> — длина текста. Вне
     /// DelegatorReactionSubscriber.ActivityKinds: следом молчания не считается.
     /// </summary>
     [JsonPropertyName("kind")]
@@ -213,6 +214,17 @@ public sealed record FeatureJournalEntry
     /// </summary>
     [JsonPropertyName("hintLength")]
     public int? HintLength { get; init; }
+
+    /// <summary>
+    /// Ключ исхода задачи, под который собрана подсказка (для report_hint, фича 446f75cc,
+    /// контракт v1 §7): done/rework_done/search/accepted/accepted_with_remarks/returned/
+    /// no_verdict или отсутствует (у ролей без исходов и в записях до фичи). Замораживается
+    /// при сборке блока (OrchestratorReportHint.ReportHint.Outcome): конкурентная смена
+    /// вердикта в окне отправки запись не меняет. Необязательное аддитивное поле v:1:
+    /// старые строки без него читаются как есть.
+    /// </summary>
+    [JsonPropertyName("hintOutcome")]
+    public string? HintOutcome { get; init; }
 }
 
 /// <summary>

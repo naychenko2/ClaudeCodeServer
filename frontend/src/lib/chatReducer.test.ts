@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import {
   serverHistoryNewer, PERSISTED_KINDS, applyServerMessage, normalizeHistory, initialChatState,
-  resolveCardsFromHistory, PHASE_KEYS, type ChatState,
+  resolveCardsFromHistory, PHASE_KEYS, reconcileLocalSends, isMyManualMessage, isMyPendingMessage,
+  countMyWithText, type ChatState, type LocalSend, type PendingChatMessage,
 } from './chatReducer';
 import type { ChatItem, ServerMessage } from '../types';
 
@@ -845,5 +846,118 @@ describe('applyServerMessage: stage_result — карточка результа
     const sr = items.filter(i => i.kind === 'stage_result') as Extract<ChatItem, { kind: 'stage_result' }>[];
     expect(sr.find(c => c.version === 1)!.state).toBe('superseded');
     expect(sr.find(c => c.version === 2)!.state).toBe('pending');
+  });
+});
+
+// === LS-2: сверка записей 'unconfirmed' ===
+// Обрыв на sendMessage: исход неизвестен, запись живёт 'unconfirmed', пока
+// «моя» реплика с её текстом не появится в ленте или очереди (стало БОЛЬШЕ
+// seen — числа на момент отправки). Переотправки нет ни на одном пути —
+// только сверка и клик человека.
+
+const MY = 'u-me';
+const userMsg = (text: string, extra: Partial<ChatItem> = {}): ChatItem =>
+  ({ kind: 'user_message', text, ...extra } as ChatItem);
+const lsRec = (over: Partial<LocalSend> = {}): LocalSend => ({
+  localId: 'ls-1', text: 'делай', attachedPaths: [], mode: null, seen: 0, state: 'unconfirmed',
+  ...over,
+});
+const stateWith = (outbox: LocalSend[], items: ChatItem[] = [], pending: PendingChatMessage[] = []): ChatState => ({
+  ...initialChatState(), outbox, items, pending,
+});
+const queuedUser = (over: Partial<PendingChatMessage> = {}): PendingChatMessage => ({
+  id: 'pm-1', text: 'делай', enqueuedAt: '2026-12-14T00:00:00Z', kind: 'user', ...over,
+});
+
+describe('reconcileLocalSends: предикат «моя ручная реплика»', () => {
+  it('голый user_message, senderUserId мой или пустой — моя', () => {
+    expect(isMyManualMessage(userMsg('делай'), MY)).toBe(true);            // поля нет — реплика этого устройства
+    expect(isMyManualMessage(userMsg('делай', { senderUserId: MY }), MY)).toBe(true);
+    expect(isMyManualMessage(userMsg('делай', { senderUserId: '' }), MY)).toBe(true);
+  });
+
+  it('не моя: auto, viaAgent, systemDirective, персона, доклад из другого чата, staffNote', () => {
+    const extras: Array<Partial<ChatItem>> = [
+      { auto: true }, { viaAgent: true }, { systemDirective: true },
+      { senderPersonaId: 'p1' }, { senderOrigin: 'other-chat' }, { staffNote: 'заметка' },
+    ];
+    for (const extra of extras)
+      expect(isMyManualMessage(userMsg('делай', { ...extra, senderUserId: MY }), MY)).toBe(false);
+    // Чужой kind в ленте (текст-карточка) — тоже не реплика
+    expect(isMyManualMessage({ kind: 'text', text: 'делай' } as ChatItem, MY)).toBe(false);
+  });
+
+  // Мутация «убрать фильтр автора» (считать реплику моей при любом senderUserId)
+  // краснит РОВНО этот тест сверки
+  it('сверка: чужой senderUserId с тем же текстом запись не гасит', () => {
+    const st = stateWith([lsRec()], [userMsg('делай', { senderUserId: 'u-other' })]);
+    expect(countMyWithText(st, 'делай', MY)).toBe(0);
+    const next = reconcileLocalSends(st, MY);
+    expect(next).toBe(st); // состояние то же — подписчиков не будим
+    expect(next.outbox).toHaveLength(1);
+    expect(next.outbox[0].state).toBe('unconfirmed');
+  });
+});
+
+describe('reconcileLocalSends: правила гашения', () => {
+  it('снимок/событие: «моих» реплик с текстом стало больше seen — запись гаснет', () => {
+    // seen=0 на отправке; в ленте появилась моя реплика с тем же текстом (сервер принял)
+    const st = stateWith([lsRec({ seen: 0 })], [userMsg('делай', { senderUserId: MY })]);
+    const next = reconcileLocalSends(st, MY);
+    expect(next.outbox).toHaveLength(0);
+    expect(next.items).toHaveLength(1); // ленту сверка не трогает
+  });
+
+  it('счётчик не вырос (реплика была ещё на отправке) — запись остаётся', () => {
+    // seen=1: на момент отправки в ленте уже была моя реплика с этим текстом
+    const st = stateWith([lsRec({ seen: 1 })], [userMsg('делай', { senderUserId: MY })]);
+    const next = reconcileLocalSends(st, MY);
+    expect(next).toBe(st);
+    expect(next.outbox).toHaveLength(1);
+  });
+
+  it('несколько записей с одним текстом — гаснет старейшая: одна доставка потребляет одну карточку', () => {
+    const st = stateWith(
+      [lsRec({ localId: 'ls-1', seen: 0 }), lsRec({ localId: 'ls-2', seen: 0 })],
+      [userMsg('делай', { senderUserId: MY })],
+    );
+    const next = reconcileLocalSends(st, MY);
+    // Одна доставшаяся реплика — гаснет только старшая; вторая ждёт следующего события/снимка
+    expect(next.outbox.map(o => o.localId)).toEqual(['ls-2']);
+  });
+
+  it('две доставки гасят обе записи (каждая потребляет свою реплику)', () => {
+    const st = stateWith(
+      [lsRec({ localId: 'ls-1', seen: 0 }), lsRec({ localId: 'ls-2', seen: 0 })],
+      [userMsg('делай', { senderUserId: MY }), userMsg('делай', { senderUserId: MY })],
+    );
+    const next = reconcileLocalSends(st, MY);
+    expect(next.outbox).toHaveLength(0);
+  });
+
+  it('очередь: запись kind user с моим senderUserId гасит, чужая и агентская — нет', () => {
+    expect(reconcileLocalSends(stateWith([lsRec()], [], [queuedUser({ senderUserId: MY })]), MY).outbox).toHaveLength(0);
+    const stOther = stateWith([lsRec()], [], [queuedUser({ senderUserId: 'u-other' })]);
+    expect(reconcileLocalSends(stOther, MY)).toBe(stOther);
+    // kind 'agent' (chats_send из чужого чата) — не «моя» реплика при любом senderUserId
+    const stAgent = stateWith([lsRec()], [], [queuedUser({ senderUserId: MY, kind: 'agent' })]);
+    expect(reconcileLocalSends(stAgent, MY)).toBe(stAgent);
+    expect(isMyPendingMessage(queuedUser({ senderUserId: MY }), MY)).toBe(true);
+    expect(isMyPendingMessage(queuedUser({ kind: 'agent', senderUserId: MY }), MY)).toBe(false);
+  });
+
+  it('записей unconfirmed нет (только sending) — prev той же ссылкой, счётчик не считаем', () => {
+    const st = stateWith([lsRec({ state: 'sending' })], [userMsg('делай', { senderUserId: MY })]);
+    expect(reconcileLocalSends(st, MY)).toBe(st);
+  });
+
+  it('счётчик суммирует ленту и очередь: две «мои» реплики гасят обе записи', () => {
+    // countMyWithText считает ленту и очередь одной мерой (та же, что seen на
+    // отправке): 1+1=2 > seen 0 — каждая погашенная запись потребляет одну
+    // найденную реплику, здесь гаснут обе
+    const st = stateWith([lsRec({ localId: 'ls-1' }), lsRec({ localId: 'ls-2' })],
+      [userMsg('делай')], [queuedUser()]);
+    const next = reconcileLocalSends(st, MY);
+    expect(next.outbox).toHaveLength(0);
   });
 });

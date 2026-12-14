@@ -24,7 +24,9 @@ const pillMemory = new Map<string, PillGeom>();
 
 export function PillSwitch<T extends string>({ value, options, onChange, fill, isMobile, draggable, persistKey, compact, autoCompact, iconsOnly, variant = 'default', renderOption }: {
   value: T;
-  options: { value: T; label: string; icon?: ReactNode; title?: string }[];
+  // testId — якорь кнопки сегмента для тестов/e2e (фильтр каталога специальностей
+  // несёт studio-filter-* по якорям М1); не задан — атрибута у кнопки нет
+  options: { value: T; label: string; icon?: ReactNode; title?: string; testId?: string }[];
   onChange: (v: T) => void;
   fill?: boolean;
   isMobile?: boolean;
@@ -278,6 +280,7 @@ export function PillSwitch<T extends string>({ value, options, onChange, fill, i
             onMouseEnter={hub ? () => setHovered(i) : undefined}
             onMouseLeave={hub ? () => setHovered(h => (h === i ? null : h)) : undefined}
             aria-label={opt.label}
+            data-testid={opt.testId}
             title={iconsOnly ? (opt.title ?? opt.label) : undefined}
             style={{
               position: 'relative', zIndex: 1,

@@ -130,8 +130,27 @@ async function flush() {
 }
 
 async function click(node: WalkNode) {
-  const props = reactProps(node as never);
+  // Десктоп (шаг G): строку каталога рисует обёртка specialty-row вокруг
+  // list-row примитива — у обёртки клика нет, зовём внутренний list-row.
+  // Мобильная строка — сама кнопка со своим onClick, fallback её не трогает
+  let target = node;
+  let props = reactProps(target as never);
+  if (!props?.onClick) {
+    const inner = collect('list-row', node)[0];
+    if (inner) { target = inner; props = reactProps(target as never); }
+  }
   await act(async () => { (props?.onClick as () => void)?.(); });
+  await flush();
+}
+
+// Поповер фильтра в шапке панели (М1): открывается иконкой, пункты-якоря
+// studio-filter-* живут порталом в document.body
+async function openFilter(container: WalkNode) {
+  const trigger = findNodeByAttr(container as never, 'aria-label', 'Фильтр каталога');
+  expect(trigger, 'нет иконки фильтра').toBeTruthy();
+  await act(async () => {
+    (reactProps(trigger as never)?.onClick as (e: { currentTarget: WalkNode }) => void)?.({ currentTarget: trigger });
+  });
   await flush();
 }
 
@@ -139,10 +158,50 @@ let roots: { unmount: () => void }[] = [];
 
 async function mountPage(props: Record<string, unknown> = {}) {
   installFakeDom();
+  // Десктоп (шаг G): список живёт в PanelZone/PanelShell — нужен стаб среды:
+  // rAF (анимация панели), ResizeObserver (замеры высот), DOMRect (якоря меню),
+  // documentElement (правая зона пишет CSS-переменные FAB)
+  const g = globalThis as Record<string, unknown>;
+  const win = g.window as Record<string, unknown> | undefined;
+  if (win) { win.innerWidth = 1280; win.innerHeight = 800; }
+  if (typeof g.requestAnimationFrame !== 'function') {
+    g.requestAnimationFrame = (cb: (t: number) => void) => { cb(0); return 1; };
+    g.cancelAnimationFrame = () => {};
+  }
+  if (typeof g.ResizeObserver !== 'function') {
+    g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  }
+  if (typeof g.DOMRect !== 'function') {
+    g.DOMRect = class DOMRect {
+      x: number; y: number; width: number; height: number;
+      left: number; top: number; right: number; bottom: number;
+      constructor(x = 0, y = 0, w = 0, h = 0) {
+        this.x = x; this.y = y; this.width = w; this.height = h;
+        this.left = x; this.top = y; this.right = x + w; this.bottom = y + h;
+      }
+    };
+  }
+  const doc = g.document as { documentElement?: unknown } | undefined;
+  if (doc && doc.documentElement == null) {
+    doc.documentElement = { style: { setProperty: () => {}, removeProperty: () => {} } };
+  }
   const m = mount(createElement(SpecialtiesStudioPage, props));
   roots.push(m.root);
   await flush();
-  return { container: m.container as unknown as WalkNode };
+  const container = m.container as unknown as WalkNode;
+  // Тесты не зависят от дефолтной открытости панели (мутация «свернуть по
+  // дефолту» краснит РОВНО кейс c1 в SpecialtiesRail): панель закрыта —
+  // открываем её кнопкой рельса. Мобильная ветка без рельса — no-op
+  if (!findNodeByAttr(container as never, 'aria-label', 'Каталог специальностей')) {
+    const railBtn = findNodeByAttr(container as never, 'aria-label', 'Специальности');
+    if (railBtn) {
+      await act(async () => {
+        (reactProps(railBtn as never)?.onClick as () => void)?.();
+      });
+      await flush();
+    }
+  }
+  return { container };
 }
 
 // Кнопка с текстом подписи: в fakeDom поиска по тексту нет — обход дерева
@@ -183,6 +242,11 @@ describe('SpecialtiesStudioPage · каталог', () => {
   it('поиск по подписи срезает список; пустая выдача — empty-state', async () => {
     vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
     const { container } = await mountPage();
+    // Десктоп (шаг G): поле поиска живёт в зоне под шапкой панели и открывается
+    // иконкой лупы в шапке
+    const trigger = findNodeByAttr(container as never, 'aria-label', 'Поиск по специальностям');
+    expect(trigger, 'нет иконки поиска').toBeTruthy();
+    await click(trigger!);
     // Внутренний input TextField берёт значение из события: e.target.value
     const search = allInputs(container).find(i => i.getAttribute('aria-label') === 'Найти специальность');
     expect(search).toBeDefined();
@@ -201,10 +265,12 @@ describe('SpecialtiesStudioPage · каталог', () => {
   it('фильтр «Свои» оставляет только записи реестра; своя строка помечена базой', async () => {
     vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
     const { container } = await mountPage();
-    await click(collect('studio-filter-custom', container)[0]);
+    await openFilter(container);
+    await click(collect('studio-filter-custom', bodyRoot())[0]);
     expect(rows(container).map(rowKey)).toEqual(['myEditor']);
     expect(allText(container)).toContain('Своя · база «Дизайнер»');
-    await click(collect('studio-filter-all', container)[0]);
+    await openFilter(container);
+    await click(collect('studio-filter-all', bodyRoot())[0]);
     expect(rows(container)).toHaveLength(2);
   });
 
@@ -220,9 +286,12 @@ describe('SpecialtiesStudioPage · каталог', () => {
     vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
     const onCreateSpecialty = vi.fn();
     const { container } = await mountPage({ onCreateSpecialty });
+    // Десктоп (шаг G): «+» — иконка 24 в закреплённом слоте шапки; якорь
+    // studio-create-button несёт обёртка, клик зовёт кнопку внутри
     expect(collect('studio-create-button', container), 'кнопка создания не видна админу').toHaveLength(1);
-    expect(allText(container)).toContain('+ Новая специальность');
-    await click(collect('studio-create-button', container)[0]);
+    const plus = findNodeByAttr(container as never, 'aria-label', 'Новая специальность');
+    expect(plus, 'иконка «+» не найдена').toBeTruthy();
+    await click(plus!);
     expect(onCreateSpecialty, 'клик не позвал хост').toHaveBeenCalledTimes(1);
 
     uiRef.role = 'user';

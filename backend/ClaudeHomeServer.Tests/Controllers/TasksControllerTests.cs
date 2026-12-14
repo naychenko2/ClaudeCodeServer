@@ -2128,6 +2128,62 @@ public class TasksControllerTests : IClassFixture<TasksControllerTests.Host>
         body.GetProperty("error").GetString().Should().Contain("Финал не принят");
     }
 
+    // 409 final_stale (фича «История решений», шаг 2): финал принят, но его снимок отстаёт от
+    // требований эпика (R3 добавлен после приёмки — закрытый финал не синхронизируется) →
+    // code=final_stale + staleRequirements (id/change); merge-задача не создаётся. Текст отказа —
+    // FinalStaleText (единственный, тот же у гардов TaskManager). Мутация М3 (убрать ветку
+    // final_stale) красит ровно этот тест: вернётся прежний «Финал не принят: мерж преждевременно».
+    [Fact]
+    public async Task MergeFeature_ФиналУстарел_409FinalStale()
+    {
+        var epic = await CreateTaskAsync(new
+        {
+            title = "эпик stale", role = "feature",
+            acceptance = new[] { new { id = "R1", text = "первое" }, new { id = "R2", text = "второе" } },
+        });
+        var epicId = epic.GetProperty("id").GetString()!;
+        // Финал: сначала создаётся открытым (acceptance автоматически копирует R1, R2), затем
+        // закрывается: Done + вердикт accepted + свидетельства по каждому R (EnsureClosable).
+        var final = await CreateTaskAsync(new { title = "финал", featureId = epicId, role = "final" });
+        var finalId = final.GetProperty("id").GetString()!;
+        var closed = await _client.PutAsJsonAsync($"/api/tasks/{finalId}", new
+        {
+            status = "done",
+            verification = new { verdict = "accepted" },
+            evidence = new[]
+            {
+                new { criterionId = "R1", how = "прогон", result = "ок" },
+                new { criterionId = "R2", how = "прогон", result = "ок" },
+            },
+        });
+        closed.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // R3 добавлен в эпик после приёмки: закрытый финал не синхронизируется — снимок устарел.
+        var stale = await _client.PutAsJsonAsync($"/api/tasks/{epicId}", new
+        {
+            acceptance = new[]
+            {
+                new { id = "R1", text = "первое" }, new { id = "R2", text = "второе" },
+                new { id = "R3", text = "третье" },
+            },
+        });
+        stale.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var response = await _client.PostAsync($"/api/tasks/features/{epicId}/merge", null);
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("code").GetString().Should().Be("final_stale");
+        body.GetProperty("error").GetString().Should().Contain("Финал устарел");
+        var staleRequirements = body.GetProperty("staleRequirements").EnumerateArray().ToList();
+        staleRequirements.Should().HaveCount(1, "устаревшее требование ровно одно — R3");
+        staleRequirements[0].GetProperty("id").GetString().Should().Be("R3");
+        staleRequirements[0].GetProperty("change").GetString().Should().Be("added");
+        // Merge-задача не создана: отказ до двери создания.
+        _factory.Services.GetRequiredService<TaskManager>()
+            .GetByOwner(OwnerId).Count(t => t.FeatureId == epicId && t.Role == TaskRoles.Merge)
+            .Should().Be(0, "отказ не создаёт merge-задачу");
+    }
+
     // 409: нет исполнителя DevOps (персон с Specialty=DevopsExecutor нет).
     [Fact]
     public async Task MergeFeature_НетИсполнителяDevOps_409()

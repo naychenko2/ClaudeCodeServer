@@ -1924,9 +1924,21 @@ public class TasksController(
         if (run.Closed)
             return Conflict(new { error = "Фича закрыта" });
 
-        // Финал не принят → мерж преждевременно.
+        // Финал не принят → мерж преждевременно. Устаревший финал (принят, но снимок отстаёт от
+        // требований эпика — фича «История решений», шаг 2) → 409 с кодом final_stale и списком
+        // отставших требований: диалог мержа показывает, что именно нужно перепринять. Текст
+        // отказа — FinalStaleText (единственный текст об устаревании, тот же у гардов TaskManager).
         if (!run.Ready)
+        {
+            if (run.FinalStaleRequirements is { Count: > 0 } staleRequirements)
+                return Conflict(new
+                {
+                    error = FeatureProjector.FinalStaleText(staleRequirements),
+                    code = "final_stale",
+                    staleRequirements,
+                });
             return Conflict(new { error = "Финал не принят: мерж преждевременно" });
+        }
 
         // Worktree фичи: непустые путь и ветка, путь на диске и числится в `git worktree list`
         // проекта (тот же предикат, что AttachWorktreeAsync) — иначе исполнитель тихо стартовал бы

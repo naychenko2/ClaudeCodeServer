@@ -73,7 +73,8 @@ import { setChatContext, AI_RECOMPUTE_EVENT } from '../lib/ai/chatContext';
 import { setFabObstacle } from '../lib/ai/fabObstacle';
 import { ChatHeaderBar, type CostStats, type FalCostStats, type ChatPocketData } from './chat/ChatHeaderBar';
 import { computeGlifGenStats } from './chat/glifStats';
-import { ChatProjectContext, ToolLivenessContext, ChatTreePathContext, ChatSessionContext, ChatOpenFileContext, ChatOpenReaderContext, ChatOpenTaskContext, FalCostContext, GlifCostContext, AssistantNameContext, MediaVisibilityContext, PersonaContext, SpeakingItemContext, TeamPlanContext, TeamEscalationContext, ChildFeedContext, type TeamPlanChatContext, type TeamEscalationChatContext } from './chat/contexts';
+import { AssistantNameContext, PersonaContext, type TeamPlanChatContext, type TeamEscalationChatContext } from './chat/contexts';
+import { ChatFeedProviders, type ChatFeedProviderValues } from './chat/ChatFeedProviders';
 import { WaitingIndicator } from './ui/WaitingIndicator';
 import { TurnPlanPill } from './chat/TurnPlanPill';
 import { ListDateDivider } from './ListDateDivider';
@@ -3038,6 +3039,19 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     return nodes;
   }, [visibleSlice, items, childFeedKinds]);
 
+  // Стек контекстов ленты (ChatFeedProviders) — один набор значений и для ленты, и для
+  // слоя «Отправляется…» ниже: слой обязан рендериться так же, как отрисует его лента
+  // после 'started' (детские ссылки/картинки, открытие файлов и ридера — всё через эти
+  // же значения). Посчитан один раз, чтобы в двух местах использования не разъезжался.
+  const feedStackValues: ChatFeedProviderValues = {
+    falCostByRequest, glifCostByJob, mediaVisibility,
+    project: projectCtx, treePath: treePathCtx, sessionId: session.id,
+    openFile: onOpenFile ?? null, openReader: onOpenReader ?? null,
+    openTaskAside: onOpenTaskAside ?? null,
+    teamPlan: teamPlanCtx, teamEscalation: teamEscalationCtx,
+    speakingItem, toolLiveness: toolLivenessCtx, childFeed: !!childFeedKinds,
+  };
+
   // Подгрузка более ранних сообщений: локальное раскрытие окна на шаг (когда сверху есть
   // загруженные узлы) или, когда оно раскрыто, запрос ранней страницы у сервера (A3).
   const showEarlier = useCallback(() => {
@@ -3549,7 +3563,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
           </>
         )}
 
-        <FalCostContext.Provider value={falCostByRequest}><GlifCostContext.Provider value={glifCostByJob}><MediaVisibilityContext.Provider value={mediaVisibility}><ChatProjectContext.Provider value={projectCtx}><ChatTreePathContext.Provider value={treePathCtx}><ChatSessionContext.Provider value={session.id}><ChatOpenFileContext.Provider value={onOpenFile ?? null}><ChatOpenReaderContext.Provider value={onOpenReader ?? null}><ChatOpenTaskContext.Provider value={onOpenTaskAside ?? null}><TeamPlanContext.Provider value={teamPlanCtx}><TeamEscalationContext.Provider value={teamEscalationCtx}><SpeakingItemContext.Provider value={speakingItem}><ToolLivenessContext.Provider value={toolLivenessCtx}><ChildFeedContext.Provider value={!!childFeedKinds}>{feedNodes}</ChildFeedContext.Provider></ToolLivenessContext.Provider></SpeakingItemContext.Provider></TeamEscalationContext.Provider></TeamPlanContext.Provider></ChatOpenTaskContext.Provider></ChatOpenReaderContext.Provider></ChatOpenFileContext.Provider></ChatSessionContext.Provider></ChatTreePathContext.Provider></ChatProjectContext.Provider></MediaVisibilityContext.Provider></GlifCostContext.Provider></FalCostContext.Provider>
+        <ChatFeedProviders values={feedStackValues}>{feedNodes}</ChatFeedProviders>
 
         {/* Карточка «Готовит план…»: стадия планирования идёт минутами (потолок
             планировщика 300с), и молчащая лента читалась как «всё встало» (прод 2026-08-04).
@@ -3652,17 +3666,16 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
         {/* Слой «Отправляется…» (LS-1): ручная отправка показана сразу — до исхода хаба.
             Записи живут вне items (ChatState.outbox): исход заменяет показ, дублей нет.
             Стоит после очереди — в самом низу ленты: только что отправленная реплика
-            последняя. Provider'ы — те же, что у ленты: вложения резолвят пути через
-            проект/дерево, markdown-картинки — через сессию. Слой виден всем, включая
-            детей: это собственный ввод человека, а не серверный контент (filterChildFeed
-            его не касается — он вне ленты). */}
-        <ChatProjectContext.Provider value={projectCtx}>
-          <ChatSessionContext.Provider value={session.id}>
-            <ChatTreePathContext.Provider value={treePathCtx}>
-              <LocalSendList outbox={outbox} sessionId={session.id} />
-            </ChatTreePathContext.Provider>
-          </ChatSessionContext.Provider>
-        </ChatProjectContext.Provider>
+            последняя. Стек Provider'ов — тот же, что у ленты (ChatFeedProviders, один
+            набор feedStackValues): реплика рендерится так же, как отрисует её лента
+            после 'started', — в детском чате ссылки и внешние картинки по-детски с
+            первого кадра (§8 п.5; контракт LocalSendList.tsx:51-52 — «после исхода она
+            не меняет облик»). Слой виден всем, включая детей: это собственный ввод
+            человека, а не серверный контент (filterChildFeed его не касается — он вне
+            ленты). */}
+        <ChatFeedProviders values={feedStackValues}>
+          <LocalSendList outbox={outbox} sessionId={session.id} />
+        </ChatFeedProviders>
 
         {/* Баннер прерванной сессии — в конце ленты, после истории. Возобновление — НА МЕСТЕ:
             обычный ход «Продолжи» в эту же сессию (бэкенд резюмирует транскрипт через --resume),

@@ -14,6 +14,8 @@ import {
   genTurnTitle, genUnitLong, isGenSource, nodeName, rowBarColor, sourceColor, sourceLabel, sourceTextColor,
   type SpendLevel,
 } from './spendModel';
+// И2: подпись модели для человека — только из lib/models.ts (локальные → Name каталога)
+import { modelLabel } from '../../lib/models';
 import { spendQuery, type SpendDim, type SpendFilter, type SpendTokenMode } from '../../lib/spendContract';
 import type { SpendEmptyKind, SpendState } from './SpendScreen';
 import {
@@ -365,7 +367,7 @@ export function SpendAnalysis({ st, patch, range, showUsers, userReadOnly = fals
           {fmtDate(t.timestamp.slice(0, 10))} {fmtTime(t.timestamp)}
         </span>
         <span style={{ fontSize: 11, color: C.textMuted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, fontFamily: FONT.sans }}>
-          {isGen ? genTurnTitle(t) : [t.label ?? undefined, t.model ?? undefined].filter(Boolean).join(' · ')}
+          {isGen ? genTurnTitle(t) : [t.label ?? undefined, t.model ? modelLabel(t.model) : undefined].filter(Boolean).join(' · ')}
         </span>
         {isFree && (
           <span style={{ fontSize: 10, padding: '1px 7px', borderRadius: R.sm, background: C.successBg, color: C.successText, flexShrink: 0, fontFamily: FONT.sans }}>
@@ -871,7 +873,8 @@ function TurnPassport({ detail, showUsers, fill = false, onCloseScreen, tokenMod
 
   const pathParts = [showUsers ? t.userName : null, t.projectName, t.chatName ?? t.taskTitle].filter(Boolean) as string[];
   const subParts = [
-    t.model, t.provider,
+    // И2: модель в подвале паспорта хода — через lib/models.ts, не сырой id
+    t.model ? modelLabel(t.model) : undefined, t.provider,
     t.personaName ? `персона ${t.personaName}` : null,
     `источник: ${sourceLabel(t.source).toLowerCase()}`,
   ].filter(Boolean) as string[];
@@ -894,7 +897,7 @@ function TurnPassport({ detail, showUsers, fill = false, onCloseScreen, tokenMod
               <span style={{ marginLeft: 'auto', fontFamily: FONT.mono, fontWeight: 600, color: sourceTextColor(t.source) }}>{t.generations} {genUnit(t.source)}</span>
             </div>
             <div style={{ fontSize: 11, color: C.textSecondary, fontFamily: FONT.sans }}>
-              {t.source === 'tts' ? 'Голос' : 'Модель'} {t.model ?? t.label ?? '—'} · токенов нет — считаем {genUnitLong(t.source)}. В суммы токенов не входит.
+              {t.source === 'tts' ? 'Голос' : 'Модель'} {t.model ? modelLabel(t.model) : (t.label ?? '—')} · токенов нет — считаем {genUnitLong(t.source)}. В суммы токенов не входит.
             </div>
           </div>
         ) : (

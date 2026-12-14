@@ -4,6 +4,9 @@
 import { C } from 'aihome_shell/kit';
 import { addDaysUtc, todayUtc, SPEND_LABEL_NO_IMAGES, type SpendDim } from '../../lib/spendContract';
 import { COST_TIERS, COST_TIER_KEYS, costTierColor, type CostTierKey } from '../../lib/costTiers';
+// И2: подпись модели для человека собирается только в lib/models.ts (локальные →
+// Name каталога, облачные → DisplayName; вне каталога — сырец как откат)
+import { modelLabel } from '../../lib/models';
 
 // Разрезы pivot-дерева и фильтров. 'turn' — терминальный псевдо-уровень (лист-ходы).
 export type SpendLevel = SpendDim | 'turn';
@@ -50,9 +53,12 @@ export const sourceLabel = (s: string) => SPEND_SOURCES[s]?.label ?? s;
 
 // Подпись генерационной записи в списке анализа: «без картинок» виден вместо модели,
 // иначе запись fal без картинок не отличить от догоняющей записи удачного запроса.
+// И2: модель в подписи — через modelLabel (локальные → Name каталога, облачные →
+// DisplayName; вне каталога modelLabel вернёт сырец — откат прежний).
 export const genTurnTitle = (t: { source: string; model?: string | null; label?: string | null }): string => {
   const noImages = t.label === SPEND_LABEL_NO_IMAGES;
-  return `${sourceLabel(t.source)} · ${noImages ? t.label : (t.model ?? t.label ?? '')}`;
+  const name = t.model ? modelLabel(t.model) : (t.label ?? '');
+  return `${sourceLabel(t.source)} · ${noImages ? t.label : name}`;
 };
 export const sourceColor = (s: string) => SPEND_SOURCES[s]?.color ?? C.textMuted;
 // Текстовый вариант цвета источника — для моноширинных значений в анализе
@@ -177,8 +183,13 @@ export function fmtRub(v: number): string {
   })} ₽`;
 }
 
-// Имена «пустых» узлов (key: "") бэкенд уже подставляет в name; страховка на null
-export function nodeName(_dim: SpendDim, key: string, name: string | null): string {
+// Имена «пустых» узлов (key: "") бэкенд уже подставляет в name; страховка на null.
+// И2: разрез «модель» — подпись собирается в lib/models.ts по id модели (локальные →
+// Name каталога, облачные → DisplayName; вне каталога — сырец, откат прежний). У этого
+// разреза name бэка и есть сырой id (SpendAnalyticsService.ResolveName), поэтому для
+// «модели» name не берём; пустой ключ (подпись «Неизвестная модель») обрабатывается ниже.
+export function nodeName(dim: SpendDim, key: string, name: string | null): string {
+  if (dim === 'model' && key) return modelLabel(key);
   if (name) return name;
   if (name === null && key !== '') return 'удалено';
   return key || '—';

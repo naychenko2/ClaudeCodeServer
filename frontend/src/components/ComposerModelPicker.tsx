@@ -421,7 +421,15 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
   // провайдера («GPT») — репро R-МОБ-2; теперь — имя модели. Значок роли у алиаса
   // сохраняется (решение Андрея 07.12). Тултип называет то же имя — с кнопкой не
   // расходится. Тот же помощник у мобильного чипа «Чем» (R-МОБ-2-д, d0274363).
-  const currentLabel = current ? modelLabel(current) : '';
+  // Роль (parseModelAlias → AliasIcon, ModelIcon → modelClass) разбирается из подписи
+  // ЗАПИСИ каталога (DisplayName «Роль (Провайдер)»), а не из modelLabel: у локальных
+  // моделей modelLabel теперь отдаёт Name каталога (И2, lib/models.ts), роли в Name нет.
+  // Записи вне каталога — modelLabel, как раньше. Имя кнопки (modelName) от
+  // разбора роли не зависит — оно уже собрано в lib/models.ts (modelNameFor).
+  const currentEntry = current
+    ? (catalog ? catalog.models : models).find(m => m.value === current)
+    : undefined;
+  const currentLabel = current ? (currentEntry?.label ?? modelLabel(current)) : '';
   const currentAlias = current ? parseModelAlias(currentLabel) : null;
   // «Старый выбор» (F1/OldSelection): сохранённая модель не встречается в активном
   // каталоге (запрещена проекцией или ещё грузится) — имя не показываем, плашка

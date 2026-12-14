@@ -8,7 +8,7 @@ namespace ClaudeHomeServer.Tasks.Tests;
 // Подсказка оркестратору после доклада (фича 446f75cc, разрез f7f0b82b §1, критерии c2/c4):
 // матрица роль × исход, факты только из трекера, SHA только из Pregate.Sha (И3), поисковое
 // правило без severity/returned/«вердикт» (И2, случай b5504198), устаревание маршрута (И7),
-// потолок 1500 с пометкой, группа ≤5 строк + «и ещё N» без текста этапа. Пустая коллекция
+// потолок 3000 с пометкой, группа ≤5 строк + «и ещё N» без текста этапа. Пустая коллекция
 // и границы — обязательные случаи по правилу проекта.
 public class OrchestratorReportHintTests
 {
@@ -312,15 +312,49 @@ public class OrchestratorReportHintTests
     }
 
     [Fact]
-    public void Потолок1500_ОбрезкаСПометкой()
+    public void Потолок3000_ОбрезкаСПометкой()
     {
+        // Заголовок 4000 знаков гарантирует выход за потолок 3000 при любом фиксированном
+        // блоке — тест не зависит от текущего размера базы и правила.
         var a = Arrange(stageText: new string('т', 600));
-        a.Task.Title = new string('З', 2000);
+        a.Task.Title = new string('З', 4000);
 
         var hint = Hint(a)!;
 
         hint.Length.Should().BeLessOrEqualTo(OrchestratorReportHint.Limit);
         hint.Should().Contain("подсказка обрезана", "обрезка с пометкой (разрез §1)");
+    }
+
+    [Fact]
+    public void ФиналШестьЦелей_СТекстомЭтапа600_БлокВходитЦеликом()
+    {
+        // Замер из раздела 5.3 черновика текстов подсказок: финал на 6 целей с реальными
+        // фактами (id-цели по 32 символа, SHA по 40, текст этапа 600) — 1987 знаков, самый
+        // длинный случай ревью пачкой. При старом потолке 1500 база и хвост текста этапа
+        // срезались; с потолком 3000 блок входит целиком, без пометки обрезки. Id и SHA
+        // короче реальных не берём: короткий синтетический блок < 1500 не доказывает потолок.
+        var a = Arrange(role: TaskRoles.Final, verdict: TaskVerdicts.Accepted,
+            stageText: new string('т', 600));
+        a.Task.ReviewOf = Enumerable.Range(1, 6).Select(i => i.ToString("D32")).ToList();
+        var targets = a.Task.ReviewOf
+            .Select((id, i) => new TaskItem
+            {
+                Id = id,
+                Pregate = new PregateRecord(new string('a', 39) + (i + 1), true, "", Now),
+            })
+            .ToList();
+
+        var hint = Hint(a, targets: targets)!;
+
+        hint.Should().NotContain("подсказка обрезана",
+            "финал на 6 целей с текстом этапа 600 знаков входит в потолок 3000");
+        hint.Length.Should().BeLessOrEqualTo(OrchestratorReportHint.Limit);
+        hint.Should().Contain(new string('т', 600), "текст этапа не срезан");
+        hint.IndexOf("База:", StringComparison.Ordinal)
+            .Should().BeGreaterThan(hint.IndexOf("Текст этапа", StringComparison.Ordinal),
+                "база идёт после текста этапа — с хвоста ничего не потеряно");
+        targets.Should().OnlyContain(t => hint.Contains($"SHA (цель {t.Id}): {t.Pregate!.Sha}"),
+            "все 6 целей с SHA в фактах");
     }
 
     // ─── групповые строки (c4): карточка снятия паузы и шаг 0 будильника ───────

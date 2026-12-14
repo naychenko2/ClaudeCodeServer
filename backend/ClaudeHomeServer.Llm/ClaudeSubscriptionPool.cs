@@ -710,6 +710,17 @@ public class ClaudeSubscriptionPool
         return true;
     }
 
+    /// <summary>Срок сброса API-маршрута (UTC); null — маршрут не на лимите. Только чтение
+    /// для блока providerLimits в /api/usage?scope=limits: самый ранний срок, когда маршрут
+    /// оживёт сам (LlmProviderAvailability.SubRouteRevivalUntil). Истёкшую пометку не снимает
+    /// (это делает <see cref="IsApiExhausted"/>), но и не считает маршрут живым.</summary>
+    public DateTime? ApiExhaustedUntilUtc(string key)
+    {
+        if (string.IsNullOrEmpty(key)) return null;
+        if (!_apiExhausted.TryGetValue(key, out var until) || until is null) return null;
+        return DateTime.UtcNow >= until.Value ? null : until.Value;
+    }
+
     /// <summary>Пометить API-маршрут негодным по auth (протухший/отозванный API-ключ).</summary>
     /// Без TTL — по образцу <see cref="MarkAuthDead"/>: ключ сам не воскреснет до замены.
     public void MarkApiAuthDead(string key)

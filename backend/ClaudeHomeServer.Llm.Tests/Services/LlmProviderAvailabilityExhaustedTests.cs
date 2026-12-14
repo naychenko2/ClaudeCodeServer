@@ -159,6 +159,63 @@ public class LlmProviderAvailabilityExhaustedTests
         sut.Availability.ExhaustedProviders().Should().NotContainKey("claude");
     }
 
+    // Хотфикс SUB-2KEY §1 (инцидент прод-14.12): OAuth-окно записи с резервным API-ключом
+    // исчерпано, но резервный маршрут жив (ResolveRoute = Api) — ходы реально идут по нему,
+    // claude НЕ исчерпан. Прежняя проверка смотрела только на OAuth-окно и красила все
+    // модели Claude серыми в композере при живом API-маршруте.
+    [Fact]
+    public void Claude_РезервныйApiKeyЖив_НеИсчерпан()
+    {
+        var sut = Create(new()
+        {
+            ["ClaudeSubscriptions:claude-1:OAuthToken"] = "tok-1",
+            ["ClaudeSubscriptions:claude-1:FallbackApiKey"] = "sk-ant-fallback",
+        });
+        sut.Pool.MarkExhausted("claude-1", DateTime.UtcNow.AddMinutes(30));
+
+        sut.Pool.ResolveRoute("claude-1").Should().Be(ClaudeSubRoute.Api,
+            "исчерпанное OAuth-окно уводит ход на резервный API-маршрут");
+        sut.Availability.ExhaustedProviders().Should().NotContainKey("claude");
+    }
+
+    // Резерв тоже мёртв (OAuth-окно И API-маршрут с более ранним TTL): claude исчерпан,
+    // срок — самый ранний из сроков, когда какой-то маршрут оживёт (здесь — API-маршрут,
+    // а не сброс OAuth-окна).
+    [Fact]
+    public void Claude_РезервТожеМёртв_Исчерпан_СрокСамыйРанний()
+    {
+        var sut = Create(new()
+        {
+            ["ClaudeSubscriptions:claude-1:OAuthToken"] = "tok-1",
+            ["ClaudeSubscriptions:claude-1:FallbackApiKey"] = "sk-ant-fallback",
+        });
+        var oauthReset = DateTime.UtcNow.AddMinutes(90);
+        var apiReset = DateTime.UtcNow.AddMinutes(30);
+        sut.Pool.MarkExhausted("claude-1", oauthReset);
+        sut.Pool.MarkApiExhausted("claude-1", apiReset);
+
+        var exhausted = sut.Availability.ExhaustedProviders();
+
+        exhausted.Should().ContainKey("claude");
+        exhausted["claude"].Should().Be(
+            new DateTimeOffset(apiReset, TimeSpan.Zero).ToUniversalTime(),
+            "оживёт раньше API-маршрут (его TTL короче сброса OAuth-окна)");
+    }
+
+    // Записи без резервного ключа ведут себя ровно как прежде: auth-dead — не исчерпание
+    // (другая подсказка, срока по таймеру нет), пометка исчерпания решает.
+    [Fact]
+    public void Claude_БезРезерва_AuthDeadНеИсчерпание()
+    {
+        var sut = Create(new() { ["ClaudeSubscriptions:one:OAuthToken"] = "tok-1" });
+        sut.Pool.MarkAuthDead("one");
+
+        sut.Availability.ExhaustedProviders().Should().NotContainKey("claude");
+
+        sut.Pool.MarkExhausted("one", DateTime.UtcNow.AddMinutes(30));
+        sut.Availability.ExhaustedProviders().Should().ContainKey("claude");
+    }
+
     // Пустой пул (локальный вход): состояние берётся из пометки основного ключа.
     [Fact]
     public void Claude_ПустойПул_РешаетПометкаОсновногоКлюча()

@@ -3105,6 +3105,62 @@ describe('useSession: отказ и обрыв ручной отправки (LS
     chat.unmount();
   });
 
+  // c2 (гонка, LS-2-доработка): две параллельные отправки, обе joinTracked ждут один
+  // упавший старт соединения — оба catch проходят в одном macrotask, и одиночный слот
+  // composerRestore показал бы композеру только последний текст. Мутация «оставить
+  // одиночный слот» краснит ровно эти тесты; «не понижать isWaiting» — T16b.
+  it('LS2-T16: две параллельные отправки, отказ в один macrotask — композер копит оба текста', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    // Офлайн: обеим отправкам достался ОДИН уже отвергнутый промис старта соединения
+    const fail = Promise.reject(new Error('Соединение потеряно'));
+    m.joinSession.mockReturnValue(fail);
+    const pA = chat.first.send('первый');
+    const pB = chat.first.send('второй', ['/p/b.png']);
+    await Promise.all([pA, pB]);
+
+    const st = chat.render();
+    // Оба текста в композере: прежний не затёрт, порядок детерминирован, дублей нет
+    expect(st.composerRestore?.text).toBe('первый\nвторой');
+    expect(st.composerRestore?.text?.split('\n')).toHaveLength(2);
+    expect(st.composerRestore?.attachedPaths).toEqual(['/p/b.png']);
+    expect(st.composerRestore?.append).toBe(true);
+    // Оба отказа отмечены: по карточке на отправку, слой пуст, флаг снял последний полёт
+    expect(st.items.filter(i => i.kind === 'error')).toHaveLength(2);
+    expect(st.outbox).toHaveLength(0);
+    expect(st.isWaiting).toBe(false);
+    chat.unmount();
+  });
+
+  it('LS2-T16b: A упал, B ещё в полёте — isWaiting не понижается, restore копится', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    const gateB = deferred<void>();
+    m.joinSession
+      .mockRejectedValueOnce(new Error('Соединение потеряно'))
+      .mockReturnValueOnce(gateB.promise);
+    const pA = chat.first.send('первый');
+    const pB = chat.first.send('второй');
+    await pA;
+
+    // A отмечен, но B ещё летит: флаг держим, restore содержит только A
+    let st = chat.render();
+    expect(st.isWaiting, 'isWaiting понижен при другом активном полёте').toBe(true);
+    expect(st.outbox).toHaveLength(1);
+    expect(st.composerRestore?.text).toBe('первый');
+
+    gateB.reject(new Error('Соединение потеряно'));
+    await pB;
+    st = chat.render();
+    expect(st.isWaiting).toBe(false);
+    expect(st.composerRestore?.text).toBe('первый\nвторой');
+    chat.unmount();
+  });
+
   // --- Правило 3 (снимок): реконнект, возврат в чат, reloadHistory ---
 
   it('LS2-T10: обрыв → unconfirmed; реконнект со снимком, где реплика есть — запись снята, в ленте один экземпляр', async () => {

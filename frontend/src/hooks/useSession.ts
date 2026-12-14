@@ -487,7 +487,9 @@ function reconcile(sid: string) {
 // Окно отправки: sid здесь с начала send() до ответа хаба. Реплей статуса на JoinSession
 // внутри этого окна описывает состояние ДО нашего хода, и понижающий статус (ход ещё не
 // стартовал) не должен гасить оптимистичный isWaiting и дёргать reloadHistory.
-const _sending = new Set<string>();
+// Счётчик, а не множество (LS-2-доработка): параллельные отправки одного чата раньше
+// схлопывались в один ключ, и catch первой не видел, что вторая ещё летит.
+const _sending = new Map<string, number>();
 
 // Счётчик id записей мгновенного показа (LS-1): localId уникален в пределах вкладки —
 // две отправки одного текста в полёте — РАЗНЫЕ записи, и исход снимает свою (переход
@@ -1046,7 +1048,7 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
     // seen (LS-2) — число «моих» реплик с этим текстом на момент отправки (лента +
     // очередь): база сверки. У авто-отправки записи нет — считать нечего
     const seen = auto ? 0 : countMyWithText(getState(sessionId), text, readStoredUserId());
-    _sending.add(sessionId);
+    _sending.set(sessionId, (_sending.get(sessionId) ?? 0) + 1);
     setState(sessionId, prev => ({
       ...prev,
       isWaiting: true,
@@ -1054,11 +1056,30 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
       ...(localId ? { outbox: [...prev.outbox, { localId, text, attachedPaths, mode: mode ?? null, seen, state: 'sending' as const }] } : {}),
     }));
     // Возврат ручной реплики композеру (отказ и отказ хаба, LS-2): append — набранный
-    // пока черновик не затирается (инвариант: текст ручной реплики не теряется)
-    const restoreToComposer = (prev: ChatState): ComposerRestore => ({
-      text, attachedPaths, mode: mode ?? null, append: true,
-      seq: (prev.composerRestore?.seq ?? 0) + 1,
-    });
+    // пока черновик не затирается (инвариант: текст ручной реплики не теряется).
+    // НАКОПЛЕНИЕ, не подмена (LS-2-доработка): если предыдущий restore ещё не отработан
+    // Composer (два отказа в одном рендере — например офлайн, где обе отправки ждут один
+    // упавший старт соединения и оба catch проходят в одном macrotask), одиночный слот
+    // показал бы композеру только последний, а текст предыдущей терялся молча. Тогда
+    // склеиваем: текст дописывается в конец тем же разделителем, что и у композера
+    // (Composer.tsx, правило затравки), вложения объединяются, режим — у свежей отправки
+    // (у неё намерение новее). Серверный restore («Стоп», append не ставится) не склеиваем:
+    // его семантика — подмена пустого поля, смешивать её с отказной нельзя.
+    const restoreToComposer = (prev: ChatState): ComposerRestore => {
+      const prevR = prev.composerRestore;
+      const seq = (prevR?.seq ?? 0) + 1;
+      if (!prevR || !prevR.append || prevR.text == null)
+        return { text, attachedPaths, mode: mode ?? null, append: true, seq };
+      const textMerged = prevR.text.trim() ? `${prevR.text}\n${text}` : text;
+      const paths = [...(prevR.attachedPaths ?? []), ...attachedPaths];
+      return {
+        text: textMerged,
+        attachedPaths: paths.length > 1 ? [...new Set(paths)] : paths,
+        mode: mode ?? prevR.mode,
+        append: true,
+        seq,
+      };
+    };
     // Дошло ли дело до sendMessage: от него зависит классификация отказа в catch
     let sentToHub = false;
     try {
@@ -1134,10 +1155,14 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
         : `Ошибка отправки: ${raw}`;
       if (!sentToHub || raw.includes('HubException: ')) {
         // Ветки 1: обмен с хабом не состоялся или сервер отказал — показывать
-        // «отправляется» больше нечего
+        // «отправляется» больше нечего. Но isWaiting не понижаем, пока летит ДРУГАЯ
+        // отправка (LS-2-доработка): её ход мог стартовать на сервере, и ложное
+        // «ожидания нет» разблокирует композер посреди чужого полёта. Счёт снимается
+        // в finally ЭТОЙ отправки — здесь она ещё в счётчике, «другая» = > 1.
+        const othersInFlight = (_sending.get(sessionId) ?? 0) > 1;
         setState(sessionId, prev => ({
           ...prev,
-          isWaiting: false,
+          isWaiting: othersInFlight ? prev.isWaiting : false,
           outbox: prev.outbox.filter(o => o.localId !== localId),
           items: [...prev.items, {
             kind: 'error' as const,
@@ -1160,7 +1185,9 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
       // сервер мог принять реплику. isWaiting держим: снимет серверное событие или
       // реконнект (онReconnected гасит флаг у всех записей стора).
     } finally {
-      _sending.delete(sessionId);
+      const n = (_sending.get(sessionId) ?? 1) - 1;
+      if (n <= 0) _sending.delete(sessionId);
+      else _sending.set(sessionId, n);
     }
   }, [sessionId]);
 

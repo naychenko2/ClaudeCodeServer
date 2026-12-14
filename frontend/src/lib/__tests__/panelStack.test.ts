@@ -1,7 +1,7 @@
 // Тесты чистых функций состояния панелей воркспейса: раскладка по колонкам
 // внутри зоны, перенос панелей МЕЖДУ зонами, миграция со старых раздельных
 // ключей localStorage, валидация мусора и нормализация весов.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   sanitizeLayout, parseLayout, addPanel, placeByRail, removePanel, swapPanels, movePanelToNewColumn, movePanelAt,
   parseWeights, parseWidth, normalizeWeights, parseColFlex, normalizeColFlex,
@@ -1282,5 +1282,95 @@ describe('ключи плагинов (S3)', () => {
       // колонки по две
       expect(z.every(col => col.length <= 2)).toBe(true);
     });
+  });
+});
+
+// R · Стор «Персон»: чистый namespace cc_personas-rail_zones и без legacySidebar.
+// Инвариант: список персон открыт у всех по умолчанию. Четыре входа:
+// (а) cc_personas_sidebar_mode=collapsed — миграция не запускается;
+// (б) cc_personas_zones — сохранённое (свёрнутый список) не читается;
+// (в) испорченный JSON старого ключа — не читается, не роняет импорт;
+// (г) чистый localStorage — дефолт.
+// Сторы создаются на уровне модуля и читают localStorage при импорте, а тесты
+// гоняются в среде node (без jsdom) — каждый случай переимпортирует модуль со
+// своим стабом хранилища. В (а)/(б) ключ записи дополнительно подтверждается
+// записью через ops: она уходит под cc_personas-rail_zones, старые ключи не
+// перезаписываются. В (в)/(г) записей нет вовсе — там проверяется только
+// состояние (дефолт с открытым списком) и целость старого ключа.
+describe('стор personas-rail: старые ключи не читаются (R)', () => {
+  const OLD_ZONES = 'cc_personas_zones';
+  const OLD_MODE = 'cc_personas_sidebar_mode';
+  const NEW_KEY = 'cc_personas-rail_zones';
+  // Состояние, в котором старый стор держал список свёрнутым: раскладка пуста,
+  // personasList спрятан в stash
+  const COLLAPSED = JSON.stringify({ left: { layout: [], stash: [['personasList']] }, right: { layout: [] } });
+  const BROKEN = '{"left":{"layout":[[';
+
+  async function freshPersonas(seed: Record<string, string>) {
+    vi.resetModules();
+    const backing = new Map(Object.entries(seed));
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => { backing.set(k, String(v)); },
+      removeItem: (k: string) => { backing.delete(k); },
+      clear: () => backing.clear(),
+      key: (i: number) => [...backing.keys()][i] ?? null,
+      get length() { return backing.size; },
+    });
+    const mod = await import('../../pages/workspace/panelStackState');
+    return { mod, backing };
+  }
+
+  it('(а) cc_personas_sidebar_mode=collapsed: миграция не запускается, список открыт', async () => {
+    const { mod, backing } = await freshPersonas({ [OLD_MODE]: 'collapsed' });
+    try {
+      const zones = mod.personasPanels.getZones();
+      expect(zones.left.layout.flat()).toContain('personasList');
+      // Ключ записи — cc_personas-rail_zones: первая запись уходит под него
+      mod.personasPanels.ops.close('personasList');
+      expect(backing.has(NEW_KEY)).toBe(true);
+      // Старые ключи не перезаписаны и не созданы
+      expect(backing.get(OLD_MODE)).toBe('collapsed');
+      expect(backing.has(OLD_ZONES)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('(б) сохранённое под cc_personas_zones (список свёрнут) не читается', async () => {
+    const { mod, backing } = await freshPersonas({ [OLD_ZONES]: COLLAPSED });
+    try {
+      const zones = mod.personasPanels.getZones();
+      expect(zones.left.layout.flat()).toContain('personasList');
+      mod.personasPanels.ops.close('personasList');
+      expect(backing.has(NEW_KEY)).toBe(true);
+      // Старый ключ нечитаем для стора и не перезаписан — побайтово тот же
+      expect(backing.get(OLD_ZONES)).toBe(COLLAPSED);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('(в) испорченный JSON старого ключа: не роняет, дефолт со открытым списком', async () => {
+    const { mod, backing } = await freshPersonas({ [OLD_ZONES]: BROKEN });
+    try {
+      const zones = mod.personasPanels.getZones();
+      expect(zones.left.layout.flat()).toContain('personasList');
+      // Ключ остался испорченным: стор его не читал и не «чинил»
+      expect(backing.get(OLD_ZONES)).toBe(BROKEN);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('(г) чистый localStorage: дефолт — список открыт слева', async () => {
+    const { mod } = await freshPersonas({});
+    try {
+      const zones = mod.personasPanels.getZones();
+      expect(zones.left.layout.flat()).toContain('personasList');
+      expect(zones.right.layout.flat()).not.toContain('personasList');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

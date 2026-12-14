@@ -558,8 +558,9 @@ public class TaskExecutionServiceStageTests : IDisposable
     [Fact]
     public void Промпт_OnReportPromptНеЧитаетсяСекциейЭтап()
     {
-        // Слепок с ОБОМИМА текстами: BuildPrompt получает только Prompt (секция ЭТАП
-        // не читает OnReportPrompt) — инструкция координатору исполнителю не уходит (c3).
+        // Слепок с ОБОМИМА текстами И словарём вариантов: BuildPrompt получает только Prompt
+        // (секция ЭТАП не читает ни OnReportPrompt, ни варианты по исходам) — инструкция
+        // координатору исполнителю не уходит (c3; продолжение фичи 446f75cc, B2b).
         var task = new TaskItem
         {
             Title = "t",
@@ -568,6 +569,11 @@ public class TaskExecutionServiceStageTests : IDisposable
                 Role = "step",
                 Prompt = "промпт исполнителю",
                 OnReportPrompt = "текст оркестратору после доклада",
+                OnReportPromptsByOutcome = new Dictionary<string, string>
+                {
+                    ["done"] = "вариант оркестратору под исход",
+                    ["rework_done"] = "вариант оркестратору под доработку",
+                },
             },
         };
 
@@ -576,6 +582,8 @@ public class TaskExecutionServiceStageTests : IDisposable
         prompt.Should().Contain("промпт исполнителю");
         prompt.Should().NotContain("текст оркестратору",
             "И8: BuildPrompt не читает OnReportPrompt — текст адресата реакции");
+        prompt.Should().NotContain("вариант оркестратору",
+            "И8: словарь вариантов по исходам в постановке исполнителя не читается");
     }
 
     // Сквозной вариант: этап шаблона с обоими текстами — слепок задачи копирует оба,

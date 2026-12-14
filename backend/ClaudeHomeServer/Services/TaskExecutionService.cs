@@ -3187,15 +3187,17 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             reportTaskId: task.Id);
         if (hint is not null && hintFeatureId is not null)
         {
-            // След пилота A/B: report_hint (TaskId, StageId, источник, длина) — запись
-            // журнала вне ActivityKinds: report_silent не гасит и продвижение не считает.
-            // Пишется только после успешной отправки (доработка d59d1e5d, хвост вердикта
-            // 04d50901): при исключении SendOrEnqueueAsync ложной записи о переданной
-            // подсказке не остаётся. Журнал берёт только захваченные данные (источник —
-            // hint.Source), состояние задачи после await не перечитывает.
+            // След пилота A/B: report_hint (TaskId, StageId, источник, исход, длина) —
+            // запись журнала вне ActivityKinds: report_silent не гасит и продвижение не
+            // считает. Пишется только после успешной отправки (доработка d59d1e5d, хвост
+            // вердикта 04d50901): при исключении SendOrEnqueueAsync ложной записи о
+            // переданной подсказке не остаётся. Журнал берёт только захваченные данные
+            // (источник — hint.Source, исход — hint.Outcome, замороженный при сборке
+            // блока, контракт v1 §7), состояние задачи после await не перечитывает.
             // Тестовый шов: мутацию состояния в окне подставляет ReportHintPostSendHook.
             if (ReportHintPostSendHook is { } hintPostSend) await hintPostSend();
-            _tasks.AppendReportHintJournal(task, hintFeatureId, hintStageId, hint.Source, hint.Text.Length);
+            _tasks.AppendReportHintJournal(task, hintFeatureId, hintStageId,
+                hint.Source, hint.Text.Length, hint.Outcome);
         }
         _log.LogInformation("Доклад Z задачи {TaskId}: отправлен (гостевая реплика + реакция{Deferred}) в чат {SessionId}",
             task.Id, deferred ? " отложена — чат занят" : "", targetSessionId);

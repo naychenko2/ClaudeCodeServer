@@ -197,6 +197,14 @@ public sealed class ProviderMigration
         if (_store.GetOwned(sessionId, ownerId) is null || !_store.Sessions.TryGetValue(sessionId, out var entry))
             throw new KeyNotFoundException("Чат не найден");
 
+        // Граница родного состояния (H2D): смена профиля переносит родной транскрипт между
+        // профилями. Область привязки движка (владелец/проект/корень/персона) сверяется
+        // ДО переноса и до изменения полей (порядок: допуск до диска); отказ — 400 без
+        // частичной записи. Движок чата при этом НЕ меняется: ось модели независима
+        // (Provider/Model переезжают, HarnessBinding — нет). Эталон (привязки нет) — путь прежний.
+        _store.EnsureNativeScope(entry.Info, NativeOperation.MigrateProfile,
+            entry.Info.ClaudeSessionId, ownerId);
+
         var newModel = _llmProviders.CanonicalizeModel(string.IsNullOrWhiteSpace(model) ? null : model.Trim());
 
         var target = _llmProviders.ResolveByModel(newModel);

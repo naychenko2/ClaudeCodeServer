@@ -20,6 +20,12 @@ public class LlmProcessGlobalStateCollection;
 [CollectionDefinition(LlmTestCollections.TimingSensitive, DisableParallelization = true)]
 public class LlmTimingSensitiveCollection;
 
+// Пилот OpenCode V2 (H4A): статический StartGate стартов и реальные процессы-«серверы» —
+// классы коллекции сериализованы (определение с флагом: гонка за процесс-глобальный гейт
+// между классами дала бы ложный «потолок» в замере ограниченности стартов).
+[CollectionDefinition(TestCollections.OpenCodePilot, DisableParallelization = true)]
+public class OpenCodePilotCollection;
+
 public static class LlmTestCollections
 {
     public const string TimingSensitive = "llm-timing-sensitive";

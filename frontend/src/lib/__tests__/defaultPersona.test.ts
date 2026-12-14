@@ -138,7 +138,9 @@ describe('createChatWithContextPersona', () => {
     const result = await createChatWithContextPersona(null, { mode: 'auto' });
 
     expect(result).toBe(fakeSession);
-    expect(api.chats.create).toHaveBeenCalledWith('auto', undefined, undefined);
+    // 6 аргументов — форма H5F (6-й — harnessKey): undefined без явного выбора,
+    // условный spread в api.chats.create поля не добавляет — тело запроса прежнее
+    expect(api.chats.create).toHaveBeenCalledWith('auto', undefined, undefined, undefined, undefined, undefined);
     expect(api.personas.createChat).not.toHaveBeenCalled();
   });
 
@@ -216,10 +218,11 @@ describe('createChatWithContextPersona', () => {
     const error = await createChatWithContextPersona(project, { mode: 'auto' }).catch(e => e);
 
     expect(api.personas.createChat).not.toHaveBeenCalled();
-    // 8 аргументов с хвостовыми undefined — форма вызова W4-FB1; undefined не попадают
-    // в JSON тела (JSON.stringify их опускает), тело запроса прежнее.
+    // 9 аргументов с хвостовыми undefined — форма вызова W4-FB1 + H5F (9-й — harnessKey,
+    // undefined без явного выбора); undefined не попадают в JSON тела (JSON.stringify их
+    // опускает и условный spread в api не добавляет поле), тело запроса прежнее.
     expect(api.sessions.create).toHaveBeenCalledWith(
-      'proj-1', 'auto', undefined, undefined, undefined, undefined, undefined, undefined);
+      'proj-1', 'auto', undefined, undefined, undefined, undefined, undefined, undefined, undefined);
     expect(error).not.toBeInstanceOf(OnboardingRequiredError);
     expect((error as Error).message).toBe(serverText);
   });
@@ -236,8 +239,9 @@ describe('createChatWithContextPersona', () => {
 
     expect(result).toBe(fakeSession);
     expect(api.personas.createChat).not.toHaveBeenCalled();
+    // 9-й аргумент — harnessKey (H5F): undefined без явного выбора, тело запроса прежнее
     expect(api.sessions.create).toHaveBeenCalledWith(
-      'proj-1', 'auto', undefined, undefined, undefined, undefined, undefined, undefined);
+      'proj-1', 'auto', undefined, undefined, undefined, undefined, undefined, undefined, undefined);
   });
 
   // Владелец личного проекта без руководителя (myRole нет — не общий) — прежний путь: чат от
@@ -289,8 +293,9 @@ describe('createChatWithContextPersona', () => {
 
     await createChatWithContextPersona(project, { mode: 'auto', private: true });
 
+    // 8-й аргумент private=true, 9-й harnessKey (H5F) — undefined без явного выбора
     expect(api.sessions.create).toHaveBeenCalledWith(
-      'proj-1', 'auto', undefined, undefined, undefined, undefined, undefined, true);
+      'proj-1', 'auto', undefined, undefined, undefined, undefined, undefined, true, undefined);
   });
 
   it('private: чат вне проекта через api.chats.create — флаг не прокидывается', async () => {
@@ -299,7 +304,9 @@ describe('createChatWithContextPersona', () => {
 
     await createChatWithContextPersona(null, { mode: 'auto', private: true });
 
-    expect(api.chats.create).toHaveBeenCalledWith('auto', undefined, undefined);
+    // приватность чатам вне проекта не передаётся (прежняя семантика), 6-й аргумент —
+    // harnessKey (H5F): undefined без явного выбора
+    expect(api.chats.create).toHaveBeenCalledWith('auto', undefined, undefined, undefined, undefined, undefined);
     expect(api.personas.createChat).not.toHaveBeenCalled();
   });
 
@@ -311,5 +318,71 @@ describe('createChatWithContextPersona', () => {
 
     const body = vi.mocked(api.personas.createChat).mock.calls[0][1];
     expect(body).not.toHaveProperty('private');
+  });
+});
+
+// HARN H5F (фича «Сменные харнессы CCS»): ось движка доходит до ТЕЛА запроса во всех
+// ветках создания — персона, проектные сессии, чаты вне проекта (контракт H5B:
+// harnessKey — отдельное поле от model). Кто ключает — вызывающий (pickHarnessRequestKey
+// в lib/harnessChoice: без флага 'alternate-harnesses' ключа нет вовсе); хелпер — чистая
+// передача. Быстрые входы (QuickActions, онбординг, AI startChat) opts.harnessKey не
+// подают — чат создаётся эталонным движком (покрытие: кейс «без ключа — поля нет»).
+describe('createChatWithContextPersona: harnessKey (H5F)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearMe();
+  });
+
+  it('с дефолт-персоной — тело createChat содержит harnessKey (ось отдельно от модели)', async () => {
+    setMeFromServer(fakeMe('assistant-1'));
+    vi.mocked(api.personas.createChat).mockResolvedValue(fakeSession);
+
+    await createChatWithContextPersona(null, { mode: 'auto', harnessKey: 'qwen-code' });
+
+    expect(api.personas.createChat).toHaveBeenCalledWith('assistant-1',
+      { mode: 'auto', name: undefined, projectId: undefined, harnessKey: 'qwen-code' });
+  });
+
+  it('без harnessKey — поля нет в теле (быстрый вход сохраняет эталонный Claude)', async () => {
+    setMeFromServer(fakeMe('assistant-1'));
+    vi.mocked(api.personas.createChat).mockResolvedValue(fakeSession);
+
+    await createChatWithContextPersona(null, { mode: 'auto' });
+
+    const body = vi.mocked(api.personas.createChat).mock.calls[0][1];
+    expect(body).not.toHaveProperty('harnessKey');
+  });
+
+  it('проектная ветка без дефолта — sessions.create получает ключ 9-м аргументом', async () => {
+    setMeFromServer(fakeMe(null));
+    const project = { id: 'proj-1', defaultPersonaId: null, ownerId: 'u1' };
+    vi.mocked(api.sessions.create).mockResolvedValue(fakeSession);
+
+    await createChatWithContextPersona(project, { mode: 'auto', harnessKey: 'opencode-v2' });
+
+    expect(api.sessions.create).toHaveBeenCalledWith(
+      'proj-1', 'auto', undefined, undefined, undefined, undefined, undefined, undefined, 'opencode-v2');
+    expect(api.personas.createChat).not.toHaveBeenCalled();
+  });
+
+  it('ветка чатов вне проекта — chats.create получает ключ 6-м аргументом', async () => {
+    setMeFromServer(fakeMe(null));
+    vi.mocked(api.chats.create).mockResolvedValue(fakeSession);
+
+    await createChatWithContextPersona(null, { mode: 'auto', harnessKey: 'qwen-code' });
+
+    expect(api.chats.create).toHaveBeenCalledWith('auto', undefined, undefined, undefined, undefined, 'qwen-code');
+    expect(api.personas.createChat).not.toHaveBeenCalled();
+  });
+
+  it('ключ не смешивается с моделью: harnessKey и model уезжают разными полями', async () => {
+    setMeFromServer(fakeMe('assistant-1'));
+    vi.mocked(api.personas.createChat).mockResolvedValue(fakeSession);
+
+    // createChat модель не несёт (её резолвит персона) — но chats-ветка передаёт обе оси
+    await createChatWithContextPersona(null, { mode: 'auto', harnessKey: 'qwen-code' });
+    const body = vi.mocked(api.personas.createChat).mock.calls[0][1];
+    expect(body.harnessKey).toBe('qwen-code');
+    expect(body).not.toHaveProperty('model');
   });
 });

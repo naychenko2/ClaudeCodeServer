@@ -1,0 +1,19 @@
+{
+  "_comment": "Тестовая конфигурация живого стенда замеров H6E. Лежит ВНЕ data/ и вне боевого appsettings.Local.json; боевая конфигурация стендом не читается и не пишется. Путь этого файла фиксируется в паспорте docs/operations/harness-stand.md (раздел «Живой стенд замеров»).",
+  "harnessLiveStand": {
+    "environment": "Testing",
+    "leaseResource": "stand:model-route",
+    "owners": ["stand-owner-a", "stand-owner-b"],
+    "tokens": ["stand-owner-a-token", "stand-owner-b-token"],
+    "projects": ["stand-project-a", "stand-project-b"],
+    "modelRoute": {
+      "model": "qwen3.8-27b-video",
+      "upstreamBaseUrl": "http://127.0.0.1:18022",
+      "viaGateway": true,
+      "gatewayPath": "/gw",
+      "providerExtraEnv": {
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+      }
+    }
+  }
+}

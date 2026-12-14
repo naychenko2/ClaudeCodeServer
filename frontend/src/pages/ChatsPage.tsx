@@ -53,6 +53,10 @@ import { isGenPanelKey, markGenPanelDismissed } from '../lib/genPanelDismissed';
 import { plural } from '../lib/plural';
 import { ensurePersonasLoaded, usePersonas } from '../lib/personas';
 import { createChatWithContextPersona, useMe } from '../lib/defaultPersona';
+// Выбор движка при создании (H5F): ключ черновика области, single-flight и сверка
+// позднего ответа — lib/harnessChoice; контрол — components/chat/HarnessPicker
+import { harnessScopeKey, isHarnessScopeCurrent, pickHarnessRequestKey, singleFlightCreate } from '../lib/harnessChoice';
+import { HarnessPicker } from '../components/chat/HarnessPicker';
 import { OPEN_INTRO_EVENT } from '../features/onboarding/OnboardingPage';
 import { IntroInviteCard } from '../features/onboarding/IntroInviteCard';
 import { ensureTasksLoaded } from '../lib/tasks';
@@ -460,12 +464,22 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
   const newChat = async () => {
     if (creating) return;
     setCreating(true);
+    // Область черновика выбора движка (H5F): владелец / чаты вне проекта. Двойной клик —
+    // один запрос (singleFlightCreate); поздний ответ другой области фокус не перетягивает
+    const scopeKey = harnessScopeKey(null);
     try {
-      // Чат создаётся от лица личной дефолт-персоны
-      const chat = await createChatWithContextPersona();
+      // Чат создаётся от лица личной дефолт-персоны; движок (H5F) — выбранный черновик,
+      // отдельная ось от модели, только при включённом флаге (иначе ключа в opts нет —
+      // форма вызова прежняя, образец W4-FB1)
+      const harnessKey = pickHarnessRequestKey(null);
+      const chat = await singleFlightCreate(scopeKey, () =>
+        createChatWithContextPersona(null, harnessKey ? { harnessKey } : {}));
+      if (!isHarnessScopeCurrent(scopeKey)) return;
       setChats(prev => [chat, ...prev]);
       selectChat(chat);
     } catch (e) {
+      // Сбой (в т.ч. отказ сервера в пилотном ключе) — текст на тост, выбор не теряется:
+      // черновик не трогаем, недоступный выбор эталонным молча не заменяем
       showToast('Чат', e instanceof Error ? e.message : 'Не удалось создать чат');
     } finally {
       setCreating(false);
@@ -1008,6 +1022,9 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
           >
             Новый чат
           </Button>
+          {/* Выбор движка (H5F): отдельная ось от модели, под кнопкой создания — виден
+              ДО создания, применяется к следующему новому чату. Без флага — null */}
+          <HarnessPicker />
         </div>
       </div>
     </>
@@ -1108,6 +1125,11 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
                   >
                     Новый чат
                   </Button>
+                  {/* Выбор движка (H5F) — в пустой заставке центра (эта заставка вызывается
+                      из video-split-раскладки, не из мобильной ветки): ось отдельно от
+                      модели, без флага контрола нет. Мобильный хаб и сайдбар чатов дают
+                      тот же выбор рядом с тулбаром — ChatList (ряд под тулбаром) */}
+                  <HarnessPicker />
                 </div>
               </div>
             </>

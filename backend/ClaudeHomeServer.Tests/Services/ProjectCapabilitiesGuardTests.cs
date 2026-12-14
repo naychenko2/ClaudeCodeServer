@@ -63,7 +63,10 @@ public class ProjectCapabilitiesGuardTests
         ["backend/ClaudeHomeServer.Llm/LlmProviderRegistry.cs"] = (12, "LLM-провайдер"),
         // Признак локальности LLM-провайдера в /api/models (LlmCapabilities.IsLocal) и его
         // отдача наружу (ModelsController) — про провайдера, не про локальность проекта.
-        ["backend/ClaudeHomeServer.Core/Services/Llm/LlmCapabilities.cs"] = (2, "LLM-провайдер"),
+        // Третье вхождение добавил c10cafb4e (шаг H2C, допуск харнессов): комментарий
+        // LlmCapabilitiesAdmission перечисляет оси модели, идущие из маршрута, — упоминание
+        // поля IsLocal в документации контракта, не проверка локальности проекта.
+        ["backend/ClaudeHomeServer.Core/Services/Llm/LlmCapabilities.cs"] = (3, "LLM-провайдер"),
         ["backend/ClaudeHomeServer/Controllers/ModelsController.cs"] = (3, "LLM-провайдер"),
         // Адаптер шва IModelResolver и one-shot-раннер: IsLocal — признак локального
         // LLM-провайдера для классификации расхода (Spend), не локальность проекта.

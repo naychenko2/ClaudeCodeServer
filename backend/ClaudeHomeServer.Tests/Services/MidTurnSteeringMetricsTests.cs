@@ -12,12 +12,13 @@ using Microsoft.Extensions.Configuration;
 namespace ClaudeHomeServer.Tests.Services;
 
 // W4-DOCS: наблюдаемость уточнения в идущий ход (разрез 19ca5ac6 п. 9). Держим три вещи:
-//  1) закрытый набор outcome (accepted | fallback_queue | replayed | restored | lost) и сам
-//     инструмент ccs.mid_turn_steers в Meter ClaudeHomeServer.Core — тег существующий outcome,
-//     AllowedTags не расширен;
-//  2) владение точками: accepted/fallback_queue — приём TurnIntake, replayed/restored/lost —
-//     только координатор FallbackLlmSessionAdapter после ответа RestoreSteer; ни ClaudeSession,
-//     ни PendingQueueService второй точки не заводят (сторож по исходникам продукта);
+//  1) закрытый набор outcome (accepted | fallback_queue | unconfirmed | replayed | restored |
+//     lost | cancelled) и сам инструмент ccs.mid_turn_steers в Meter ClaudeHomeServer.Core —
+//     тег существующий outcome, AllowedTags не расширен;
+//  2) владение точками: accepted/fallback_queue/unconfirmed — приём TurnIntake,
+//     replayed/restored/lost/cancelled — только координатор FallbackLlmSessionAdapter после
+//     ответа RestoreSteer; ни ClaudeSession, ни PendingQueueService второй точки не заводят
+//     (сторож по исходникам продукта);
 //  3) событийный счётчик не смешивается с уникальными id паспорта: повторный replay — два
 //     события, SteersReplayed в паспорте — один.
 //
@@ -89,17 +90,20 @@ public class MidTurnSteeringMetricsTests
     // ── 1. Закрытый набор и инструмент ────────────────────────────────────────────────────
 
     [Fact]
-    public async Task MidTurnSteers_SixOutcomes_InstrumentIsInCoreMeter()
+    public async Task MidTurnSteers_SevenOutcomes_InstrumentIsInCoreMeter()
     {
-        // Закрытый набор — сам enum. Седьмого значения привнести нельзя; Cancelled добавлен
+        // Закрытый набор — сам enum. Лишнего значения привнести нельзя; Cancelled добавлен
         // W5-BLOCKERS п.3: «Стоп» — терминальный исход недоказанного, отдельно от Lost.
+        // Unconfirmed добавлен C-D-H4B-3 (ревью b2af50ef п.3): попытка с неподтверждённым
+        // исходом учитывается, отдельно от FallbackQueue — прежней очереди у неё нет.
         Enum.GetNames<ServerMetrics.MidTurnSteerOutcome>().Should().BeEquivalentTo(
             nameof(ServerMetrics.MidTurnSteerOutcome.Accepted),
             nameof(ServerMetrics.MidTurnSteerOutcome.FallbackQueue),
             nameof(ServerMetrics.MidTurnSteerOutcome.Replayed),
             nameof(ServerMetrics.MidTurnSteerOutcome.Restored),
             nameof(ServerMetrics.MidTurnSteerOutcome.Lost),
-            nameof(ServerMetrics.MidTurnSteerOutcome.Cancelled));
+            nameof(ServerMetrics.MidTurnSteerOutcome.Cancelled),
+            nameof(ServerMetrics.MidTurnSteerOutcome.Unconfirmed));
 
         var samples = await CaptureSteersAsync(async () =>
         {
@@ -108,7 +112,7 @@ public class MidTurnSteeringMetricsTests
             await Task.CompletedTask;
         });
 
-        samples.Should().HaveCount(6, "ровно по одному событию на каждое значение");
+        samples.Should().HaveCount(7, "ровно по одному событию на каждое значение");
         samples.Should().OnlyContain(s => s.Meter == ServerMetrics.MeterName,
             "инструмент зарегистрирован в Meter ClaudeHomeServer.Core");
         samples.Should().OnlyContain(s => s.Instrument == "ccs.mid_turn_steers");
@@ -116,7 +120,8 @@ public class MidTurnSteeringMetricsTests
         // Тег — существующий outcome, нового в записях нет (AllowedTags не расширен).
         samples.Should().OnlyContain(s => s.Tags.Keys.SequenceEqual(new[] { "outcome" }));
         samples.Select(s => s.Tags["outcome"] as string).ToList().Should().BeEquivalentTo(
-            new[] { "accepted", "fallback_queue", "replayed", "restored", "lost", "cancelled" });
+            new[] { "accepted", "fallback_queue", "replayed", "restored", "lost", "cancelled",
+                "unconfirmed" });
         ServerMetrics.AllowedTags.Should().Contain("outcome");
     }
 
@@ -130,6 +135,7 @@ public class MidTurnSteeringMetricsTests
         {
             ("accepted", "MidTurnSteerOutcome.Accepted"),
             ("fallback_queue", "MidTurnSteerOutcome.FallbackQueue"),
+            ("unconfirmed", "MidTurnSteerOutcome.Unconfirmed"),
             ("replayed", "MidTurnSteerOutcome.Replayed"),
             ("restored", "MidTurnSteerOutcome.Restored"),
             ("lost", "MidTurnSteerOutcome.Lost"),
@@ -153,9 +159,10 @@ public class MidTurnSteeringMetricsTests
             "ClaudeHomeServer/Services/Sessions/TurnIntake.cs",
             "ClaudeHomeServer.Llm/FallbackLlmSessionAdapter.cs");
 
-        // Владение по исходам (п. 9): приём — accepted/fallback_queue, координатор — остальное.
+        // Владение по исходам (п. 9): приём — accepted/fallback_queue/unconfirmed
+        // (unconfirmed — C-D-H4B-3, ревью b2af50ef п.3), координатор — остальное.
         owners["ClaudeHomeServer/Services/Sessions/TurnIntake.cs"]
-            .Should().BeEquivalentTo("accepted", "fallback_queue");
+            .Should().BeEquivalentTo("accepted", "fallback_queue", "unconfirmed");
         owners["ClaudeHomeServer.Llm/FallbackLlmSessionAdapter.cs"]
             .Should().BeEquivalentTo("replayed", "restored", "lost", "cancelled");
 

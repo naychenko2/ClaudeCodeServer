@@ -1,0 +1,351 @@
+{
+  "version": 1,
+  "routes": {
+    "qwen": {
+      "model": "qwen3-max",
+      "baseUrl": "https://model.test/qwen"
+    },
+    "heretic": {
+      "model": "heretic-qwen3-32b",
+      "baseUrl": "https://model.test/heretic"
+    },
+    "opencode-go": {
+      "model": "opencode-go-1_5",
+      "baseUrl": "https://model.test/opencode-go"
+    }
+  },
+  "scenarios": {
+    "success": {
+      "kind": "success",
+      "frames": [
+        {
+          "event": "message_start",
+          "data": "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_harness\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"stub\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}"
+        },
+        {
+          "event": "content_block_start",
+          "data": "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"
+        },
+        {
+          "event": "content_block_delta",
+          "data": "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Привет из заглушки\"}}"
+        },
+        {
+          "event": "content_block_stop",
+          "data": "{\"type\":\"content_block_stop\",\"index\":0}"
+        },
+        {
+          "event": "message_delta",
+          "data": "{\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}"
+        },
+        {
+          "event": "message_stop",
+          "data": "{\"type\":\"message_stop\"}"
+        }
+      ]
+    },
+    "parallel-tools": {
+      "kind": "parallel-tools",
+      "frames": [
+        {
+          "event": "message_start",
+          "data": "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_harness\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"stub\",\"usage\":{\"input_tokens\":4,\"output_tokens\":1}}}"
+        },
+        {
+          "event": "content_block_start",
+          "data": "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_p1\",\"name\":\"tasks_list\",\"input\":{}}}"
+        },
+        {
+          "event": "content_block_delta",
+          "data": "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}"
+        },
+        {
+          "event": "content_block_stop",
+          "data": "{\"type\":\"content_block_stop\",\"index\":0}"
+        },
+        {
+          "event": "content_block_start",
+          "data": "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_p2\",\"name\":\"tasks_create\",\"input\":{}}}"
+        },
+        {
+          "event": "content_block_delta",
+          "data": "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}"
+        },
+        {
+          "event": "content_block_stop",
+          "data": "{\"type\":\"content_block_stop\",\"index\":1}"
+        },
+        {
+          "event": "message_delta",
+          "data": "{\"type\":\"message_delta\",\"usage\":{\"output_tokens\":3}}"
+        },
+        {
+          "event": "message_stop",
+          "data": "{\"type\":\"message_stop\"}"
+        }
+      ]
+    },
+    "unknown-usage": {
+      "kind": "unknown-usage",
+      "frames": [
+        {
+          "event": "message_start",
+          "data": "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_harness\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"stub\",\"usage\":{}}}"
+        },
+        {
+          "event": "content_block_delta",
+          "data": "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Ответ без usage\"}}"
+        },
+        {
+          "event": "message_delta",
+          "data": "{\"type\":\"message_delta\",\"usage\":{}}"
+        },
+        {
+          "event": "message_stop",
+          "data": "{\"type\":\"message_stop\"}"
+        }
+      ]
+    },
+    "error": {
+      "kind": "error",
+      "status": 529,
+      "body": "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Заглушка: провайдер перегружен (маркер-проверка: MARKER-SECRET-9f3a)\"}}"
+    },
+    "hygiene": {
+      "kind": "success",
+      "frames": [
+        {
+          "event": "message_start",
+          "data": "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_harness\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"stub\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}"
+        },
+        {
+          "event": "content_block_delta",
+          "data": "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"текст-маркер MARKER-TEXT-конфиденциальная-переписка\"}}"
+        },
+        {
+          "event": "content_block_delta",
+          "data": "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"секрет-маркер sk-ant-MARKER-SECRET-9f3a\"}}"
+        },
+        {
+          "event": "content_block_delta",
+          "data": "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"код-маркер class HarnessLeak { string Token = \\\"MARKER-SOURCE-код\\\"; }\"}}"
+        },
+        {
+          "event": "content_block_delta",
+          "data": "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ПД-маркер тестовый-иванов +7-900-MARKER-PD-77\"}}"
+        },
+        {
+          "event": "message_stop",
+          "data": "{\"type\":\"message_stop\"}"
+        }
+      ]
+    },
+    "interrupt": {
+      "kind": "interrupt",
+      "frames": [
+        {
+          "event": "message_start",
+          "data": "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_harness\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"stub\",\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}"
+        },
+        {
+          "event": "content_block_start",
+          "data": "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"
+        },
+        {
+          "event": "content_block_delta",
+          "data": "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Обрыв на середине\"}}"
+        }
+      ]
+    },
+    "slow": {
+      "kind": "slow",
+      "holdBeforeFrame": 1,
+      "frames": [
+        {
+          "event": "message_start",
+          "data": "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_harness\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"stub\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}"
+        },
+        {
+          "event": "content_block_start",
+          "data": "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"
+        },
+        {
+          "event": "content_block_delta",
+          "data": "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Задержка по барьеру\"}}"
+        },
+        {
+          "event": "content_block_stop",
+          "data": "{\"type\":\"content_block_stop\",\"index\":0}"
+        }
+      ]
+    },
+    "partial": {
+      "kind": "partial",
+      "splitFrame": 2,
+      "frames": [
+        {
+          "event": "message_start",
+          "data": "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_harness\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"stub\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}"
+        },
+        {
+          "event": "content_block_start",
+          "data": "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"
+        },
+        {
+          "event": "content_block_delta",
+          "data": "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Привет из заглушки\"}}"
+        },
+        {
+          "event": "content_block_stop",
+          "data": "{\"type\":\"content_block_stop\",\"index\":0}"
+        },
+        {
+          "event": "message_delta",
+          "data": "{\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}"
+        },
+        {
+          "event": "message_stop",
+          "data": "{\"type\":\"message_stop\"}"
+        }
+      ]
+    }
+  },
+  "mcp": {
+    "servers": [
+      "tasks",
+      "notes",
+      "knowledge",
+      "dify"
+    ],
+    "stdio": [
+      "stub://mcp/tasks"
+    ],
+    "initialize": {
+      "protocolVersion": "2025-03-26",
+      "serverInfo": {
+        "name": "stub-tasks",
+        "version": "0.0.0"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": false
+        }
+      }
+    },
+    "tools_list": [
+      {
+        "name": "tasks_list",
+        "description": "Заглушка: список задач",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "tasks_create",
+        "description": "Заглушка: создать задачу",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "name": "notes_search",
+        "description": "Заглушка: поиск заметок",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "name": "knowledge_search",
+        "description": "Заглушка: поиск по базе знаний",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "name": "tasks_broken",
+        "description": "Заглушка: инструмент с isError-ответом для сценария tool-error",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "search_knowledge",
+        "description": "Заглушка: поиск по базе знаний (сервер dify)",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    ],
+    "tasks_list": {
+      "content": [
+        {
+          "type": "text",
+          "text": "заглушка: задач нет"
+        }
+      ]
+    },
+    "tasks_create": {
+      "content": [
+        {
+          "type": "text",
+          "text": "заглушка: задача создана"
+        }
+      ]
+    },
+    "notes_search": {
+      "content": [
+        {
+          "type": "text",
+          "text": "заглушка: заметка «Харнесс: контракт» найдена"
+        }
+      ]
+    },
+    "knowledge_search": {
+      "content": [
+        {
+          "type": "text",
+          "text": "заглушка: doc-turn-token содержит фрагмент"
+        }
+      ]
+    },
+    "tasks_broken": {
+      "content": [
+        {
+          "type": "text",
+          "text": "заглушка: инструмент вернул ошибку"
+        }
+      ],
+      "isError": true
+    },
+    "search_knowledge": {
+      "content": [
+        {
+          "type": "text",
+          "text": "заглушка: doc-turn-token содержит фрагмент"
+        }
+      ]
+    }
+  }
+}

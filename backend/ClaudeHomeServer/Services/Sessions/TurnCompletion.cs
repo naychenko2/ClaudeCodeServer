@@ -506,8 +506,16 @@ public sealed class TurnCompletion : ITurnMessageSink
 
         // Резолв ожидателя синхронного хода (SendMessageAndWaitAsync): result — штатное
         // завершение, error/exited — обрыв (резолвим тоже, чтобы вызывающий не завис).
-        // Обнуляем безусловно — ожидатель не должен утечь в следующий ход.
+        // C-D4-H4B (блокер 3, вердикт 0838693c): резолв — ТОЛЬКО по кадрам своего прогона.
+        // Терминал чужого прогона (поздний хвост доживающего/заменённого адаптера, кадр
+        // карточки отказанного прогона) не имеет права разрешать ожидатель СВЕЖЕГО
+        // awaited-хода: иначе свежий ход получает ложный Succeeded:false с чужим текстом,
+        // пока его собственный прогон жив и донесёт настоящий результат уже без ожидателя.
+        // runId == 0 — вызовы без привязки к прогону (тестовый шов): прежнее поведение,
+        // то же соглашение, что у currentRun выше. Обнуляем только допущенные кадры —
+        // ожидатель не должен утечь в следующий ход.
         if (entry is not null && msg is ResultMessage or ErrorMessage or ExitedMessage
+            && (runId == 0 || runId == entry.RunId)
             && Interlocked.Exchange(ref entry.TurnWaiter, null) is { } waiter)
         {
             switch (msg)
@@ -561,7 +569,15 @@ public sealed class TurnCompletion : ITurnMessageSink
                 newStatus = SessionStatus.Waiting;
                 // Кэш для replay при JoinSession: после F5 клиент должен снова увидеть
                 // карточку, которую ждёт CLI
-                entry.PendingInteraction = msg;
+                // H2E TurnFence: карточка И попытка, её выдавшая (runId замыкания OnMessage —
+                // прогон адаптера), пишутся атомарно под тем же PendingLock, под которым
+                // ответ их заявляет (TurnProcessHost.ClaimInteractionAnswer) и терминал снимает:
+                // поздний ответ с другого устройства не увидит «полуустановленной» карточки.
+                lock (entry.PendingLock)
+                {
+                    entry.PendingInteraction = msg;
+                    entry.PendingInteractionRun = runId;
+                }
             }
             else if (msg is ResultMessage rm)
             {
@@ -614,8 +630,10 @@ public sealed class TurnCompletion : ITurnMessageSink
 
             // Конец хода/обрыв — ожидающей карточки больше нет. Отказанная реплика — не конец
             // хода: висящую карточку она не снимает (ответа на неё человек не дал).
+            // Под PendingLock — тем же замком, что заявка ответа (TurnProcessHost): терминал
+            // и ответ взаимно исключены, выигрывает один (H2E TurnFence, ControlRace).
             if (!refusedRun && msg is ResultMessage or ErrorMessage or ExitedMessage)
-                entry.PendingInteraction = null;
+                lock (entry.PendingLock) entry.PendingInteraction = null;
 
             if (newStatus.HasValue)
             {
@@ -864,8 +882,17 @@ public sealed class TurnCompletion : ITurnMessageSink
             // Дубль с разбором по метке безопасен: DrainInFlight пропустит второй заход.
             var drainOnDeadRun = msg is ExitedMessage && runId != 0 && runId == entry.RunId
                 && !entry.QueueFrozen && entry.Process is not { HasLiveTurn: true } && PendingQueueService.HasPending(entry);
+            // C-D4-H4B (блокер 4, вердикт 0838693c): штатный разбор по result/error — тоже
+            // ТОЛЬКО по кадрам своего прогона. Терминал чужого прогона (поздний хвост
+            // доживающего, кадр карточки отказанного) не должен запускать разбор очереди
+            // при идущем живом прогоне: доставка через DeliverPendingAsync ждёт смерти
+            // живого прогона (AwaitPreviousTurnExitAsync) и по потолку зовёт его Interrupt —
+            // живой ход убивался бы ради очереди чужим терминалом. runId == 0 — вызовы
+            // без привязки к прогону (тестовый шов): прежнее поведение, то же соглашение,
+            // что у резолва ожидателя выше.
             if (drainOnExited || drainOnDeadRun
-                || (msg is ResultMessage or ErrorMessage && !entry.LoopTurnInFlight
+                || (msg is ResultMessage or ErrorMessage && (runId == 0 || runId == entry.RunId)
+                    && !entry.LoopTurnInFlight
                     && (entry.Info.WorkLoop is null || PendingQueueService.HasContinuingPending(entry))))
             {
                 _ = Task.Run(async () =>

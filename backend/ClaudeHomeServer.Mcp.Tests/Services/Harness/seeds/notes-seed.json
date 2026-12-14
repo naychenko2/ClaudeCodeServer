@@ -1,0 +1,13 @@
+{
+  "snapshot": "notes-seed",
+  "kind": "synthetic-notes",
+  "seed": 6004,
+  "network": "none",
+  "containsSecrets": false,
+  "deterministic": true,
+  "entries": [
+    { "path": "notes/Харнесс: контракт.md", "template": "note" },
+    { "path": "notes/Пилот Qwen.md", "template": "note" },
+    { "path": "notes/Посторонняя заметка.md", "template": "note" }
+  ]
+}

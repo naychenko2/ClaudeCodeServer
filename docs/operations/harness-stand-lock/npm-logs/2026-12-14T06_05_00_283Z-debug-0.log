@@ -1,0 +1,563 @@
+0 verbose cli /opt/node-v22.22.1-linux-x64/bin/node /usr/local/bin/npm
+1 info using npm@10.9.4
+2 info using node@v22.22.1
+3 silly config load:file:/opt/node-v22.22.1-linux-x64/lib/node_modules/npm/npmrc
+4 silly config load:file:/home/an/.local/ccs-harness-stand/qwen-code/.npmrc
+5 silly config load:file:/home/an/.npmrc
+6 silly config load:file:/opt/node-v22.22.1-linux-x64/etc/npmrc
+7 verbose title npm install @qwen-code/qwen-code@0.29.10
+8 verbose argv "install" "--save-exact" "--ignore-scripts" "--no-audit" "--no-fund" "@qwen-code/qwen-code@0.29.10"
+9 verbose logfile logs-max:10 dir:/home/an/.npm/_logs/2026-12-14T06_05_00_283Z-
+10 verbose logfile /home/an/.npm/_logs/2026-12-14T06_05_00_283Z-debug-0.log
+11 silly logfile start cleaning logs, removing 1 files
+12 silly packumentCache heap:4345298944 maxSize:1086324736 maxEntrySize:543162368
+13 silly logfile done cleaning log files
+14 silly idealTree buildDeps
+15 silly fetch manifest @qwen-code/qwen-code@0.29.10
+16 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2fqwen-code cache-miss
+17 http cache https://registry.npmjs.org/@qwen-code%2fqwen-code 18ms (cache hit)
+18 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2fqwen-code set size:2042144 disposed:false
+19 silly placeDep ROOT @qwen-code/qwen-code@0.29.10 OK for: ccs-harness-stand-qwen-code@0.0.0 want: 0.29.10
+20 silly fetch manifest sharp@0.35.5
+21 silly packumentCache full:https://registry.npmjs.org/sharp cache-miss
+22 silly fetch manifest @lydell/node-pty@1.2.0-beta.10
+23 silly packumentCache full:https://registry.npmjs.org/@lydell%2fnode-pty cache-miss
+24 silly fetch manifest @oven/bun-linux-x64@1.4.4
+25 silly packumentCache full:https://registry.npmjs.org/@oven%2fbun-linux-x64 cache-miss
+26 silly fetch manifest @teddyzhu/clipboard@0.0.5
+27 silly packumentCache full:https://registry.npmjs.org/@teddyzhu%2fclipboard cache-miss
+28 silly fetch manifest @oven/bun-darwin-x64@1.4.4
+29 silly packumentCache full:https://registry.npmjs.org/@oven%2fbun-darwin-x64 cache-miss
+30 silly fetch manifest @oven/bun-linux-aarch64@1.4.4
+31 silly packumentCache full:https://registry.npmjs.org/@oven%2fbun-linux-aarch64 cache-miss
+32 silly fetch manifest @oven/bun-darwin-aarch64@1.4.4
+33 silly packumentCache full:https://registry.npmjs.org/@oven%2fbun-darwin-aarch64 cache-miss
+34 silly fetch manifest @qwen-code/audio-capture@0.29.10
+35 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2faudio-capture cache-miss
+36 silly fetch manifest @lydell/node-pty-linux-x64@1.2.0-beta.10
+37 silly packumentCache full:https://registry.npmjs.org/@lydell%2fnode-pty-linux-x64 cache-miss
+38 silly fetch manifest @lydell/node-pty-win32-x64@1.2.0-beta.10
+39 silly packumentCache full:https://registry.npmjs.org/@lydell%2fnode-pty-win32-x64 cache-miss
+40 silly fetch manifest @lydell/node-pty-darwin-x64@1.2.0-beta.10
+41 silly packumentCache full:https://registry.npmjs.org/@lydell%2fnode-pty-darwin-x64 cache-miss
+42 silly fetch manifest @qwen-code/native-linux-x64@0.29.10
+43 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2fnative-linux-x64 cache-miss
+44 silly fetch manifest @qwen-code/native-win32-x64@0.29.10
+45 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2fnative-win32-x64 cache-miss
+46 silly fetch manifest @lydell/node-pty-linux-arm64@1.2.0-beta.10
+47 silly packumentCache full:https://registry.npmjs.org/@lydell%2fnode-pty-linux-arm64 cache-miss
+48 silly fetch manifest @lydell/node-pty-win32-arm64@1.2.0-beta.10
+49 silly packumentCache full:https://registry.npmjs.org/@lydell%2fnode-pty-win32-arm64 cache-miss
+50 silly fetch manifest @qwen-code/native-darwin-x64@0.29.10
+51 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2fnative-darwin-x64 cache-miss
+52 silly fetch manifest @lydell/node-pty-darwin-arm64@1.2.0-beta.10
+53 silly packumentCache full:https://registry.npmjs.org/@lydell%2fnode-pty-darwin-arm64 cache-miss
+54 silly fetch manifest @qwen-code/native-linux-arm64@0.29.10
+55 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2fnative-linux-arm64 cache-miss
+56 silly fetch manifest @qwen-code/native-darwin-arm64@0.29.10
+57 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2fnative-darwin-arm64 cache-miss
+58 silly fetch manifest @teddyzhu/clipboard-darwin-x64@0.0.5
+59 silly packumentCache full:https://registry.npmjs.org/@teddyzhu%2fclipboard-darwin-x64 cache-miss
+60 silly fetch manifest @qwen-code/native-linux-riscv64@0.29.10
+61 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2fnative-linux-riscv64 cache-miss
+62 silly fetch manifest @teddyzhu/clipboard-darwin-arm64@0.0.5
+63 silly packumentCache full:https://registry.npmjs.org/@teddyzhu%2fclipboard-darwin-arm64 cache-miss
+64 silly fetch manifest @teddyzhu/clipboard-linux-x64-gnu@0.0.5
+65 silly packumentCache full:https://registry.npmjs.org/@teddyzhu%2fclipboard-linux-x64-gnu cache-miss
+66 silly fetch manifest @teddyzhu/clipboard-win32-x64-msvc@0.0.5
+67 silly packumentCache full:https://registry.npmjs.org/@teddyzhu%2fclipboard-win32-x64-msvc cache-miss
+68 silly fetch manifest @teddyzhu/clipboard-linux-arm64-gnu@0.0.5
+69 silly packumentCache full:https://registry.npmjs.org/@teddyzhu%2fclipboard-linux-arm64-gnu cache-miss
+70 silly fetch manifest @teddyzhu/clipboard-win32-arm64-msvc@0.0.5
+71 silly packumentCache full:https://registry.npmjs.org/@teddyzhu%2fclipboard-win32-arm64-msvc cache-miss
+72 http cache https://registry.npmjs.org/@lydell%2fnode-pty 40ms (cache hit)
+73 silly packumentCache full:https://registry.npmjs.org/@lydell%2fnode-pty set size:38439 disposed:false
+74 http cache https://registry.npmjs.org/@teddyzhu%2fclipboard 41ms (cache hit)
+75 silly packumentCache full:https://registry.npmjs.org/@teddyzhu%2fclipboard set size:46644 disposed:false
+76 http cache https://registry.npmjs.org/sharp 46ms (cache hit)
+77 silly packumentCache full:https://registry.npmjs.org/sharp set size:1270786 disposed:false
+78 http cache https://registry.npmjs.org/@oven%2fbun-linux-x64 62ms (cache hit)
+79 silly packumentCache full:https://registry.npmjs.org/@oven%2fbun-linux-x64 set size:2341034 disposed:false
+80 http cache https://registry.npmjs.org/@oven%2fbun-darwin-aarch64 81ms (cache hit)
+81 silly packumentCache full:https://registry.npmjs.org/@oven%2fbun-darwin-aarch64 set size:2385688 disposed:false
+82 http cache https://registry.npmjs.org/@lydell%2fnode-pty-darwin-x64 93ms (cache hit)
+83 silly packumentCache full:https://registry.npmjs.org/@lydell%2fnode-pty-darwin-x64 set size:27668 disposed:false
+84 http cache https://registry.npmjs.org/@qwen-code%2fnative-linux-x64 94ms (cache hit)
+85 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2fnative-linux-x64 set size:31283 disposed:false
+86 http cache https://registry.npmjs.org/@qwen-code%2fnative-darwin-x64 94ms (cache hit)
+87 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2fnative-darwin-x64 set size:31390 disposed:false
+88 http cache https://registry.npmjs.org/@lydell%2fnode-pty-linux-x64 97ms (cache hit)
+89 silly packumentCache full:https://registry.npmjs.org/@lydell%2fnode-pty-linux-x64 set size:27534 disposed:false
+90 http cache https://registry.npmjs.org/@qwen-code%2fnative-linux-arm64 95ms (cache hit)
+91 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2fnative-linux-arm64 set size:31506 disposed:false
+92 http cache https://registry.npmjs.org/@lydell%2fnode-pty-darwin-arm64 96ms (cache hit)
+93 silly packumentCache full:https://registry.npmjs.org/@lydell%2fnode-pty-darwin-arm64 set size:27952 disposed:false
+94 http cache https://registry.npmjs.org/@oven%2fbun-linux-aarch64 103ms (cache hit)
+95 silly packumentCache full:https://registry.npmjs.org/@oven%2fbun-linux-aarch64 set size:2363872 disposed:false
+96 http cache https://registry.npmjs.org/@qwen-code%2fnative-win32-x64 133ms (cache hit)
+97 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2fnative-win32-x64 set size:31281 disposed:false
+98 http cache https://registry.npmjs.org/@teddyzhu%2fclipboard-darwin-x64 133ms (cache hit)
+99 silly packumentCache full:https://registry.npmjs.org/@teddyzhu%2fclipboard-darwin-x64 set size:22307 disposed:false
+100 http cache https://registry.npmjs.org/@lydell%2fnode-pty-win32-x64 135ms (cache hit)
+101 silly packumentCache full:https://registry.npmjs.org/@lydell%2fnode-pty-win32-x64 set size:27575 disposed:false
+102 http cache https://registry.npmjs.org/@lydell%2fnode-pty-linux-arm64 135ms (cache hit)
+103 silly packumentCache full:https://registry.npmjs.org/@lydell%2fnode-pty-linux-arm64 set size:16972 disposed:false
+104 http cache https://registry.npmjs.org/@teddyzhu%2fclipboard-darwin-arm64 133ms (cache hit)
+105 silly packumentCache full:https://registry.npmjs.org/@teddyzhu%2fclipboard-darwin-arm64 set size:22500 disposed:false
+106 http cache https://registry.npmjs.org/@qwen-code%2fnative-darwin-arm64 135ms (cache hit)
+107 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2fnative-darwin-arm64 set size:31614 disposed:false
+108 http cache https://registry.npmjs.org/@lydell%2fnode-pty-win32-arm64 135ms (cache hit)
+109 silly packumentCache full:https://registry.npmjs.org/@lydell%2fnode-pty-win32-arm64 set size:25095 disposed:false
+110 http cache https://registry.npmjs.org/@qwen-code%2fnative-linux-riscv64 135ms (cache hit)
+111 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2fnative-linux-riscv64 set size:29943 disposed:false
+112 http cache https://registry.npmjs.org/@teddyzhu%2fclipboard-win32-x64-msvc 135ms (cache hit)
+113 silly packumentCache full:https://registry.npmjs.org/@teddyzhu%2fclipboard-win32-x64-msvc set size:22632 disposed:false
+114 http cache https://registry.npmjs.org/@teddyzhu%2fclipboard-linux-x64-gnu 136ms (cache hit)
+115 silly packumentCache full:https://registry.npmjs.org/@teddyzhu%2fclipboard-linux-x64-gnu set size:22740 disposed:false
+116 http cache https://registry.npmjs.org/@qwen-code%2faudio-capture 141ms (cache hit)
+117 silly packumentCache full:https://registry.npmjs.org/@qwen-code%2faudio-capture set size:634026 disposed:false
+118 http cache https://registry.npmjs.org/@oven%2fbun-darwin-x64 150ms (cache hit)
+119 silly packumentCache full:https://registry.npmjs.org/@oven%2fbun-darwin-x64 set size:2348704 disposed:false
+120 http cache https://registry.npmjs.org/@teddyzhu%2fclipboard-win32-arm64-msvc 160ms (cache hit)
+121 silly packumentCache full:https://registry.npmjs.org/@teddyzhu%2fclipboard-win32-arm64-msvc set size:22826 disposed:false
+122 http cache https://registry.npmjs.org/@teddyzhu%2fclipboard-linux-arm64-gnu 162ms (cache hit)
+123 silly packumentCache full:https://registry.npmjs.org/@teddyzhu%2fclipboard-linux-arm64-gnu set size:22934 disposed:false
+124 silly placeDep ROOT @lydell/node-pty@1.2.0-beta.10 OK for: @qwen-code/qwen-code@0.29.10 want: 1.2.0-beta.10
+125 silly placeDep ROOT @lydell/node-pty-darwin-arm64@1.2.0-beta.10 OK for: @qwen-code/qwen-code@0.29.10 want: 1.2.0-beta.10
+126 silly placeDep ROOT @lydell/node-pty-darwin-x64@1.2.0-beta.10 OK for: @qwen-code/qwen-code@0.29.10 want: 1.2.0-beta.10
+127 silly placeDep ROOT @lydell/node-pty-linux-arm64@1.2.0-beta.10 OK for: @qwen-code/qwen-code@0.29.10 want: 1.2.0-beta.10
+128 silly placeDep ROOT @lydell/node-pty-linux-x64@1.2.0-beta.10 OK for: @qwen-code/qwen-code@0.29.10 want: 1.2.0-beta.10
+129 silly placeDep ROOT @lydell/node-pty-win32-arm64@1.2.0-beta.10 OK for: @qwen-code/qwen-code@0.29.10 want: 1.2.0-beta.10
+130 silly placeDep ROOT @lydell/node-pty-win32-x64@1.2.0-beta.10 OK for: @qwen-code/qwen-code@0.29.10 want: 1.2.0-beta.10
+131 silly placeDep ROOT @oven/bun-darwin-aarch64@1.4.4 OK for: @qwen-code/qwen-code@0.29.10 want: 1.4.4
+132 silly placeDep ROOT @oven/bun-darwin-x64@1.4.4 OK for: @qwen-code/qwen-code@0.29.10 want: 1.4.4
+133 silly placeDep ROOT @oven/bun-linux-aarch64@1.4.4 OK for: @qwen-code/qwen-code@0.29.10 want: 1.4.4
+134 silly placeDep ROOT @oven/bun-linux-x64@1.4.4 OK for: @qwen-code/qwen-code@0.29.10 want: 1.4.4
+135 silly placeDep ROOT @qwen-code/audio-capture@0.29.10 OK for: @qwen-code/qwen-code@0.29.10 want: 0.29.10
+136 silly placeDep ROOT @qwen-code/native-darwin-arm64@0.29.10 OK for: @qwen-code/qwen-code@0.29.10 want: 0.29.10
+137 silly placeDep ROOT @qwen-code/native-darwin-x64@0.29.10 OK for: @qwen-code/qwen-code@0.29.10 want: 0.29.10
+138 silly placeDep ROOT @qwen-code/native-linux-arm64@0.29.10 OK for: @qwen-code/qwen-code@0.29.10 want: 0.29.10
+139 silly placeDep ROOT @qwen-code/native-linux-riscv64@0.29.10 OK for: @qwen-code/qwen-code@0.29.10 want: 0.29.10
+140 silly placeDep ROOT @qwen-code/native-linux-x64@0.29.10 OK for: @qwen-code/qwen-code@0.29.10 want: 0.29.10
+141 silly placeDep ROOT @qwen-code/native-win32-x64@0.29.10 OK for: @qwen-code/qwen-code@0.29.10 want: 0.29.10
+142 silly placeDep ROOT @teddyzhu/clipboard@0.0.5 OK for: @qwen-code/qwen-code@0.29.10 want: 0.0.5
+143 silly placeDep ROOT @teddyzhu/clipboard-darwin-arm64@0.0.5 OK for: @qwen-code/qwen-code@0.29.10 want: 0.0.5
+144 silly placeDep ROOT @teddyzhu/clipboard-darwin-x64@0.0.5 OK for: @qwen-code/qwen-code@0.29.10 want: 0.0.5
+145 silly placeDep ROOT @teddyzhu/clipboard-linux-arm64-gnu@0.0.5 OK for: @qwen-code/qwen-code@0.29.10 want: 0.0.5
+146 silly placeDep ROOT @teddyzhu/clipboard-linux-x64-gnu@0.0.5 OK for: @qwen-code/qwen-code@0.29.10 want: 0.0.5
+147 silly placeDep ROOT @teddyzhu/clipboard-win32-arm64-msvc@0.0.5 OK for: @qwen-code/qwen-code@0.29.10 want: 0.0.5
+148 silly placeDep ROOT @teddyzhu/clipboard-win32-x64-msvc@0.0.5 OK for: @qwen-code/qwen-code@0.29.10 want: 0.0.5
+149 silly placeDep ROOT sharp@0.35.5 OK for: @qwen-code/qwen-code@0.29.10 want: 0.35.5
+150 silly fetch manifest node-gyp-build@^4.8.4
+151 silly packumentCache full:https://registry.npmjs.org/node-gyp-build cache-miss
+152 silly fetch manifest semver@^7.8.5
+153 silly packumentCache full:https://registry.npmjs.org/semver cache-miss
+154 silly fetch manifest @img/colour@^1.1.0
+155 silly packumentCache full:https://registry.npmjs.org/@img%2fcolour cache-miss
+156 silly fetch manifest detect-libc@^2.1.2
+157 silly packumentCache full:https://registry.npmjs.org/detect-libc cache-miss
+158 silly fetch manifest @img/sharp-linux-arm@0.35.5
+159 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linux-arm cache-miss
+160 silly fetch manifest @img/sharp-linux-x64@0.35.5
+161 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linux-x64 cache-miss
+162 silly fetch manifest @img/sharp-win32-x64@0.35.5
+163 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-win32-x64 cache-miss
+164 silly fetch manifest @img/sharp-darwin-x64@0.35.5
+165 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-darwin-x64 cache-miss
+166 silly fetch manifest @img/sharp-win32-ia32@0.35.5
+167 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-win32-ia32 cache-miss
+168 silly fetch manifest @img/sharp-linux-arm64@0.35.5
+169 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linux-arm64 cache-miss
+170 silly fetch manifest @img/sharp-linux-ppc64@0.35.5
+171 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linux-ppc64 cache-miss
+172 silly fetch manifest @img/sharp-linux-s390x@0.35.5
+173 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linux-s390x cache-miss
+174 silly fetch manifest @img/sharp-win32-arm64@0.35.5
+175 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-win32-arm64 cache-miss
+176 silly fetch manifest @img/sharp-darwin-arm64@0.35.5
+177 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-darwin-arm64 cache-miss
+178 silly fetch manifest @img/sharp-linux-riscv64@0.35.5
+179 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linux-riscv64 cache-miss
+180 silly fetch manifest @img/sharp-linuxmusl-x64@0.35.5
+181 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linuxmusl-x64 cache-miss
+182 silly fetch manifest @img/sharp-freebsd-wasm32@0.35.5
+183 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-freebsd-wasm32 cache-miss
+184 silly fetch manifest @img/sharp-linuxmusl-arm64@0.35.5
+185 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linuxmusl-arm64 cache-miss
+186 silly fetch manifest @img/sharp-libvips-linux-arm@1.3.4
+187 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linux-arm cache-miss
+188 silly fetch manifest @img/sharp-libvips-linux-x64@1.3.4
+189 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linux-x64 cache-miss
+190 silly fetch manifest @img/sharp-libvips-darwin-x64@1.3.4
+191 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-darwin-x64 cache-miss
+192 silly fetch manifest @img/sharp-libvips-linux-arm64@1.3.4
+193 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linux-arm64 cache-miss
+194 silly fetch manifest @img/sharp-libvips-linux-ppc64@1.3.4
+195 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linux-ppc64 cache-miss
+196 silly fetch manifest @img/sharp-libvips-linux-s390x@1.3.4
+197 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linux-s390x cache-miss
+198 silly fetch manifest @img/sharp-libvips-darwin-arm64@1.3.4
+199 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-darwin-arm64 cache-miss
+200 silly fetch manifest @img/sharp-webcontainers-wasm32@0.35.5
+201 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-webcontainers-wasm32 cache-miss
+202 silly fetch manifest @img/sharp-libvips-linux-riscv64@1.3.4
+203 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linux-riscv64 cache-miss
+204 silly fetch manifest @img/sharp-libvips-linuxmusl-x64@1.3.4
+205 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linuxmusl-x64 cache-miss
+206 silly fetch manifest @img/sharp-libvips-linuxmusl-arm64@1.3.4
+207 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linuxmusl-arm64 cache-miss
+208 http cache https://registry.npmjs.org/node-gyp-build 51ms (cache hit)
+209 silly packumentCache full:https://registry.npmjs.org/node-gyp-build set size:84545 disposed:false
+210 http cache https://registry.npmjs.org/detect-libc 52ms (cache hit)
+211 silly packumentCache full:https://registry.npmjs.org/detect-libc set size:47861 disposed:false
+212 http cache https://registry.npmjs.org/@img%2fcolour 54ms (cache hit)
+213 silly packumentCache full:https://registry.npmjs.org/@img%2fcolour set size:9701 disposed:false
+214 http cache https://registry.npmjs.org/@img%2fsharp-linux-x64 55ms (cache hit)
+215 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linux-x64 set size:117788 disposed:false
+216 http cache https://registry.npmjs.org/@img%2fsharp-win32-x64 56ms (cache hit)
+217 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-win32-x64 set size:118644 disposed:false
+218 http cache https://registry.npmjs.org/@img%2fsharp-linux-arm64 58ms (cache hit)
+219 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linux-arm64 set size:119299 disposed:false
+220 http cache https://registry.npmjs.org/@img%2fsharp-linux-arm 61ms (cache hit)
+221 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linux-arm set size:118346 disposed:false
+222 http cache https://registry.npmjs.org/@img%2fsharp-darwin-x64 62ms (cache hit)
+223 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-darwin-x64 set size:119728 disposed:false
+224 http cache https://registry.npmjs.org/semver 65ms (cache hit)
+225 silly packumentCache full:https://registry.npmjs.org/semver set size:227320 disposed:false
+226 http cache https://registry.npmjs.org/@img%2fsharp-linux-s390x 68ms (cache hit)
+227 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linux-s390x set size:117141 disposed:false
+228 http cache https://registry.npmjs.org/@img%2fsharp-win32-ia32 70ms (cache hit)
+229 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-win32-ia32 set size:119748 disposed:false
+230 http cache https://registry.npmjs.org/@img%2fsharp-win32-arm64 70ms (cache hit)
+231 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-win32-arm64 set size:78754 disposed:false
+232 http cache https://registry.npmjs.org/@img%2fsharp-freebsd-wasm32 72ms (cache hit)
+233 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-freebsd-wasm32 set size:58878 disposed:false
+234 http cache https://registry.npmjs.org/@img%2fsharp-darwin-arm64 73ms (cache hit)
+235 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-darwin-arm64 set size:121284 disposed:false
+236 http cache https://registry.npmjs.org/@img%2fsharp-linux-ppc64 75ms (cache hit)
+237 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linux-ppc64 set size:83876 disposed:false
+238 http cache https://registry.npmjs.org/@img%2fsharp-linux-riscv64 76ms (cache hit)
+239 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linux-riscv64 set size:61574 disposed:false
+240 http cache https://registry.npmjs.org/@img%2fsharp-linuxmusl-arm64 76ms (cache hit)
+241 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linuxmusl-arm64 set size:121114 disposed:false
+242 http cache https://registry.npmjs.org/@img%2fsharp-libvips-linux-arm64 77ms (cache hit)
+243 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linux-arm64 set size:104016 disposed:false
+244 http cache https://registry.npmjs.org/@img%2fsharp-linuxmusl-x64 80ms (cache hit)
+245 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-linuxmusl-x64 set size:119600 disposed:false
+246 http cache https://registry.npmjs.org/@img%2fsharp-libvips-linux-x64 81ms (cache hit)
+247 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linux-x64 set size:102590 disposed:false
+248 http cache https://registry.npmjs.org/@img%2fsharp-webcontainers-wasm32 81ms (cache hit)
+249 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-webcontainers-wasm32 set size:58225 disposed:false
+250 http cache https://registry.npmjs.org/@img%2fsharp-libvips-linux-s390x 82ms (cache hit)
+251 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linux-s390x set size:97987 disposed:false
+252 http cache https://registry.npmjs.org/@img%2fsharp-libvips-linux-arm 85ms (cache hit)
+253 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linux-arm set size:108881 disposed:false
+254 http cache https://registry.npmjs.org/@img%2fsharp-libvips-linux-ppc64 87ms (cache hit)
+255 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linux-ppc64 set size:89039 disposed:false
+256 http cache https://registry.npmjs.org/@img%2fsharp-libvips-darwin-x64 88ms (cache hit)
+257 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-darwin-x64 set size:98990 disposed:false
+258 http cache https://registry.npmjs.org/@img%2fsharp-libvips-darwin-arm64 89ms (cache hit)
+259 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-darwin-arm64 set size:100090 disposed:false
+260 http cache https://registry.npmjs.org/@img%2fsharp-libvips-linux-riscv64 90ms (cache hit)
+261 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linux-riscv64 set size:75432 disposed:false
+262 http cache https://registry.npmjs.org/@img%2fsharp-libvips-linuxmusl-x64 91ms (cache hit)
+263 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linuxmusl-x64 set size:100144 disposed:false
+264 http cache https://registry.npmjs.org/@img%2fsharp-libvips-linuxmusl-arm64 100ms (cache hit)
+265 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-libvips-linuxmusl-arm64 set size:103413 disposed:false
+266 silly placeDep ROOT node-gyp-build@4.8.4 OK for: @qwen-code/audio-capture@0.29.10 want: ^4.8.4
+267 silly placeDep ROOT @img/colour@1.1.0 OK for: sharp@0.35.5 want: ^1.1.0
+268 silly placeDep ROOT @img/sharp-darwin-arm64@0.35.5 OK for: sharp@0.35.5 want: 0.35.5
+269 silly placeDep ROOT @img/sharp-darwin-x64@0.35.5 OK for: sharp@0.35.5 want: 0.35.5
+270 silly placeDep ROOT @img/sharp-freebsd-wasm32@0.35.5 OK for: sharp@0.35.5 want: 0.35.5
+271 silly placeDep ROOT @img/sharp-libvips-darwin-arm64@1.3.4 OK for: sharp@0.35.5 want: 1.3.4
+272 silly placeDep ROOT @img/sharp-libvips-darwin-x64@1.3.4 OK for: sharp@0.35.5 want: 1.3.4
+273 silly placeDep ROOT @img/sharp-libvips-linux-arm@1.3.4 OK for: sharp@0.35.5 want: 1.3.4
+274 silly placeDep ROOT @img/sharp-libvips-linux-arm64@1.3.4 OK for: sharp@0.35.5 want: 1.3.4
+275 silly placeDep ROOT @img/sharp-libvips-linux-ppc64@1.3.4 OK for: sharp@0.35.5 want: 1.3.4
+276 silly placeDep ROOT @img/sharp-libvips-linux-riscv64@1.3.4 OK for: sharp@0.35.5 want: 1.3.4
+277 silly placeDep ROOT @img/sharp-libvips-linux-s390x@1.3.4 OK for: sharp@0.35.5 want: 1.3.4
+278 silly placeDep ROOT @img/sharp-libvips-linux-x64@1.3.4 OK for: sharp@0.35.5 want: 1.3.4
+279 silly placeDep ROOT @img/sharp-libvips-linuxmusl-arm64@1.3.4 OK for: sharp@0.35.5 want: 1.3.4
+280 silly placeDep ROOT @img/sharp-libvips-linuxmusl-x64@1.3.4 OK for: sharp@0.35.5 want: 1.3.4
+281 silly placeDep ROOT @img/sharp-linux-arm@0.35.5 OK for: sharp@0.35.5 want: 0.35.5
+282 silly placeDep ROOT @img/sharp-linux-arm64@0.35.5 OK for: sharp@0.35.5 want: 0.35.5
+283 silly placeDep ROOT @img/sharp-linux-ppc64@0.35.5 OK for: sharp@0.35.5 want: 0.35.5
+284 silly placeDep ROOT @img/sharp-linux-riscv64@0.35.5 OK for: sharp@0.35.5 want: 0.35.5
+285 silly placeDep ROOT @img/sharp-linux-s390x@0.35.5 OK for: sharp@0.35.5 want: 0.35.5
+286 silly placeDep ROOT @img/sharp-linux-x64@0.35.5 OK for: sharp@0.35.5 want: 0.35.5
+287 silly placeDep ROOT @img/sharp-linuxmusl-arm64@0.35.5 OK for: sharp@0.35.5 want: 0.35.5
+288 silly placeDep ROOT @img/sharp-linuxmusl-x64@0.35.5 OK for: sharp@0.35.5 want: 0.35.5
+289 silly placeDep ROOT @img/sharp-webcontainers-wasm32@0.35.5 OK for: sharp@0.35.5 want: 0.35.5
+290 silly placeDep ROOT @img/sharp-win32-arm64@0.35.5 OK for: sharp@0.35.5 want: 0.35.5
+291 silly placeDep ROOT @img/sharp-win32-ia32@0.35.5 OK for: sharp@0.35.5 want: 0.35.5
+292 silly placeDep ROOT @img/sharp-win32-x64@0.35.5 OK for: sharp@0.35.5 want: 0.35.5
+293 silly placeDep ROOT detect-libc@2.1.2 OK for: sharp@0.35.5 want: ^2.1.2
+294 silly placeDep ROOT semver@7.8.6 OK for: sharp@0.35.5 want: ^7.8.5
+295 silly fetch manifest @img/sharp-wasm32@0.35.5
+296 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-wasm32 cache-miss
+297 silly fetch manifest @img/sharp-wasm32@0.35.5
+298 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-wasm32 cache-miss
+299 http cache https://registry.npmjs.org/@img%2fsharp-wasm32 8ms (cache hit)
+300 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-wasm32 set size:114452 disposed:false
+301 http cache https://registry.npmjs.org/@img%2fsharp-wasm32 9ms (cache hit)
+302 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-wasm32 set size:114452 disposed:false
+303 silly packumentCache full:https://registry.npmjs.org/@img%2fsharp-wasm32 dispose
+304 silly placeDep ROOT @img/sharp-wasm32@0.35.5 OK for: @img/sharp-freebsd-wasm32@0.35.5 want: 0.35.5
+305 silly fetch manifest @emnapi/runtime@^1.11.3
+306 silly packumentCache full:https://registry.npmjs.org/@emnapi%2fruntime cache-miss
+307 http cache https://registry.npmjs.org/@emnapi%2fruntime 2ms (cache hit)
+308 silly packumentCache full:https://registry.npmjs.org/@emnapi%2fruntime set size:142715 disposed:false
+309 silly placeDep ROOT @emnapi/runtime@1.11.3 OK for: @img/sharp-wasm32@0.35.5 want: ^1.11.3
+310 silly fetch manifest tslib@^2.4.0
+311 silly packumentCache full:https://registry.npmjs.org/tslib cache-miss
+312 http cache https://registry.npmjs.org/tslib 2ms (cache hit)
+313 silly packumentCache full:https://registry.npmjs.org/tslib set size:111280 disposed:false
+314 silly placeDep ROOT tslib@2.9.1 OK for: @emnapi/runtime@1.11.3 want: ^2.4.0
+315 silly reify moves {}
+316 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-win32-x64
+317 silly reify mark deleted [
+317 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-win32-x64'
+317 silly reify ]
+318 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-win32-ia32
+319 silly reify mark deleted [
+319 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-win32-ia32'
+319 silly reify ]
+320 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-win32-arm64
+321 silly reify mark deleted [
+321 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-win32-arm64'
+321 silly reify ]
+322 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-webcontainers-wasm32
+323 silly reify mark deleted [
+323 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-webcontainers-wasm32'
+323 silly reify ]
+324 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-linuxmusl-x64
+325 silly reify mark deleted [
+325 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-linuxmusl-x64'
+325 silly reify ]
+326 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-linuxmusl-arm64
+327 silly reify mark deleted [
+327 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-linuxmusl-arm64'
+327 silly reify ]
+328 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-linux-s390x
+329 silly reify mark deleted [
+329 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-linux-s390x'
+329 silly reify ]
+330 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-linux-riscv64
+331 silly reify mark deleted [
+331 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-linux-riscv64'
+331 silly reify ]
+332 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-linux-ppc64
+333 silly reify mark deleted [
+333 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-linux-ppc64'
+333 silly reify ]
+334 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-linux-arm64
+335 silly reify mark deleted [
+335 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-linux-arm64'
+335 silly reify ]
+336 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-linux-arm
+337 silly reify mark deleted [
+337 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-linux-arm'
+337 silly reify ]
+338 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-linuxmusl-x64
+339 silly reify mark deleted [
+339 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-linuxmusl-x64'
+339 silly reify ]
+340 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-linuxmusl-arm64
+341 silly reify mark deleted [
+341 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-linuxmusl-arm64'
+341 silly reify ]
+342 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-linux-s390x
+343 silly reify mark deleted [
+343 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-linux-s390x'
+343 silly reify ]
+344 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-linux-riscv64
+345 silly reify mark deleted [
+345 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-linux-riscv64'
+345 silly reify ]
+346 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-linux-ppc64
+347 silly reify mark deleted [
+347 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-linux-ppc64'
+347 silly reify ]
+348 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-linux-arm64
+349 silly reify mark deleted [
+349 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-linux-arm64'
+349 silly reify ]
+350 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-linux-arm
+351 silly reify mark deleted [
+351 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-linux-arm'
+351 silly reify ]
+352 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-darwin-x64
+353 silly reify mark deleted [
+353 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-darwin-x64'
+353 silly reify ]
+354 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-darwin-arm64
+355 silly reify mark deleted [
+355 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-libvips-darwin-arm64'
+355 silly reify ]
+356 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-freebsd-wasm32
+357 silly reify mark deleted [
+357 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-freebsd-wasm32'
+357 silly reify ]
+358 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-darwin-x64
+359 silly reify mark deleted [
+359 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-darwin-x64'
+359 silly reify ]
+360 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-darwin-arm64
+361 silly reify mark deleted [
+361 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@img/sharp-darwin-arm64'
+361 silly reify ]
+362 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@teddyzhu/clipboard-win32-x64-msvc
+363 silly reify mark deleted [
+363 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@teddyzhu/clipboard-win32-x64-msvc'
+363 silly reify ]
+364 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@teddyzhu/clipboard-win32-arm64-msvc
+365 silly reify mark deleted [
+365 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@teddyzhu/clipboard-win32-arm64-msvc'
+365 silly reify ]
+366 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@teddyzhu/clipboard-linux-arm64-gnu
+367 silly reify mark deleted [
+367 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@teddyzhu/clipboard-linux-arm64-gnu'
+367 silly reify ]
+368 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@teddyzhu/clipboard-darwin-x64
+369 silly reify mark deleted [
+369 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@teddyzhu/clipboard-darwin-x64'
+369 silly reify ]
+370 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@teddyzhu/clipboard-darwin-arm64
+371 silly reify mark deleted [
+371 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@teddyzhu/clipboard-darwin-arm64'
+371 silly reify ]
+372 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@qwen-code/native-win32-x64
+373 silly reify mark deleted [
+373 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@qwen-code/native-win32-x64'
+373 silly reify ]
+374 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@qwen-code/native-linux-riscv64
+375 silly reify mark deleted [
+375 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@qwen-code/native-linux-riscv64'
+375 silly reify ]
+376 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@qwen-code/native-linux-arm64
+377 silly reify mark deleted [
+377 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@qwen-code/native-linux-arm64'
+377 silly reify ]
+378 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@qwen-code/native-darwin-x64
+379 silly reify mark deleted [
+379 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@qwen-code/native-darwin-x64'
+379 silly reify ]
+380 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@qwen-code/native-darwin-arm64
+381 silly reify mark deleted [
+381 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@qwen-code/native-darwin-arm64'
+381 silly reify ]
+382 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@oven/bun-linux-aarch64
+383 silly reify mark deleted [
+383 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@oven/bun-linux-aarch64'
+383 silly reify ]
+384 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@oven/bun-darwin-x64
+385 silly reify mark deleted [
+385 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@oven/bun-darwin-x64'
+385 silly reify ]
+386 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@oven/bun-darwin-aarch64
+387 silly reify mark deleted [
+387 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@oven/bun-darwin-aarch64'
+387 silly reify ]
+388 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@lydell/node-pty-win32-x64
+389 silly reify mark deleted [
+389 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@lydell/node-pty-win32-x64'
+389 silly reify ]
+390 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@lydell/node-pty-win32-arm64
+391 silly reify mark deleted [
+391 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@lydell/node-pty-win32-arm64'
+391 silly reify ]
+392 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@lydell/node-pty-linux-arm64
+393 silly reify mark deleted [
+393 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@lydell/node-pty-linux-arm64'
+393 silly reify ]
+394 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@lydell/node-pty-darwin-x64
+395 silly reify mark deleted [
+395 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@lydell/node-pty-darwin-x64'
+395 silly reify ]
+396 verbose reify failed optional dependency /home/an/.local/ccs-harness-stand/qwen-code/node_modules/@lydell/node-pty-darwin-arm64
+397 silly reify mark deleted [
+397 silly reify   '/home/an/.local/ccs-harness-stand/qwen-code/node_modules/@lydell/node-pty-darwin-arm64'
+397 silly reify ]
+398 http cache @img/sharp-wasm32@https://registry.npmjs.org/@img/sharp-wasm32/-/sharp-wasm32-0.35.5.tgz 0ms (cache hit)
+399 http cache @emnapi/runtime@https://registry.npmjs.org/@emnapi/runtime/-/runtime-1.11.3.tgz 0ms (cache hit)
+400 http cache @img/sharp-linux-x64@https://registry.npmjs.org/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.5.tgz 0ms (cache hit)
+401 http cache tslib@https://registry.npmjs.org/tslib/-/tslib-2.9.1.tgz 0ms (cache hit)
+402 http cache detect-libc@https://registry.npmjs.org/detect-libc/-/detect-libc-2.1.2.tgz 0ms (cache hit)
+403 http cache @img/sharp-libvips-linux-x64@https://registry.npmjs.org/@img/sharp-libvips-linux-x64/-/sharp-libvips-linux-x64-1.3.4.tgz 0ms (cache hit)
+404 http cache @img/colour@https://registry.npmjs.org/@img/colour/-/colour-1.1.0.tgz 0ms (cache hit)
+405 http cache semver@https://registry.npmjs.org/semver/-/semver-7.8.6.tgz 0ms (cache hit)
+406 http cache node-gyp-build@https://registry.npmjs.org/node-gyp-build/-/node-gyp-build-4.8.4.tgz 0ms (cache hit)
+407 http cache sharp@https://registry.npmjs.org/sharp/-/sharp-0.35.5.tgz 0ms (cache hit)
+408 http cache @teddyzhu/clipboard@https://registry.npmjs.org/@teddyzhu/clipboard/-/clipboard-0.0.5.tgz 0ms (cache hit)
+409 http cache @qwen-code/native-linux-x64@https://registry.npmjs.org/@qwen-code/native-linux-x64/-/native-linux-x64-0.29.10.tgz 0ms (cache hit)
+410 http cache @qwen-code/audio-capture@https://registry.npmjs.org/@qwen-code/audio-capture/-/audio-capture-0.29.10.tgz 0ms (cache hit)
+411 http cache @oven/bun-linux-x64@https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-1.4.4.tgz 0ms (cache hit)
+412 http cache @lydell/node-pty-linux-x64@https://registry.npmjs.org/@lydell/node-pty-linux-x64/-/node-pty-linux-x64-1.2.0-beta.10.tgz 0ms (cache hit)
+413 http cache @teddyzhu/clipboard-linux-x64-gnu@https://registry.npmjs.org/@teddyzhu/clipboard-linux-x64-gnu/-/clipboard-linux-x64-gnu-0.0.5.tgz 0ms (cache hit)
+414 http cache @lydell/node-pty@https://registry.npmjs.org/@lydell/node-pty/-/node-pty-1.2.0-beta.10.tgz 0ms (cache hit)
+415 http cache @qwen-code/qwen-code@https://registry.npmjs.org/@qwen-code/qwen-code/-/qwen-code-0.29.10.tgz 0ms (cache hit)
+416 silly ADD node_modules/tslib
+417 silly ADD node_modules/@emnapi/runtime
+418 silly ADD node_modules/@img/sharp-wasm32
+419 silly ADD node_modules/semver
+420 silly ADD node_modules/detect-libc
+421 silly ADD
+422 silly ADD
+423 silly ADD
+424 silly ADD
+425 silly ADD
+426 silly ADD
+427 silly ADD node_modules/@img/sharp-linux-x64
+428 silly ADD
+429 silly ADD
+430 silly ADD
+431 silly ADD
+432 silly ADD
+433 silly ADD
+434 silly ADD
+435 silly ADD node_modules/@img/sharp-libvips-linux-x64
+436 silly ADD
+437 silly ADD
+438 silly ADD
+439 silly ADD
+440 silly ADD
+441 silly ADD
+442 silly ADD
+443 silly ADD
+444 silly ADD
+445 silly ADD
+446 silly ADD node_modules/@img/colour
+447 silly ADD node_modules/node-gyp-build
+448 silly ADD node_modules/sharp
+449 silly ADD
+450 silly ADD
+451 silly ADD node_modules/@teddyzhu/clipboard-linux-x64-gnu
+452 silly ADD
+453 silly ADD
+454 silly ADD
+455 silly ADD node_modules/@teddyzhu/clipboard
+456 silly ADD
+457 silly ADD node_modules/@qwen-code/native-linux-x64
+458 silly ADD
+459 silly ADD
+460 silly ADD
+461 silly ADD
+462 silly ADD node_modules/@qwen-code/audio-capture
+463 silly ADD node_modules/@oven/bun-linux-x64
+464 silly ADD
+465 silly ADD
+466 silly ADD
+467 silly ADD
+468 silly ADD
+469 silly ADD node_modules/@lydell/node-pty-linux-x64
+470 silly ADD
+471 silly ADD
+472 silly ADD
+473 silly ADD node_modules/@lydell/node-pty
+474 silly ADD node_modules/@qwen-code/qwen-code
+475 verbose cwd /home/an/.local/ccs-harness-stand/qwen-code
+476 verbose os Linux 6.8.0-151-generic
+477 verbose node v22.22.1
+478 verbose npm  v10.9.4
+479 verbose exit 0
+480 info ok

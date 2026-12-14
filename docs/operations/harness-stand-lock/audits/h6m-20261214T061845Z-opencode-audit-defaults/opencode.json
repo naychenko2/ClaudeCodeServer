@@ -1,0 +1,1 @@
+{"$schema":"https://opencode.ai/config.json","providers":{"ccs-gw":{"package":"@ai-sdk/anthropic","name":"CCS LLM Gateway","settings":{"baseURL":"http://127.0.0.1:18022/v1","apiKey":"ccs-turn-placeholder"},"models":{"qwen3.8-27b-video":{}}}},"model":"ccs-gw/qwen3.8-27b-video"}

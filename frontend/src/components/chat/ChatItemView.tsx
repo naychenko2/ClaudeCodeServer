@@ -1,6 +1,6 @@
 import { memo, useState, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { TurnStartStatus } from '../ui/TurnStartStatus';
-import { SquareCheck, SquarePen, Check, Copy, AlertCircle, RotateCcw, AlertTriangle, X, Brain, Clock, ScrollText, RefreshCw, ChevronDown, Ban, GitFork, GitBranch, Camera, MonitorSmartphone, Hourglass, MoreHorizontal, Volume2 } from 'lucide-react';
+import { SquareCheck, SquarePen, Check, Copy, AlertCircle, RotateCcw, AlertTriangle, X, Brain, Clock, ScrollText, RefreshCw, ChevronDown, Ban, GitFork, GitBranch, Camera, MonitorSmartphone, Hourglass, MoreHorizontal, Volume2, Cpu } from 'lucide-react';
 import type { ChatItem, Persona, ProviderFallbackOption } from '../../types';
 import {
   splitFallbackOptions, formatSubscriptionMeta, providerSwitchReasonLabel, modelSwitchHeadline,
@@ -18,6 +18,8 @@ import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { useSpheres } from '../../lib/useSpheres';
 import { isZoneRefusal, OPEN_COMPANION_PICKER_EVENT } from '../../lib/personaZone';
 import { prunedHeadline, prunedDetails, prunedIcon } from '../../lib/contextPruned';
+// Факты движка в ленте (H5F): подпись ключа харнесса — из общего каталога lib/harnessChoice
+import { HARNESS_REFERENCE, harnessLabel } from '../../lib/harnessChoice';
 import { Button } from '../ui/Button';
 import { Notice } from '../ui/Notice';
 import { authorTimeLabel } from '../../lib/feedDays';
@@ -1499,11 +1501,41 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
     }
 
     case 'session_started': {
+      // Факты движка (H5F, фича «Сменные харнессы CCS»): НЕэталонный движок стоит показать
+      // в ленте — факты ДВИЖКА старта, заявленные самим движком (ключ, версия контракта,
+      // модель, поставщик), а не запрошенные при создании: при расхождении «запрошен ↔
+      // фактический» лента говорит фактический (критерий c2). Эталонный claude-code не
+      // рисуем: факт есть у всех чатов — шум. Строка служебная: шкала FS.xs, C.textMuted,
+      // перенос на узкой ширине (flexWrap) — горизонтального переполнения на 360 нет (c2)
+      // D-H5F (блокеры 1-2): плашка фактов и разделитель worktree собираются в один
+      // возврат. Плашка раньше уходила ранним return и проглатывала разделитель у
+      // пилотного чата, входящего в дерево агента, — теперь при заданных обоих
+      // рисуются вместе (fragment)
+      const facts = item.harnessKey && item.harnessKey !== HARNESS_REFERENCE ? (
+        <div
+          data-testid="harness-route-facts"
+          style={{
+            alignSelf: 'stretch', display: 'flex', alignItems: 'center', flexWrap: 'wrap',
+            gap: 6, minWidth: 0, margin: '2px 0',
+            fontFamily: FONT.sans, fontSize: FS.xs, color: C.textMuted,
+          }}
+        >
+          <Cpu size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />
+          {/* overflowWrap: 'anywhere' — модель/поставщик без пробелов длиннее строки
+              не переполнят колонку на 360 (c2: ноль горизонтального переполнения) */}
+          <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+            движок: <span style={{ fontFamily: FONT.mono, color: C.textSecondary }}>{harnessLabel(item.harnessKey)}</span>
+            {item.contractVersion && <> · контракт <span style={{ fontFamily: FONT.mono }}>{item.contractVersion}</span></>}
+            {item.model && <> · модель <span style={{ fontFamily: FONT.mono }}>{item.model}</span></>}
+            {item.provider && <> · поставщик <span style={{ fontFamily: FONT.mono }}>{item.provider}</span></>}
+          </span>
+        </div>
+      ) : null;
       // Старт чата обычно не показываем — тех-инфа (модель/режим/cwd/MCP) дублирует шапку
       // и раздувает ленту. Исключение — «граница» дерева хода (turnBoundaryKind, считает
       // ChatPanel): агент внутри хода ушёл в свой git worktree мимо Session.worktreePath,
       // и это стоит отметить в ленте, как и возврат обратно. По образцу compact_boundary
-      if (!turnBoundaryKind) return null;
+      if (!turnBoundaryKind) return facts;
       const entered = turnBoundaryKind === 'entered';
       // Нейтральное время: разделитель — отметка о прошедшем событии истории, а не
       // индикатор текущего состояния (тем занят git-бар, см. ProjectGitBar.turnTree)
@@ -1511,16 +1543,19 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
         ? `Дерево агента: ${item.turnWorktree!.path}`
         : (project ? `Корень проекта: ${project.rootPath}` : 'Ход вернулся в корень проекта');
       return (
-        <div style={{ alignSelf: 'stretch', display: 'flex', alignItems: 'center', gap: 10, color: C.textMuted, fontSize: 11, margin: '2px 0' }} title={title}>
-          <div style={{ flex: 1, height: 1, background: C.border }} />
-          <span style={{ display: 'flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap' }}>
-            <span style={{ color: C.textMuted }}>⎇</span>
-            {entered
-              ? <>ход в дереве агента · <span style={{ fontFamily: FONT.mono }}>{item.turnWorktree!.name}</span></>
-              : 'ход вернулся в корень проекта'}
-          </span>
-          <div style={{ flex: 1, height: 1, background: C.border }} />
-        </div>
+        <>
+          {facts}
+          <div style={{ alignSelf: 'stretch', display: 'flex', alignItems: 'center', gap: 10, color: C.textMuted, fontSize: 11, margin: '2px 0' }} title={title}>
+            <div style={{ flex: 1, height: 1, background: C.border }} />
+            <span style={{ display: 'flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap' }}>
+              <span style={{ color: C.textMuted }}>⎇</span>
+              {entered
+                ? <>ход в дереве агента · <span style={{ fontFamily: FONT.mono }}>{item.turnWorktree!.name}</span></>
+                : 'ход вернулся в корень проекта'}
+            </span>
+            <div style={{ flex: 1, height: 1, background: C.border }} />
+          </div>
+        </>
       );
     }
 

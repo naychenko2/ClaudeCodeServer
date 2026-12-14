@@ -1,0 +1,17 @@
+2215814 connect(11, {sa_family=AF_INET, sin_port=htons(18022), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2215814 sendto(11, "POST /v1/messages?beta=true HTTP/1.1\r\nAccept: application/json\r\nAuthorization: Bearer <stub-redacted>\r\nContent-Type: application/json\r\nUser-Agent: claude-cli/2.1.345 (external, sdk-cli)\r\nX-Claude-Code-Sessi"..., 50541, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 50541
+2215814 sendto(11, "POST /v1/messages?beta=true HTTP/1.1\r\nAccept: application/json\r\nAuthorization: Bearer <stub-redacted>\r\nContent-Type: application/json\r\nUser-Agent: claude-cli/2.1.345 (external, sdk-cli)\r\nX-Claude-Code-Sessi"..., 50864, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 50864
+2215810 +++ exited with 0 +++
+2215814 +++ exited with 0 +++
+2215811 +++ exited with 0 +++
+2215809 +++ exited with 0 +++
+2215808 +++ exited with 0 +++
+2215567 +++ exited with 0 +++
+2215563 +++ exited with 0 +++
+2215562 +++ exited with 0 +++
+2215561 +++ exited with 0 +++
+2215560 +++ exited with 0 +++
+2215559 +++ exited with 0 +++
+2215554 +++ exited with 0 +++
+2215553 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2215554, si_uid=1000, si_status=0, si_utime=30 /* 0.30 s */, si_stime=23 /* 0.23 s */} ---
+2215553 +++ exited with 0 +++

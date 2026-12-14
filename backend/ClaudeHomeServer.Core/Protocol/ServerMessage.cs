@@ -19,10 +19,15 @@ public sealed record TurnWorktreeInfo(string Path, string Name);
 // ClaudeSessionId — id сессии у провайдера (у Claude — транскрипт CLI, у DeepSeek — GUID истории);
 // имя поля историческое, не меняем ради обратной совместимости фронта.
 // Provider/Capabilities/TurnWorktree — хвостовые optional-поля, старый фронт их игнорирует.
+// HarnessKey/ContractVersion (H5B, фича «Сменные харнессы CCS») — факты ДВИЖКА старта: ключ
+// харнесса (claude-code | qwen-code | opencode-v2) и версия контракта CCS↔харнесс
+// (HarnessContract.Version). Хвостовые optional: старый фронт и старые эмиттеры их не
+// трогают, отсутствие поля = «движок не заявил» (null), а не выдуманный дефолт.
 public record SessionStartedMessage(string ClaudeSessionId, bool IsResume, string Model, string Mode,
     string? Cwd = null, int ToolCount = 0, IReadOnlyList<McpServerInfo>? McpServers = null,
     string Provider = "claude", Services.Llm.LlmCapabilities? Capabilities = null,
-    TurnWorktreeInfo? TurnWorktree = null)
+    TurnWorktreeInfo? TurnWorktree = null,
+    string? HarnessKey = null, string? ContractVersion = null)
     : ServerMessage("session_started");
 
 public record TextDeltaMessage(string Text)
@@ -261,7 +266,13 @@ public record FileChangedMessage(string Path, int Added, int Removed, bool Exter
 // (заполняется только для хода через шлюз — её переписал шлюз, не сессия). null — у
 // исторических result до этих полей; UpstreamModel дополнительно null у прямого прогона:
 // его модель известна из самого прогона, не из шлюза.
-public record ResultMessage(string Subtype, long DurationMs, int NumTurns, UsageInfo? Usage, double? TotalCostUsd, string? ApiErrorStatus = null, IReadOnlyList<string>? PermissionDenials = null, int? ContextTokens = null, string? UsageModel = null, long? DurationApiMs = null, PromptCacheState? PromptCache = null, string? UpstreamProvider = null, string? UpstreamModel = null)
+// HarnessKey/ContractVersion (H5B) — факты ДВИЖКА результата: тот же хвостовой optional-
+// контракт, что у SessionStartedMessage (см. комментарий там). UpstreamProvider/UpstreamModel
+// — фактический апстрим хода (SP1): расход хода пишется ОДНИМ источником (TurnCompletion →
+// SpendMapping.RecordTurnSpend по этому же ResultMessage), второй журнал расхода сюда не
+// заводится (контракт H2C: события движка — только штатные ServerMessage).
+public record ResultMessage(string Subtype, long DurationMs, int NumTurns, UsageInfo? Usage, double? TotalCostUsd, string? ApiErrorStatus = null, IReadOnlyList<string>? PermissionDenials = null, int? ContextTokens = null, string? UsageModel = null, long? DurationApiMs = null, PromptCacheState? PromptCache = null, string? UpstreamProvider = null, string? UpstreamModel = null,
+    string? HarnessKey = null, string? ContractVersion = null)
     : ServerMessage("result");
 
 // Причина промаха prompt cache первого вызова хода — из diagnostics.cache_miss_reason.type

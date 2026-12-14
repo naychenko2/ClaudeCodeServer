@@ -69,8 +69,11 @@ export const personasApi = {
     // Чаты, ведущиеся от лица персоны (этап 2): список + создание нового.
     // projectId — глобальная персона, позванная из проекта, получает чат В этом проекте.
     chats: (id: string) => request<Session[]>(`/personas/${encodeURIComponent(id)}/chats`),
-    // private (W4-FB1): приватный чат общего проекта; без флага поле в теле нет (контракт W4-B1b)
-    createChat: (id: string, body: { mode?: string; resumeSessionId?: string; name?: string; projectId?: string; private?: boolean }) =>
+    // private (W4-FB1): приватный чат общего проекта; без флага поле в теле нет (контракт W4-B1b).
+    // harnessKey (H5F): ось движка при создании, ОТДЕЛЬНО от модели (контракт H5B —
+    // CreatePersonaChatRequest.HarnessKey); без поля в теле нет — модель чата с персоной
+    // резолвится из персоны, движок — только из явного выбора.
+    createChat: (id: string, body: { mode?: string; resumeSessionId?: string; name?: string; projectId?: string; private?: boolean; harnessKey?: string }) =>
       request<Session>(`/personas/${encodeURIComponent(id)}/chats`, { method: 'POST', body: JSON.stringify(body) }),
     // Подобрать максимально релевантную персону под задачу (для чат-действий AI-хаба). null — нет подходящей.
     // requiredTool — ключ инструментов, без которого действие не выполнить: персоны без него

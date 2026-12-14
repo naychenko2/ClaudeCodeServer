@@ -63,6 +63,15 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- H2B (харнессы): сценарный источник заглушек едет внутри сборки — тестам не нужна
+         зависимость от каталога запуска testhost'а и от выкладки файлов рядом с ним. -->
+    <EmbeddedResource Include="Services\Harness\routes.json" />
+    <!-- H2R: эталонные трассы Claude Code 2.1.345 (две на кейс) и матрица §5; читаются
+         тестом из сборки, чтобы SHA артефакта и версия не зависели от каталога запуска. -->
+    <EmbeddedResource Include="Services\Harness\claude-baseline.json" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- LlmGatewayObserverTests читает живой vLLM-поток из fixture, общего с монолитом
          (ClaudeHomeServer.Tests/Fixtures/LocalStats, его же используют LocalStats-тесты).
          Файл не дублируем: относительная ссылка на источник + Link, чтобы он лёг в output

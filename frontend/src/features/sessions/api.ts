@@ -32,10 +32,12 @@ export const sessionsApi = {
       request<{ processed: number; skipped: number }>(`/projects/${encodeURIComponent(projectId)}/sessions/icon-batch`, { method: 'POST' }),
     // isPrivate (W4-FB1): приватный чат общего проекта (privateToUserId = автор).
     // Без флага поле private в тело не попадает вовсе — тело байт в байт прежнее.
-    create: (projectId: string, mode = 'acceptEdits', resumeSessionId?: string, name?: string, model?: string, agentName?: string, effort?: string, isPrivate?: boolean) =>
+    // harnessKey (H5F): ось движка при создании, ОТДЕЛЬНО от модели (контракт H5B —
+    // CreateSessionRequest.HarnessKey); без аргумента поля в теле нет (условный spread).
+    create: (projectId: string, mode = 'acceptEdits', resumeSessionId?: string, name?: string, model?: string, agentName?: string, effort?: string, isPrivate?: boolean, harnessKey?: string) =>
       request<Session>(`/projects/${projectId}/sessions`, {
         method: 'POST',
-        body: JSON.stringify({ mode, resumeSessionId, name, model, agentName, effort, ...(isPrivate ? { private: true } : {}) }),
+        body: JSON.stringify({ mode, resumeSessionId, name, model, agentName, effort, ...(isPrivate ? { private: true } : {}), ...(harnessKey ? { harnessKey } : {}) }),
       }),
     update: (projectId: string, sessionId: string, data: { name?: string | null; model?: string | null; effort?: string | null; expiresAfterMinutes?: number | null; tags?: string[]; excludeFromDossiers?: boolean | null; notificationsMuted?: boolean; voiceMode?: boolean; voiceStyle?: string }) =>
       request<Session>(`/projects/${projectId}/sessions/${sessionId}`, {

@@ -413,6 +413,30 @@ export interface Session {
   // как есть (SessionJsonConverter их не вырезает), старые записи читаются как null.
   privateToUserId?: string | null;
   createdByUserId?: string | null;
+  // Закреплённый движок чата (H2D/H5B, фича «Сменные харнессы CCS»): запрошенный при
+  // создании харнесс и его родной ID. Зеркало SessionHarnessBinding
+  // (backend/ClaudeHomeServer.Core/Models/Session.cs:359). Отсутствует/null — эталонный
+  // движок claude-code (его родной ID ровно claudeSessionId). Смена движка у существующего
+  // чата недоступна: поле ставится только при создании (контракт H5B EntryGate), PUT его
+  // не принимает. Тип инлайновый: верхнеуровневых объявлений types/index.ts защёлка
+  // (apiFileBudget.test.ts) не растит, у харнесс-фичи адресата в карте линий нет —
+  // имя с выносом в features/<домен>/types.ts ставит планировщик. Область привязки
+  // (ownerId/projectId/rootPath/personaId) — граница родного состояния: смена любого
+  // элемента делает её устаревшей (бэк такое состояние не читает и не меняет); attempt/
+  // version — счётчик записи и версия привязки (конкурентность H2D)
+  harnessBinding?: {
+    // Ключ движка — белый список HarnessContract: claude-code | qwen-code | opencode-v2
+    harnessKey: string;
+    // Непрозрачный родной ID сессии внутри движка; null — движок ещё не выдавал
+    nativeSessionId?: string | null;
+    ownerId?: string | null;
+    projectId?: string | null;
+    rootPath?: string | null;
+    personaId?: string | null;
+    attempt?: number;
+    version?: number;
+    boundAtUtc?: string;
+  } | null;
 }
 
 // Тип материала контекста чата — те же значения, что SessionContextTypes на бэке
@@ -521,8 +545,12 @@ export interface StoredWorkflowProgress {
 export type ServerMessage = { sessionId: string } & (
   // turnWorktree — фактическая рабочая папка ЭТОГО хода, если агент внутри хода ушёл
   // в свой git worktree (инструмент EnterWorktree), минуя Session.worktreePath.
-  // null/отсутствует — ход идёт там, куда его отправил сервер
-  | { type: 'session_started'; claudeSessionId: string; isResume: boolean; model: string; mode: string; cwd?: string; toolCount?: number; mcpServers?: { name: string; status: string }[]; turnWorktree?: { path: string; name: string } | null }
+  // null/отсутствует — ход идёт там, куда его отправил сервер.
+  // harnessKey/contractVersion (H5B, фича «Сменные харнессы CCS») — факты ДВИЖКА старта:
+  // ключ харнесса (claude-code | qwen-code | opencode-v2) и версия контракта CCS↔харнесс.
+  // Хвостовые optional: отсутствие = «движок не заявил» (null), не выдуманный дефолт.
+  // provider — фактический поставщик старта (у пилотов совпадает с ключом движка)
+  | { type: 'session_started'; claudeSessionId: string; isResume: boolean; model: string; mode: string; cwd?: string; toolCount?: number; mcpServers?: { name: string; status: string }[]; turnWorktree?: { path: string; name: string } | null; provider?: string; harnessKey?: string | null; contractVersion?: string | null }
   | { type: 'text_delta'; text: string }
   // delegationTaskId — доклад о завершении делегированной задачи: id задачи структурным
   // полем (см. ChatItem user_message), а не вытащенный из текста маркера
@@ -578,7 +606,9 @@ export type ServerMessage = { sessionId: string } & (
   // на этом событии лента клеит модель постам текущего хода.
   // promptCache — состояние prompt cache хода; null/отсутствует —
   // ход без сигнала кэша и история до появления поля
-  | { type: 'result'; subtype: string; durationMs: number; numTurns: number; usage?: UsageInfo; totalCostUsd?: number; apiErrorStatus?: string; permissionDenials?: string[]; contextTokens?: number; usageModel?: string; durationApiMs?: number; promptCache?: PromptCacheWire }
+  // harnessKey/contractVersion (H5B) — факты ДВИЖКА результата: тот же хвостовой
+  // optional-контракт, что у session_started (отсутствие = движок не заявил)
+  | { type: 'result'; subtype: string; durationMs: number; numTurns: number; usage?: UsageInfo; totalCostUsd?: number; apiErrorStatus?: string; permissionDenials?: string[]; contextTokens?: number; usageModel?: string; durationApiMs?: number; promptCache?: PromptCacheWire; harnessKey?: string | null; contractVersion?: string | null }
   | { type: 'fal_cost'; requestId: string; endpointId?: string; costUsd: number; outputUnits?: number; unitPrice?: number }
   // Завершённая генерация glif: счётчик + кредиты (если billing доехал в payload). Дедуп по jobId.
   | { type: 'glif_cost'; jobId: string; outputType?: string; mediaCount: number; credits?: number; model?: string }
@@ -940,7 +970,10 @@ export type ChatItem =
   // ведёт карточка доклада. Нет у обычных сообщений и у историй до появления поля
   // imageSnapshot — сообщение из чата картинки: приложен ли снимок холста (ADR-018 §3)
   | { kind: 'user_message'; text: string; attachedPaths?: string[]; viaAgent?: boolean; senderPersonaId?: string; systemDirective?: boolean; auto?: boolean; senderOrigin?: string; senderChatName?: string; staffNote?: string; ts?: number; promptSnapshotId?: string; delegationTaskId?: string; imageSnapshot?: ImageSnapshotMark; senderUserId?: string }
-  | { kind: 'session_started'; model: string; mode: string; cwd?: string; toolCount?: number; mcpServers?: { name: string; status: string }[]; turnWorktree?: { path: string; name: string } | null }
+  // harnessKey/contractVersion/provider (H5B/H5F) — факты ДВИЖКА старта хода, как несут
+  // их ServerMessage.session_started. Эталонный claude-code в ленте не показывают (факт
+  // есть у всех чатов — шум); плашку фактов рисует только не-эталонный ключ (ChatItemView)
+  | { kind: 'session_started'; model: string; mode: string; cwd?: string; toolCount?: number; mcpServers?: { name: string; status: string }[]; turnWorktree?: { path: string; name: string } | null; provider?: string | null; harnessKey?: string | null; contractVersion?: string | null }
   // personaId — авторство реплики (персона на момент хода); после смены собеседника
   // старые реплики сохраняют прежний аватар. Отсутствует у обычного ассистента.
   // parentToolUseId — текст/thinking сабагента: рендерится внутри карточки родительского
@@ -986,7 +1019,9 @@ export type ChatItem =
   // durationApiMs — время запросов к API за ход (без инструментов и ожиданий): знаменатель
   // скорости генерации в плашке итога. Нет поля (старая история, локальный движок) — скорость
   // считается по durationMs
-  | { kind: 'result'; subtype: string; durationMs: number; numTurns: number; usage?: UsageInfo; totalCostUsd?: number; apiErrorStatus?: string; permissionDenials?: string[]; contextTokens?: number; durationApiMs?: number; promptCache?: PromptCacheWire }
+  // harnessKey/contractVersion (H5B) — факты ДВИЖКА результата хода (SessionStarted-хвост);
+  // у исторических записей и эталонных ходов отсутствуют
+  | { kind: 'result'; subtype: string; durationMs: number; numTurns: number; usage?: UsageInfo; totalCostUsd?: number; apiErrorStatus?: string; permissionDenials?: string[]; contextTokens?: number; durationApiMs?: number; promptCache?: PromptCacheWire; harnessKey?: string | null; contractVersion?: string | null }
   | { kind: 'fal_cost'; requestId: string; endpointId?: string; costUsd: number; outputUnits?: number; unitPrice?: number }
   | { kind: 'glif_cost'; jobId: string; outputType?: string; mediaCount: number; credits?: number; model?: string }
   | { kind: 'rate_limit'; limitType: string; resetsAt?: string; status?: string }

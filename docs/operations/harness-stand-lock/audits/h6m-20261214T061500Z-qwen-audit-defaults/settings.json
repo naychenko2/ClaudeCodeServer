@@ -1,0 +1,20 @@
+{
+  "modelProviders": {
+    "anthropic": [
+      {
+        "id": "qwen3.8-27b-video",
+        "envKey": "ANTHROPIC_AUTH_TOKEN",
+        "baseUrl": "http://127.0.0.1:18022"
+      }
+    ]
+  },
+  "security": {
+    "auth": {
+      "selectedType": "anthropic"
+    }
+  },
+  "model": {
+    "name": "qwen3.8-27b-video"
+  },
+  "$version": 4
+}

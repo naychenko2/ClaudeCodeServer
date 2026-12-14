@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>HarnessTraceAudit</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Тот же исходник, что у дыма: одна реализация разбора на shell-гейт и C#-аудит (D8-H6E). -->
+    <Compile Include="../../backend/ClaudeHomeServer.Tests/Services/Harness/TraceAudit.cs" Link="TraceAudit.cs" />
+  </ItemGroup>
+</Project>

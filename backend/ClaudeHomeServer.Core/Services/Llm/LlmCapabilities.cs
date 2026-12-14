@@ -43,10 +43,44 @@ public sealed record LlmCapabilities(
     // /api/models пикер скрывает группы недоступных провайдеров. НЕ путать с
     // Configured: у claude оно всегда true (плитка поставщиков его не ломает).
     // Дефолт true — реальное значение ставит только ModelsController.
-    bool Available = true);
+    bool Available = true,
+    // Ключ движка (харнесса) — кто исполняет агентный цикл (контракт Llm.HarnessContract:
+    // "claude-code" | "qwen-code" | "opencode-v2"). Ось модели (Provider, тиры) от движка
+    // НЕ зависит: смена движка не меняет пару/effort/аккаунт. Дефолт "claude-code" —
+    // эталонный движок; CLI-провайдеры наследуют его (glm/kimi идут тем же claude CLI).
+    // Строковый литерал, а не константа Llm: Core не ссылается на вертикаль Llm.
+    string HarnessKey = "claude-code");
 
 // Аккаунт провайдера для UI: ключ («opencode-go#2», у основного — ключ провайдера) и подпись.
 public sealed record LlmAccountInfo(string Key, string Label);
+
+// Допуск (допуск хода) — пересечение возможностей (фича «Сменные харнессы CCS», шаг H2C):
+// что поддерживает МАРШРУТ (ось модель × провайдер), что реализует АДАПТЕР (движок харнесса)
+// и что разрешает ПОЛИТИКА CCS (null — политика не подавалась). Булевы возможности — AND по
+// всем источникам: неподдерживаемое никогда не объявляется доступным (одного false хватает,
+// чтобы возможность погасла). Ось модели (Provider, DisplayName, тиры, себестоимость,
+// аккаунты, IsLocal, Available, Configured, HasBalance) — из маршрута: движок не решает
+// модель, и смена ключа харнесса при одном назначении не меняет пару/effort/аккаунт.
+// HarnessKey — из адаптера: ход исполняет именно он.
+public static class LlmCapabilitiesAdmission
+{
+    public static LlmCapabilities Admit(LlmCapabilities route, LlmCapabilities adapter,
+        LlmCapabilities? policy = null) => route with
+        {
+            HarnessKey = adapter.HarnessKey,
+            SupportsPlanMode = And(route.SupportsPlanMode, adapter.SupportsPlanMode, policy?.SupportsPlanMode),
+            SupportsCompact = And(route.SupportsCompact, adapter.SupportsCompact, policy?.SupportsCompact),
+            SupportsMcp = And(route.SupportsMcp, adapter.SupportsMcp, policy?.SupportsMcp),
+            SupportsEffort = And(route.SupportsEffort, adapter.SupportsEffort, policy?.SupportsEffort),
+            SupportsPermissionModes = And(route.SupportsPermissionModes, adapter.SupportsPermissionModes, policy?.SupportsPermissionModes),
+            SupportsImages = And(route.SupportsImages, adapter.SupportsImages, policy?.SupportsImages),
+            SupportsAgents = And(route.SupportsAgents, adapter.SupportsAgents, policy?.SupportsAgents),
+            SupportsMidTurnInput = And(route.SupportsMidTurnInput, adapter.SupportsMidTurnInput, policy?.SupportsMidTurnInput),
+        };
+
+    private static bool And(bool route, bool adapter, bool? policy) =>
+        route && adapter && (policy ?? true);
+}
 
 public static class LlmCapabilitiesCatalog
 {

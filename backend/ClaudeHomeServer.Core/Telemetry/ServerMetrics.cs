@@ -281,8 +281,9 @@ public static class ServerMetrics
     /// Закрытый набор исходов уточнения в идущий ход — значения тега <c>outcome</c> счётчика
     /// <see cref="MidTurnSteers"/> (разрез 19ca5ac6 п. 9). Enum и есть граница: ни вызывающий,
     /// ни тест не могут привнести лишнего; вызывающие держат ровно свои исходы
-    /// (TurnIntake — accepted/fallback_queue, FallbackLlmSessionAdapter —
-    /// replayed/restored/lost/cancelled; cancelled — «Стоп» человека, W5-BLOCKERS п.3).
+    /// (TurnIntake — accepted/fallback_queue/unconfirmed, FallbackLlmSessionAdapter —
+    /// replayed/restored/lost/cancelled; cancelled — «Стоп» человека, W5-BLOCKERS п.3;
+    /// unconfirmed — неподтверждённый исход приёма, C-D-H4B-3 ревью b2af50ef п.3).
     /// </summary>
     public enum MidTurnSteerOutcome
     {
@@ -298,6 +299,10 @@ public static class ServerMetrics
         Lost,
         /// <summary>«Стоп» человека: недоказанное на момент прерывания. Отдельно от Lost — отказа восстановления не было.</summary>
         Cancelled,
+        /// <summary>Исход постановки не доказан (сверка не доказывает ни сторону): ноль авто-повторов,
+        /// текст в очередь не ставится. Отдельно от FallbackQueue — прежней очереди у попытки нет.
+        /// C-D-H4B-3 (ревью b2af50ef п.3).</summary>
+        Unconfirmed,
     }
 
     /// <summary>
@@ -314,6 +319,7 @@ public static class ServerMetrics
             MidTurnSteerOutcome.Restored => "restored",
             MidTurnSteerOutcome.Lost => "lost",
             MidTurnSteerOutcome.Cancelled => "cancelled",
+            MidTurnSteerOutcome.Unconfirmed => "unconfirmed",
             _ => throw new ArgumentOutOfRangeException(nameof(outcome), outcome, null),
         };
         MidTurnSteers.Add(1, new KeyValuePair<string, object?>("outcome", tag));

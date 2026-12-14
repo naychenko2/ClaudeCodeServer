@@ -1,0 +1,91 @@
+2248928 connect(13, {sa_family=AF_INET, sin_port=htons(33385), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2248928 sendto(13, "GET /api/location?location%5Bdirectory%5D=%2Ftmp%2Fh6m-audit-oc.7fGc%2Fwork HTTP/1.1\r\nAuthorization: Basic <stub-redacted>"..., 324, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 324
+2248821 sendto(11, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 187\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:07 GMT\r\nConnection: keep-alive"..., 374, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 374
+2248928 sendto(13, "POST /api/session HTTP/1.1\r\nAuthorization: Basic <stub-redacted>\r\nContent-Type: application/json\r\nConne"..., 374, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 374
+2248821 sendto(11, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 299\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:07 GMT\r\nConnection: keep-alive"..., 486, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 486
+2248928 sendto(13, "GET /api/event HTTP/1.1\r\nAuthorization: Basic <stub-redacted>\r\nConnection: keep-alive\r\nUser-Agent: open"..., 263, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 263
+2248821 sendto(11, "HTTP/1.1 200 OK\r\ncache-control: no-cache, no-transform\r\nx-accel-buffering: no\r\nx-content-type-options: nosniff\r\ncontent-type: text/event-stream\r\nvary: Origin\r\nD"..., 409, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 409
+2248821 sendto(11, "d\r\n: heartbeat\n\n\r\n", 18, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 18
+2248928 connect(14, {sa_family=AF_INET, sin_port=htons(33385), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2248928 sendto(14, "POST /api/session/ses_d8ccc7320ffeDSe1aoBEsdsi52/prompt HTTP/1.1\r\nAuthorization: Basic <stub-redacted>\r"..., 566, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 566
+2249061 connect(15, {sa_family=AF_INET, sin_port=htons(1234), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2249061 connect(15, {sa_family=AF_INET, sin_port=htons(11434), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2249061 connect(15, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2248821 sendto(12, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 322\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:08 GMT\r\nConnection: keep-alive"..., 509, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 509
+2248928 sendto(14, "GET /api/session/ses_d8ccc7320ffeDSe1aoBEsdsi52/permission HTTP/1.1\r\nAuthorization: Basic <stub-redacted>"..., 307, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 307
+2248928 connect(15, {sa_family=AF_INET, sin_port=htons(33385), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2248928 connect(16, {sa_family=AF_INET, sin_port=htons(33385), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2248928 sendto(15, "GET /api/session/ses_d8ccc7320ffeDSe1aoBEsdsi52/form HTTP/1.1\r\nAuthorization: Basic <stub-redacted>\r\nCo"..., 301, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 301
+2248928 sendto(16, "GET /api/form?location%5Bdirectory%5D=%2Ftmp%2Fh6m-audit-oc.7fGc%2Fwork HTTP/1.1\r\nAuthorization: Basic <stub-redacted>"..., 320, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 320
+2249061 connect(15, {sa_family=AF_INET, sin_port=htons(18022), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2249061 sendto(15, "POST /v1/messages HTTP/1.1\r\nContent-Type: application/json\r\nUser-Agent: opencode/latest/2.5.1/cli\r\nanthropic-beta: interleaved-thinking-2025-05-14\r\nanthropic-ve"..., 3101, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 3101
+2248821 sendto(11, "868\r\ndata: {\"id\":\"evt_273338f96001o97ZstVGiZ5ELe\",\"created\":1797229088663,\"type\":\"integration.updated\",\"location\":{\"directory\":\"/tmp/h6m-audit-oc.7fGc/work\"},\"d"..., 2159, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0 <unfinished ...>
+2249061 connect(16, {sa_family=AF_INET, sin_port=htons(18022), sin_addr=inet_addr("127.0.0.1")}, 16 <unfinished ...>
+2248821 <... sendto resumed>)           = 2159
+2249061 <... connect resumed>)          = -1 EINPROGRESS (Operation now in progress)
+2249061 sendto(16, "POST /v1/messages HTTP/1.1\r\nContent-Type: application/json\r\nUser-Agent: opencode/latest/2.5.1/cli\r\nanthropic-beta: interleaved-thinking-2025-05-14\r\nanthropic-ve"..., 21102, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 21102
+2248821 sendto(12, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:08 GMT\r\nConnection: keep-alive\r"..., 197, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 197
+2248821 sendto(17, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:08 GMT\r\nConnection: keep-alive\r"..., 197, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 197
+2248821 sendto(18, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 66\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:08 GMT\r\nConnection: keep-alive\r"..., 252, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 252
+2248928 sendto(14, "POST /api/experimental/session/ses_d8ccc7320ffeDSe1aoBEsdsi52/wait HTTP/1.1\r\nAuthorization: Basic <stub-redacted>"..., 334, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 334
+2248821 sendto(11, "4ef\r\ndata: {\"id\":\"evt_2733390030016Z2MTIBIj4a2BB\",\"created\":1797229088771,\"type\":\"session.execution.started\",\"data\":{\"sessionID\":\"ses_d8ccc7320ffeDSe1aoBEsdsi52"..., 1270, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 1270
+2248821 sendto(11, "6ef\r\ndata: {\"id\":\"evt_273339508001EZvyKXN9t4hJ3x\",\"created\":1797229090056,\"type\":\"session.step.started\",\"location\":{\"directory\":\"/tmp/h6m-audit-oc.7fGc/work\"},\""..., 1782, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 1782
+2248821 sendto(11, "3a1\r\ndata: {\"id\":\"evt_2733396a000123XOJW7kfPFO1J\",\"created\":1797229090465,\"type\":\"session.tool.input.ended\",\"location\":{\"directory\":\"/tmp/h6m-audit-oc.7fGc/work"..., 936, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 936
+2248821 sendto(11, "159\r\ndata: {\"id\":\"evt_2733396b9001P9TLJbrOe1b7h6\",\"created\":1797229090489,\"type\":\"session.step.streamed\",\"location\":{\"directory\":\"/tmp/h6m-audit-oc.7fGc/work\"},"..., 352, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 352
+2249061 sendto(15, "POST /v1/messages HTTP/1.1\r\nContent-Type: application/json\r\nUser-Agent: opencode/latest/2.5.1/cli\r\nanthropic-beta: interleaved-thinking-2025-05-14\r\nanthropic-ve"..., 21466, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0 <unfinished ...>
+2248821 sendto(11, "4f2\r\ndata: {\"id\":\"evt_2733396c40017rSNBx8LbnGbqQ\",\"created\":1797229090500,\"type\":\"session.tool.success\",\"location\":{\"directory\":\"/tmp/h6m-audit-oc.7fGc/work\"},\""..., 1273, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0 <unfinished ...>
+2249061 <... sendto resumed>)           = 21466
+2248821 <... sendto resumed>)           = 1273
+2248821 sendto(11, "479\r\ndata: {\"id\":\"evt_27333980f001V14pRNYYE5c04a\",\"created\":1797229090831,\"type\":\"session.step.started\",\"location\":{\"directory\":\"/tmp/h6m-audit-oc.7fGc/work\"},\""..., 1152, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 1152
+2248821 sendto(11, "2a5\r\ndata: {\"id\":\"evt_273339864001nUs60P6eeEURZE\",\"created\":1797229090916,\"type\":\"session.text.delta\",\"location\":{\"directory\":\"/tmp/h6m-audit-oc.7fGc/work\"},\"da"..., 684, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 684
+2248821 sendto(12, "HTTP/1.1 204 No Content\r\nvary: Origin\r\nDate: Mon, 14 Dec 2026 06:18:10 GMT\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\n", 125, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 125
+2248928 sendto(14, "GET /api/session/ses_d8ccc7320ffeDSe1aoBEsdsi52/message?limit=200&order=desc HTTP/1.1\r\nAuthorization: Basic <stub-redacted>"..., 325, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 325
+2248821 sendto(11, "513\r\ndata: {\"id\":\"evt_273339870001gEoJz366CHV0rM\",\"created\":1797229090928,\"type\":\"session.step.streamed\",\"location\":{\"directory\":\"/tmp/h6m-audit-oc.7fGc/work\"},"..., 1306, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 1306
+2248821 sendto(12, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 881\r\nvary: Origin, Accept-Encoding\r\ncontent-encoding: br\r\nDate: Mon, 14 Dec 2026 06:18:10 GMT\r\n"..., 1090, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 1090
+2248928 sendto(14, "GET /api/experimental/job?sessionID=ses_d8ccc7320ffeDSe1aoBEsdsi52&descendants=true HTTP/1.1\r\nAuthorization: Basic <stub-redacted>"..., 332, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 332
+2248821 sendto(12, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:10 GMT\r\nConnection: keep-alive\r"..., 197, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 197
+2248928 sendto(14, "GET /api/session/ses_d8ccc7320ffeDSe1aoBEsdsi52/inbox HTTP/1.1\r\nAuthorization: Basic <stub-redacted>\r\nC"..., 302, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 302
+2248821 sendto(12, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:10 GMT\r\nConnection: keep-alive\r"..., 197, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 197
+2248928 sendto(14, "GET /api/session/active HTTP/1.1\r\nAuthorization: Basic <stub-redacted>\r\nConnection: keep-alive\r\nUser-Ag"..., 272, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 272
+2248821 sendto(12, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nvary: Origin, Accept-Encoding\r\nDate: Mon, 14 Dec 2026 06:18:10 GMT\r\nConnection: keep-alive\r"..., 197, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 197
+2248821 --- SIGTERM {si_signo=SIGTERM, si_code=SI_USER, si_pid=2248790, si_uid=1000} ---
+2249061 +++ exited with 143 +++
+2248842 +++ exited with 143 +++
+2248840 +++ exited with 143 +++
+2248839 +++ exited with 143 +++
+2248838 +++ exited with 143 +++
+2248837 +++ exited with 143 +++
+2248836 +++ exited with 143 +++
+2248835 +++ exited with 143 +++
+2248834 +++ exited with 143 +++
+2248833 +++ exited with 143 +++
+2248832 +++ exited with 143 +++
+2248831 +++ exited with 143 +++
+2248830 +++ exited with 143 +++
+2248829 +++ exited with 143 +++
+2248828 +++ exited with 143 +++
+2248827 +++ exited with 143 +++
+2248825 +++ exited with 143 +++
+2248824 +++ exited with 143 +++
+2248823 +++ exited with 143 +++
+2248821 +++ exited with 143 +++
+2248790 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2248821, si_uid=1000, si_status=143, si_utime=368 /* 3.68 s */, si_stime=137 /* 1.37 s */} ---
+2248928 +++ exited with 0 +++
+2248896 +++ exited with 0 +++
+2248895 +++ exited with 0 +++
+2248894 +++ exited with 0 +++
+2248893 +++ exited with 0 +++
+2248892 +++ exited with 0 +++
+2248891 +++ exited with 0 +++
+2248890 +++ exited with 0 +++
+2248817 +++ exited with 0 +++
+2248812 +++ exited with 0 +++
+2248806 +++ exited with 0 +++
+2248799 +++ exited with 0 +++
+2248795 +++ exited with 0 +++
+2248793 +++ exited with 0 +++
+2248792 +++ exited with 0 +++
+2248791 +++ exited with 0 +++
+2248790 +++ exited with 0 +++
+2248789 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2248790, si_uid=1000, si_status=0, si_utime=28 /* 0.28 s */, si_stime=23 /* 0.23 s */} ---
+2248789 +++ exited with 0 +++

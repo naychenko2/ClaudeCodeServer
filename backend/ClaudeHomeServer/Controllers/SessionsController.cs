@@ -149,7 +149,7 @@ public class SessionsController(SessionManager sessions, ProjectManager projects
             // в котором чат был бы общим, отсутствует по построению
             var session = await sessions.CreateAsync(projectId, mode, req.ResumeSessionId, req.Name,
                 req.Model, req.AgentName, req.Effort, personaId: personaId, createdByUserId: UserId,
-                privateToUserId: req.Private ? UserId : null);
+                privateToUserId: req.Private ? UserId : null, harnessKey: req.HarnessKey);
             return CreatedAtAction(nameof(GetAll), new { projectId }, session);
         }
         catch (KeyNotFoundException ex) { return NotFound(new { error = ex.Message }); }
@@ -476,7 +476,10 @@ public class SessionsController(SessionManager sessions, ProjectManager projects
 // (либо resumeSessionId — продолжение существующего разговора).
 // Private (W4-B1a) — создать чат приватным сразу (виден только вызывающему); принимается только
 // общим проектом, иначе 409 not_shared_project. По умолчанию false — поведение прежнего запроса не изменилось.
-public record CreateSessionRequest(string Mode = "acceptEdits", string? ResumeSessionId = null, string? Name = null, string? Model = null, string? AgentName = null, string? Effort = null, string? PersonaId = null, bool Private = false);
+// HarnessKey (H5B) — ось движка, отделённая от оси модели (Model): см. комментарий
+// CreateChatRequest (ChatsController.cs). Допуск пилотного ключа — до создания сессии
+// (ChatCreation → SessionStore.AdmitHarness), отказ — 400 в catch ниже.
+public record CreateSessionRequest(string Mode = "acceptEdits", string? ResumeSessionId = null, string? Name = null, string? Model = null, string? AgentName = null, string? Effort = null, string? PersonaId = null, bool Private = false, string? HarnessKey = null);
 
 // Запись контекста чата на вход PUT (Type/Id/Title — см. SessionContextEntry; Title
 // необязателен — подпись со стороны добавившего, сервер только тримит).

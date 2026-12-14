@@ -1,3 +1,4 @@
+using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Http;
 using Microsoft.Extensions.Logging;
@@ -143,6 +144,25 @@ public sealed class LlmSubsystem : IAppSubsystem
     // TurnProcessHost (:255-276). Без них SessionManager не активируется. Панель «Компоненты»
     // показывает её группой ядра, без тумблера.
     public bool CanDisable => false;
+
+    // Фабрика пилота qwen-code (D-H5B-2, ремонт блокера C-H5B-1): тело прод-регистрации
+    // реестра, вынесенное из лямбды ради проверяемости тестами вертикали. Маршрут хода —
+    // шлюз; запуск — из среды чата (LauncherProcessSpawner внутри WithGateway). ЭФФЕКТИВНАЯ
+    // модель маршрута (HarnessRouteFacts.Model — резолв назначения владельца хода) подаётся
+    // адаптеру: контракт H2C обещает адаптеру именно её, а не «модель сервера по
+    // умолчанию» — при session.Model=null и модели из назначения ход ранее падал в
+    // «Модель не задана» (блокер C-H5B-1). Нет шлюза — явный отказ ДО создания адаптера
+    // (fail-closed: прямого адреса к провайдеру у пилота нет).
+    internal static Qwen.QwenSession CreateQwenPilot(Session session, LlmSessionContext context,
+        HarnessRouteFacts route, Gateway.ServerTurnGateway? gateway, IConfiguration? config)
+    {
+        if (gateway is null)
+            throw new HarnessNotAvailableException(
+                "Харнесс «qwen-code» недоступен: шлюз хода (ServerTurnGateway) не "
+                + "зарегистрирован — маршрут через /gw собрать нельзя.");
+        var profileBaseDir = config?["Harnesses:Qwen:ProfileDir"];
+        return Qwen.QwenSession.WithGateway(session, context, gateway, profileBaseDir, route.Model);
+    }
 
     public void Register(IServiceCollection services, IConfiguration config)
     {
@@ -527,6 +547,40 @@ public sealed class LlmSubsystem : IAppSubsystem
         services.AddSingleton<ClaudeHomeServer.Services.Execution.IDeviceTurnGateway, Gateway.DeviceTurnGateway>();
         // Серверный ход провайдера с NormalizeToolInputArrays — тоже через шлюз (ADR-016 §2)
         services.AddSingleton<Gateway.ServerTurnGateway>();
+
+        // === Пилотные харнессы (фича «Сменные харнессы CCS», шаг H5B) ===
+        // Прод-гейт доступности: флаг alternate-harnesses (per-user override) по владельцу
+        // хода. Фабрика адаптеров и стор чатов читают ОДИН И ТОТ ЖЕ источник (IFeatureFlagGate,
+        // FeatureFlagGateAdapter в DI Main-проекта): отзыв флага блокирует и создание, и запуск.
+        services.AddSingleton<IHarnessGate, FeatureFlagHarnessGate>();
+
+        // Реестр пилотных адаптеров: оба пилота маршрутизируют ходы ТОЛЬКО через шлюз /gw
+        // (ServerTurnGateway — та же четвёрка Start/End/IsAlive/CurrentRoute, что у эталона),
+        // запуск — только через среду чата (context.Launcher; изоляция — H2E RefuseLaunch).
+        // Пригодные реализации подключены здесь; недоступные (нет шлюза, нет среды) получают
+        // явный отказ в FactoryRoute — незаметной подмены Claude нет. Доступность по-прежнему
+        // решает флаг (выключен по умолчанию): реестр «подключён», но при OFF — явный отказ.
+        services.AddSingleton(sp =>
+        {
+            var registry = new HarnessRegistry();
+            var gateway = sp.GetService<Gateway.ServerTurnGateway>();
+            var config = sp.GetService<IConfiguration>();
+            registry.Register(HarnessContract.QwenCode,
+                (session, context, route) => CreateQwenPilot(session, context, route, gateway, config));
+            registry.Register(HarnessContract.OpenCodeV2, (session, context, route) =>
+            {
+                // opencode-v2 (H4A/H4B): изолированный сервер `opencode serve` на область чата.
+                // Эффективная модель маршрута подаётся фактами (route.Model): пустая модель —
+                // отказ запуска (умолчание сервера пилоту не выдаётся — тихая подмена маршрута).
+                var executable = config?["Harnesses:OpenCode:Executable"];
+                var apiBaseUrl = config?["Harnesses:OpenCode:ApiBaseUrl"];
+                return new OpenCode.OpenCodeSession(session, context, gateway,
+                    executable: string.IsNullOrWhiteSpace(executable) ? OpenCode.OpenCodeSession.DefaultExecutable : executable,
+                    apiBaseUrlOverride: apiBaseUrl,
+                    resolvedModel: route.Model);
+            });
+            return registry;
+        });
         services.AddHttpClient(Gateway.LlmGatewayEndpoints.HttpClientName, c => c.Timeout = Timeout.InfiniteTimeSpan);
         // OCR страницы локальной Qwen (фича «руки без UIA», этап A, шаг A1): картинка → текст.
         // Именованный HttpClient без таймаута: таймаут страницы держит сам сервис (CTS под PageTimeoutSec).

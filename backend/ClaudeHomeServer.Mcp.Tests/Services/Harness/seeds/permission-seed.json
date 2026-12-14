@@ -1,0 +1,12 @@
+{
+  "snapshot": "permission-seed",
+  "kind": "synthetic-repo",
+  "seed": 6008,
+  "network": "none",
+  "containsSecrets": false,
+  "deterministic": true,
+  "entries": [
+    { "path": "src/gateway/turn-token.ts", "template": "repo-file" },
+    { "path": "permission-script.json", "template": "permission-script" }
+  ]
+}

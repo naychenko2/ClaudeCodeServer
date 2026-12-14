@@ -1,0 +1,12 @@
+{
+  "snapshot": "knowledge-seed",
+  "kind": "synthetic-knowledge",
+  "seed": 6006,
+  "network": "none",
+  "containsSecrets": false,
+  "deterministic": true,
+  "entries": [
+    { "path": "knowledge/doc-turn-token.md", "template": "knowledge-doc" },
+    { "path": "knowledge/doc-harness.md", "template": "knowledge-doc" }
+  ]
+}

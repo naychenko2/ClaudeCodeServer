@@ -104,6 +104,10 @@ import { isGlobalPersona, isProjectTeam } from '../lib/personaZone';
 import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
 import { noteCompanionSwitchIn } from '../hooks/useSession';
 import { createChatWithContextPersona, type ProjectChatContext } from '../lib/defaultPersona';
+// Выбор движка при создании (H5F): область черновика владелец/проект, single-flight и
+// сверка позднего ответа; контрол — components/chat/HarnessPicker
+import { harnessScopeKey, isHarnessScopeCurrent, pickHarnessRequestKey, singleFlightCreate } from '../lib/harnessChoice';
+import { HarnessPicker } from '../components/chat/HarnessPicker';
 import { chatToRestore, createLatestGuard, encodePendingChat, parsePendingChat } from '../lib/pendingProjectChat';
 import { afterChatSwitcherClosed } from '../features/home/chatSwitcherHistory';
 import { ProjectPersonasPanel, ProjectPersonaPane } from '../features/personas/ProjectPersonasPanel';
@@ -2799,16 +2803,31 @@ const windowWidth = useWindowWidth();
   // в сайдбаре) — авто-создание при заходе убрано. Открываем созданный чат сразу;
   // SessionList подхватит его в список через activeSession.
   const [creatingSession, setCreatingSession] = useState(false);
+  // Реф текущего проекта (H5F, ChoiceRace): поздний ответ создания после переключения
+  // на другой проект не должен открывать чат чужого проекта
+  const projectIdRef = useRef(project.id);
+  projectIdRef.current = project.id;
   const handleCreateSession = useCallback(async () => {
     if (creatingSession) return;
     setCreatingSession(true);
+    // Область черновика выбора движка (H5F): владелец/проект. Двойной клик — один запрос
+    const scopeKey = harnessScopeKey(project.id);
     try {
       // Чат создаётся от лица дефолт-персоны проекта; ownerId и myRole обязательны: без них
-      // участник общего проекта молча получил бы личный чат вне проекта (W3-F2a, W4-FB1)
-      const s = await createChatWithContextPersona(
-        projectChatContextFor(project, projectDefaultIdRef.current));
+      // участник общего проекта молча получил бы личный чат вне проекта (W3-F2a, W4-FB1).
+      // Движок (H5F) — ось отдельно от модели: выбранный черновик, только при включённом
+      // флаге 'alternate-harnesses' (иначе ключа в opts нет — форма вызова прежняя)
+      const harnessKey = pickHarnessRequestKey(project.id);
+      const s = await singleFlightCreate(scopeKey, () =>
+        createChatWithContextPersona(
+          projectChatContextFor(project, projectDefaultIdRef.current),
+          harnessKey ? { harnessKey } : {}));
+      // Сверка черновика на ответ: после старта создания в другой области (проект) —
+      // чат не открываем. Сбой при этом не теряем: catch ниже покажет текст отказа
+      if (!isHarnessScopeCurrent(scopeKey) || projectIdRef.current !== project.id) return;
       handleSelectSession(s);
     } catch (e) {
+      // Отказ (в т.ч. «пилот не допущен» от сервера) — тост с текстом; выбор не теряется
       showToast('Чат', e instanceof Error ? e.message : 'Не удалось создать чат');
     } finally {
       setCreatingSession(false);
@@ -3513,6 +3532,9 @@ const windowWidth = useWindowWidth();
         >
           Новый чат
         </Button>
+        {/* Выбор движка (H5F): отдельная ось от модели, под кнопкой создания этого
+            проекта. Без флага 'alternate-harnesses' контрола нет (компонент — null) */}
+        <HarnessPicker projectId={project.id} />
       </div>
     </div>
   );

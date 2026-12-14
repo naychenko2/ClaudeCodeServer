@@ -1,0 +1,12 @@
+{
+  "snapshot": "persona-limited",
+  "kind": "synthetic-persona",
+  "seed": 6009,
+  "network": "none",
+  "containsSecrets": false,
+  "deterministic": true,
+  "entries": [
+    { "path": "personas/reader.json", "template": "persona" },
+    { "path": "notes/seed.md", "template": "note" }
+  ]
+}

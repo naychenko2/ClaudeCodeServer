@@ -24,7 +24,12 @@ public static class CoordinatorWriteGuard
 {
     // Инструменты shell, которыми можно обойти запрет Edit/Write (проверено вживую:
     // claude CLI на Windows вызывает то Bash, то PowerShell для одной и той же просьбы).
-    private static readonly string[] ShellTools = ["Bash", "PowerShell"];
+    // run_shell_command — shell-инструмент пилота qwen-code (H3B): жёсткие ветви H2E
+    // (гард координатора здесь и wiki-backstop в HarnessLaunchPolicy) обязаны знать его
+    // имя — без него мост прав H5B пустит записывающий shell пилота мимо deny
+    // (D-H3B BLOCKER 4, вердикт C-H3B). Связь с H5B: до моста запросы пилота в цепочку
+    // H2E не поступают (фабрика к пилоту не подключена), ветвь работает на них вперёд.
+    private static readonly string[] ShellTools = ["Bash", "PowerShell", "run_shell_command"];
 
     public static bool IsShellTool(string toolName) =>
         Array.Exists(ShellTools, t => string.Equals(t, toolName, StringComparison.OrdinalIgnoreCase));

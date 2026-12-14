@@ -121,7 +121,15 @@ public sealed class SessionCoreTestHost : IDisposable
         services.AddSingleton<ILlmSessionAdapterFactory>(sp => new LlmSessionAdapterFactory(
             sp.GetRequiredService<IConfiguration>(), new AgentPromptSourceAdapter(new SkillsService()),
             new WorkspaceDatasetLookup(sp.GetRequiredService<WorkspaceKnowledgeStore>()),
-            sp.GetRequiredService<LlmProviderRegistry>(), sp.GetRequiredService<ClaudeSubscriptionPool>()));
+            sp.GetRequiredService<LlmProviderRegistry>(), sp.GetRequiredService<ClaudeSubscriptionPool>(),
+            // H2E/H5B: гейт доступности харнессов — зеркало рубильника стора (SessionStore.HarnessGate),
+            // тот же источник, что читает допуск запуска (TurnLaunchContextFactory.Compose) и прод-гейт
+            // фабрики (FeatureFlagHarnessGate). Рубильник тест заводит на сторе (HarnessIdentityTests).
+            harnessGate: new StoreMirrorGate(() => sp.GetRequiredService<SessionStore>()),
+            // Реестр пилотных адаптеров тестового хоста — двойник на каждый пилотный ключ (в проде
+            // с H5B зарегистрированы настоящие QwenSession/OpenCodeSession; тестовому хосту двойник
+            // нужен, чтобы создание пилотного чата с включённым флагом не умирало на гейте реестра).
+            harnesses: TestHarnessRegistry()));
         services.AddSingleton(sp => new FalCostService(new Mock<IHttpClientFactory>().Object,
             sp.GetRequiredService<IConfiguration>()));
         services.AddSingleton(sp => new UsageService(sp.GetRequiredService<IConfiguration>()));
@@ -184,6 +192,63 @@ public sealed class SessionCoreTestHost : IDisposable
     private sealed class NoTaskLookup : ITaskLookup
     {
         public TaskItem? GetById(string id) => null;
+    }
+
+    // H2E: реестр пилотных адаптеров тестового хоста — двойник на каждый пилотный ключ.
+    // Создание экземпляра — не запуск: StartAsync не поднимает процесс, ключ совпадает
+    // с реестром (FactoryRoute сверяет adapter.HarnessKey с ключом маршрута).
+    private static HarnessRegistry TestHarnessRegistry()
+    {
+        var registry = new HarnessRegistry();
+        registry.Register(HarnessContract.QwenCode, (s, _, _) => new TestPilotDouble(s, HarnessContract.QwenCode));
+        registry.Register(HarnessContract.OpenCodeV2, (s, _, _) => new TestPilotDouble(s, HarnessContract.OpenCodeV2));
+        return registry;
+    }
+
+    // Зеркало рубильника стора под IHarnessGate (H5B-контракт шва: владелец + ключ):
+    // тест заводит флаг на сторе (SessionStore.HarnessGate), фабрика читает его же.
+    private sealed class StoreMirrorGate(Func<SessionStore> store) : IHarnessGate
+    {
+        public bool IsEnabled(string ownerId, string harnessKey) =>
+            store().HarnessGate?.IsEnabled(ownerId, FeatureFlagKeys.AlternateHarnesses) == true;
+    }
+
+    // Двойник пилотного движка: потолок возможностей — каталог Claude с выключенным
+    // mid-turn input (такого транспорта у пилотов пока нет — он будет у H3A/H4A).
+    private sealed class TestPilotDouble(Session session, string harnessKey) : ILlmSessionAdapter
+    {
+        public Session Info => session;
+        public string HarnessKey => harnessKey;
+        public LlmCapabilities Capabilities => LlmCapabilitiesCatalog.Claude with
+        {
+            HarnessKey = harnessKey,
+            SupportsMidTurnInput = false,
+        };
+
+        public int CurrentTurnAgentDepth => 0;
+        public bool CurrentTurnSuppressTasksExecute => false;
+        public bool HasLiveTurn => false;
+        public bool HasQueuedTurn => false;
+        public bool OrchestrationActive => false;
+        public bool HasPendingBg => false;
+        public bool HasTrackedBg => false;
+        public bool HasTrackedCommandBg => false;
+        public bool IsContinuationInFlight => false;
+
+        public Task StartAsync() => Task.CompletedTask;
+
+        public Task SendMessageAsync(string text, IReadOnlyList<string>? attachedPaths = null,
+            int agentDepth = 0, bool suppressTasksExecute = false, string? turnModelOverride = null)
+            => Task.CompletedTask;
+
+        public Task CompactAsync() => Task.CompletedTask;
+        public void RespondPermission(string requestId, string behavior) { }
+        public void AnswerQuestion(string toolUseId, string updatedInputJson) { }
+        public void RespondPlan(string requestId, bool approve, string? feedback) { }
+        public bool TrySetPermissionModeLive(ClaudeMode mode) => false;
+        public bool TrySetModelLive(string model) => false;
+        public void Interrupt() { }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     public void Dispose() => _provider.Dispose();

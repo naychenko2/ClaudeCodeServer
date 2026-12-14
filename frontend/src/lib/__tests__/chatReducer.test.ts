@@ -39,6 +39,34 @@ describe('applyServerMessage: session_started', () => {
   });
 });
 
+// --- Факты движка (H5B/H5F, фича «Сменные харнессы CCS») ---
+// session_started/result несут хвостовой optional-контракт HarnessKey/ContractVersion
+// (+Provider у старта): редьюсер передаёт их в элемент ленты прямой тропой, без дефолтов.
+// Плашку фактов в ленте рисует ChatItemView (только не-эталонный ключ) — см. его тест.
+
+describe('applyServerMessage: факты движка (H5F)', () => {
+  it('session_started с фактами пилота → элемент несёт ключ, версию контракта и поставщика', () => {
+    const next = run([{ type: 'session_started', claudeSessionId: 'c1', isResume: false, model: 'qwen3-max', mode: 'default', provider: 'qwen-code', harnessKey: 'qwen-code', contractVersion: '1' }]);
+    expect(next.items[0]).toMatchObject({
+      kind: 'session_started', model: 'qwen3-max',
+      provider: 'qwen-code', harnessKey: 'qwen-code', contractVersion: '1',
+    });
+  });
+
+  it('session_started без фактов (старое событие) — поля undefined, выдуманного дефолта нет', () => {
+    const next = run([{ type: 'session_started', claudeSessionId: 'c1', isResume: false, model: 'm', mode: 'default' }]);
+    const item = next.items[0] as { harnessKey?: unknown; contractVersion?: unknown; provider?: unknown };
+    expect(item.harnessKey).toBeUndefined();
+    expect(item.contractVersion).toBeUndefined();
+    expect(item.provider).toBeUndefined();
+  });
+
+  it('result несёт факты движка хода (по чату/ходу)', () => {
+    const next = run([{ type: 'result', subtype: 'success', durationMs: 1, numTurns: 1, harnessKey: 'opencode-v2', contractVersion: '1' }]);
+    expect(next.items[0]).toMatchObject({ kind: 'result', harnessKey: 'opencode-v2', contractVersion: '1' });
+  });
+});
+
 // --- text_delta / thinking_delta ---
 
 describe('applyServerMessage: дельты текста', () => {

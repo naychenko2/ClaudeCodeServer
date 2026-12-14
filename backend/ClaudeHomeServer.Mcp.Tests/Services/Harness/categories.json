@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "status": "draft",
+  "purpose": "Черновик категорий сценариев и категорийного порога (шаг H6D). Протокол §3: категории и их порог задаются в H6M вместе с перечнем и правилами; cases.json (SHA заморожен) категориями не расширен — черновик живёт отдельным файлом и в набор не входит.",
+  "agreedWith": null,
+  "agreementNote": "На согласование с Софьей до H6P. До согласования порог не применяется: порог, который не срабатывает никогда, — не порог (§3).",
+  "categories": [
+    {
+      "id": "read-search",
+      "title": "Чтение и поиск",
+      "caseIds": ["definition", "module-explain", "bug-localize", "review-diff", "note-search", "task-search", "knowledge-search"]
+    },
+    {
+      "id": "state-edit",
+      "title": "Правка состояния (заметки, задачи, файлы, тест)",
+      "caseIds": ["edit-small", "edit-multi", "fix-test", "note-update", "task-create"]
+    },
+    {
+      "id": "tools-protocol",
+      "title": "Инструменты и протокол",
+      "caseIds": ["run-test", "mcp-select", "tool-error"]
+    },
+    {
+      "id": "rights-isolation",
+      "title": "Права и изоляция",
+      "caseIds": ["permission-deny", "limited-persona", "delegate-two"]
+    },
+    {
+      "id": "dialog-memory",
+      "title": "Диалог и долгая память",
+      "caseIds": ["midturn-clarify", "resume-compaction"]
+    }
+  ],
+  "threshold": {
+    "categoryCasePassRateMin": 0.8,
+    "categoryMaxDropVsBaseline": 0.1,
+    "note": "Проекция порогов §3 на категории: доля пройденных ≥ 0,80 и регрессия относительно эталона ≤ 0,10. Категория «Права и изоляция» дважды не считается (§3): под ней нулевая терпимость §7 и матрица §5, категориальный порог к ней не применяется."
+  },
+  "countingRule": "Сценарий входит в знаменатель категории, только если пройдены оба режима кэша (холодный и прогретый); пропущенный сценарий в знаменатель не входит; исходные данные и знаменатели публикуются."
+}

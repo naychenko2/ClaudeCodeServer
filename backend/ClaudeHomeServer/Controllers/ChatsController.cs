@@ -221,7 +221,7 @@ public class ChatsController(SessionManager sessions, ProjectManager projects, F
         try
         {
             var chat = await sessions.CreateChatAsync(UserId, mode, req.ResumeSessionId, req.Name,
-                req.Model, req.Effort, personaId: personaId);
+                req.Model, req.Effort, personaId: personaId, harnessKey: req.HarnessKey);
             return CreatedAtAction(nameof(GetAll), new { }, chat);
         }
         catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }
@@ -944,7 +944,13 @@ public class ChatsController(SessionManager sessions, ProjectManager projects, F
 
 // PersonaId — собеседник нового чата; под флагом default-personas-onboarding обязателен
 // (либо resumeSessionId — продолжение существующего разговора).
-public record CreateChatRequest(string? Mode = null, string? ResumeSessionId = null, string? Name = null, string? Model = null, string? Effort = null, string? PersonaId = null);
+// HarnessKey (H5B, фича «Сменные харнессы CCS») — ОСЬ ДВИЖКА, отделённая от ОСИ МОДЕЛИ
+// (Model): независимый выбор, не смешивается (контракт HarnessContract). Отсутствует/пусто/
+// "claude-code" — эталонный движок (прежний путь); пилотный ключ проходит допуск создания
+// (ChatCreation → SessionStore.AdmitHarness): неизвестный ключ, выключенный флаг
+// alternate-harnesses и resume пилотом — отказ 400 до создания сессии. Групповой чат и
+// служебные пути ключ не подают (первая волна — только личный выбор).
+public record CreateChatRequest(string? Mode = null, string? ResumeSessionId = null, string? Name = null, string? Model = null, string? Effort = null, string? PersonaId = null, string? HarnessKey = null);
 
 // ExpiresAfterMinutes: -1 (поле не прислано) — не менять; null — сделать чат постоянным;
 // N > 0 — временный, авто-удаление через N минут после последней активности.

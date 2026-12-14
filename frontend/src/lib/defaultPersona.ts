@@ -203,9 +203,17 @@ export class OnboardingRequiredError extends Error {
 // opts.private (W4-FB1): приватный чат общего проекта (контракт W4-B1a/W4-B1b). Флаг
 // доходит до тела запроса в обеих проектных ветках; чат вне проекта его не получает —
 // там приватности нет. Без флага тела запросов прежние.
+// opts.harnessKey (H5F, фича «Сменные харнессы CCS»): ЗАКРЕПЛЁННЫЙ при создании движок —
+// ось, отделённая от модели (контракт H5B). Ключ доходит до тела запроса во ВСЕХ ветках
+// хелпера (персона, проектные сессии, чаты вне проекта). Кто ключает — вызывающий:
+// pickHarnessRequestKey (lib/harnessChoice) вернёт ключ только при включённом флаге
+// alternate-harnesses, иначе null — и тела запросов прежние. Прочие быстрые входы
+// (QuickActions, RecentSessions, онбординг, AI startChat, «Зафиксировать через чат»)
+// ключ не подают и сохраняют эталонный claude-code. Групповой чат и служебные создания
+// (createGroup, taskExecution) идут отдельными API и сюда не зовут.
 export async function createChatWithContextPersona(
   project?: ProjectChatContext | Project | null,
-  opts?: { mode?: string; name?: string; private?: boolean },
+  opts?: { mode?: string; name?: string; private?: boolean; harnessKey?: string | null },
 ): Promise<Session> {
   // Полный Project нормализуем в контекст: его ownerId всё ещё необязателен (старые
   // данные) — отсутствующий становится null, резолвер читает это как «проект без владельца».
@@ -220,12 +228,14 @@ export async function createChatWithContextPersona(
       name: opts?.name,
       projectId: project?.id,
       ...(opts?.private ? { private: true } : {}),
+      // Ось движка (H5F) — в теле, отдельным полем от модели; без ключа поля нет
+      ...(opts?.harnessKey ? { harnessKey: opts.harnessKey } : {}),
     });
   }
   try {
     return project
-      ? await api.sessions.create(project.id, opts?.mode, undefined, opts?.name, undefined, undefined, undefined, opts?.private)
-      : await api.chats.create(opts?.mode, undefined, opts?.name);
+      ? await api.sessions.create(project.id, opts?.mode, undefined, opts?.name, undefined, undefined, undefined, opts?.private, opts?.harnessKey ?? undefined)
+      : await api.chats.create(opts?.mode, undefined, opts?.name, undefined, undefined, opts?.harnessKey ?? undefined);
   } catch (e) {
     const err = e as Error & { status?: number; body?: { code?: string; error?: string } };
     if (err.status === 400) {

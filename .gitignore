@@ -5,6 +5,8 @@ tools/**/bin/
 tools/**/obj/
 client/**/bin/
 client/**/obj/
+scripts/**/bin/
+scripts/**/obj/
 *.user
 .vs/
 data/
@@ -94,6 +96,8 @@ Thumbs.db
 # без него RoleAvatar уходит в фолбэк с глифом
 !frontend/src/assets/specialties/*.jpg
 *.log
+# Фикстуры аудита трассы — реальные строки strace 6.8, читаются тестами (D8-H6E)
+!backend/ClaudeHomeServer.Tests/Fixtures/Harness/*.log
 onlyoffice/local.json
 
 .omc/

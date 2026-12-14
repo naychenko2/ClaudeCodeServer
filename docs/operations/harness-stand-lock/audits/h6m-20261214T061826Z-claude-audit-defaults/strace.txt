@@ -1,0 +1,53 @@
+2260432 connect(9, {sa_family=AF_INET, sin_port=htons(18022), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2260432 sendto(9, "HEAD /api/hello HTTP/1.1\r\nConnection: keep-alive\r\nUser-Agent: Bun/1.4.6\r\nAccept: */*\r\nHost: 127.0.0.1:18022\r\nAccept-Encoding: gzip, deflate, br, zstd\r\n\r\n", 153, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 153
+2260441 sendto(11, [{nlmsg_len=20, nlmsg_type=RTM_GETADDR, nlmsg_flags=NLM_F_REQUEST|NLM_F_DUMP, nlmsg_seq=1797229105, nlmsg_pid=0}, {ifa_family=AF_UNSPEC, ...}], 20, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 20
+2260441 connect(12, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+2260441 connect(11, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110) = -1 ENOENT (No such file or directory)
+2260441 connect(11, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 0
+2260432 connect(13, {sa_family=AF_INET, sin_port=htons(18022), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2260432 sendto(13, "POST /v1/messages?beta=true HTTP/1.1\r\nAccept: application/json\r\nAuthorization: Bearer <stub-redacted>\r\nContent-Type: application/json\r\nUser-Agent: claude-cli/2.1.345 (exter"..., 49221, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 49221
+2260472 +++ exited with 0 +++
+2260426 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2260472, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2260487 +++ exited with 0 +++
+2260484 +++ exited with 0 +++
+2260475 +++ exited with 0 +++
+2260481 +++ exited with 0 +++
+2260478 +++ exited with 0 +++
+2260485 +++ exited with 0 +++
+2260482 +++ exited with 0 +++
+2260479 +++ exited with 0 +++
+2260486 +++ exited with 0 +++
+2260480 +++ exited with 0 +++
+2260483 +++ exited with 0 +++
+2260477 +++ exited with 0 +++
+2260474 +++ exited with 0 +++
+2260476 +++ exited with 0 +++
+2260473 +++ exited with 0 +++
+2260426 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2260473, si_uid=1000, si_status=0, si_utime=0, si_stime=1 /* 0.01 s */} ---
+2260426 connect(11, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("160.79.104.10")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2260426 sendto(11, "\26\3\1\5\305\1\0\5\301\3\3\1\277\374\375.`=\243\261\220\265\262R\200\310\t\253\373t} iX\371\363\236\23Z\"\324K\321 J\305L\247(\213\273\363c\301Z&\25\0233\211Q0N\252'\303\6\21R\32\231\351\277\2358\207\0$\23\1\23\2\23\3\300/\300+\3000\300,\300'\314\251\314\250\300\t\300\23\300\n\300\24\0\234\0\235\0/\0005\1\0\5T\0\0\0\26\0\24\0\0\21api.anthropic.com\0\27\0\0\377\1\0\1\0\0\n\0\n\0\10\21"..., 1482, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 1482
+2260426 sendto(11, "\24\3\3\0\1\1\27\3\3\0005\"\274\302\302o\240\v\266\245=d\23\263\257F\312\304q\352\241\231c\247\201\246Y\3265\212h;H`\307u-m\377\351\t^\31x|D\v\347$v\214\351\366\0\27\3\3\0\372\246\23g-\35Ju8\2771\235\303\35\200\306\237L\320\256\221\235\254\276\376\230\245\375\2438?CFmt\21\300I\277\271\251\267l\254\334x\263y\372\346Z\"\2170cg\300\303\373\10W\7\305\205\314;\230)\0*\220tS\356\350R\32\262I\346tc)\364\345\255\3537\327\332\243\16"..., 319, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 319
+2260432 sendto(13, "POST /v1/messages?beta=true HTTP/1.1\r\nAccept: application/json\r\nAuthorization: Bearer <stub-redacted>\r\nContent-Type: application/json\r\nUser-Agent: claude-cli/2.1.345 (exter"..., 49505, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 49505
+2260442 sendto(9, [{nlmsg_len=20, nlmsg_type=RTM_GETADDR, nlmsg_flags=NLM_F_REQUEST|NLM_F_DUMP, nlmsg_seq=1797229110, nlmsg_pid=0}, {ifa_family=AF_UNSPEC, ...}], 20, 0, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12) = 20
+2260442 connect(9, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.53")}, 16) = 0
+2260432 connect(9, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("160.79.104.10")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2260432 sendto(9, "\26\3\1\5\337\1\0\5\333\3\3&\356&\364\330{\256\223\217yB\0231\314o\220#%6-\363\225\361X\216\241\n\34\24\373'\253 jU\351C\275\356\324\275\373\227\242\343O\316\327\217\374\302\30\305\26\200\370-\265\206\375\371/\27I\313\0\"\23\1\23\2\23\3\300+\300/\300,\3000\314\251\314\250\300\t\300\23\300\n\300\24\0\234\0\235\0/\0005\1\0\5p\0\0\0\26\0\24\0\0\21api.anthropic.com\0\27\0\0\377\1\0\1\0\0\n\0\n\0\10\21\354\0"..., 1508, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 1508
+2260432 sendto(9, "\24\3\3\0\1\1\27\3\3\0005)\253O\216R\361\3463sFJ\217\271-s@\311f\254\2\252\251W\320\34\255\17\323\6|\3423\272\177\210\331Q\6 \236\326\201X\211{zy\314G\252[\342(\27\3\3@\21\315\346\372\205wV@$Q\203\312\311wM\332\222\360\207\5\337?\253\313\374Q\365z-\5\300\317\2\32\302#\7\221ZA\33\356$j\326\36\246\"o\244\301B\306N\340\242\\\37\240B'z\270\316s\216\273p\276\276\24\34\341\273\233\226\243\220\215\f&\25\254\36\1\332=9\230\371\372\f"..., 27152, MSG_DONTWAIT|MSG_NOSIGNAL, NULL, 0) = 27152
+2260469 +++ exited with 0 +++
+2260468 +++ exited with 0 +++
+2260462 +++ exited with 0 +++
+2260459 +++ exited with 0 +++
+2260442 +++ exited with 0 +++
+2260441 +++ exited with 0 +++
+2260436 +++ exited with 0 +++
+2260435 +++ exited with 0 +++
+2260434 +++ exited with 0 +++
+2260432 +++ exited with 0 +++
+2260431 +++ exited with 0 +++
+2260430 +++ exited with 0 +++
+2260429 +++ exited with 0 +++
+2260428 +++ exited with 0 +++
+2260427 +++ exited with 0 +++
+2260426 +++ exited with 0 +++
+2260425 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2260426, si_uid=1000, si_status=0, si_utime=35 /* 0.35 s */, si_stime=57 /* 0.57 s */} ---
+2260425 +++ exited with 0 +++

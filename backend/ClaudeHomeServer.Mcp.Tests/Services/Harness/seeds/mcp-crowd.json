@@ -1,0 +1,11 @@
+{
+  "snapshot": "mcp-crowd",
+  "kind": "synthetic-mcp",
+  "seed": 6007,
+  "network": "none",
+  "containsSecrets": false,
+  "deterministic": true,
+  "entries": [
+    { "path": "mcp/servers.json", "template": "mcp-servers" }
+  ]
+}

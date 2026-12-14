@@ -161,7 +161,7 @@ public class FeatureFlagServiceTests : IDisposable
 
         FeatureFlagCatalog.All.Select(f => f.Key).Should().BeEquivalentTo(
             ["workspace-destructive", "spheres", "plugins-mvp", "plugins-build-yourself", "shared-projects", "llm-wiki", "child-mode", "mid-turn-steering",
-                FeatureFlagKeys.FeatureWorkflowAutoConfirm]);
+                FeatureFlagKeys.FeatureWorkflowAutoConfirm, FeatureFlagKeys.AlternateHarnesses]);
     }
 
     // Mid-turn steering (разрез 19ca5ac6 п. 8): с 02.12.2026 включён по умолчанию (решение

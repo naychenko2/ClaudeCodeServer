@@ -11,11 +11,15 @@ public readonly record struct TurnDelegationState(int AgentDepth, bool ExecutorS
 // Исход попытки уточнения идущего хода (TrySteerAsync): Unsupported — провайдер/адаптер не
 // умеет уточнение либо транскрипта нет на сервере; Accepted — строка записана в stdin живого
 // прогона; TurnEnded — хода уже нет (result пришёл, stdin закрыт); WriteFailed — запись в
-// stdin сорвалась.
+// stdin сорвалась либо доставка явно отклонена (4xx: действие заведомо не состоялось).
+// Unconfirmed — исход постановки НЕ доказан, и сверка не доказывает ни сторону (сверка
+// недоступна либо сам канал сверки ненадёжен: негативный вердикт — не заключение). Потребитель
+// обязан: ноль авто-повторов и ни одной записи в очередь (риск двойной доставки — постановка
+// могла уже состояться), исход явится отправителю (блокер C-D-H4B).
 // Unsupported — ПЕРВЫЙ член намеренно: default(SteerOutcome) = первый член, а Moq без Setup
 // возвращает именно default — fail-closed обязан держать и в моках (замер 2026-11-28: при
 // Accepted первым мок без Setup отвечал Accepted).
-public enum SteerOutcome { Unsupported, Accepted, TurnEnded, WriteFailed }
+public enum SteerOutcome { Unsupported, Accepted, TurnEnded, WriteFailed, Unconfirmed }
 
 // Fenced-шов уточнения идущего хода: добавка адресована КОНКРЕТНОМУ ходу по его номеру.
 // Нужен там, где у идущего хода нет awaited-ожидателя (доказанный auto-ход исполнителя):
@@ -32,6 +36,39 @@ public interface ITurnFencedSteeringAdapter
     Task<SteerOutcome> TrySteerAsync(string text, string steerId, long expectedTurnSeq);
 }
 
+// Контракт харнесса (фича «Сменные харнессы CCS», шаг H2C; разрез аудита ХАРН-1, принят).
+// Харнесс — движок агентного цикла, исполняющий ход; провайдер (LlmProviderRegistry) — ось
+// «модель × аккаунт». Оси независимы: смена движка не меняет пару/effort/аккаунт, смена
+// провайдера не меняет движок. Ключи — согласование фабрики (LlmSessionAdapterFactory.
+// FactoryRoute), адаптеров и будущего API выбора (H5B): на явно запрошенный неподдерживаемый
+// выбор — отказ, а не незаметная подмена Claude.
+//
+// Согласование (что обязан соблюдать пилотный адаптер, матрица §5 заметки фичи):
+// — Явные отказы: неподдерживаемая операция отвечает Unsupported/no-op (первый член SteerOutcome
+//   — fail-closed и в моках), а не маскируется: очередь следующего хода ≠ уточнение идущего
+//   хода, неизвестная родная сессия ≠ успешное восстановление, отсутствие прав ≠ согласие.
+// — Подтверждение доставки: SteerOutcome.Accepted — только когда строка записана в stdin
+//   живого прогона (fence — ITurnFencedSteeringAdapter); эхо (--replay-user-messages или
+//   аналог) — быстрый сигнал «CLI взялся за строку», а не доказательство доставки (W3-JOURNAL:
+//   доказательство — строка с uuid в точном пути транскрипта).
+// — Штатные ServerMessage: события движка выдаются ТОЛЬКО через LlmSessionContext.OnMessage
+//   (типы ServerMessage); сырые кадры не выходят из реализации, второго журнала расхода нет.
+// — Ответы старой попытки отбрасываются: терминал один на ход/попытку, поздние кадры не
+//   оживляют завершённый ход (корреляция — ClaudeSessionReplayEchoCorrelationTests).
+public static class HarnessContract
+{
+    public const string ClaudeCode = "claude-code";   // эталонный движок и умолчание
+    public const string QwenCode = "qwen-code";       // пилот 1 (H3A/H3B), за выключенным флагом
+    public const string OpenCodeV2 = "opencode-v2";   // пилот 2 (H4A/H4B), за выключенным флагом
+
+    // Версия контракта CCS↔харнесс: инкремент при несовместимом изменении состава событий
+    // и команд (член ContractVersion адаптера отдаёт её наружу — в SessionStarted/паспорт).
+    public const string Version = "1";
+
+    public static bool IsKnown(string? key) =>
+        key is ClaudeCode or QwenCode or OpenCodeV2;
+}
+
 // Адаптер LLM-провайдера для одной сессии. Контракт — калька публичного API ClaudeSession:
 // SessionManager владеет жизненным циклом и статусами, адаптер — только общением с моделью.
 // Все события наружу адаптер шлёт через callback Func<ServerMessage, Task> (LlmSessionContext.OnMessage).
@@ -41,6 +78,23 @@ public interface ILlmSessionAdapter : IAsyncDisposable
 
     // Возможности провайдера — по ним SessionManager и фронт скрывают недоступное
     LlmCapabilities Capabilities { get; }
+
+    // Ключ движка (харнесса) — кто исполняет агентный цикл (HarnessContract). Умолчание —
+    // claude-code: эталонный движок и единственная продуктовая реализация до H3A/H4A
+    // (пилотные адаптеры переопределяют). Фабрика сверяет ключ адаптера с выбранным
+    // (FactoryRoute): несовпадение — отказ, а не тихая подмена.
+    string HarnessKey => HarnessContract.ClaudeCode;
+
+    // Версия контракта CCS↔харнесс (HarnessContract.Version): инкремент при несовместимом
+    // изменении состава событий и команд.
+    string ContractVersion => HarnessContract.Version;
+
+    // Родной ID сессии внутри движка — непрозрачный строковый ключ, привязанный к движку
+    // и чату (в стор его закрепит H2D). Это НЕ id чата CCS, между движками не взаимозаменяем
+    // и НЕ является средством аутентификации. Умолчание: у claude-code родной ID — ровно
+    // Info.ClaudeSessionId (его пишет сам claude CLI); пилоты отдают свой ID своего формата
+    // (H3A/H4A) и не переиспользуют чужие.
+    string? NativeSessionId => Info.ClaudeSessionId;
 
     // Глубина делегирования идущего хода (0 — обычный ход, >= 1 — ход пришёл через chats_send).
     // Между ходами — 0. По ней бэкенд гейтит действия MCP-серверов (DenyOnDelegatedTurnAttribute):

@@ -66,6 +66,13 @@ public static class FeatureFlagKeys
     // умолчанию: OFF сохраняет прежнее поведение (авто только очевидного маршрута без снятий,
     // никаких отчётов в чат).
     public const string FeatureWorkflowAutoConfirm = "feature-workflow-auto-confirm";
+
+    // Сменные харнессы CCS (фича c4946503, шаг H2D): допуск пилотных движков (qwen-code,
+    // opencode-v2) при создании чата и привязке родного ID (SessionStore.AdmitHarness/TryBindHarness).
+    // Эталонный claude-code от флага не зависит. Dark launch, выключено по умолчанию: при OFF
+    // пилоты отклоняются явным отказом; отзыв флага НЕ удаляет историю и привязки уже закреплённых
+    // чатов (повторный допуск запуска — H2E, входы REST/MCP и проводка гейта в DI — H5B).
+    public const string AlternateHarnesses = "alternate-harnesses";
 }
 
 /// <summary>
@@ -163,6 +170,16 @@ public static class FeatureFlagCatalog
             Key: FeatureFlagKeys.FeatureWorkflowAutoConfirm,
             Title: "Маршруты фич подтверждаются сами",
             Description: "Новая фича получает маршрут без ожидания человека: если модель явно подобрала шаблон — он с её снятиями; если пригодного ответа нет — полный цикл. О выборе сообщает карточка в чате, где фичу создали. Сменить маршрут по-прежнему можно вручную.",
+            Default: false,
+            Stage: "dev"),
+
+        // Сменные харнессы CCS (H2D): пилотные движки за выключенным по умолчанию флагом.
+        // Дублирование ключа в lib/featureFlags.ts (тумблер) — за H5B: входы REST/MCP и UI
+        // выбора движка на этом шаге вне объёма, флаг пока управляет только серверным допуском.
+        new FeatureFlagDefinition(
+            Key: FeatureFlagKeys.AlternateHarnesses,
+            Title: "Сменные харнессы (пилотные движки)",
+            Description: "Экспериментальные движки, отличные от Claude Code (Qwen Code, OpenCode V2), для новых чатов: движок закрепляется за чатом при создании и не меняется при смене профиля или модели. Выключенный флаг делает пилоты недоступными, а существующие чаты и их историю сохраняет.",
             Default: false,
             Stage: "dev"),
     ];

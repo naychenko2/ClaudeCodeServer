@@ -832,20 +832,8 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
     private static readonly string[] BuiltInTaskReadTools =
         ["TaskGet", "TaskList"];
 
-    // ПЛАН ТЕКУЩЕГО ХОДА (преемник TodoWrite, которого CLI 2.1.226 уже не отдаёт) — нужен
-    // модели, чтобы вести многошаговую работу; по нему же фронт рисует карточку чек-листа
-    // и вкладку «Задачи» артефактов (computeTodos). Блокируем ТОЛЬКО у сессий-исполнителей
-    // задач: там на руках задача продуктового трекера, и «закрытие» её через TaskUpdate
-    // вместо mcp__tasks__tasks_complete оставило бы её висеть в inProgress навсегда
-    // (страховки на этот случай в продукте нет — заведена отдельная задача).
-    //
-    // Граница проходит по «на руках задача трекера», а НЕ по «автономности сессии»:
-    // ходы правил автоматизации персон (Info.AutomationRuleId) и делегированные ходы
-    // план-инструменты получают — путать их не с чем. По той же причине план-тулы НЕ
-    // добавлены в PersonaAccessPolicy.ReadOnlyDisallowed: план хода — не запись наружу
-    // и не правка файлов проекта.
-    private static readonly string[] BuiltInTaskPlanTools =
-        ["TaskCreate", "TaskUpdate"];
+    // План хода (TaskCreate/TaskUpdate) — единственный массив живёт в HarnessLaunchPolicy
+    // (H2E: вместе с цепочкой допуска действия; обоснование границы — там же).
 
     // Браузерные инструменты, которые приходят в сессию ПОМИМО нашего MCP-конфига, — два
     // независимых канала: MCP плагина playwright (профили CLI) и коннектор аккаунта claude.ai
@@ -912,28 +900,8 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
             : null;
     }
 
-    // Свои MCP-серверы (mcp/*-server, mcp-dify — код этого репозитория, собираются в
-    // BuildTurnMcpConfig): работа с данными самого пользователя внутри системы, не внешнее
-    // действие с побочным эффектом наружу (в отличие от Google Drive/Gamma/Miro/figma и
-    // т.п. сторонних коннекторов). Разрешаем их автоматически, без карточки пользователю —
-    // иначе персоны и автоматизации вязнут в перманентных permission-запросах на каждый
-    // созданный чат/процесс claude, хотя доступ уже ограничен на уровне Persona.Tools/
-    // ExtraDisallowedTools и project deny-правил (проверяются раньше, см. DecidePermissionAsync).
-    // mcp__pmem_ — выделенные memory-серверы персон-консультантов (pmem_<handle>, файловые
-    // сабагенты): их permission-запросы падают в фоновом контексте сабагента, где отвечать
-    // некому — авторазрешаем, как и остальные свои серверы (доступ ограничен allow-list агента).
-    private static readonly string[] BuiltInMcpServerPrefixes =
-        ["mcp__tasks__", "mcp__notes__", "mcp__memory__", "mcp__personas__", "mcp__wsp__", "mcp__notifications__", "mcp__widgets__", "mcp__dify__", "mcp__pmem_"];
-
-    // Полное имя инструмента прогона тестов в CLI: в «Авто» разрешается без карточки
-    internal const string RunTestsToolName = "mcp__" + McpEndpoints.TestsName + "__run_tests";
-
-    // Полное имя инструмента сборки в CLI: в «Авто» разрешается без карточки, как run_tests
-    internal const string BuildToolName = "mcp__" + McpEndpoints.DevName + "__build";
-
-    // Дев-стенд (start_stand / stop_stand): в «Авто» разрешается без карточки, как сборка
-    internal const string StartStandToolName = "mcp__" + McpEndpoints.DevName + "__start_stand";
-    internal const string StopStandToolName = "mcp__" + McpEndpoints.DevName + "__stop_stand";
+    // (H2E: BuiltInMcpServerPrefixes и полные имена dev-инструментов переехали в
+    // HarnessLaunchPolicy — вместе с цепочкой допуска действия, единственный источник.)
 
     // Игнор служебной папки вложений в git ставится лениво один раз за жизнь сессии:
     // модель кладёт туда картинки для показа в ленте (см. подсказку про картинки в промпте),
@@ -1218,29 +1186,23 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
     private bool ImageEditorHttpOn() => _imageEditorMcp is { UseHttp: true } && HttpMcpOnNow();
 
     // Инструмент редактора картинок без карточки разрешения: только если сервер едет в этот ход
+    // (решение переехало в HarnessLaunchPolicy.IsEditorAutoAllowed — H2E; здесь форвардер
+    // для прежних мест вызова и тестов)
     internal static bool IsImageEditorAutoAllowed(ImageEditorMcpContext? context, string toolName) =>
-        context?.AutoAllowTools?.Contains(toolName, StringComparer.Ordinal) == true;
+        HarnessLaunchPolicy.IsEditorAutoAllowed(context?.AutoAllowTools, toolName);
     // MCP-сервер модуля «Звук»: null — флаг audio-editor выключен или модуль не загружен (ADR-021 §5)
     private readonly AudioEditorMcpContext? _audioEditorMcp;
     private bool AudioEditorHttpOn() => _audioEditorMcp is { UseHttp: true } && HttpMcpOnNow();
 
-    internal static bool IsAudioEditorAutoAllowed(AudioEditorMcpContext? context, string toolName) =>
-        context?.AutoAllowTools?.Contains(toolName, StringComparer.Ordinal) == true;
     // MCP-сервер модуля «Видео»: null — флаг video-editor выключен или модуль не загружен (ADR-022 §5)
     private readonly VideoEditorMcpContext? _videoEditorMcp;
     private bool VideoEditorHttpOn() => _videoEditorMcp is { UseHttp: true } && HttpMcpOnNow();
-
-    internal static bool IsVideoEditorAutoAllowed(VideoEditorMcpContext? context, string toolName) =>
-        context?.AutoAllowTools?.Contains(toolName, StringComparer.Ordinal) == true;
     // MCP-сервер plugins (ADR-031, шаг 4.1): null — подсистема plugins не загружена
     private readonly PluginsMcpContext? _pluginsMcp;
     private bool PluginsHttpOn() => _pluginsMcp is { UseHttp: true } && HttpMcpOnNow();
     // MCP-сервер «Контекст чата»: null — тулсета нет в реестре (ADR-023 §3.2)
     private readonly TurnContextMcpContext? _turnContextMcp;
     private bool TurnContextHttpOn() => _turnContextMcp is { UseHttp: true } && HttpMcpOnNow();
-
-    internal static bool IsTurnContextAutoAllowed(TurnContextMcpContext? context, string toolName) =>
-        context?.AutoAllowTools?.Contains(toolName, StringComparer.Ordinal) == true;
     // MCP-сервер локальной генерации (ComfyUI): null — выключен или недоступен чату
     private readonly LocalMediaMcpContext? _localMediaMcp;
     // Локальная генерация: условие как у higgsfield — схема адреса допускает http И рубильник включён
@@ -1571,7 +1533,7 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         // считается один раз в конструкторе и в сигнатуру прогона (BuildLaunchSignature)
         // попадает стабильным — мерцания сигнатуры и перезапуска CLI тут не возникает.
         if (info.TaskExecution)
-            _disallowedTools = [.. _disallowedTools, .. BuiltInTaskPlanTools];
+            _disallowedTools = [.. _disallowedTools, .. HarnessLaunchPolicy.BuiltInTaskPlanTools];
         // Браузер не положен персоне по роли — закрываем оба канала (плагин + коннектор)
         if (!_browserEnabled)
             _disallowedTools = [.. _disallowedTools, .. BrowserTools];
@@ -3556,93 +3518,34 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         // файловых инструментов не разрешить (fail-closed).
         if (_childPolicy?.Invoke() is not null) return ChildPermissionDecision(toolName);
 
-        // Гард «координатор не пишет код сам» (Э7-фикс, Ф3): жёстче project-правил и «всегда
-        // разрешать» — иначе достаточно один раз кликнуть «Разрешить всегда» на Bash, и
-        // настройка перестаёт что-либо значить. См. CoordinatorWriteGuard про эвристику
-        // и про то, почему это работает не в любом --permission-mode. Условие — флаг
-        // контекста запуска: TeamImplement.CoordinatorNoCode даёт тот же true (штаб),
-        // ключевой чат фичи — через признак шва (Ф3); поведение штаба не меняется.
-        if (_coordinatorNoCode
-            && CoordinatorWriteGuard.IsShellTool(toolName)
-            && inputEl.ValueKind == JsonValueKind.Object
-            && inputEl.TryGetProperty("command", out var cmdEl)
-            && cmdEl.ValueKind == JsonValueKind.String
-            && CoordinatorWriteGuard.LooksLikeFileWrite(cmdEl.GetString()))
-            return "deny";
-
-        // Жёсткий отказ CLI-агенту по абсолютному {data}/wiki/** (ADR-035 §2, S1c): сильнее
-        // project-правил, «всегда разрешать» и авто-allow исполнителя задачи — единственный
-        // писатель вики это Хранитель. Тот же отказ статически записан в настройках
-        // запуска CLI (ClaudeRuntimeSettings.WikiDenyRules): там CLI отказывает сам, не спрашивая
-        // нас (в acceptEdits правку файла он не выносит на карточку вовсе); эта ветка —
-        // серверный backstop: обычный режим, пути вне корня сессии и исполнитель. Bash не
-        // запрещаем — дрейф вики ловит манифест S2b. Детали — в IsWikiWriteDenied.
-        if (IsWikiWriteDenied(toolName, inputEl)) return "deny";
-
-        // Правила проекта: deny приоритетнее; allow — авто-разрешить; null — спросить пользователя
-        var ruleDecision = PermissionRuleEvaluator.Evaluate(_permissionRules?.Invoke(), toolName, inputEl);
-        if (ruleDecision == "deny") return "deny";
-        // Режим «Авто» обещает «действует сам»: shell-команды разрешаем без карточки,
-        // необратимые (стоп-список IrreversibleCommandGuard) — как раньше спрашивают.
-        // Строго ПОСЛЕ deny-правил проекта: явный запрет сильнее авто-разрешения.
-        // Режим — ЭФФЕКТИВНЫЙ (Ф3): у координатора фичи хранимый AcceptEdits поднят до Auto
-        // в аргументах запуска, и авто-разрешение shell должно следовать за ним, а не за
-        // хранимым режимом.
-        if (ruleDecision == null
-            && EffectiveMode == ClaudeMode.Auto
-            && IrreversibleCommandGuard.IsShellTool(toolName)
-            && inputEl.ValueKind == JsonValueKind.Object
-            && inputEl.TryGetProperty("command", out var autoCmdEl)
-            && autoCmdEl.ValueKind == JsonValueKind.String
-            && !IrreversibleCommandGuard.LooksIrreversible(autoCmdEl.GetString()))
-            return "allow";
-        // Прогон тестов и сборка в «Авто» — как безопасный Bash: без карточки. Только эти два
-        // инструмента, другие MCP сюда не расширять. Персону без Bash/ReadOnly режут узел
-        // (BuildTestsContext) и сам вызов (TestsToolset, DevToolset) — авто-разрешение их не обходит.
-        // Режим — ЭФФЕКТИВНЫЙ (Ф3), как у shell-авто-разрешения выше.
-        if (ruleDecision == null
-            && EffectiveMode == ClaudeMode.Auto
-            && (string.Equals(toolName, RunTestsToolName, StringComparison.Ordinal)
-                || string.Equals(toolName, BuildToolName, StringComparison.Ordinal)
-                || string.Equals(toolName, StartStandToolName, StringComparison.Ordinal)
-                || string.Equals(toolName, StopStandToolName, StringComparison.Ordinal)))
-            return "allow";
-        // Сессия-исполнитель задачи или ход правила автоматизации персоны работают автономно —
-        // отвечать на карточку разрешения некому (чат никто не открывал), и без этого исполнитель
-        // вязнет в первом же permission-запросе (status=Waiting до таймаута в 60 мин) и не может
-        // работать. Разрешаем ВСЕ инструменты автоматически: deny-правило проекта выше учтено,
-        // а права персоны уже ограничены Persona.Tools и ExtraDisallowedTools.
-        if (ruleDecision == null && (Info.TaskExecution || Info.AutomationRuleId is not null)) return "allow";
-        // Чат с персоной в AcceptEdits — автономный собеседник (решение 22.10): без карточек
-        // согласия на Bash и прочее вне правил CLI. Deny-правила проекта (выше), ExtraDisallowedTools
-        // и ограничения персоны (Persona.Tools, Access) остаются; карточка — только у чатов без
-        // персоны и у Default/Plan, выбранных человеком; «Авто» не трогаем. Сознательная замена
-        // внешнего классификатора «Авто», где каждый вызов стоил 10–120 с.
-        if (ruleDecision == null && Info.PersonaId is not null && Info.Mode == ClaudeMode.AcceptEdits) return "allow";
-        // Свои MCP-серверы — без карточки, см. комментарий у BuiltInMcpServerPrefixes.
-        if (ruleDecision == null && Array.Exists(BuiltInMcpServerPrefixes, p => toolName.StartsWith(p, StringComparison.Ordinal)))
-            return "allow";
-        // Редактор картинок (ADR-019 §4): действия агента и так видны в ленте, список — из
-        // контекста хода, а не из сессии: сервер едет в любой чат проекта
-        if (ruleDecision == null && IsImageEditorAutoAllowed(_imageEditorMcp, toolName)) return "allow";
-        // Звук (ADR-021 §5) — так же: запуски видны нитью и карточкой с ценой
-        if (ruleDecision == null && IsAudioEditorAutoAllowed(_audioEditorMcp, toolName)) return "allow";
-        if (ruleDecision == null && IsVideoEditorAutoAllowed(_videoEditorMcp, toolName)) return "allow";
-        if (ruleDecision == null && IsTurnContextAutoAllowed(_turnContextMcp, toolName)) return "allow";
-        // План текущего хода (BuiltInTaskPlanTools) — тоже без карточки: побочных эффектов
-        // вне сессии у него нет, а спрашивать пришлось бы на КАЖДЫЙ шаг плана. В голосовом
-        // режиме и hands-free отвечать на такую карточку вовсе некому — ход завис бы в
-        // Waiting до таймаута. Ветка стоит превентивно: если CLI разрешения на эти тулы не
-        // спрашивает, она просто не сработает. Оба канала permission-запроса
-        // (sdk_control_request и основной) сходятся сюда — второго места для правки нет.
-        if (ruleDecision == null && Array.Exists(BuiltInTaskPlanTools, t => string.Equals(t, toolName, StringComparison.Ordinal)))
-            return "allow";
-        // «Всегда разрешать» этого чата: читаем с ЖИВОЙ сессии (Info — тот же объект, что
-        // держит SessionManager), поэтому список свежий на каждый запрос и переживает
-        // рестарт сервера. Копию на старте адаптера делать нельзя: RespondPermission
-        // дописывает список по ходу разговора.
-        if (ruleDecision == "allow"
-            || Info.AutoAllowTools.Contains(toolName, StringComparer.OrdinalIgnoreCase)) return "allow";
+        // Допуск действия (H2E, TurnFence пути «разрешение»): цепочка решения по инструменту
+        // вынесена в HarnessLaunchPolicy.DecideToolPermission дословно (Llm-корень) — тем же
+        // порядком ветвей пользуются пилотные адаптеры, копия правил заводится один раз.
+        // Порядок — инвариант: гард координатора, вики-отказ и deny-правила проекта СТОЯТ ПЕРЕД
+        // любым автоматическим согласием («Авто», исполнитель, AcceptEdits-персона, свои MCP,
+        // редакторы, план-инструменты, «Разрешать всегда»). За Claude остаётся Ask-ветка ниже:
+        // карточка, ожидатель и часовой таймаут — состояние адаптера, в политике его нет.
+        var verdict = HarnessLaunchPolicy.DecideToolPermission(new HarnessToolPermissionRequest
+        {
+            ToolName = toolName,
+            Input = inputEl,
+            Rules = _permissionRules?.Invoke(),
+            EffectiveMode = EffectiveMode,
+            StoredMode = Info.Mode,
+            CoordinatorNoCode = _coordinatorNoCode,
+            DataDir = _dataDir,
+            RootPath = _rootPath,
+            TaskExecution = Info.TaskExecution,
+            AutomationRuleId = Info.AutomationRuleId,
+            PersonaId = Info.PersonaId,
+            AutoAllowTools = Info.AutoAllowTools,
+            ImageEditorMcp = _imageEditorMcp,
+            AudioEditorMcp = _audioEditorMcp,
+            VideoEditorMcp = _videoEditorMcp,
+            TurnContextMcp = _turnContextMcp,
+        });
+        if (verdict == HarnessPermissionVerdictKind.Deny) return "deny";
+        if (verdict == HarnessPermissionVerdictKind.Allow) return "allow";
 
         var tcs = new TaskCompletionSource<string>();
         _permissionWaiters[requestId] = tcs;
@@ -3676,32 +3579,8 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         return behavior == "allow_always" ? "allow" : behavior;
     }
 
-    // Встроенный deny записи в вику (ADR-035 §2): Edit/Write/NotebookEdit по пути под
-    // {data}/wiki/ этого инстанса. Отказ по абсолютному пути, не по маске «/Вики/» —
-    // предикат WikiPaths канонический (символьные ссылки, «..», регистр), тот же, что в
-    // NotesService и FileService. file_path относительным присылает сам CLI (он резолвит его
-    // к своему cwd — корню сессии, не cwd серверного процесса), поэтому относительный путь
-    // предваряем _rootPath, иначе IsWikiPath резолвил бы его к текущему каталогу сервера.
-    // _dataDir null (тесты/старый контракт) — отказа нет: data-корень нечем проверить.
-    private bool IsWikiWriteDenied(string toolName, JsonElement inputEl)
-    {
-        if (_dataDir is null) return false;
-        var pathKey = toolName switch
-        {
-            "Edit" or "Write" => "file_path",
-            "NotebookEdit" => "notebook_path",
-            _ => null,
-        };
-        if (pathKey is null
-            || inputEl.ValueKind != JsonValueKind.Object
-            || !inputEl.TryGetProperty(pathKey, out var pathEl)
-            || pathEl.ValueKind != JsonValueKind.String)
-            return false;
-        var path = pathEl.GetString();
-        if (string.IsNullOrWhiteSpace(path)) return false;
-        if (!Path.IsPathFullyQualified(path)) path = Path.Combine(_rootPath, path);
-        return WikiPaths.IsWikiPath(path, _dataDir);
-    }
+    // (H2E: вики-отказ Edit/Write/NotebookEdit под {data}/wiki переехал в
+    // HarnessLaunchPolicy.IsWikiWriteDenied — вместе с цепочкой допуска действия.)
 
     private void SendControlResponse(string requestId, object responsePayload, Process? target = null)
     {
@@ -4003,46 +3882,19 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         _forceNonPlanNextTurn = false;
     }
 
-    // Формат маркера реплики человека (шаг 1 плана «сжатие с сохранением дословного»).
-    // Прокси (шаг 3) найдёт ВСЕ вхождения маркера, для каждого возьмёт N кодовых точек
-    // сразу после "-->\n" и примет только то, чей хеш совпал. N = длина сырого текста в
-    // КОДОВЫХ ТОЧКАХ Unicode (EnumerateRunes, не Length: прокси на Python считает кодовыми
-    // точками, эмодзи по .Length разойдутся). sha = первые 8 hex (нижний регистр) SHA-256
-    // от UTF-8 байтов сырого текста: цитата маркера в recall/заметке/реплике хеш не пройдёт.
-    public const string HumanTextMarkerFormat = "<!-- ccs:human-text chars={0} sha={1} -->";
+    // Маркер реплики человека, его формат и предикат слэш-команды (H2E): единственная копия —
+    // HarnessLaunchPolicy (Llm-корень): текст хода нужен ЛЮБОМУ движку, а ядру сессий не место
+    // прямой зависимости от Claude-вертикали. Здесь — форвардеры прежнего public-интерфейса
+    // (тесты и места вызова в Main не меняются); контракт прокси-хеша — в комментарии к политике.
+    public const string HumanTextMarkerFormat = HarnessLaunchPolicy.HumanTextMarkerFormat;
 
-    // Вставка маркера непосредственно перед сырой репликой: маркер + "\n" + сырой текст.
-    // Вызывается в SessionManager, где сырой текст ещё отдельна от обвязки (BuildCliTurnText)
-    // и вложений (AttachmentInliner) — N и sha относятся ТОЛЬКО к сырой реплике.
-    // public static: SessionManager (Main) вызывает до BuildCliTurnText; Main → Llm разрешено.
     public static string WithHumanTextMarker(string rawText)
-    {
-        var chars = rawText.EnumerateRunes().Count();
-        var sha = Convert.ToHexString(
-            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(rawText)))[..8]
-            .ToLowerInvariant();
-        return string.Format(CultureInfo.InvariantCulture, HumanTextMarkerFormat, chars, sha) + "\n" + rawText;
-    }
+        => HarnessLaunchPolicy.WithHumanTextMarker(rawText);
 
-    // Маркер реплики человека (WithHumanTextMarker) ставится только на прозу человека — там,
-    // где его защита имеет смысл. Не ставим:
-    //  • на слэш-команды/скиллы (сырой текст после TrimStart() начинается с '/'): команда —
-    //    не поправка и не ограничение, её дословная защита не нужна, а разворот скилла
-    //    (SkillsService.TryExpandSkill) важнее — маркер первой строкой ломал бы его, потому
-    //    что TryExpandSkill выходит по message[0] != '/';
-    //  • на не-человеческие ходы: auto (автоматика), systemDirective (цикл «до готово»,
-    //    доклады), ходы с senderPersonaId (реплики персон в групповом чате).
-    // public static: SessionManager (Main) вызывает; Main → Llm разрешено.
     public static bool ShouldMarkHumanText(string rawText, bool auto, bool systemDirective, string? senderPersonaId)
-    {
-        if (auto || systemDirective || senderPersonaId is not null) return false;
-        return !IsSlashCommand(rawText);
-    }
+        => HarnessLaunchPolicy.ShouldMarkHumanText(rawText, auto, systemDirective, senderPersonaId);
 
-    // Слэш-команда/скилл: сырой текст после TrimStart() начинается с '/'. Единый предикат для
-    // маркера реплики (ShouldMarkHumanText) и хвоста хода: всё, что приклеено перед командой,
-    // ломает её распознавание в CLI (/compact превращается в обычную реплику).
-    public static bool IsSlashCommand(string rawText) => rawText.TrimStart().StartsWith('/');
+    public static bool IsSlashCommand(string rawText) => HarnessLaunchPolicy.IsSlashCommand(rawText);
 
     // Склейка хвоста хода: recall + text. Маркер реплики (WithHumanTextMarker) уже стоит
     // в text (вставлен в SessionManager до обвязки). Без recall (joinedRecall null/пусто)
@@ -7566,7 +7418,10 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                     var worktree = ResolveTurnWorktree(cwd, _rootPath, _launcher);
                     await _onMessage(new SessionStartedMessage(
                         Info.ClaudeSessionId!, isResume, model, Info.Mode.ToWireToken(), cwd, toolCount, mcp,
-                        Capabilities.Provider, Capabilities, worktree));
+                        Capabilities.Provider, Capabilities, worktree,
+                        // Факты движка (H5B): ключ из возможностей адаптера (эталон —
+                        // claude-code) и версия контракта CCS↔харнесс.
+                        HarnessKey: Capabilities.HarnessKey, ContractVersion: HarnessContract.Version));
 
                     // Поток inline-сабагентов этого хода — из их транскриптов на диске.
                     // Same-process ход (init повторяется в том же процессе, контекст тот же) —

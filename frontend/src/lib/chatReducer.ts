@@ -631,7 +631,10 @@ export function applyServerMessage<S extends ChatState>(prev: S, msg: ServerMess
         return prev.items.some(i => i.kind === 'resumed')
           ? prev
           : withItems([...prev.items, { kind: 'resumed' }]);
-      return withItems([...prev.items, { kind: 'session_started', model: msg.model, mode: msg.mode, cwd: msg.cwd, toolCount: msg.toolCount, mcpServers: msg.mcpServers, turnWorktree: msg.turnWorktree }]);
+      // Факты движка (H5B/H5F): ключ харнесса, версия контракта и поставщик старта —
+      // хвостовой optional-контракт ServerMessage. Прямая передача: отсутствие поля
+      // остаётся undefined (старые события и эталон), выдуманного дефолта нет.
+      return withItems([...prev.items, { kind: 'session_started', model: msg.model, mode: msg.mode, cwd: msg.cwd, toolCount: msg.toolCount, mcpServers: msg.mcpServers, turnWorktree: msg.turnWorktree, provider: msg.provider, harnessKey: msg.harnessKey, contractVersion: msg.contractVersion }]);
 
     case 'text_delta': {
       // spread сохраняет прочие поля реплики (personaId — авторство). Блок ищем через
@@ -936,7 +939,9 @@ export function applyServerMessage<S extends ChatState>(prev: S, msg: ServerMess
             items[i] = { ...it, model: msg.usageModel };
         }
       }
-      items.push({ kind: 'result', subtype: msg.subtype, durationMs: msg.durationMs, numTurns: msg.numTurns, usage: msg.usage, totalCostUsd: msg.totalCostUsd, apiErrorStatus: msg.apiErrorStatus, permissionDenials: msg.permissionDenials, contextTokens: msg.contextTokens, durationApiMs: msg.durationApiMs, promptCache: msg.promptCache });
+      // Факты движка результата (H5B): те же хвостовые optional, что у session_started —
+      // прямая передача, без дефолтов (см. комментарий там же)
+      items.push({ kind: 'result', subtype: msg.subtype, durationMs: msg.durationMs, numTurns: msg.numTurns, usage: msg.usage, totalCostUsd: msg.totalCostUsd, apiErrorStatus: msg.apiErrorStatus, permissionDenials: msg.permissionDenials, contextTokens: msg.contextTokens, durationApiMs: msg.durationApiMs, promptCache: msg.promptCache, harnessKey: msg.harnessKey, contractVersion: msg.contractVersion });
       return { ...prev, isWaiting: false, items, liveContextTokens: undefined };
     }
 

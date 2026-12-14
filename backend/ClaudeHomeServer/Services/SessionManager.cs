@@ -958,31 +958,36 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         int userMessageIndex, string anchorText, string include, string? name = null)
         => await _creation.BranchAsync(sessionId, ownerId, userMessageIndex, anchorText, include, name);
 
+    // harnessKey (H5B, фича «Сменные харнессы CCS»): ось движка из входов REST (отдельная
+    // от модели). Внутренние вызовы ключ не подают — эталонный путь прежний; допуск пилотного
+    // ключа живёт в ChatCreation (SessionStore.AdmitHarness) ДО создания сессии.
     public async Task<Session> CreateAsync(string projectId, ClaudeMode mode,
         string? resumeSessionId = null, string? name = null, string? model = null, string? agentName = null,
         string? effort = null, string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? createdByUserId = null, string? privateToUserId = null,
         string? childSpace = null, string? childSubject = null, string? providerKey = null,
-        bool inheritPair = false, string? sessionId = null, string? personaRouteModel = null)
+        bool inheritPair = false, string? sessionId = null, string? personaRouteModel = null,
+        string? harnessKey = null)
         => await _creation.CreateAsync(projectId, mode, resumeSessionId, name, model, agentName, effort,
             personaId, taskExecution, taskId, onboardingKind, createdByUserId, privateToUserId,
-            childSpace, childSubject, providerKey, inheritPair, sessionId, personaRouteModel);
+            childSpace, childSubject, providerKey, inheritPair, sessionId, personaRouteModel, harnessKey);
 
     public async Task<Session> CreateChatAsync(string ownerId, ClaudeMode mode,
         string? resumeSessionId = null, string? name = null, string? model = null, string? effort = null,
         string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? childSpace = null, string? providerKey = null,
-        bool inheritPair = false, string? childSubject = null, string? personaRouteModel = null)
+        bool inheritPair = false, string? childSubject = null, string? personaRouteModel = null,
+        string? harnessKey = null)
         => await _creation.CreateChatAsync(ownerId, mode, resumeSessionId, name, model, effort,
             personaId, taskExecution, taskId, onboardingKind, childSpace, providerKey, inheritPair,
-            childSubject, personaRouteModel);
+            childSubject, personaRouteModel, harnessKey);
 
     public async Task<Session> CreatePersonaChatAsync(string ownerId, string personaId,
         ClaudeMode mode, string? resumeSessionId = null, string? name = null,
         string? contextProjectId = null, string? automationRuleId = null,
-        string? createdByUserId = null, string? privateToUserId = null)
+        string? createdByUserId = null, string? privateToUserId = null, string? harnessKey = null)
         => await _creation.CreatePersonaChatAsync(ownerId, personaId, mode, resumeSessionId, name,
-            contextProjectId, automationRuleId, createdByUserId, privateToUserId);
+            contextProjectId, automationRuleId, createdByUserId, privateToUserId, harnessKey: harnessKey);
 
     public async Task<Session> CreateGroupChatAsync(string ownerId, IReadOnlyList<string> personaIds,
         ClaudeMode mode, string? name = null, string? createdByUserId = null)

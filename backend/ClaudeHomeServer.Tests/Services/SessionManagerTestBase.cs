@@ -1085,13 +1085,16 @@ public abstract class SessionManagerTestBase : IDisposable
 
     // Подставной адаптер занимает место процесса вместе с идентификатором прогона: очередь
     // по exited разбирается только для прогона, чей ход прерывали (SessionEntry.DrainOnExitedRun),
-    // поэтому в такие сценарии тот же runId уходит и в InvokeOnMessageAsync
+    // поэтому в такие сценарии тот же runId уходит и в InvokeOnMessageAsync. ProcessRunId
+    // (идентичность ЖИВОГО процесса, D-H2E блокер 3) в проде присваивается ТОЛЬКО вместе
+    // с Process — подставной процесс садится с тем же runId в обе метки, как в проде.
     protected const long TestRunId = 1;
 
     protected static void SetProcess(object entry, ILlmSessionAdapter adapter, long runId = TestRunId)
     {
         entry.GetType().GetField("Process")!.SetValue(entry, adapter);
         entry.GetType().GetField("RunId")!.SetValue(entry, runId);
+        entry.GetType().GetField("ProcessRunId")!.SetValue(entry, runId);
     }
 
     protected static void SetQueueFrozen(object entry, bool value) =>

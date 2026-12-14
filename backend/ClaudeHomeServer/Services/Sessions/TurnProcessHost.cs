@@ -142,6 +142,10 @@ public sealed class TurnProcessHost
             var adapter = _adapters.Create(session, context);
             entry.Process = adapter;
             entry.RunId = runId;
+            // Идентичность ЖИВОГО процесса (D-H2E, вердикт C-H2E блокер 3): присваивается
+            // только здесь-то вместе с Process — отказ реплики и голосовой ход двигают RunId,
+            // но не ProcessRunId; claim сверяет карточку с ProcessRunId (ClaimInteractionAnswer)
+            entry.ProcessRunId = runId;
 
             await adapter.StartAsync();
             _store.SaveSessions();
@@ -236,7 +240,26 @@ public sealed class TurnProcessHost
         var adapter = _adapters.Create(entry.Info, context);
         entry.Process = adapter;
         entry.RunId = runId;
-        await adapter.StartAsync();
+        // Идентичность ЖИВОГО процесса — вместе с Process (см. StartNewSessionAsync, D-H2E блокер 3)
+        entry.ProcessRunId = runId;
+        try
+        {
+            await adapter.StartAsync();
+        }
+        catch
+        {
+            // Отказ запуска откатывает запись (блокер C-D-H5B-2 — по образцу catch в
+            // StartNewSessionAsync, где отказ убирает запись целиком): мёртвый адаптер
+            // НЕ остаётся в entry.Process — иначе каждый следующий ход выходил бы на
+            // «Process is not null → return» и адаптер отказывал ходом «Сессия … не
+            // запущена: StartAsync не вызывался или завершился отказом» (OpenCodeSession
+            // SendMessageAsync) до рестарта CCS. Откат — в «процесса в записи нет»
+            // (ноль — именно это значение, SessionEntry.RunId/ProcessRunId).
+            entry.Process = null;
+            entry.RunId = 0;
+            entry.ProcessRunId = 0;
+            throw;
+        }
     }
 
     // Ручное сворачивание контекста: /compact в CLI, минуя счётчики и историю user-сообщений.
@@ -655,6 +678,11 @@ public sealed class TurnProcessHost
             // хода, и тот падал ObjectDisposedException'ом в ленту (диагноз 2026-08-15).
             var stuck = entry.Info.Status is SessionStatus.Working or SessionStatus.Waiting
                 && entry.Process is null or { HasLiveTurn: false, HasQueuedTurn: false };
+            // H2E TurnFence (путь «Стоп»): «Стоп» заявляет карточку под тем же PendingLock,
+            // что и ответ, — ответ, пришедший после «Стопа», отклоняется (слот пуст), а не
+            // улетает в умирающий процесс. В зависшем чате слот снимается ещё раз
+            // ReviveStuckSession — идемпотентно.
+            lock (entry.PendingLock) entry.PendingInteraction = null;
             // Отметка в историю — только когда было что останавливать (чат занят, в том числе
             // зависший: человек нажал «Стоп» и видит отметку в живой ленте)
             if (byUser && entry.Info.Status is SessionStatus.Working or SessionStatus.Waiting)
@@ -743,7 +771,8 @@ public sealed class TurnProcessHost
     // контекст переписки цел.
     private void ReviveStuckSession(string sessionId, SessionEntry entry)
     {
-        entry.PendingInteraction = null;
+        // Под PendingLock — тем же замком, что заявка ответа и терминал хода (H2E TurnFence).
+        lock (entry.PendingLock) entry.PendingInteraction = null;
         if (entry.Process is { } dead)
         {
             entry.Process = null;
@@ -843,19 +872,49 @@ public sealed class TurnProcessHost
             loop?.WaitingReason, loop?.WaitingTicks ?? 0));
     }
 
-    // Ответ на карточку, которой уже нет, — протухший: конец хода (result/error/exited) снял её
-    // сам. Гонка живая: ватчдог обрывает зависший ход, а клик пользователя долетает мгновением
-    // позже — раньше такой ответ безусловно ставил Working на мёртвом процессе, и чат залипал
-    // в нём навсегда (новые сообщения уходят в Pending, разбор которой ждёт конца хода, а хода
-    // уже не будет). Сверяем только наличие карточки, но не id: у одного хода их может быть
-    // несколько (параллельные tool_use ждут каждый своего ответа), и ответ на неактуальную
-    // из них — законный.
-    private static bool IsStaleInteractionAnswer(string sessionId, SessionEntry entry, string what)
+    // Заявка ответа на карточку — АТОМАРНАЯ (H2E TurnFence пути «разрешение/вопрос», эталон —
+    // прежняя проверка протухшести здесь же, расширенная сверкой попытки): под тем же
+    // PendingLock, под которым терминал хода (TurnCompletion) и «Стоп» снимают карточку,
+    // ответ заявляется один раз. Выигравший забирает слот себе и ведёт ответ дальше
+    // (решение ровно одно на requestId/toolUseId); проигравший видит пустой слот — ответ
+    // протухший, отклоняется. Гонка живая: ватчдог обрывает зависший ход, а клик
+    // пользователя долетает мгновением позже — раньше такой ответ безусловно ставил
+    // Working на мёртвом процессе, и чат залипал в нём навсегда (новые сообщения уходят
+    // в Pending, разбор которой ждёт конца хода, а хода уже не будет).
+    // Сверяется только НАЛИЧИЕ карточки, но не id: у одного хода их может быть несколько
+    // (параллельные tool_use ждут каждый своего ответа), и ответ на неактуальную из них —
+    // законный (прежняя семантика слота сохранена).
+    // Сверка попытки: карточка должна быть выдана ТЕКУЩИМ прогоном ЖИВОГО процесса
+    // (entry.ProcessRunId == PendingInteractionRun, записала её приёмка карточки). После
+    // смены процесса ответ отклоняется: поздний кадр прежнего прогона не «разрешает»
+    // карточку нового процесса. Сверка ведётся по ProcessRunId, а НЕ по общему RunId
+    // (D-H2E, вердикт C-H2E блокер 3): отказ реплики (TurnIntake.RefuseTurnAsync) и
+    // голосовой ход (LocalVoiceTurn) двигают RunId без смены процесса — по общему RunId
+    // claim отклонял бы ответ на ЖИВУЮ карточку прежнего (ещё живого) CLI-прогона, и тот
+    // висел бы до часового таймаута. 0 — записи нет (вызовы без id прогона): сверка
+    // пропускается, как currentRun на терминале хода. Возвращает заявленную карточку
+    // или null (отказ).
+    private static ServerMessage? ClaimInteractionAnswer(SessionEntry entry, string what, string sessionId)
     {
-        if (entry.PendingInteraction is not null) return false;
-        Console.Error.WriteLine(
-            $"[SessionManager] Протухший ответ ({what}) в сессии {sessionId}: карточки уже нет — игнорируем");
-        return true;
+        lock (entry.PendingLock)
+        {
+            if (entry.PendingInteraction is not { } card)
+            {
+                Console.Error.WriteLine(
+                    $"[SessionManager] Протухший ответ ({what}) в сессии {sessionId}: карточки уже нет — игнорируем");
+                return null;
+            }
+            if (entry.PendingInteractionRun is > 0 && entry.ProcessRunId is > 0
+                && entry.PendingInteractionRun != entry.ProcessRunId)
+            {
+                Console.Error.WriteLine(
+                    $"[SessionManager] Протухший ответ ({what}) в сессии {sessionId}: карточка выдана прежним прогоном — "
+                    + "процесс сменился, игнорируем");
+                return null;
+            }
+            entry.PendingInteraction = null;
+            return card;
+        }
     }
 
     // Статус после ответа на карточку. Внутри хода — Working: ход продолжается, закроет его
@@ -877,17 +936,21 @@ public sealed class TurnProcessHost
     internal void RespondPermission(string sessionId, string requestId, string behavior)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry)) return;
-        if (IsStaleInteractionAnswer(sessionId, entry, $"permission {requestId}")) return;
+        // H2E TurnFence: ответ заявляется атомарно (карточка + попытка) — не более ОДНОГО
+        // решения на requestId: второй клик, поздний кадр прежнего прогона и ответ после
+        // терминала или «Стопа» отклоняются.
+        var claimed = ClaimInteractionAnswer(entry, $"permission {requestId}", sessionId);
+        if (claimed is null) return;
         // «Разрешать всегда» запоминаем НА СЕССИИ, а не в памяти адаптера: тот пересоздаётся
         // рестартом сервера, ленивым восстановлением чата и сменой собеседника, и человеку
-        // приходилось жать «всегда» заново. Имя инструмента берём из висящей карточки —
+        // приходилось жать «всегда» заново. Имя инструмента берём из заявленной карточки —
         // в ответе клиента его нет. Сверяем requestId: у одного хода карточек может быть
         // несколько (параллельные tool_use), и ответ на неактуальную законен — но запомнить
         // «всегда» по чужой карточке значило бы выдать бессрочные права инструменту, которому
         // их не давали. Карточка не та (или имя пустое) — просто не запоминаем, ход идёт
         // своим чередом.
         if (behavior == "allow_always"
-            && entry.PendingInteraction is PermissionRequestMessage
+            && claimed is PermissionRequestMessage
                 { ToolName: { Length: > 0 } tool } pending
             && pending.RequestId == requestId
             && !entry.Info.AutoAllowTools.Contains(tool, StringComparer.OrdinalIgnoreCase))
@@ -896,7 +959,6 @@ public sealed class TurnProcessHost
             _store.SaveSessions();
         }
         entry.Process?.RespondPermission(requestId, behavior);
-        entry.PendingInteraction = null;
         // Вердикт — в тех же токенах, что хранит карточка на фронте (ChatItem.decision)
         var decision = behavior switch
         {
@@ -926,9 +988,9 @@ public sealed class TurnProcessHost
     internal void AnswerQuestion(string sessionId, string toolUseId, string answerText)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry)) return;
-        if (IsStaleInteractionAnswer(sessionId, entry, $"вопрос {toolUseId}")) return;
+        // H2E TurnFence: атомарная заявка ответа (карточка + попытка) — одно решение на toolUseId.
+        if (ClaimInteractionAnswer(entry, $"вопрос {toolUseId}", sessionId) is null) return;
         entry.Process?.AnswerQuestion(toolUseId, answerText);
-        entry.PendingInteraction = null;
         object? answers = null;
         try
         {
@@ -956,9 +1018,9 @@ public sealed class TurnProcessHost
     internal void RespondPlan(string sessionId, string requestId, bool approve, string? feedback)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry)) return;
-        if (IsStaleInteractionAnswer(sessionId, entry, $"план {requestId}")) return;
+        // H2E TurnFence: атомарная заявка ответа (карточка + попытка) — одно решение на requestId.
+        if (ClaimInteractionAnswer(entry, $"план {requestId}", sessionId) is null) return;
         entry.Process?.RespondPlan(requestId, approve, feedback);
-        entry.PendingInteraction = null;
         // Фиксируем решение по плану в истории, чтобы карточка пережила перезагрузку
         if (entry.Accumulator is not null)
         {

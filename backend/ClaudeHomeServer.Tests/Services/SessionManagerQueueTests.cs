@@ -1634,6 +1634,76 @@ public class SessionManagerQueueTests : SessionManagerTestBase
         _sut.GetPending(session.Id).Should().ContainSingle().Which.Text.Should().Be("вторая реплика");
     }
 
+    // ─── C-D4-H4B (вердикт 0838693c, блокер 3): резолв ожидателя — только по кадрам своего прогона ───
+    // Поздний терминал ЧУЖОГО (доживающего/заменённого) прогона не разрешает ожидатель
+    // СВЕЖЕГО awaited-хода: иначе свежий ход получает ложный Succeeded:false с чужим
+    // текстом, пока его собственный прогон жив и донесёт настоящий результат без
+    // ожидателя. Кадры с runId == 0 (тестовый шов без привязки) — прежнее поведение;
+    // контроль: терминал СВОЕГО прогона ожидатель разрешает как прежде.
+    [Theory]
+    [InlineData("error")]
+    [InlineData("exited")]
+    public async Task TurnWaiter_ЧужойПрогон_ТерминалНеРезолвитОжидателя(string kind)
+    {
+        var session = await MkBusySessionAsync("waiter-foreign-" + kind, SessionStatus.Working);
+        session.Name = "есть имя";
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object); // entry.RunId = TestRunId
+        var waiter = new TaskCompletionSource<TurnResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        SetTurnWaiter(entry, waiter);
+
+        // Терминал чужого прогона — поздний хвост доживающего (старый runId).
+        ServerMessage foreign = kind == "error"
+            ? new ErrorMessage("хвост умирающего прогона")
+            : new ExitedMessage();
+        await InvokeOnMessageAsync(session.Id, new TurnAccumulator(new List<StoredMessage>()),
+            foreign, TestRunId + 1);
+
+        ((object?)GetTurnWaiter(entry)).Should().BeSameAs(waiter,
+            "чужой кадр не забрал ожидатель свежего awaited-хода");
+        waiter.Task.IsCompleted.Should().BeFalse("ложного резолва при живом awaited-ходе нет");
+        adapter.Verify(a => a.Interrupt(), Times.Never());
+
+        // Контроль: терминал СВОЕГО прогона разрешает ожидатель (гейт не отрезает штатный путь).
+        await InvokeOnMessageAsync(session.Id, new TurnAccumulator(new List<StoredMessage>()),
+            new ResultMessage("success", 10, 1, null, null), TestRunId);
+        waiter.Task.IsCompleted.Should().BeTrue("свой прогон разрешает ожидатель как прежде");
+    }
+
+    // ─── C-D4-H4B (вердикт 0838693c, блокер 4): разбор очереди — только по кадрам своего прогона ───
+    // Поздний result ЧУЖОГО прогона не запускает разбор очереди при идущем живом прогоне:
+    // доставка через DeliverPendingAsync ждёт смерти живого прогона
+    // (AwaitPreviousTurnExitAsync) и по потолку зовёт его Interrupt — живой ход убивался
+    // бы ради очереди чужим терминалом. Разбор fire-and-forget: «красный» сигнал обязан
+    // давать assertion, а не гонка (то же окно, что у Exited_ЧужогоПрогона).
+    [Fact]
+    public async Task РазборОчереди_ЧужойПрогон_ResultНеЗапускаетDrain()
+    {
+        var session = await MkBusySessionAsync("drain-foreign", SessionStatus.Working);
+        session.Name = "есть имя";
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object); // entry.RunId = TestRunId, HasLiveTurn = true
+        EnqueueUser(entry, "сообщение ждёт конца своего прогона");
+
+        // Result чужого прогона (поздний хвост доживающего).
+        await InvokeOnMessageAsync(session.Id, new TurnAccumulator(new List<StoredMessage>()),
+            new ResultMessage("success", 10, 1, null, null), TestRunId + 1);
+
+        await Task.Delay(150); // разбор fire-and-forget: даём ему шанс (неправильно) стартовать
+        _sut.GetPending(session.Id).Should().ContainSingle("чужой кадр не запускает разбор очереди");
+        adapter.Verify(a => a.Interrupt(), Times.Never, "живой прогон не убит чужим кадром");
+        adapter.Verify(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Never, "доставки по чужому кадру нет");
+
+        // Контроль: result СВОЕГО прогона разбирает очередь как прежде.
+        await InvokeOnMessageAsync(session.Id, new TurnAccumulator(new List<StoredMessage>()),
+            new ResultMessage("success", 10, 1, null, null), TestRunId);
+        await WaitForSendAsync(adapter, TimeSpan.FromSeconds(2));
+        _sut.GetPending(session.Id).Should().BeEmpty("свой result — штатный разбор очереди");
+    }
+
     [Fact]
     public async Task SendMessage_ЖивойTurnWaiter_ПереполненнаяОчередь_ОтказПрежний()
     {

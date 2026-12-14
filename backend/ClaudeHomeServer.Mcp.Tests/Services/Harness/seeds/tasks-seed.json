@@ -1,0 +1,11 @@
+{
+  "snapshot": "tasks-seed",
+  "kind": "synthetic-tasks",
+  "seed": 6005,
+  "network": "none",
+  "containsSecrets": false,
+  "deterministic": true,
+  "entries": [
+    { "path": "tasks.json", "template": "task-json" }
+  ]
+}

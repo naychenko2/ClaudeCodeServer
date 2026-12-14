@@ -1,0 +1,52 @@
+2245829 +++ exited with 0 +++
+2246067 +++ exited with 0 +++
+2245718 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2246067, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2246068 +++ exited with 0 +++
+2245719 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2246068, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2246136 +++ exited with 128 +++
+2245718 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2246136, si_uid=1000, si_status=128, si_utime=0, si_stime=0} ---
+2246137 +++ exited with 128 +++
+2245718 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2246137, si_uid=1000, si_status=128, si_utime=0, si_stime=0} ---
+2246138 +++ exited with 0 +++
+2245718 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2246138, si_uid=1000, si_status=0, si_utime=0, si_stime=0} ---
+2245718 connect(23, {sa_family=AF_INET, sin_port=htons(18022), sin_addr=inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2246141 connect(3, {sa_family=AF_UNIX, sun_path="/run/dbus/system_bus_socket"}, 30) = 0
+2246141 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="\0AUTH EXTERNAL\r\nDATA\r\n", iov_len=22}, {iov_base="NEGOTIATE_UNIX_FD\r\n", iov_len=19}, {iov_base="BEGIN\r\n", iov_len=7}], msg_iovlen=3, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 48
+2246141 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1\0\0\0\0\1\0\0\0m\0\0\0\1\1o\0\25\0\0\0/org/freedesktop/DBus\0\0\0\3\1s\0\5\0\0\0Hello\0\0\0\2\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0\6\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0", iov_len=128}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 128
+2246141 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1R\0\0\0\2\0\0\0\202\0\0\0\1\1o\0\27\0\0\0/org/freedesktop/login1\0\3\1s\0\7\0\0\0Inhibit\0\2\1s\0\36\0\0\0org.freedesktop.login1.Manager\0\0\6\1s\0\26\0\0\0org.freedesktop.login1\0\0\10\1g\0\4ssss\0\0\0\0\0\0\0", iov_len=152}, {iov_base="\5\0\0\0sleep\0\0\0\t\0\0\0Qwen Code\0\0\0'\0\0\0Qwen Code is streaming a model response\0\5\0\0\0block\0", iov_len=82}], msg_iovlen=2, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 234
+2246141 +++ exited with 1 +++
+2245718 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2246141, si_uid=1000, si_status=1, si_utime=0, si_stime=1 /* 0.01 s */} ---
+2246635 connect(3, {sa_family=AF_UNIX, sun_path="/run/dbus/system_bus_socket"}, 30) = 0
+2246635 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="\0AUTH EXTERNAL\r\nDATA\r\n", iov_len=22}, {iov_base="NEGOTIATE_UNIX_FD\r\n", iov_len=19}, {iov_base="BEGIN\r\n", iov_len=7}], msg_iovlen=3, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 48
+2246635 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1\0\0\0\0\1\0\0\0m\0\0\0\1\1o\0\25\0\0\0/org/freedesktop/DBus\0\0\0\3\1s\0\5\0\0\0Hello\0\0\0\2\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0\6\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0", iov_len=128}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 128
+2246635 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1R\0\0\0\2\0\0\0\202\0\0\0\1\1o\0\27\0\0\0/org/freedesktop/login1\0\3\1s\0\7\0\0\0Inhibit\0\2\1s\0\36\0\0\0org.freedesktop.login1.Manager\0\0\6\1s\0\26\0\0\0org.freedesktop.login1\0\0\10\1g\0\4ssss\0\0\0\0\0\0\0", iov_len=152}, {iov_base="\5\0\0\0sleep\0\0\0\t\0\0\0Qwen Code\0\0\0%\0\0\0Qwen Code is executing tool read_file\0\0\0\5\0\0\0block\0", iov_len=82}], msg_iovlen=2, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 234
+2246635 --- SIGTERM {si_signo=SIGTERM, si_code=SI_USER, si_pid=2245718, si_uid=1000} ---
+2246635 +++ killed by SIGTERM +++
+2245718 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_KILLED, si_pid=2246635, si_uid=1000, si_status=SIGTERM, si_utime=0, si_stime=1 /* 0.01 s */} ---
+2246636 connect(3, {sa_family=AF_UNIX, sun_path="/run/dbus/system_bus_socket"}, 30) = 0
+2246636 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="\0AUTH EXTERNAL\r\nDATA\r\n", iov_len=22}, {iov_base="NEGOTIATE_UNIX_FD\r\n", iov_len=19}, {iov_base="BEGIN\r\n", iov_len=7}], msg_iovlen=3, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 48
+2246637 +++ exited with 128 +++
+2245718 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2246637, si_uid=1000, si_status=128, si_utime=0, si_stime=0} ---
+2246636 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1\0\0\0\0\1\0\0\0m\0\0\0\1\1o\0\25\0\0\0/org/freedesktop/DBus\0\0\0\3\1s\0\5\0\0\0Hello\0\0\0\2\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0\6\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0", iov_len=128}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 128
+2246636 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1R\0\0\0\2\0\0\0\202\0\0\0\1\1o\0\27\0\0\0/org/freedesktop/login1\0\3\1s\0\7\0\0\0Inhibit\0\2\1s\0\36\0\0\0org.freedesktop.login1.Manager\0\0\6\1s\0\26\0\0\0org.freedesktop.login1\0\0\10\1g\0\4ssss\0\0\0\0\0\0\0", iov_len=152}, {iov_base="\5\0\0\0sleep\0\0\0\t\0\0\0Qwen Code\0\0\0'\0\0\0Qwen Code is streaming a model response\0\5\0\0\0block\0", iov_len=82}], msg_iovlen=2, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 234
+2246636 +++ exited with 1 +++
+2245718 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2246636, si_uid=1000, si_status=1, si_utime=0, si_stime=1 /* 0.01 s */} ---
+2246780 connect(3, {sa_family=AF_UNIX, sun_path="/run/dbus/system_bus_socket"}, 30) = 0
+2246780 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="\0AUTH EXTERNAL\r\nDATA\r\n", iov_len=22}, {iov_base="NEGOTIATE_UNIX_FD\r\n", iov_len=19}, {iov_base="BEGIN\r\n", iov_len=7}], msg_iovlen=3, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 48
+2246780 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1\0\0\0\0\1\0\0\0m\0\0\0\1\1o\0\25\0\0\0/org/freedesktop/DBus\0\0\0\3\1s\0\5\0\0\0Hello\0\0\0\2\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0\6\1s\0\24\0\0\0org.freedesktop.DBus\0\0\0\0", iov_len=128}], msg_iovlen=1, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 128
+2246780 sendmsg(3, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="l\1\0\1R\0\0\0\2\0\0\0\202\0\0\0\1\1o\0\27\0\0\0/org/freedesktop/login1\0\3\1s\0\7\0\0\0Inhibit\0\2\1s\0\36\0\0\0org.freedesktop.login1.Manager\0\0\6\1s\0\26\0\0\0org.freedesktop.login1\0\0\10\1g\0\4ssss\0\0\0\0\0\0\0", iov_len=152}, {iov_base="\5\0\0\0sleep\0\0\0\t\0\0\0Qwen Code\0\0\0'\0\0\0Qwen Code is streaming a model response\0\5\0\0\0block\0", iov_len=82}], msg_iovlen=2, msg_controllen=0, msg_flags=0}, MSG_DONTWAIT|MSG_NOSIGNAL) = 234
+2246780 +++ exited with 1 +++
+2245718 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2246780, si_uid=1000, si_status=1, si_utime=0, si_stime=1 /* 0.01 s */} ---
+2245957 +++ exited with 0 +++
+2245954 +++ exited with 0 +++
+2245959 +++ exited with 0 +++
+2245952 +++ exited with 0 +++
+2245723 +++ exited with 0 +++
+2245721 +++ exited with 0 +++
+2245722 +++ exited with 0 +++
+2245720 +++ exited with 0 +++
+2245719 +++ exited with 0 +++
+2245724 +++ exited with 0 +++
+2245718 +++ exited with 0 +++
+2245717 --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=2245718, si_uid=1000, si_status=0, si_utime=254 /* 2.54 s */, si_stime=88 /* 0.88 s */} ---
+2245717 +++ exited with 0 +++

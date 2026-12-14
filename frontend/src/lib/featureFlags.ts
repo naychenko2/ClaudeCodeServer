@@ -35,6 +35,13 @@ export const FLAGS = {
   // фронт ею сохранённые данные не скрывает: источник маршрута показывается независимо
   // от флага. Ключ дублирует бэковый FeatureFlagCatalog.
   featureWorkflowAutoConfirm: 'feature-workflow-auto-confirm',
+  // Сменные харнессы (фича c4946503, шаги H5B/H5F): выбор движка чата — ось, отделённая
+  // от модели. Пилотные ключи (qwen-code, opencode-v2) допущены только с этим флагом
+  // (бэковый гейт создания — H5B EntryGate). Dark launch, выключен по умолчанию: без
+  // флага пикер при создании не рисуется и ключ в тело запроса не попадает — чат создаётся
+  // эталонным движком (claude-code). Ключ дублирует бэковый FeatureFlagCatalog
+  // (FeatureFlag.cs:75, FeatureFlagKeys.AlternateHarnesses).
+  alternateHarnesses: 'alternate-harnesses',
 } as const;
 
 export type FlagKey = (typeof FLAGS)[keyof typeof FLAGS];

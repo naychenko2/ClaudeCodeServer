@@ -344,6 +344,46 @@ public sealed class SessionImageChat
     public DateTime? MigratedAt { get; set; }
 }
 
+// Привязка движка (харнесса) к чату — шаг H2D фичи «Сменные харнессы CCS» (разрез ХАРН-1 §3
+// «Идентичность и история»). Ключ движка и непрозрачный родной ID хранятся ОТДЕЛЬНО от id чата
+// (Session.Id) и от ClaudeSessionId: id чата — дело CCS, родной ID — дело движка, между
+// движками невзаимозаменяем и НЕ является средством аутентификации. Область привязки
+// (владелец/проект/корень/персона) — граница родного состояния: пути, которые его читают или
+// меняют (поиск/ветка/архив/удаление, смена профиля), проходят SessionStore.EnsureNativeScope
+// и за пределами области родное состояние не трогают.
+// Отсутствующая привязка (null) — эталонный движок claude-code: его родной ID ровно
+// ClaudeSessionId (пишется самим claude CLI и НИКОГДА не перезаписывается: события пилотов
+// идут в прежнюю историю CCS). Пустой ключ не хранится: эталон — отсутствие привязки.
+// Аддитивное nullable-поле: старые записи sessions.json читаются штатно, BackupSchema.Version
+// не двигается (тот же приём, что у Context/CommittedFilePaths).
+public sealed class SessionHarnessBinding
+{
+    // Ключ движка (HarnessContract: claude-code/qwen-code/opencode-v2). Проверяется белым
+    // списком при любой записи (фабрики ChatCreation, SessionStore.TryBindHarness); при
+    // загрузке неизвестный непустой ключ — явная ошибка (fail-closed, SessionStore.Load).
+    public string HarnessKey { get; set; } = "";
+    // Непрозрачный родной ID сессии внутри движка; null — движок ещё не выдавал (свежая
+    // привязка создания). Формат — белый список SessionIdGuard (тот же, что у ID Claude):
+    // ID участвует в построении путей (имя файла транскрипта), поэтому правила те же.
+    public string? NativeSessionId { get; set; }
+    // Область привязки: владелец (резолв стора), проект, корень в канонической форме
+    // (EffectiveRoot на момент привязки, SafePath.Canonical; null — чат вне проекта),
+    // персона. Смена любого элемента делает область устаревшей — родное состояние такого
+    // чата не читается и не меняется (EnsureNativeScope); подмена корня симлинком меняет
+    // каноническую форму и тоже даёт отказ.
+    public string? OwnerId { get; set; }
+    public string? ProjectId { get; set; }
+    public string? RootPath { get; set; }
+    public string? PersonaId { get; set; }
+    // Версии и попытка записи (H2D, конкурентность): привязка сериализуется по чату в общем
+    // сторе (SessionStore.TryBindHarness, per-chat лок); старый ответ сверяется по попытке
+    // (attempt ниже сохранённой — поздний кадр) и по версии (расхождение — конфликт):
+    // в обоих случаях запись НЕ меняется.
+    public int Attempt { get; set; }
+    public int Version { get; set; }
+    public DateTime BoundAtUtc { get; set; }
+}
+
 public class Session
 {
     public string Id { get; init; } = Guid.NewGuid().ToString();
@@ -377,6 +417,10 @@ public class Session
     // Закреплён в списке чатов («Закреплённые»)
     public bool IsPinned { get; set; }
     public string? ClaudeSessionId { get; set; }
+    // Привязка движка (H2D): ключ и непрозрачный родной ID — ОТДЕЛЬНО от id этого чата и от
+    // ClaudeSessionId. null — эталонный движок claude-code (родной ID равен ClaudeSessionId,
+    // его пишет CLI и новый код его не перезаписывает). См. SessionHarnessBinding.
+    public SessionHarnessBinding? HarnessBinding { get; set; }
     public ClaudeMode Mode { get; set; } = ClaudeMode.AcceptEdits;
     // Псевдоним или полный id модели для флага --model. null → дефолтная модель CLI
     public string? Model { get; set; }

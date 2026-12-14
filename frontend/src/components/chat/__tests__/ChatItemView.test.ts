@@ -19,7 +19,9 @@ import type { ChatItem, Project } from '../../../types';
 import { setAllFlags } from '../../../lib/featureFlags';
 import type { FeatureRun } from '../../../types/featureRun';
 import { ChatItemView, shouldHideAbortBanner } from '../ChatItemView';
-import { C } from '../../../lib/design';
+import { C, FONT, FS } from '../../../lib/design';
+import { ICON_SIZE, ICON_STROKE } from '../../ui/icons';
+import { Cpu } from 'lucide-react';
 import {
   ChatProjectContext, ChatTreePathContext, ChatSessionContext, PersonaContext,
   SpeakingItemContext, AssistantNameContext,
@@ -41,8 +43,10 @@ function branchedFrom(sourceSessionId: string, sourceName = 'Старый чат
 // Все используемые ChatItemView контексты даём null/дефолтом: наш item не зависит
 // ни от project, ни от persona, ни от session, и реагирует только на
 // availableChatIds + логику case 'branched_from'. on* — noop'ы, чтобы memo
-// не ругался на неопределённые функции (ChatItemView требует их в типах)
-function renderItem(item: ChatItem, availableChatIds?: Set<string>): string {
+// не ругался на неопределённые функции (ChatItemView требует их в типах).
+// extra — дополнительные ПРОПЫ компонента (не item): H5F передаёт так
+// turnBoundaryKind для кейса «плашка + разделитель worktree»
+function renderItem(item: ChatItem, availableChatIds?: Set<string>, extra?: Record<string, unknown>): string {
   const noop = () => {};
   const tree: ReactElement = createElement(
     ChatProjectContext.Provider, { value: null },
@@ -70,6 +74,7 @@ function renderItem(item: ChatItem, availableChatIds?: Set<string>): string {
                 onRetry: noop,
                 onInterrupt: noop,
                 availableChatIds,
+                ...(extra ?? {}),
               }),
             ),
           ),
@@ -1157,5 +1162,119 @@ describe('ChatItemView: тап-цели иконок действий под с�
       expect(Number(m![1]), `срез кнопки «${label}» меньше 10 px — полоса пузыря перекрыта`)
         .toBeGreaterThanOrEqual(10);
     }
+  });
+});
+
+// === HARN H5F: факты движка в ленте (фикстура c2) =================================
+// Фича «Сменные харнессы CCS»: session_started/result несут факты ДВИЖКА (HarnessKey/
+// ContractVersion/Provider — wire-контракт H5B). Лента говорит ФАКТЫ (что движок сам
+// заявил при старте), а не то, что было запрошено при создании чата: фикстура ниже —
+// чат с ЗАПРОШЕННЫМ Qwen Code (привязка harnessBinding'а, H2D) и ФАКТИЧЕСКИ приехавшим
+// OpenCode V2; показаны фактические движок, версия контракта, модель и поставщик.
+// Эталонный claude-code не рисуем: факт есть у всех чатов — шум. Отказ (движок не
+// допущен) виден карточкой ошибки с текстом сервера — подменой эталонным не молчит.
+// Мутации: убрать в ChatItemView условие «не-эталонный ключ» → кейс 1 красный (плашка
+// у эталона) или кейс «эталон» красный; показывать запрошенный ключ вместо фактов →
+// кейс 1 красный (Qwen Code в markup).
+
+describe('ChatItemView — факты движка в ленте (H5F)', () => {
+  // Фикстура запроса: чат создан с движком Qwen Code (привязка на бэке — Session.
+  // harnessBinding.harnessKey = 'qwen-code'). Фронту ChatItemView привязка не передаётся:
+  // лента рисуется ТОЛЬКО по фактам события — эта константа документирует запрос фикстуры
+  const REQUESTED_HARNESS = 'qwen-code';
+
+  it('не-эталонный движок: показаны фактические движок, версия, модель и поставщик — не запрошенные', () => {
+    const html = renderItem({
+      kind: 'session_started', model: 'kimi-k2-thinking', mode: 'default',
+      provider: 'opencode-v2', harnessKey: 'opencode-v2', contractVersion: '1',
+    });
+    expect(html).toContain('data-testid="harness-route-facts"');
+    expect(html).toContain('движок:');
+    // фактический движок — подпись из каталога, а не сырой ключ в заголовке
+    expect(html).toContain('OpenCode V2');
+    expect(html).toContain('контракт');
+    expect(html).toContain('kimi-k2-thinking');   // модель старта
+    expect(html).toContain('opencode-v2');          // поставщик (mono)
+    // запрошенный при создании движок в ленте НЕ показывается: факт важнее запроса
+    expect(REQUESTED_HARNESS).toBe('qwen-code');
+    expect(html).not.toContain('Qwen Code');
+  });
+
+  it('эталонный движок — плашки нет: session_started прозрачен, как раньше', () => {
+    const html = renderItem({
+      kind: 'session_started', model: 'claude-opus-4-8', mode: 'default',
+      provider: 'claude', harnessKey: 'claude-code', contractVersion: '1',
+    });
+    expect(html).not.toContain('harness-route-facts');
+    expect(html).not.toContain('движок:');
+  });
+
+  it('отказ виден: движок не допущен — карточка ошибки с текстом сервера, без подмены', () => {
+    // отказ пилота при запуске (HarnessNotAvailable / выключенный флаг) доезжает до
+    // человека текстом карточки ошибки — ErrorCard рисует item.text (ChatItemView.tsx:2661),
+    // details на карточке не показываются, поэтому проверка по тексту
+    const html = renderItem({
+      kind: 'error', text: 'Движок Qwen Code не допущен: харнесс-пилот выключен (флаг alternate-harnesses)',
+    } as ChatItem);
+    expect(html).toContain('chat-error-card');
+    expect(html).toContain('не допущен');
+    // подмены нет: ни плашки «движок:», ни эталонной подписи как «фактического» прогона
+    expect(html).not.toContain('harness-route-facts');
+  });
+
+  // D-H5F (блокер 1): служебный комментарий стоял в children плашки обычным текстом
+  // (строки `//` между <Cpu/> и <span>) — рендерился дословно в ленте. Тест сверяет
+  // ТОЧНЫЙ markup (критерий c1): возврат ветки — вся плашка, строка сравнивается
+  // целиком по тем же токенам дизайна и тому же рендеру иконки.
+  // Мутация под red-гейт: вернуть комментарий обычным текстом в children плашки.
+  it('плашка без мусора: точный markup — без комментария и постороннего текста', () => {
+    const html = renderItem({
+      kind: 'session_started', model: 'kimi-k2-thinking', mode: 'default',
+      provider: 'opencode-v2', harnessKey: 'opencode-v2', contractVersion: '1',
+    });
+    // Негатив: текста комментария нет. Стиль сериализуется в overflow-wrap (kebab),
+    // поэтому camelCase 'overflowWrap' и формулировки комментария появляются
+    // ТОЛЬКО из текстового узла
+    expect(html).not.toContain('overflowWrap');
+    expect(html).not.toContain('переполнят колонку');
+    expect(html).not.toContain('ноль горизонтального переполнения');
+    // Точный markup: плашка — единственный возврат ветки, сверяем целиком
+    const cpu = renderToStaticMarkup(createElement(Cpu, {
+      size: ICON_SIZE.xs, strokeWidth: ICON_STROKE, style: { flexShrink: 0 },
+    }));
+    // Точная серилизация React: одинарные кавычки в атрибутах экранируются в &#x27;,
+    // нулевое minWidth — без единиц (0, не 0px)
+    const esc = (s: string) => s.replace(/'/g, '&#x27;');
+    const mono = `font-family:${esc(FONT.mono)}`;
+    expect(html).toBe(
+      `<div data-testid="harness-route-facts" style="align-self:stretch;display:flex;align-items:center;` +
+      `flex-wrap:wrap;gap:6px;min-width:0;margin:2px 0;font-family:${esc(FONT.sans)};font-size:${FS.xs}px;` +
+      `color:${C.textMuted}">${cpu}` +
+      `<span style="min-width:0;overflow-wrap:anywhere">движок: ` +
+      `<span style="${mono};color:${C.textSecondary}">OpenCode V2</span>` +
+      ` · контракт <span style="${mono}">1</span>` +
+      ` · модель <span style="${mono}">kimi-k2-thinking</span>` +
+      ` · поставщик <span style="${mono}">opencode-v2</span></span></div>`,
+    );
+  });
+
+  // D-H5F (блокер 2): ветка плашки уходила ранним return до проверки turnBoundaryKind —
+  // пилотный чат, входящий в дерево агента, терял разделитель worktree. Плашка и
+  // разделитель теперь рисуются вместе (fragment, когда заданы оба).
+  // Мутация под red-гейт: вернуть плашке ранний return.
+  it('плашка и разделитель worktree рисуются вместе', () => {
+    const html = renderItem({
+      kind: 'session_started', model: 'kimi-k2-thinking', mode: 'default',
+      provider: 'opencode-v2', harnessKey: 'opencode-v2', contractVersion: '1',
+      turnWorktree: { path: '/home/an/agent-tree', name: 'agent-tree' },
+    }, undefined, { turnBoundaryKind: 'entered' });
+    expect(html).toContain('data-testid="harness-route-facts"');
+    expect(html).toContain('OpenCode V2');
+    expect(html).toContain('ход в дереве агента');
+    expect(html).toContain('agent-tree');
+    expect(html).toContain('title="Дерево агента: /home/an/agent-tree"');
+    // Порядок: плашка фактов идёт первой, за ней разделитель
+    expect(html.indexOf('harness-route-facts'))
+      .toBeLessThan(html.indexOf('ход в дереве агента'));
   });
 });

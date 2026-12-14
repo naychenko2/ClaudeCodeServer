@@ -282,11 +282,20 @@ public sealed class CliRoute
     {
         try
         {
+            // Граница родного состояния (H2D): копия транскрипта — чтение родного состояния.
+            // Движок пилот — отказ ожидаемое состояние: best-effort тихо пропускается (архивация
+            // чата от него не рушится, родное состояние не читается); эталон — путь прежний.
+            _store.EnsureNativeScope(info, NativeOperation.Archive, info.ClaudeSessionId);
             if (info.ClaudeSessionId is not string csid) return;
             // Локальный проект: транскрипт на устройстве, копировать с диска сервера нечего —
             // поиск по своему пути нашёл бы разве что чужой файл
             if (!TranscriptOnServer(info)) return;
             _archive.Archive(csid, TranscriptSearchRoots(info), TryResolveCwd(info));
+        }
+        catch (NativeScopeRefusedException ex)
+        {
+            _log.LogInformation(ex, "Копия транскрипта при архивации чата {SessionId} пропущена: {Reason}",
+                info.Id, ex.Message);
         }
         catch (Exception ex)
         {
@@ -301,6 +310,9 @@ public sealed class CliRoute
     {
         try
         {
+            // Граница родного состояния (H2D): возврат копии пишет родное состояние — тот же
+            // рубильник, что у архивации; пилот тихо пропускает, эталон — путь прежний.
+            _store.EnsureNativeScope(info, NativeOperation.Restore, info.ClaudeSessionId);
             if (info.ClaudeSessionId is not string csid) return;
             // Локальный проект копию при архивации не делал — возвращать нечего
             if (!TranscriptOnServer(info)) return;
@@ -309,6 +321,11 @@ public sealed class CliRoute
             var ownerId = _store.ResolveOwnerId(info);
             _archive.Restore(csid,
                 ConfigRootFor(ownerId, info.Provider), CwdForOwner(ownerId, hostCwd));
+        }
+        catch (NativeScopeRefusedException ex)
+        {
+            _log.LogInformation(ex, "Возврат копии транскрипта чата {SessionId} пропущен: {Reason}",
+                info.Id, ex.Message);
         }
         catch (Exception ex)
         {
@@ -356,6 +373,10 @@ public sealed class CliRoute
     {
         try
         {
+            // Граница родного состояния (H2D): удаление меняет родное состояние — область
+            // (владелец/проект/корень/персона), белый список ID и поддержка операции
+            // проверяются ДО поиска и удаления; пилот тихо пропускает (уборка чата не рушится).
+            _store.EnsureNativeScope(info, NativeOperation.Delete, claudeSessionId);
             var removed = TranscriptMigrator.DeleteEverywhere(
                 TranscriptSearchRoots(info), TryResolveCwd(info), claudeSessionId);
             if (removed > 0)
@@ -368,6 +389,11 @@ public sealed class CliRoute
                 _log.LogInformation(
                     "Транскрипт чата {SessionId} не убран: не найден либо не удалился (подробности выше)",
                     info.Id);
+        }
+        catch (NativeScopeRefusedException ex)
+        {
+            _log.LogInformation(ex, "Уборка транскрипта чата {SessionId} пропущена: {Reason}",
+                info.Id, ex.Message);
         }
         catch (Exception ex)
         {

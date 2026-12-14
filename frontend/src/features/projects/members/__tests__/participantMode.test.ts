@@ -239,9 +239,11 @@ describe('сообщение об отзыве доступа на списке 
 
 describe('входы запуска хода вне композера (гейт в точке отправки)', () => {
   // Те же действия, что ChatPanel заворачивает: send (чипы, «Повторить», «Зафиксировать»,
-  // «Возобновить», механики команды, сброс режимов), ответ на разрешение/вопрос/план
+  // «Возобновить», механики команды, сброс режимов), retryLocalSend («Повторить» слоя
+  // «не подтверждено», LS-2: зовёт хуковый send — без гейта читателю запрос уходил бы
+  // на сервер и возвращался отказом хаба вместо тоста), ответ на разрешение/вопрос/план
   // Входы запуска хода/ответа на вопрос: редактору открыты (RunTurn, S2a-10a)
-  const turnEntries = ['send', 'answerQuestion'] as const;
+  const turnEntries = ['send', 'retryLocalSend', 'answerQuestion'] as const;
   // Решения владельца (Configure на сервере): редактору и читателю закрыты
   const ownerEntries = ['allowPermission', 'allowAlways', 'denyPermission', 'respondPlan',
     'respondTeamPlan', 'respondTeamEscalation'] as const;

@@ -123,7 +123,8 @@ public static class HarnessLaunchPolicy
 
         if (!HarnessContract.IsKnown(key))
             return $"Неизвестный движок «{binding!.HarnessKey}»: допуск только у "
-                + $"{HarnessContract.ClaudeCode}, {HarnessContract.QwenCode}, {HarnessContract.OpenCodeV2}";
+                + $"{HarnessContract.ClaudeCode}, {HarnessContract.QwenCode}, {HarnessContract.OpenCodeV2}, "
+                + $"{HarnessContract.OpenCodeClaudeAgent}";
 
         if (flagGate?.IsEnabled(currentOwnerId ?? "", FeatureFlagKeys.AlternateHarnesses) != true)
             return $"Движок «{key}» недоступен: флаг alternate-harnesses выключен (умолчание)";

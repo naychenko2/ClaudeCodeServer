@@ -105,14 +105,31 @@ public class TeamMechanicsCatalogTests
                                     || m.RequiredSkill == "oh-my-claudecode:sciomc",
                 "ultraqa/sciomc удалены из OMC 5.8.x — запускать новые ходы на них нельзя");
 
-        // Синхрон с реестром фронта: requiredSkill qa/sci обязан совпадать с каталогом
+        // Синхрон с реестром фронта: блок TEAM_MECHANICS разбирается по id, requiredSkill
+        // сравнивается по КАЖДОЙ механике. Contains по всему файлу не ловил перестановку
+        // скиллов между механиками (qa↔sci): подстроки оставались в файле, дрейф не краснел
         var path = FindTeamMechanicsTs();
         Skip.If(path is null, "teamMechanics.ts не найден (сборка вне дерева репозитория)");
         var source = File.ReadAllText(path!);
-        source.Should().Contain("requiredSkill: 'oh-my-claudecode:verify'",
-            "requiredSkill механики qa во фронте обязан совпадать с каталогом");
-        source.Should().Contain("requiredSkill: 'oh-my-claudecode:research'",
-            "requiredSkill механики sci во фронте обязан совпадать с каталогом");
+        var block = Regex.Match(source, @"export const TEAM_MECHANICS[^=]*=\s*\[(?<body>.*?)\n\];",
+            RegexOptions.Singleline);
+        block.Success.Should().BeTrue("в teamMechanics.ts обязан быть блок TEAM_MECHANICS");
+
+        // id → requiredSkill по границам записей реестра (записи перечислены выше по файлу,
+        // лениый переход не выходит за пределы записи: requiredSkill есть у каждой)
+        var frontSkills = Regex.Matches(block.Groups["body"].Value,
+                @"id: '([A-Za-z]+)', group: '[^']*',[\s\S]*?requiredSkill: (?:'(?<skill>[^']+)'|null)")
+            .GroupBy(m => m.Groups[1].Value, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key,
+                g => g.First().Groups["skill"].Success ? g.First().Groups["skill"].Value : null,
+                StringComparer.Ordinal);
+        frontSkills.Keys.Should().NotBeEmpty("реестр обязан перечислять механики с requiredSkill");
+
+        foreach (var mechanic in TeamMechanicsPromptCatalog.All)
+            frontSkills.Should().ContainKey(mechanic.Id)
+                .WhoseValue.Should().Be(mechanic.RequiredSkill,
+                    $"requiredSkill механики «{mechanic.Id}» во фронте обязан совпадать с каталогом по id");
+
         source.Should().NotContain("requiredSkill: 'oh-my-claudecode:ultraqa'");
         source.Should().NotContain("requiredSkill: 'oh-my-claudecode:sciomc'");
     }

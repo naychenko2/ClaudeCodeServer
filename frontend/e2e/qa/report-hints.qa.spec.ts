@@ -340,7 +340,9 @@ async function enterApp(page: Page, opts: { theme?: 'light' | 'dark'; width: num
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await page.goto('/#/personas');
-      await page.locator('button', { hasText: /Командный центр|Процессы фичи/ }).first()
+      // Старая навигация — рельс с «Командным центром» и «Процессами фичи»;
+      // новая мобильная (b2655510) — карман каталога персон. Ждём любой из входов.
+      await page.getByRole('button', { name: /Командный центр|Процессы фичи|Открыть каталог персон/ }).first()
         .waitFor({ state: 'visible', timeout: 20_000 });
       return errors;
     } catch (e) {
@@ -352,7 +354,37 @@ async function enterApp(page: Page, opts: { theme?: 'light' | 'dark'; width: num
 }
 
 async function openTemplate(page: Page, tplName: string, width: number): Promise<void> {
-  if (width < 1000) await page.getByRole('button', { name: /Командный центр/ }).click();
+  if (width < 1000) {
+    // Новая мобильная навигация (b2655510): в студии персон обзор раздела без «Командного
+    // центра» и TeamHub, а у рабочей области проекта новая шапка без меню «Ещё» —
+    // «Процессы фичи» открываются из списка проектов: проект → «К проектам» → «⋮» →
+    // «Настройки» → «Процессы» → «Открыть в окне». Старая навигация идёт через рельс.
+    const newMobileNav = await page.locator('button[aria-label="Открыть каталог персон"]').count() > 0;
+    if (newMobileNav) {
+      await page.goto(`/#/project/${project.id}`);
+      // Смена только hash не перемонтирует приложение — перезагружаем, чтобы диплинк
+      // проекта разобрался с нуля (как открытие в новой вкладке).
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.locator('[data-testid="mobile-header"]').waitFor({ state: 'visible', timeout: 20_000 });
+      await page.getByRole('button', { name: 'К проектам' }).first().click();
+      const row = page.getByText(project.name, { exact: true })
+        .locator('xpath=ancestor::div[.//button[@title="Действия"]][1]');
+      await expect(row, 'карточка проекта в списке проектов').toBeVisible();
+      await row.locator('button[title="Действия"]').click();
+      await page.getByRole('menuitem', { name: 'Настройки', exact: true }).click();
+      const processes = page.getByRole('button', { name: /Процессы/ }).first();
+      await expect(processes).toBeVisible();
+      await processes.click();
+      await page.getByRole('button', { name: 'Открыть в окне' }).click();
+      const editorModal = page.locator('.cc-overlay').filter({ hasText: `Процессы · ${project.name}` });
+      await expect(editorModal).toBeVisible();
+      // Имя шаблона есть и в фоновой секции «Процессы» диалога настроек — кликаем в окне редактора.
+      await editorModal.getByRole('button', { name: new RegExp(tplName) }).first().click();
+      await expect(page.locator('[data-stage-index="0"]')).toBeVisible();
+      return;
+    }
+    await page.getByRole('button', { name: /Командный центр/ }).click();
+  }
   const openProcesses = page.getByRole('button', { name: 'Процессы фичи' });
   await expect(openProcesses).toBeVisible();
   await openProcesses.click();
@@ -512,7 +544,12 @@ for (const theme of ['light', 'dark'] as const) {
       // Сводка ошибок редактора ссылается на вариант, сохранение закрыто.
       const reactionSummary = page.locator('[data-testid="reaction-error-summary"]');
       await expect(reactionSummary).toContainText('Исправьте поле «Сдан шаг», чтобы сохранить шаблон.');
-      await expect(page.getByRole('button', { name: 'Сохранить', exact: true })).toBeDisabled();
+      // Кнопка «Сохранить» именно в окне редактора шаблона: на мобиле под ним может
+      // остаться фон со своей кнопкой «Сохранить».
+      const editorSave = page.locator('.cc-overlay')
+        .filter({ has: page.locator('[data-stage-index="0"]') })
+        .getByRole('button', { name: 'Сохранить', exact: true });
+      await expect(editorSave).toBeDisabled();
 
       // Валидный вариант: счётчик варианта, ошибка и сводка уходят.
       const sampleVariant = `qa-вариант-${width}-${theme}`;
@@ -907,7 +944,10 @@ for (const width of [1280, 360] as const) {
       expectedVersion: server.version,
     });
 
-    await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    // Кнопка «Сохранить» именно в окне редактора шаблона (фон может нести свою).
+    await page.locator('.cc-overlay')
+      .filter({ has: page.locator('[data-stage-index="0"]') })
+      .getByRole('button', { name: 'Сохранить', exact: true }).click();
     const conflictNotice = page.getByText(
       `Шаблон изменён в другом окне — теперь это v${bumped.version}. Ваши правки не записаны.`,
     );

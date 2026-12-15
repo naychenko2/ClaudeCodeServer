@@ -13,7 +13,7 @@
 // Каталог «Все панели» — группы строк 48 из записей набора; недоступный пункт
 // (устройство не в сети) показан с причиной, строка не пропадает молча.
 import { useEffect, useMemo, type ReactNode } from 'react';
-import { LayoutGrid, Wrench, type LucideIcon } from 'lucide-react';
+import { LayoutGrid, Settings, Wrench, type LucideIcon } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { MobileSheet } from '../../components/ui/MobileSheet';
@@ -50,6 +50,9 @@ function RailButton({ k, title, active, badge, onClick }: {
 // плагинные и реестровые ключи — из резолвера меты.
 function iconFor(k: string): LucideIcon {
   if (k === PROJECT_SHEET_TOOLS) return Wrench;
+  // Хвост 02b55948: псевдоключ «Настройки проекта» — шестерёнка, как у пункта
+  // «Настройки проекта» меню «⋯ Ещё» (у псевдоключа нет меты реестра панелей)
+  if (k === 'projectSettings') return Settings;
   return panelMetaResolved(k as PanelKey).Icon;
 }
 function titleFor(entry: MobilePanelEntry | undefined, k: string): string {

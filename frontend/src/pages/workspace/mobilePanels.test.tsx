@@ -244,6 +244,10 @@ describe('M2-S0 K1↔K2: пара «строка ↔ тело» в обе сто
         expect(MOBILE_MODAL_KEYS, `модалка ${e.key} не в таблице модалок`).toContain(e.key);
         continue;
       }
+      // Хвост 02b55948: 'projectSettings' — псевдоключ-ЭКРАН: строка каталога
+      // ведёт в оверлей хоста (WorkspacePage.onPanel закрывает шторку и открывает
+      // экран настроек), тела в шторке у него по построению нет
+      if (e.key === 'projectSettings') continue;
       expect(MOBILE_BODIES[e.key], `у строки ${e.key} нет тела в реестре`).toBeTypeOf('function');
     }
   });
@@ -344,10 +348,12 @@ describe('M2-S0 K3/K4: рельса и актуальность сохранён
     expect(new Set(keys).size).toBe(keys.length);
     // Все статические ключи набора — из реестра панелей (ключ-самострой не
     // появляется). Исключения — псевдоключи, не входящие в WORKSPACE_KEYS по
-    // постановке: '__tools__' (экран каталога) и 'overview' (J, фича b2655510,
+    // постановке: '__tools__' (экран каталога), 'overview' (J, фича b2655510,
     // возврат доступа: мобильная панель «Обзор проекта», десктоп не трогаем)
+    // и 'projectSettings' (хвост 02b55948, та же фича: строка-вход в экран
+    // настроек взрослого проекта, десктоп не трогаем)
     for (const k of keys) {
-      if (k.startsWith('plugin:') || k === '__tools__' || k === 'overview') continue;
+      if (k.startsWith('plugin:') || k === '__tools__' || k === 'overview' || k === 'projectSettings') continue;
       expect(WORKSPACE_KEYS).toContain(k);
     }
   });
@@ -381,5 +387,34 @@ describe('M2-S0 K3/K4: рельса и актуальность сохранён
     const entries = resolveMobilePanels(projScope(serverProject, chatA, true), depsAll);
     expect(resolveSheetPanel('overview', null, entries, null)).toBe('overview');
     expect(resolveSheetPanel('overview', 'chatA', entries, 'chatB')).toBe('overview');
+  });
+
+  // Хвост 02b55948 (фича b2655510): «Настройки проекта» — строка каталога
+  // ВЗРОСЛОГО проекта, ведущая в экран настроек (не панелью шторки). Мобильный
+  // вход в настройки был только в меню «⋯ Ещё», а оно рисуется лишь в детской
+  // ветке шапки — строка была для взрослого недостижима. Мутации, красящие кейс:
+  // убрать push 'projectSettings' из projectEntries → «строка пропала»;
+  // убрать гейт !childSurface → «прорвалась через детский снимок»
+  it('02b55948: строка «Настройки проекта» — у взрослого экрана-вход, у ребёнка и в Л нет', () => {
+    // Обе ветки проектной области (из проекта и из чата): строка есть, группа,
+    // способ показа и заголовок — по постановке; дефолт возврата (keys[0]) не смещён
+    for (const fromChat of [false, true]) {
+      const entries = resolveMobilePanels(projScope(serverProject, chatA, fromChat), depsAll);
+      const e = entries.find(x => x.key === 'projectSettings');
+      expect(e, `строка 'projectSettings' пропала из набора (fromChat=${fromChat})`).toBeTruthy();
+      expect(e!.group).toBe('project');
+      expect(e!.onRail).toBe(false);
+      expect(e!.presentation).toBe('screen');
+      expect(e!.title).toBe('Настройки проекта');
+      expect(entries[0].key, 'дефолт возврата сместился').toBe('files');
+    }
+    // Ребёнок: default-deny — детского входа в настройки нет, строки нет
+    const child = keysOf(resolveMobilePanels(projScope(serverProject, chatA, true, childSurface), depsAll));
+    expect(child, '«Настройки проекта» прорвались через детский снимок').not.toContain('projectSettings');
+    // Личная область: проектного ключа нет по построению
+    const personal = keysOf(resolveMobilePanels({ kind: 'personal', session: chatA, isAdmin: true }, depsAll));
+    expect(personal, '«Настройки проекта» попали в личную область').not.toContain('projectSettings');
+    // Инвариант постановки: псевдоключ НЕ входит в десктопный набор WORKSPACE_KEYS
+    expect((WORKSPACE_KEYS as readonly string[]).includes('projectSettings')).toBe(false);
   });
 });

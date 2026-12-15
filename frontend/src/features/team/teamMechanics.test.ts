@@ -210,3 +210,46 @@ describe('короткие имена механик для чипов', () => {
     expect(teamMechanic('redteam').shortName).toBe('Ред-тим');
   });
 });
+
+// Перевод механик на новые скиллы OMC: ultraqa/sciomc удалены в 5.8.x, qa едет на
+// verify (цель словами + комментарий), sci — на research (тема в кавычках). Старые
+// ходы лежат в истории дословно — детектор и разбор обязаны узнавать оба формата
+describe('механики qa/sci: verify и research вместо ultraqa/sciomc', () => {
+  it('qa-цикл собирается командой verify: цель словами, комментарий следом', () => {
+    const text = buildTeamTurnText('qa', 'починить регрессию формы',
+      { ...DEFAULT_TEAM_SETTINGS, qaTarget: 'lint' });
+    expect(text.startsWith('/oh-my-claudecode:verify линт починить регрессию формы')).toBe(true);
+    expect(detectTeamMechanic(text)).toBe('qa');
+    const info = describeTeamTurn(text);
+    expect(info!.chips).toEqual(['линт']);
+    expect(info!.topic).toBe('починить регрессию формы');
+  });
+
+  it('qa без комментария: только цель — чип на месте, тема пуста', () => {
+    const text = buildTeamTurnText('qa', '', DEFAULT_TEAM_SETTINGS);
+    expect(text).toBe('/oh-my-claudecode:verify тесты');
+    expect(describeTeamTurn(text)!.chips).toEqual(['тесты']);
+    expect(describeTeamTurn(text)!.topic).toBe('');
+  });
+
+  it('старый qa-ход (ultraqa --build) по-прежнему распознаётся: чип «сборка» и тема', () => {
+    const old = '/oh-my-claudecode:ultraqa --build починить регрессию формы';
+    expect(detectTeamMechanic(old)).toBe('qa');
+    const info = describeTeamTurn(old);
+    expect(info!.chips).toEqual(['сборка']);
+    expect(info!.topic).toBe('починить регрессию формы');
+  });
+
+  it('анализ кода собирается командой research с темой в кавычках', () => {
+    const text = buildTeamTurnText('sci', 'разобрать утечку памяти', DEFAULT_TEAM_SETTINGS);
+    expect(text.startsWith('/oh-my-claudecode:research "разобрать утечку памяти"')).toBe(true);
+    expect(detectTeamMechanic(text)).toBe('sci');
+    expect(describeTeamTurn(text)!.topic).toBe('разобрать утечку памяти');
+  });
+
+  it('старый sci-ход (sciomc) по-прежнему распознаётся: тема из кавычек', () => {
+    const old = '/oh-my-claudecode:sciomc "разобрать утечку памяти"';
+    expect(detectTeamMechanic(old)).toBe('sci');
+    expect(describeTeamTurn(old)!.topic).toBe('разобрать утечку памяти');
+  });
+});

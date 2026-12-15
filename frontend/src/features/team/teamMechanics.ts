@@ -135,7 +135,7 @@ export const TEAM_MECHANICS: TeamMechanic[] = [
   {
     id: 'qa', group: 'Проверить', name: 'QA-цикл', shortName: 'QA-цикл', icon: BadgeCheck, cost: 2,
     desc: 'Чинит до зелёной проверки', placeholder: 'Комментарий к прогону (необязательно)…',
-    requiredSkill: 'oh-my-claudecode:ultraqa',
+    requiredSkill: 'oh-my-claudecode:verify',
   },
   {
     id: 'review', group: 'Проверить', name: 'Ревью-консилиум', shortName: 'Консилиум', icon: ScanSearch, cost: 2,
@@ -155,7 +155,7 @@ export const TEAM_MECHANICS: TeamMechanic[] = [
   {
     id: 'sci', group: 'Исследовать', name: 'Анализ кода', shortName: 'Анализ', icon: FlaskConical, cost: 2,
     desc: 'Параллельные учёные + отчёт', placeholder: 'Цель анализа…',
-    requiredSkill: 'oh-my-claudecode:sciomc',
+    requiredSkill: 'oh-my-claudecode:research',
   },
 ];
 
@@ -281,11 +281,17 @@ function buildMechanicCommand(
     case 'autopilot':
       return `/oh-my-claudecode:autopilot ${quoteTopic(t)}`;
     case 'qa':
-      return `/oh-my-claudecode:ultraqa --${s.qaTarget}${t ? ` ${t}` : ''}`;
+      // verify пришёл на место удалённого в OMC 5.8.x ultraqa: цель — свободная фраза,
+      // qaTarget словами из того же словаря, что и чипы, комментарий — следом. Старый
+      // флаговый формат остался в истории: распознаётся (DETECT_PREFIXES) и разбирается
+      // (describeTeamTurn), но новыми ходами не собирается.
+      return `/oh-my-claudecode:verify ${QA_LABEL[s.qaTarget]}${t ? ` ${t}` : ''}`;
     case 'trace':
       return `/oh-my-claudecode:trace ${quoteTopic(t)}`;
     case 'sci':
-      return `/oh-my-claudecode:sciomc ${quoteTopic(t)}`;
+      // research — каноническая исследовательская полоса OMC (пришёл на место удалённого
+      // в 5.8.x sciomc): отвечает находками, привязанными к источникам
+      return `/oh-my-claudecode:research ${quoteTopic(t)}`;
     case 'review': {
       // review-consilium.js парсит JSON-args сам; participants — handle персон по порядку осей
       const args: Record<string, unknown> = { lenses: s.reviewLenses, verify: s.reviewVerify };
@@ -336,8 +342,12 @@ const DETECT_PREFIXES: ReadonlyArray<[string, TeamMechanicId]> = [
   ['/oh-my-claudecode:ralplan', 'consensus'],
   ['/oh-my-claudecode:deep-interview', 'interview'],
   ['/oh-my-claudecode:autopilot', 'autopilot'],
+  // verify/research — текущие команды; ultraqa/sciomc удалены из OMC 5.8.x, но таблица
+  // их держит: ходы, отправленные до перевода, лежат в истории и должны распознаваться
+  ['/oh-my-claudecode:verify', 'qa'],
   ['/oh-my-claudecode:ultraqa', 'qa'],
   ['/oh-my-claudecode:trace', 'trace'],
+  ['/oh-my-claudecode:research', 'sci'],
   ['/oh-my-claudecode:sciomc', 'sci'],
   ['/review-consilium', 'review'],
   ['/red-team', 'redteam'],
@@ -483,9 +493,23 @@ export function describeTeamTurn(text: string | null | undefined): TeamTurnInfo 
       break;
     }
     case 'qa': {
-      const m = t.match(/--(tests|build|lint|typecheck)/);
-      if (m) chips.push(QA_LABEL[m[1]]);
-      topic = t.replace(/^\/oh-my-claudecode:ultraqa\s*--\w+\s*/, '').trim();
+      if (t.startsWith('/oh-my-claudecode:ultraqa')) {
+        // Старый формат: /oh-my-claudecode:ultraqa --<цель> <комментарий>
+        const m = t.match(/--(tests|build|lint|typecheck)/);
+        if (m) chips.push(QA_LABEL[m[1]]);
+        topic = t.replace(/^\/oh-my-claudecode:ultraqa\s*--\w+\s*/, '').trim();
+      } else {
+        // Новый формат: /oh-my-claudecode:verify <цель словами> <комментарий> — цель
+        // первое слово, совпадающее со значением QA_LABEL, тема — комментарий за ней
+        const rest = t.replace(/^\/oh-my-claudecode:verify\s+/, '');
+        const label = Object.values(QA_LABEL).find(l => rest.startsWith(l));
+        if (label) {
+          chips.push(label);
+          topic = rest.slice(label.length).trim();
+        } else {
+          topic = rest.trim();
+        }
+      }
       break;
     }
     case 'autopilot':

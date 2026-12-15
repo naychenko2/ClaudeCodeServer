@@ -87,4 +87,50 @@ public class TeamMechanicsCatalogTests
                 .WhoseValue.Should().Be(mechanic.Name,
                     $"имя механики «{mechanic.Id}» на сервере обязано совпадать с реестром фронта");
     }
+
+    // Перевод на новые скиллы OMC (решение 15.12): ultraqa/sciomc удалены в 5.8.x,
+    // qa едет на verify («доказать, что изменение работает»), sci — на research
+    // («исследование с источниками»). Сторож не даёт каталогу откатиться на старые
+    // скиллы и разойтись с requiredSkill реестра фронта.
+    [Fact]
+    public void КаталогМеханик_QAИSci_ВерификацияИИсследованиеВместоUltraqaSciomc()
+    {
+        var qa = TeamMechanicsPromptCatalog.All.First(m => m.Id == "qa");
+        var sci = TeamMechanicsPromptCatalog.All.First(m => m.Id == "sci");
+        qa.RequiredSkill.Should().Be("oh-my-claudecode:verify");
+        sci.RequiredSkill.Should().Be("oh-my-claudecode:research");
+
+        TeamMechanicsPromptCatalog.All
+            .Should().NotContain(m => m.RequiredSkill == "oh-my-claudecode:ultraqa"
+                                    || m.RequiredSkill == "oh-my-claudecode:sciomc",
+                "ultraqa/sciomc удалены из OMC 5.8.x — запускать новые ходы на них нельзя");
+
+        // Синхрон с реестром фронта: блок TEAM_MECHANICS разбирается по id, requiredSkill
+        // сравнивается по КАЖДОЙ механике. Contains по всему файлу не ловил перестановку
+        // скиллов между механиками (qa↔sci): подстроки оставались в файле, дрейф не краснел
+        var path = FindTeamMechanicsTs();
+        Skip.If(path is null, "teamMechanics.ts не найден (сборка вне дерева репозитория)");
+        var source = File.ReadAllText(path!);
+        var block = Regex.Match(source, @"export const TEAM_MECHANICS[^=]*=\s*\[(?<body>.*?)\n\];",
+            RegexOptions.Singleline);
+        block.Success.Should().BeTrue("в teamMechanics.ts обязан быть блок TEAM_MECHANICS");
+
+        // id → requiredSkill по границам записей реестра (записи перечислены выше по файлу,
+        // лениый переход не выходит за пределы записи: requiredSkill есть у каждой)
+        var frontSkills = Regex.Matches(block.Groups["body"].Value,
+                @"id: '([A-Za-z]+)', group: '[^']*',[\s\S]*?requiredSkill: (?:'(?<skill>[^']+)'|null)")
+            .GroupBy(m => m.Groups[1].Value, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key,
+                g => g.First().Groups["skill"].Success ? g.First().Groups["skill"].Value : null,
+                StringComparer.Ordinal);
+        frontSkills.Keys.Should().NotBeEmpty("реестр обязан перечислять механики с requiredSkill");
+
+        foreach (var mechanic in TeamMechanicsPromptCatalog.All)
+            frontSkills.Should().ContainKey(mechanic.Id)
+                .WhoseValue.Should().Be(mechanic.RequiredSkill,
+                    $"requiredSkill механики «{mechanic.Id}» во фронте обязан совпадать с каталогом по id");
+
+        source.Should().NotContain("requiredSkill: 'oh-my-claudecode:ultraqa'");
+        source.Should().NotContain("requiredSkill: 'oh-my-claudecode:sciomc'");
+    }
 }

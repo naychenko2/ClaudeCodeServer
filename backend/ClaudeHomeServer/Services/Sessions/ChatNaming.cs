@@ -97,9 +97,13 @@ public sealed class ChatNaming
     private static readonly string[] QuotedTopicSlugs =
     [
         "/oh-my-claudecode:ralplan", "/oh-my-claudecode:deep-interview",
-        "/oh-my-claudecode:autopilot", "/oh-my-claudecode:trace", "/oh-my-claudecode:sciomc",
+        "/oh-my-claudecode:autopilot", "/oh-my-claudecode:trace",
+        // research — текущая команда sci; sciomc удалён из OMC 5.8.x, но старые ходы
+        // в истории всё ещё должны давать заголовок из кавычек
+        "/oh-my-claudecode:research", "/oh-my-claudecode:sciomc",
     ];
     private const string UltraqaSlug = "/oh-my-claudecode:ultraqa";
+    private const string VerifySlug = "/oh-my-claudecode:verify";
     private static readonly Regex QuotedTopicRegex = new("\"([^\"]*)\"", RegexOptions.Compiled);
 
     // Срез JSON-объекта от открывающей фигурной скобки до ПАРНОЙ закрывающей — строки и
@@ -179,6 +183,16 @@ public sealed class ChatNaming
                 rest = spaceIdx >= 0 ? rest[(spaceIdx + 1)..] : "";
             }
             return rest.Trim();
+        }
+
+        if (trimmed.StartsWith(VerifySlug, StringComparison.Ordinal))
+        {
+            // Новый формат QA-цикла: /oh-my-claudecode:verify <цель словами> <комментарий>.
+            // Цель — первое слово (см. buildMechanicCommand qa на фронте), тема — всё после
+            // неё; без комментария тема пуста — MakeChatTitle падает на обрезку сырого текста
+            var rest = trimmed[VerifySlug.Length..].TrimStart();
+            var spaceIdx = rest.IndexOf(' ');
+            return spaceIdx >= 0 ? rest[(spaceIdx + 1)..].Trim() : "";
         }
 
         return null;

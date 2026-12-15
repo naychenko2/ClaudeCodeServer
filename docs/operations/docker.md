@@ -146,7 +146,7 @@ docker exec -it claude-server-prod claude login   # один раз: вход п
 ## Плагин oh-my-claudecode
 
 [oh-my-claudecode](https://github.com/Yeachan-Heo/oh-my-claudecode) (MIT) — мульти-агентная
-оркестрация для Claude Code: `/oh-my-claudecode:autopilot`, `:ultraqa`, `:deep-interview`
+оркестрация для Claude Code: `/oh-my-claudecode:autopilot`, `:verify`, `:deep-interview`
 и ещё ~40 скиллов. Ставится **автоматически при старте контейнера** (entrypoint в
 `docker-compose.claude.yml`): `claude plugin marketplace add Yeachan-Heo/oh-my-claudecode`
 + `claude plugin install oh-my-claudecode@omc`. Установка идемпотентна (проверка по

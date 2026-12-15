@@ -134,7 +134,8 @@ public static class TeamProtocolMarkers
         "/review-consilium",                // review
         "/red-team",                        // redteam
         "/oh-my-claudecode:trace",          // trace
-        "/oh-my-claudecode:sciomc",         // sci
+        "/oh-my-claudecode:research",       // sci — текущая команда
+        "/oh-my-claudecode:sciomc",         // sci — старые ходы в истории
     ];
 
     /// <summary>

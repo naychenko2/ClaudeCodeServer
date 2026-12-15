@@ -309,6 +309,15 @@ public class LlmProviderConfig
     // провайдера идут через него же, как и ScrubLateToolBlocks. false — байты тела как есть.
     public bool ScrubHistoryThinking { get; set; }
 
+    // Upstream не понимает block-тип tool_reference (beta tool-search Claude Code: CLI
+    // оставляет ссылки на подгруженные инструменты в content истории). llama.cpp/Qwen3.8
+    // отвечает 500 «Unexpected content part type tool_reference», из-за чего сценарии с MCP
+    // не доходили до инструмента (H6P, стенд 15.12.2026). Шлюз заменяет такой блок текстом
+    // «[tool_reference: имя]» — история хода сохраняется, шаблон доволен. Ответ CCS видит
+    // только через шлюз, поэтому серверные ходы провайдера идут через него, как при
+    // ScrubLateToolBlocks. false — байты тела как есть.
+    public bool ScrubToolReferenceBlocks { get; set; }
+
     // Та же причина (дефект c5266392), обратное лечение: шлюз ВОССТАНАВЛИВАЕТ thinking-блоки
     // в первом запросе нового процесса CLI из транскрипта сессии (профиль провайдера,
     // projects/*/<session_id>.jsonl) — запрос совпадает с тем, что шлёт живой процесс, кэш

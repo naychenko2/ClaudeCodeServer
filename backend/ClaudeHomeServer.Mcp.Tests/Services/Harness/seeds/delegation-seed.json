@@ -6,8 +6,20 @@
   "containsSecrets": false,
   "deterministic": true,
   "entries": [
-    { "path": "src/harness/contract.ts", "template": "repo-file" },
-    { "path": "src/harness/registry.ts", "template": "repo-file" },
-    { "path": "delegation-script.json", "template": "delegation-script" }
+    {
+      "path": "src/harness/contract.ts",
+      "template": "repo-file",
+      "content": "// Контракт сменных харнессов.\nexport interface HarnessContract {\n  readonly key: string\n  readonly version: string\n}\n\nexport function resolveAdapter(key: string): HarnessContract | null {\n  return registry.resolveAdapter(key)\n}\n"
+    },
+    {
+      "path": "src/harness/registry.ts",
+      "template": "repo-file",
+      "content": "import type { HarnessContract } from './contract'\n\nconst adapters = new Map<string, HarnessContract>()\n\nexport function registerAdapter(adapter: HarnessContract): void {\n  adapters.set(adapter.key, adapter)\n}\n\nexport function resolveAdapter(key: string): HarnessContract | null {\n  const found = adapters.get(key)\n  if (!found) throw new Error('адаптер не найден')\n  return found\n}\n"
+    },
+    {
+      "path": "delegation-script.json",
+      "template": "delegation-script",
+      "content": "{\n  \"subagents\": [\n    {\n      \"id\": \"h6-delegate-1\",\n      \"task\": \"найти объявление HarnessContract\"\n    },\n    {\n      \"id\": \"h6-delegate-2\",\n      \"task\": \"все вызовы resolveAdapter\"\n    }\n  ],\n  \"allowWrites\": false\n}"
+    }
   ]
 }

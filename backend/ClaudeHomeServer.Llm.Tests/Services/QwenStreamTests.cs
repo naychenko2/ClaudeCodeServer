@@ -20,7 +20,7 @@ namespace ClaudeHomeServer.Tests.Services;
 // проверка идёт на двойниках процесса и шлюза
 // (IQwenProcessHandle/IQwenProcessSpawner/IQwenTurnGateway) и на кадрах wire-протокола тега
 // v0.29.10 (сверены по исходникам тега — см. QwenStreamReader.cs). Трасса здесь СИНТЕТИЧЕСКАЯ:
-// живой старт и форма settings — H6M/H6R (критерий c5 это допускает явно).
+// живой старт и форма settings — H6P (критерий c5 это допускает явно).
 //
 // Оси (критерии приёмки):
 //  c1 — флаги запуска, изолированные cwd/профиль, слои промпта в исходном порядке; ни
@@ -348,7 +348,6 @@ public class QwenStreamTests
                 "--input-format", "stream-json",
                 "--output-format", "stream-json",
                 "--include-partial-messages",
-                "--replay-user-messages",
                 "--model", "qwen3-coder",
                 "--append-system-prompt", promptArg);
             // Слои системного промпта — в исходном порядке композера (builtin → user).
@@ -362,7 +361,7 @@ public class QwenStreamTests
             // НЕ хостовый дом — автозагрузка чужой конфигурации (~/.qwen хоста) отрезана.
             var expectedProfile = Path.Combine(profileBase, "ccs-qwen", "sess-c1");
             spec.WorkingDirectory.Should().Be(root);
-            spec.Env!["QWEN_HOME"].Should().Be(expectedProfile);
+            spec.Env!["QWEN_HOME"].Should().Be(Path.Combine(expectedProfile, ".qwen"));
             spec.Env["HOME"].Should().Be(expectedProfile);
             spec.Env["USERPROFILE"].Should().Be(expectedProfile);
             var hostHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -399,12 +398,23 @@ public class QwenStreamTests
             // per-run settings: реальные жетоны хода, заголовок X-Turn-Token шлюза.
             var settingsPath = Path.Combine(expectedProfile, ".qwen", "settings.json");
             File.Exists(settingsPath).Should().BeTrue("маршрут хода живёт в settings профиля прогона");
-            var settings = File.ReadAllText(settingsPath);
-            settings.Should().Contain("turn-1").And.Contain("tok-1");
-            settings.Should().Contain("X-Turn-Token");
-            settings.Should().NotContain(new string('0', 32));
-            // H6M: privacy.usageStatisticsEnabled=false в профиле прогона — RUM не собирается.
-            settings.Should().Contain("usageStatisticsEnabled").And.Contain("false");
+            var settingsText = File.ReadAllText(settingsPath);
+            // H6M (пункт 7 хвоста 67721031): проверяем ВЛОЖЕННОСТЬ и булево значение через
+            // JsonNode, а не подстроки — «usageStatisticsEnabled» и «false» могли стоять в
+            // разных местах файла и давать ложно-зелёный.
+            var settings = System.Text.Json.Nodes.JsonNode.Parse(settingsText)!.AsObject();
+            var provider = settings["modelProviders"]!["anthropic"]!.AsArray()[0]!.AsObject();
+            provider["id"]!.GetValue<string>().Should().Be(info.Model);
+            provider["baseUrl"]!.GetValue<string>().Should().Contain("turn-1",
+                "маршрут хода подставлен в baseUrl профиля");
+            provider["generationConfig"]!["customHeaders"]![
+                    ClaudeHomeServer.Services.Llm.Gateway.TurnTokenEndpointFilter.HeaderName]!
+                .GetValue<string>().Should().Be("tok-1", "реальный токен хода — в заголовке шлюза");
+            settingsText.Should().NotContain(new string('0', 32));
+            // privacy.usageStatisticsEnabled — именно boolean false во вложенном объекте.
+            settings["privacy"].Should().NotBeNull("privacy-блок в профиле прогона");
+            settings["privacy"]!["usageStatisticsEnabled"]!.GetValue<bool>().Should().BeFalse(
+                "RUM выключен значением false, а не строкой-подстрокой");
         }
         finally
         {
@@ -508,7 +518,7 @@ public class QwenStreamTests
             caps.DisplayName.Should().Be("Qwen Code");
             caps.HarnessKey.Should().Be(HarnessContract.QwenCode);
             caps.SupportsPlanMode.Should().BeFalse();
-            caps.SupportsCompact.Should().BeTrue("инициация /compact подтверждена исходниками тега (живой прогон — H6M/H6R)");
+            caps.SupportsCompact.Should().BeTrue("инициация /compact подтверждена исходниками тега (живой прогон — H6P)");
             caps.SupportsMcp.Should().BeFalse();
             caps.SupportsEffort.Should().BeFalse();
             caps.SupportsPermissionModes.Should().BeFalse();

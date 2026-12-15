@@ -145,10 +145,13 @@ public sealed class HarnessAuditEvidenceTests
             .Select(m => m.Groups["host"].Value)
             .FirstOrDefault();
 
+    // В файле два варианта строк: H6M (runId) и замеры драйвера H6P (runVersion). Аудит
+    // сверяет только H6M-строки с закоммиченными трассами — строки драйвера отбираются.
     private static Dictionary<string, JsonObject> LoadRows() =>
         File.ReadAllLines(HarnessCaseSet.RepoFile("docs/research/harness-runs.jsonl"))
             .Where(l => !string.IsNullOrWhiteSpace(l))
             .Select(l => JsonNode.Parse(l)!.AsObject())
+            .Where(r => r["runId"] is not null)
             .ToDictionary(r => r["runId"]!.GetValue<string>(), StringComparer.Ordinal);
 
     [Fact]
@@ -194,8 +197,14 @@ public sealed class HarnessAuditEvidenceTests
             evidence.Should().Be(TracePath(runId), $"{runId}: evidence обязан указывать на трассу прогона");
             File.Exists(HarnessCaseSet.RepoFile(evidence)).Should().BeTrue($"{runId}: файл трассы существует");
 
-            network["externalConnections"]!.GetValue<int>().Should().Be(external.Count,
-                $"{runId}: externalConnections = число внешних connect()");
+            // H6L (пункт 1 хвоста 67721031): одна семантика с TraceAudit H6P —
+            // externalAttempts = все внешние connect(), externalConnections = только
+            // установленные (= 0), то есть EINPROGRESS попыткой остаётся, соединением нет.
+            network["externalAttempts"]!.GetValue<int>().Should().Be(external.Count,
+                $"{runId}: externalAttempts = число внешних connect()");
+            network["externalConnections"]!.GetValue<int>().Should()
+                .Be(external.Count(c => c.Result == 0),
+                    $"{runId}: externalConnections = установленные connect() (= 0)");
 
             // attempts[] — по записи на каждый внешний connect(), В ПОРЯДКЕ ТРАССЫ, с теми же
             // ip/port/result. host обязан не пустовать и (где есть SNI) вести на тот же сервис.
@@ -310,9 +319,9 @@ public sealed class HarnessAuditEvidenceTests
 
             if (row["phase"]!.GetValue<string>() != "audit") continue;
 
-            var external = row["network"]!["externalConnections"]!.GetValue<int>();
-            verdict.Should().Be(external == 0 ? "audit-clean" : "audit-blocked",
-                $"runId {row["runId"]}: audit-clean ⟺ 0 внешних соединений");
+            var attempts = row["network"]!["externalAttempts"]!.GetValue<int>();
+            verdict.Should().Be(attempts == 0 ? "audit-clean" : "audit-blocked",
+                $"runId {row["runId"]}: audit-clean ⟺ 0 внешних попыток (соединения — отдельно)");
         }
     }
 

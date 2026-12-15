@@ -1,3 +1,4 @@
 # Живой strace 6.8: честный внешний connect (93.184.216.34:443), неблокирующий — EINPROGRESS (попытка, не соединение).
 # Команда: strace -f -s 200 -yy -e trace=connect,sendto,sendmsg,sendmmsg,write,writev,sendfile -o yy.log -- python3 -I gen2.py
 2338256 connect(4<TCP:[875127422]>, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("93.184.216.34")}, 16) = -1 EINPROGRESS (Operation now in progress)
+2338256 +++ exited with 0 +++

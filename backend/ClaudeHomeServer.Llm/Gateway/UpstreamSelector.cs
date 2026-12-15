@@ -155,6 +155,13 @@ public class UpstreamSelector(
         route.Kind == GatewayUpstreamKind.Provider
         && providers.GetByKey(route.ProviderKey) is { ScrubHistoryThinking: true };
 
+    // Тело запроса нужно чистить от блоков tool_reference (флаг провайдера
+    // ScrubToolReferenceBlocks, дефект стенда H6P 15.12.2026: llama.cpp падает 500 на
+    // «Unexpected content part type tool_reference»). Подписки Claude — никогда.
+    public bool ScrubsToolReferenceBlocks(GatewayRoute route) =>
+        route.Kind == GatewayUpstreamKind.Provider
+        && providers.GetByKey(route.ProviderKey) is { ScrubToolReferenceBlocks: true };
+
     // Папка транскриптов CLI-профиля провайдера, из которой шлюз восстанавливает thinking-блоки
     // истории (флаг RestoreHistoryThinking, дефект c5266392); null — восстановления нет.
     // Подписки Claude — никогда, как и у вычистки.

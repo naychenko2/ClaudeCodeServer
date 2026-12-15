@@ -110,7 +110,8 @@ if command -v strace >/dev/null; then
     --filter "FullyQualifiedName~HarnessLiveStand&FullyQualifiedName!~Дым_ЖивойЦикл" \
     -v q -clp:ErrorsOnly
   # Аудит — общим разборщиком: все адреса строки (sendmmsg — весь массив mmsghdr одной
-  # строкой), payload по структуре вызова, unix/netlink по семейству. Неразобранное — код 1.
+  # строкой), payload по структуре вызова, unix/netlink по семейству. Неразобранное — код 1,
+  # неполная трасса (нет маркера завершения strace) — код 2 (гейт полноты D13-H6P-NET).
   audit_rc=0
   audit_out="$(dotnet run --project "$AUDIT_PROJECT" --no-build -- --trace "$SERVER_TRACE" 2>&1)" \
     || audit_rc=$?

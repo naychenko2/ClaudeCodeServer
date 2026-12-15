@@ -327,6 +327,12 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
         var harnessKey = string.IsNullOrWhiteSpace(context.HarnessKey)
             ? HarnessContract.ClaudeCode
             : context.HarnessKey.Trim();
+        // H6W: режим инструментов серии — часть снимка запуска. Пара «движок ↔ режим»
+        // проверяется ДО создания адаптера (и до claude-ветки): неизвестный режим или
+        // режим чужого движка — HarnessIncompatibleException, ноль запусков, без тихой
+        // подмены (умолчание null — прежний путь, H6W не меняет). Адаптеры пилотов
+        // валидируют режим повторно у себя в конструкторах (fail-closed в обход фабрики).
+        HarnessToolModes.Validate(harnessKey, HarnessToolModes.Normalize(context.HarnessToolMode));
         var routedModel = ResolveModel();
         var routeCaps = _providers.CapabilitiesFor(routedModel);
         if (harnessKey == HarnessContract.ClaudeCode)

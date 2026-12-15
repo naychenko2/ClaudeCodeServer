@@ -21,6 +21,9 @@ namespace ClaudeHomeServer.Tests.Services.Harness;
 //    чётности 1-основанного индекса сценария, внутри пары холодный → прогретый;
 //  • строка замера с пятнадцатью метрическими полями и правилом «недоступная метрика —
 //    null + unknown, никогда не ноль»; наблюдённый ноль легален (наблюдение, не заполнитель);
+//  • сетевые метрики H6P-NET — блок network.* строки снимается разбором трассы прогона
+//    общим TraceAudit (числа, контрольное событие, фактические назначения), а не рукой;
+//    трассы нет — null + unknown, и чистой такая строка не объявляется;
 //  • RouteProof на каждом прогоне: заявленный маршрут хода «gw» сверяется с моделью из
 //    журнала шлюза того же прогона; расхождение — исход Invalid, а не пропуск;
 //  • правила пропусков §5 (две категории, объявление до прогона, ≤2 из 40 на серию, ≤1 на пару,
@@ -41,9 +44,12 @@ namespace ClaudeHomeServer.Tests.Services.Harness;
 // ─── ЧАСТЬ 1: сиды снимков §2 ───────────────────────────────────────────────────────────
 
 /// <summary>Манифест сид-снимка из каталога seeds/. Структура — зеркало соответствующего
-/// снимка cases.json (имя, kind, seed, paths); содержимое разворачивается детерминированно.</summary>
+/// снимка cases.json (имя, kind, seed, paths); содержимое разворачивается детерминированно.
+/// Contents — реальное содержимое файлов снимка (H6L): проверяемый результат сценария должен
+/// быть достижим в этом содержимом и читаться из фактического состояния, а не из ответа движка.</summary>
 public sealed record HarnessSnapshotSeed(
-    string Name, string Kind, int Seed, IReadOnlyList<string> Paths);
+    string Name, string Kind, int Seed, IReadOnlyList<string> Paths,
+    IReadOnlyDictionary<string, string>? Contents = null);
 
 /// <summary>Каталог сидов: 12 манифестов seeds/*.json по таблице §2. Чтение из дерева
 /// репозитория по подъёму от каталога тестовой сборки — так же, как cases.json
@@ -94,13 +100,17 @@ public sealed class HarnessSeedSet
     private static HarnessSnapshotSeed ParseFile(string path)
     {
         var root = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        var entries = (root["entries"] as JsonArray)?.Select(n => n!.AsObject()).ToArray() ?? [];
+        var contents = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in entries)
+            if (entry["content"] is { } content)
+                contents[entry["path"]!.GetValue<string>()] = content.GetValue<string>();
         return new HarnessSnapshotSeed(
             root["snapshot"]?.GetValue<string>() ?? Path.GetFileNameWithoutExtension(path),
             root["kind"]?.GetValue<string>() ?? "",
             root["seed"]?.GetValue<int>() ?? 0,
-            (root["entries"] as JsonArray)?
-                .Select(n => n!.AsObject()["path"]!.GetValue<string>())
-                .ToArray() ?? []);
+            entries.Select(n => n["path"]!.GetValue<string>()).ToArray(),
+            contents);
     }
 
     /// <summary>Сверка сидов с набором: имя, kind, seed и пути каждого сида обязаны совпадать
@@ -163,10 +173,13 @@ public static class HarnessSnapshotSeeder
         return new HarnessSeedDeployment(seed.Name, seed.Seed, digest, entries);
     }
 
-    // Детерминированное синтетическое содержимое: заголовок по виду снимка, seed и путь.
+    // Содержимое снимка (H6L): реальный текст из манифеста сида. Если для пути содержимого
+    // нет — детерминированный шаблон (обратная совместимость с манифестами без content).
     private static string RenderContent(HarnessSnapshotSeed seed, string path) =>
-        $"synthetic {seed.Kind} seed={seed.Seed}\npath={path}\n" +
-        string.Join('\n', seed.Paths.Select((p, i) => $"ref[{i}]={p}")) + "\n";
+        seed.Contents is not null && seed.Contents.TryGetValue(path, out var content)
+            ? content
+            : $"synthetic {seed.Kind} seed={seed.Seed}\npath={path}\n" +
+              string.Join('\n', seed.Paths.Select((p, i) => $"ref[{i}]={p}")) + "\n";
 
     internal static string Sha256Hex(byte[] data) =>
         Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
@@ -196,7 +209,9 @@ public static class HarnessEngineRoutes
         "note-search" or "mcp-select" or "note-update" => ("notes", "notes_search"),
         "task-search" => ("tasks", "tasks_list"),
         "task-create" => ("tasks", "tasks_create"),
-        "knowledge-search" => ("knowledge", "knowledge_search"),
+        // Сервер у шлюза — продуктовое «dify» (как в паспорте H6E): метку «knowledge»
+        // шлюз MCP не пропускает (404 вне SessionTailed), и заглушка теряла результат вызова.
+        "knowledge-search" => ("dify", "search_knowledge"),
         "tool-error" => ("tasks", "tasks_broken"),
         _ => ("", ""),
     };
@@ -234,6 +249,18 @@ public static class HarnessEngineSeries
     public static HarnessSeriesSpec Of(string label) =>
         All.FirstOrDefault(s => s.Label == label)
         ?? throw new ArgumentException($"Неизвестная серия «{label}»", nameof(label));
+
+    /// <summary>Объявленная возможность адаптера H2C (зеркало Capabilities адаптеров:
+    /// QwenSession.cs — SupportsMidTurnInput=false, OpenCodeSession.cs — true, эталон — true).
+    /// Нужна поверхности стенда ДО запуска движка, чтобы помечать документированную
+    /// неподдержку пары «сценарий × серия» отдельно от провала движка.</summary>
+    public static bool SupportsMidTurnInput(string engine) => engine switch
+    {
+        "claude-code" => true,
+        "opencode-v2" => true,
+        "qwen-code" => false,
+        _ => throw new ArgumentException($"Неизвестный движок «{engine}»", nameof(engine)),
+    };
 }
 
 // ─── ЧАСТЬ 3: строка замера H6D ─────────────────────────────────────────────────────────
@@ -268,7 +295,394 @@ public sealed record HarnessRunMeasure(
     HarnessRunVerdict Verdict,
     bool Passed,
     JsonObject Metrics,
-    IReadOnlyList<string> Unknown);
+    IReadOnlyList<string> Unknown,
+    HarnessRunNetwork Network,
+    /// <summary>Дополнительные поля блока contention (H6P-GPU): состояние арбитра GPU
+    /// до/после прогона и признак вытеснения движка. Для заглушек и двойников — null.</summary>
+    JsonObject? ContentionExtra = null);
+
+/// <summary>
+/// Машинные сетевые метрики строки H6P (H6P-NET): сняты разбором трассы прогона общим
+/// <see cref="TraceAudit"/>, а не заполнены исполнителем вручную. TraceAudit — единственный
+/// разбор адресов strace -yy (тот же код у живого дыма и shell-гейта), поэтому «0 внешних»
+/// в строке — факт трассы, а не самоотчёт.
+///
+/// Семантика порта 0 — H6P принимает семантику TraceAudit: connect() на порт НЕ-loopback
+/// адреса считается внешней попыткой (fail-closed), а не пробой выбора адреса, как в узком
+/// H6M-разборе только connect(). Числа H6M и H6P поэтому несравнимы и не смешиваются;
+/// строка помечает семантику полем <see cref="PortZeroSemantics"/>.
+///
+/// Неизмеренное — null и имя в <see cref="Unknown"/> (правило H6M), никогда не ноль:
+/// строку без трассы нельзя объявить чистой, <see cref="Clean"/> у неё null, а не true.
+/// </summary>
+public sealed record HarnessRunNetwork(
+    int? ExternalConnections,
+    int? ExternalAttempts,
+    bool? ControlSeen,
+    bool? ExternalFree,
+    bool? Clean,
+    IReadOnlyList<string>? Destinations,
+    IReadOnlyList<string>? Attempts,
+    string Provider,
+    string? Endpoint,
+    string Source,
+    IReadOnlyList<string> Unknown,
+    string TraceStatus)
+{
+    /// <summary>Семантика порта 0, принятая H6P: внешняя попытка (TraceAudit), не проба.</summary>
+    public const string PortZeroSemantics = "external-attempt";
+
+    /// <summary>Признак полноты трассы: complete — трасса есть и завершена маркером strace,
+    /// incomplete — файл есть, но пуст/оборван/нечитаем, missing — трассы нет.</summary>
+    public const string TraceStatusComplete = "complete";
+    public const string TraceStatusIncomplete = "incomplete";
+    public const string TraceStatusMissing = "missing";
+
+    /// <summary>Трассы нет (или ни один файл не читается): все измеряемые трассой поля
+    /// null + unknown, строка не чистая. Провайдер и endpoint — факты маршрута из поверхности,
+    /// а не измерения трассы: endpoint остаётся значением, если он известен (D13-H6P-NET).</summary>
+    public static HarnessRunNetwork NoTrace(string provider, string? endpoint) =>
+        UntrustedTrace(provider, endpoint, TraceStatusMissing, "trace-absent");
+
+    /// <summary>Трасса зарегистрирована, но не прошла гейт полноты (пустой файл, нет маркера
+    /// завершения strace, IO-ошибка): все измеряемые трассой поля null + unknown, clean=null —
+    /// строка не объявляется ни чистой, ни «внешних нет» (D12-H6P-NET, блокеры C2/C3).
+    /// Endpoint — не измерение трассы, а известный из поверхности факт маршрута: он НЕ
+    /// обнуляется и в обязательные-null не входит (D13-H6P-NET, блокер 1).</summary>
+    public static HarnessRunNetwork UntrustedTrace(
+        string provider, string? endpoint, string traceStatus, string? source = null)
+    {
+        var unknown = new List<string>
+        {
+            "externalConnections", "externalAttempts", "controlSeen", "externalFree", "clean",
+            "destinations", "attempts",
+        };
+        if (endpoint is null) unknown.Add("endpoint");
+        return new HarnessRunNetwork(null, null, null, null, null, null, null,
+            provider, endpoint,
+            source ?? (traceStatus == TraceStatusMissing ? "trace-absent" : "trace-incomplete"),
+            unknown, traceStatus);
+    }
+
+    /// <summary>Строка из разбора трассы: числа, контрольное событие и фактические назначения
+    /// (loopback шлюза при controlSeen + внешние цели TraceAudit). Чистая строка — трасса полна,
+    /// контрольное событие видно и внешних нет. Fail-closed цели — сырые строки strace с
+    /// payload — в публикуемую строку не идут: вместо них обезличенный маркер
+    /// `external-attempt#N` (номер внешней попытки), сырьё остаётся во временном артефакте
+    /// прогона вне jsonl (C7).</summary>
+    public static HarnessRunNetwork FromTrace(
+        NetworkAudit audit, string provider, string? endpoint, int gatewayPort)
+    {
+        var externalFree = audit.ExternalAttempts == 0 && audit.ExternalConnections == 0;
+        // Попытки — по счётчику попыток: каждая внешняя попытка получает свой номер
+        // external-attempt#N (fail-closed), даже если цели совпали в первых 160 знаках
+        // (D13-H6P-NET, блокер 3). Distinct остаётся только для destinations.
+        var records = audit.Attempts
+            ?? audit.ExternalTargets.Select(t => new NetworkAttempt(t, null)).ToList();
+        var attempts = new List<string>(records.Count);
+        var destinations = new List<string>();
+        if (audit.ControlSeen) destinations.Add($"127.0.0.1:{gatewayPort}");
+        var seenTargets = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < records.Count; i++)
+        {
+            var target = records[i].Target;
+            var label = TraceAudit.IsFailClosedTarget(target)
+                ? $"external-attempt#{i + 1}"
+                : target;
+            attempts.Add(label);
+            if (seenTargets.Add(target)) destinations.Add(label);
+        }
+        var unknown = new List<string>();
+        if (endpoint is null) unknown.Add("endpoint");
+        return new HarnessRunNetwork(
+            audit.ExternalConnections, audit.ExternalAttempts, audit.ControlSeen,
+            externalFree, audit.ControlSeen && externalFree,
+            destinations, attempts,
+            provider, endpoint, "trace-audit", unknown, TraceStatusComplete);
+    }
+}
+
+/// <summary>Контракт сетевого блока строки H6P: форма JSON и сверка «null ⇒ unknown,
+/// значение ⇒ не unknown». Поля блока проверяются отдельно от метрик строки.</summary>
+public static class HarnessRunNetworkContract
+{
+    /// <summary>Поля блока: отсутствие значения обязано быть объявлено в unknown.</summary>
+    public static readonly string[] Fields =
+    [
+        "externalConnections", "externalAttempts", "controlSeen", "externalFree", "clean",
+        "destinations", "attempts", "endpoint",
+    ];
+
+    /// <summary>Измеряемые трассой поля (все Fields, кроме endpoint): endpoint — известный из
+    /// поверхности факт маршрута, поэтому при incomplete/missing он остаётся значением
+    /// (D13-H6P-NET, блокер 1).</summary>
+    public static readonly string[] MeasuredFields =
+    [
+        "externalConnections", "externalAttempts", "controlSeen", "externalFree", "clean",
+        "destinations", "attempts",
+    ];
+
+    public static JsonObject ToJson(HarnessRunNetwork n) => new()
+    {
+        ["externalConnections"] = n.ExternalConnections,
+        ["externalAttempts"] = n.ExternalAttempts,
+        ["controlSeen"] = n.ControlSeen,
+        ["externalFree"] = n.ExternalFree,
+        ["clean"] = n.Clean,
+        ["destinations"] = n.Destinations is null
+            ? null
+            : new JsonArray(n.Destinations.Select(v => JsonValue.Create(v)).ToArray()),
+        ["attempts"] = n.Attempts is null
+            ? null
+            : new JsonArray(n.Attempts.Select(v => JsonValue.Create(v)).ToArray()),
+        ["provider"] = n.Provider,
+        ["endpoint"] = n.Endpoint,
+        ["source"] = n.Source,
+        ["portZero"] = HarnessRunNetwork.PortZeroSemantics,
+        ["traceStatus"] = n.TraceStatus,
+        ["unknown"] = new JsonArray(n.Unknown.Select(u => JsonValue.Create(u)).ToArray()),
+    };
+
+    /// <summary>Чтение узла как строки/числа/булиана без исключений на чужом типе (C6).</summary>
+    internal static bool TryString(JsonNode? node, out string value)
+    {
+        value = "";
+        if (node is not JsonValue v) return false;
+        try
+        {
+            if (!v.TryGetValue<string>(out var s) || s is null) return false;
+            value = s;
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool TryInt(JsonNode? node, out int value)
+    {
+        value = 0;
+        if (node is not JsonValue v) return false;
+        try
+        {
+            return v.TryGetValue<int>(out value);
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool TryBool(JsonNode? node, out bool value)
+    {
+        value = false;
+        if (node is not JsonValue v) return false;
+        try
+        {
+            return v.TryGetValue<bool>(out value);
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static readonly string[] TraceStatuses =
+        [HarnessRunNetwork.TraceStatusComplete, HarnessRunNetwork.TraceStatusIncomplete,
+         HarnessRunNetwork.TraceStatusMissing];
+
+    /// <summary>Ошибки сетевого блока; пустой список — блок годен. Чужой тип узла —
+    /// ошибка строки, а не исключение (C6).</summary>
+    public static IReadOnlyList<string> Validate(JsonObject? network)
+    {
+        var errors = new List<string>();
+        if (network is null)
+        {
+            errors.Add("network не задан (сетевые метрики строки H6P обязательны)");
+            return errors;
+        }
+
+        foreach (var key in new[] { "provider", "source", "portZero", "traceStatus", "unknown" })
+            if (!network.ContainsKey(key)) errors.Add($"network.{key} отсутствует");
+
+        // Семантика порта 0 — единая на H6P: строка ссылается на TraceAudit явно, а не
+        // наследует узкий H6M-разбор. Пропуск, чужой тип или чужое значение — ошибка строки.
+        if (network.ContainsKey("portZero"))
+        {
+            if (!TryString(network["portZero"], out var pz))
+                errors.Add("network.portZero не строка");
+            else if (pz != HarnessRunNetwork.PortZeroSemantics)
+                errors.Add($"network.portZero: H6P обязан ссылаться на семантику TraceAudit «{HarnessRunNetwork.PortZeroSemantics}»");
+        }
+
+        var unknown = new HashSet<string>(StringComparer.Ordinal);
+        if (network.ContainsKey("unknown"))
+        {
+            if (network["unknown"] is not JsonArray unknownArray)
+                errors.Add("network.unknown не список");
+            else
+                foreach (var item in unknownArray)
+                {
+                    if (TryString(item, out var name)) unknown.Add(name);
+                    else errors.Add("network.unknown содержит не строку");
+                }
+        }
+
+        var traceStatus = "";
+        var hasTraceStatus = false;
+        if (network.ContainsKey("traceStatus"))
+        {
+            if (!TryString(network["traceStatus"], out traceStatus))
+                errors.Add("network.traceStatus не строка");
+            else if (!TraceStatuses.Contains(traceStatus, StringComparer.Ordinal))
+                errors.Add($"network.traceStatus «{traceStatus}» вне complete/incomplete/missing");
+            else
+                hasTraceStatus = true;
+        }
+
+        foreach (var name in Fields)
+        {
+            if (!network.ContainsKey(name))
+            {
+                errors.Add($"network.{name} отсутствует (неизмеренное — null, а не пропуск поля)");
+                continue;
+            }
+            var value = network[name];
+            var isNull = value is null;
+            if (isNull && !unknown.Contains(name))
+                errors.Add($"network.{name} = null, но не объявлен недоступным");
+            if (!isNull && unknown.Contains(name))
+                errors.Add($"network.{name} объявлен недоступным, но содержит значение");
+        }
+        foreach (var name in unknown)
+            if (!Fields.Contains(name))
+                errors.Add($"network.unknown ссылается на неизвестное поле {name}");
+
+        // Типы измеренных полей проверяются без исключений: чужой тип — ошибка строки.
+        int? connections = null, attempts = null;
+        bool? controlSeen = null, externalFree = null, clean = null;
+        if (network.ContainsKey("externalConnections") && network["externalConnections"] is { } connNode)
+        {
+            if (TryInt(connNode, out var conn)) connections = conn;
+            else errors.Add("network.externalConnections не число");
+        }
+        if (network.ContainsKey("externalAttempts") && network["externalAttempts"] is { } attNode)
+        {
+            if (TryInt(attNode, out var att)) attempts = att;
+            else errors.Add("network.externalAttempts не число");
+        }
+        if (network.ContainsKey("controlSeen") && network["controlSeen"] is { } ctrlNode)
+        {
+            if (TryBool(ctrlNode, out var ctrl)) controlSeen = ctrl;
+            else errors.Add("network.controlSeen не логическое значение");
+        }
+        if (network.ContainsKey("externalFree") && network["externalFree"] is { } freeNode)
+        {
+            if (TryBool(freeNode, out var free)) externalFree = free;
+            else errors.Add("network.externalFree не логическое значение");
+        }
+        if (network.ContainsKey("clean") && network["clean"] is { } cleanNode)
+        {
+            if (TryBool(cleanNode, out var cl)) clean = cl;
+            else errors.Add("network.clean не логическое значение");
+        }
+        if (network.ContainsKey("endpoint") && network["endpoint"] is { } endpointNode
+            && !TryString(endpointNode, out _))
+            errors.Add("network.endpoint не строка");
+
+        if (connections is < 0)
+            errors.Add("network.externalConnections отрицателен");
+        if (attempts is < 0)
+            errors.Add("network.externalAttempts отрицателен");
+        int? destinationCount = null, attemptCount = null;
+        foreach (var name in new[] { "destinations", "attempts" })
+        {
+            if (!network.ContainsKey(name) || network[name] is not { } value) continue;
+            if (value is not JsonArray list)
+            {
+                errors.Add($"network.{name} не список");
+                continue;
+            }
+            if (name == "destinations") destinationCount = list.Count;
+            else attemptCount = list.Count;
+            foreach (var item in list)
+                if (!TryString(item, out _))
+                {
+                    errors.Add($"network.{name} содержит не строку");
+                    break;
+                }
+        }
+        if (network.ContainsKey("provider"))
+        {
+            if (!TryString(network["provider"], out var provider))
+                errors.Add("network.provider не строка");
+            else if (string.IsNullOrWhiteSpace(provider))
+                errors.Add("network.provider пуст");
+        }
+        if (network.ContainsKey("source"))
+        {
+            if (!TryString(network["source"], out var source))
+                errors.Add("network.source не строка");
+            else if (string.IsNullOrWhiteSpace(source))
+                errors.Add("network.source пуст");
+        }
+
+        // Неполная трасса: все ИЗМЕРЯЕМЫЕ поля обязаны быть null + unknown, чистой строка
+        // не объявляется — «неизмеренно» не равно «внешних нет» (C2/C3). Endpoint сюда не
+        // входит: это факт маршрута из поверхности, а не измерение трассы (D13-H6P-NET).
+        if (hasTraceStatus && traceStatus is HarnessRunNetwork.TraceStatusIncomplete
+                or HarnessRunNetwork.TraceStatusMissing)
+        {
+            foreach (var name in MeasuredFields)
+                if (network.ContainsKey(name) && network[name] is not null)
+                    errors.Add($"network.traceStatus = {traceStatus}, но network.{name} содержит значение");
+            if (clean == true)
+                errors.Add($"network.clean = true при network.traceStatus = {traceStatus}");
+        }
+
+        // Согласованность наблюдённых значений: «внешних нет» — это ноль попыток И соединений,
+        // «чисто» — трасса есть, контрольное событие видно и внешних нет. Расхождение —
+        // строка врёт о приватности, а не просто некрасива.
+        if (attempts is { } a && connections is { } c)
+        {
+            if (a < c)
+                errors.Add("network.externalConnections больше externalAttempts");
+            if (externalFree is { } free && free != (a == 0 && c == 0))
+                errors.Add("network.externalFree не согласован с числами попыток и соединений");
+        }
+        if (controlSeen is { } control && externalFree is { } ef && clean is { } cleanValue
+            && cleanValue != (control && ef))
+            errors.Add("network.clean не согласован с controlSeen и externalFree");
+
+        // C5: «чисто» нельзя объявить, когда числа/признаки не измерены (null + unknown).
+        if (clean == true)
+            foreach (var required in new[]
+                     { "externalConnections", "externalAttempts", "controlSeen", "externalFree" })
+                if (network[required] is null || unknown.Contains(required))
+                    errors.Add($"network.clean = true при недоступном поле network.{required}");
+        if (externalFree == true)
+            foreach (var required in new[] { "externalConnections", "externalAttempts" })
+                if (network[required] is null || unknown.Contains(required))
+                    errors.Add($"network.externalFree = true при недоступном поле network.{required}");
+
+        // Длина списков сверяется с числами (D13-H6P-NET, minor 9): одна запись attempts на
+        // каждую внешнюю попытку; destinations — контрольное событие плюс различённые попытки.
+        if (attempts is { } attemptNumber && attemptCount is { } attemptListLength
+            && attemptListLength != attemptNumber)
+            errors.Add($"network.attempts: записей {attemptListLength}, а network.externalAttempts = {attemptNumber}");
+        if (destinationCount is { } destinationListLength && attempts is { } attemptsNumber)
+        {
+            var maxDestinations = attemptsNumber + (controlSeen == true ? 1 : 0);
+            if (destinationListLength > maxDestinations)
+                errors.Add($"network.destinations: записей {destinationListLength} больше, чем попыток и контрольного события ({maxDestinations})");
+            if (attemptsNumber > 0 && destinationListLength == 0)
+                errors.Add("network.destinations пуст при network.externalAttempts > 0");
+        }
+
+        return errors;
+    }
+}
 
 public static class HarnessRunMeasureContract
 {
@@ -280,144 +694,25 @@ public static class HarnessRunMeasureContract
         "solutionShare", "costUsd", "kvPeak", "sharedBusy",
     ];
 
-    /// <summary>Поверхности, допустимые в строке замера на заглушке.</summary>
+    /// <summary>Поверхность заглушки H2B (синтетические сиды в памяти).</summary>
     public const string StubSurface = "ccs-stub";
 
-    private static readonly string[] Verdicts = ["Success", "Failed", "Invalid", "Rejected"];
+    /// <summary>Поверхность живого стенда H6E: реальные снимки на диске и ход через /gw.
+    /// Строка с этой меткой допустима контрактом наравне с заглушкой (H6L, c4).</summary>
+    public const string LiveSurface = "ccs-live";
 
-    /// <summary>Канонические ID сценариев набора. Ленивая загрузка: контракт строки
-    /// сверяет caseId с набором, а не только HarnessSkipPolicy.TryDeclare. Отсутствие
-    /// cases.json — явная диагностика HarnessCaseSet.Load, а не молчаливая пустота.</summary>
-    private static readonly Lazy<IReadOnlyCollection<string>> CanonicalCaseIds =
-        new(() => HarnessCaseSet.Load().Cases.Select(c => c.Id).ToArray());
+    /// <summary>Поверхность реальных движков (H6X): настоящий CLI через CCS-адаптер, шлюз /gw
+    /// и проверка результата по фактическому состоянию.</summary>
+    public const string RealSurface = "ccs-real";
 
-    /// <summary>Ошибки строки замера; пустой список — строка годна. knownCaseIds — набор
-    /// допустимых сценариев; без аргумента берётся канонический cases.json.</summary>
+    /// <summary>Допустимые поверхности строки: заглушка, живой стенд и реальный движок.</summary>
+    public static readonly string[] Surfaces = [StubSurface, LiveSurface, RealSurface];
+
+    /// <summary>Ошибки строки драйвера — единая схема H6L (HarnessMeasureContract.ValidateRow):
+    /// та же точка входа валидирует и строки H6M, и строки драйвера, включая гибрид и обезличивание.</summary>
     public static IReadOnlyList<string> ValidateRow(
-        JsonObject row, IReadOnlyCollection<string>? knownCaseIds = null)
-    {
-        knownCaseIds ??= CanonicalCaseIds.Value;
-        var errors = new List<string>();
-        // JSON null у nullable-полей (isolation, contention) — законное значение: отсутствие
-        // ключа и null различаются через ContainsKey, а не через индексатор.
-        foreach (var key in new[]
-                 {
-                     "runVersion", "engine", "series", "toolMode", "surface", "caseId", "cacheMode",
-                     "attempt", "route", "proof", "isolation", "snapshot", "limits", "metrics",
-                     "unknown", "contention", "verdict", "phase",
-                 })
-            if (!row.ContainsKey(key)) errors.Add($"нет поля {key}");
-
-        // Ключ есть, но значение null — строка неполного формата. Через `is { }` такой null
-        // проходил бы молча: поля ключа прогона и серии обязательны. Отдельно от отсутствия
-        // ключа — две разные причины отказа.
-        foreach (var key in new[] { "runVersion", "engine", "series", "toolMode", "caseId", "cacheMode", "attempt" })
-            if (row.ContainsKey(key) && row[key] is null)
-                errors.Add($"{key} = null — null недопустим (строка неполного формата)");
-
-        // Попытка и сценарий — часть ключа зачёта, поэтому проверяются здесь, а не только
-        // при объявлении пропуска: строка с attempt=3 или чужим caseId не попадает в файл.
-        if (row["attempt"] is { } attemptNode)
-        {
-            var attempt = attemptNode.GetValue<int>();
-            if (attempt is not (1 or 2))
-                errors.Add($"attempt {attempt} вне допустимых попыток 1..2");
-        }
-        if (row["caseId"] is { } caseIdNode)
-        {
-            var caseId = caseIdNode.GetValue<string>();
-            if (!knownCaseIds.Contains(caseId))
-                errors.Add($"сценарий «{caseId}» не из набора cases.json");
-        }
-
-        if (row["runVersion"] is { } rv && string.IsNullOrWhiteSpace(rv.GetValue<string>()))
-            errors.Add("runVersion пуст");
-        if (row["engine"] is { } engine && !HarnessEngineRoutes.Engines.Contains(engine.GetValue<string>()))
-            errors.Add($"неизвестный движок {engine.GetValue<string>()}");
-        // Метка серии (движок + режим инструментов) обязательна и согласована с engine/toolMode:
-        // H6P и H6R отделяют Qwen/toolSearch от Qwen/eager и OpenCode/codemode от Code Mode
-        // именно по ней, поэтому расхождение метки с движком или режимом — ошибка строки.
-        if (row["series"] is { } series)
-        {
-            var label = series.GetValue<string>();
-            var spec = HarnessEngineSeries.All.FirstOrDefault(s => s.Label == label);
-            if (spec is null) errors.Add($"неизвестная серия {label}");
-            else
-            {
-                if (row["engine"] is { } se && se.GetValue<string>() != spec.Engine)
-                    errors.Add($"серия «{label}» не согласуется с движком «{se.GetValue<string>()}»");
-                if (row["toolMode"] is { } stm && stm.GetValue<string>() != spec.ToolMode)
-                    errors.Add($"серия «{label}» не согласуется с режимом «{stm.GetValue<string>()}»");
-            }
-        }
-        if (row["toolMode"] is { } tm && !HarnessEngineSeries.All.Any(s => s.ToolMode == tm.GetValue<string>()))
-            errors.Add($"неизвестный режим инструментов {tm.GetValue<string>()}");
-        if (row["surface"] is { } surface && surface.GetValue<string>() != StubSurface)
-            errors.Add($"поверхность «{surface.GetValue<string>()}» не поверхность CCS (строки «CLI напрямую» запрещены)");
-        if (row["cacheMode"] is { } mode && mode.GetValue<string>() is not ("cold" or "warm"))
-            errors.Add($"режим кэша «{mode.GetValue<string>()}» вне cold/warm");
-        if (row["verdict"] is { } verdict && !Verdicts.Contains(verdict.GetValue<string>()))
-            errors.Add($"verdict «{verdict.GetValue<string>()}» вне словаря");
-
-        var route = row["route"] as JsonObject;
-        if (route is null) errors.Add("нет route");
-        else
-        {
-            foreach (var key in new[] { "provider", "model" })
-                if (route[key] is null) errors.Add($"route.{key} отсутствует");
-        }
-
-        var proof = row["proof"] as JsonObject;
-        if (proof is null) errors.Add("нет proof (доказательство маршрута обязательно)");
-
-        var snapshot = row["snapshot"] as JsonObject;
-        if (snapshot is null || snapshot["name"] is null || snapshot["seed"] is null || snapshot["digest"] is null)
-            errors.Add("snapshot.name/seed/digest не заданы");
-
-        var limits = row["limits"] as JsonObject;
-        if (limits is null) errors.Add("limits не задан");
-        else
-            foreach (var key in new[] { "turns", "inputTokens", "outputTokens", "toolCalls", "seconds" })
-                if (limits[key] is null) errors.Add($"limits.{key} отсутствует");
-
-        var metrics = row["metrics"] as JsonObject;
-        if (metrics is null) errors.Add("metrics не задан");
-        else
-        {
-            var unknown = (row["unknown"] as JsonArray)?.Select(x => x!.GetValue<string>()).ToHashSet()
-                ?? [];
-            foreach (var name in MetricFields)
-            {
-                if (!metrics.ContainsKey(name))
-                {
-                    errors.Add($"метрика {name} отсутствует (недоступное — null, а не пропуск поля)");
-                    continue;
-                }
-                var isNull = metrics[name] is null;
-                if (isNull && !unknown.Contains(name))
-                    errors.Add($"метрика {name} = null, но не объявлена недоступной");
-                if (!isNull && unknown.Contains(name))
-                    errors.Add($"метрика {name} объявлена недоступной, но содержит число");
-            }
-            foreach (var name in unknown)
-                if (!MetricFields.Contains(name))
-                    errors.Add($"unknown ссылается на неизвестное поле {name}");
-        }
-
-        if ((row["contention"] as JsonObject)?["sharedBusy"] is null)
-            errors.Add("contention.sharedBusy отсутствует");
-
-        // Обезличивание: ни токенов, ни домашних путей, ни адресов почты в строках.
-        var text = row.ToJsonString();
-        if (text.Contains("/home/", StringComparison.Ordinal)) errors.Add("абсолютный домашний путь");
-        // Форма настоящего ключа (sk-… ≥20 знаков), а не подстрока: «task-search» легальна.
-        if (System.Text.RegularExpressions.Regex.IsMatch(text, @"sk-[A-Za-z0-9_-]{20,}"))
-            errors.Add("похоже на секрет (sk-)");
-        if (System.Text.RegularExpressions.Regex.IsMatch(text, @"[\w.+-]+@[\w-]+\.[\w.-]+"))
-            errors.Add("похоже на адрес почты");
-
-        return errors;
-    }
+        JsonObject row, IReadOnlyCollection<string>? knownCaseIds = null) =>
+        HarnessMeasureContract.ValidateRow(row, knownCaseIds);
 
     /// <summary>Сериализация строки замера в формат jsonl. limits — лимиты сценария
     /// из cases.json; постановка требует их в каждой строке.</summary>
@@ -449,14 +744,30 @@ public static class HarnessRunMeasureContract
             ["limits"] = LimitsJson(checkableLimits),
             ["metrics"] = (JsonObject)m.Metrics.DeepClone(),
             ["unknown"] = new JsonArray(m.Unknown.Select(u => JsonValue.Create(u)).ToArray()),
-            ["contention"] = new JsonObject
-            {
-                // Признак занятости общего ресурса: наблюдение прогона (заглушка ничего не делит).
-                ["sharedBusy"] = m.Metrics["sharedBusy"]?.DeepClone(),
-            },
+            ["network"] = HarnessRunNetworkContract.ToJson(m.Network),
+            ["contention"] = ContentionJson(m),
             ["verdict"] = m.Verdict.ToString(),
         };
         return row;
+    }
+
+    /// <summary>Блок contention строки: признак занятости общего ресурса плюс (для живых
+    /// прогонов H6P-GPU) состояние арбитра GPU до/после прогона. Заглушка и двойники ничего
+    /// не делят — у них extra пуст, и форма прежняя.</summary>
+    public static JsonObject ContentionJson(HarnessRunMeasure m)
+    {
+        var contention = new JsonObject
+        {
+            // Признак занятости общего ресурса: наблюдение прогона (заглушка ничего не делит).
+            ["sharedBusy"] = m.Metrics["sharedBusy"]?.DeepClone(),
+        };
+        if (m.ContentionExtra is not { } extra) return contention;
+        foreach (var (key, value) in extra)
+        {
+            if (key == "sharedBusy") continue; // единственный источник sharedBusy — метрика
+            contention[key] = value?.DeepClone();
+        }
+        return contention;
     }
 
     /// <summary>Лимиты сценария из cases.json — в каждой строке (постановка H6D).</summary>
@@ -484,6 +795,7 @@ public sealed class HarnessRunLedger
     private readonly object _gate = new();
     private readonly Dictionary<string, HarnessRunMeasure> _rows = new(StringComparer.Ordinal);
     private readonly HashSet<string> _reserved = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _seeded = new(StringComparer.Ordinal);
     private readonly HashSet<string> _closedRuns = new(StringComparer.Ordinal);
     private readonly List<string> _refusals = [];
 
@@ -504,6 +816,38 @@ public sealed class HarnessRunLedger
         get { lock (_gate) return [.. _refusals]; }
     }
 
+    /// <summary>Дозаполнить реестр ключами, уже записанными в файл замера: возобновление
+    /// прерванной кампании не бронирует заново и не исполняет повторно записанные строки
+    /// (C8). Читаются только ключевые поля строки (версия/серия/сценарий/режим/попытка);
+    /// битые строки пропускаются. Возвращает число добавленных ключей.</summary>
+    public int SeedFromFile(string path)
+    {
+        if (!File.Exists(path)) return 0;
+        var added = 0;
+        lock (_gate)
+        {
+            foreach (var line in File.ReadLines(path))
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                JsonObject? o;
+                try { o = JsonNode.Parse(line) as JsonObject; }
+                catch (JsonException) { continue; }
+                if (o is null) continue;
+                var runVersion = o["runVersion"]?.GetValue<string>();
+                var series = o["series"]?.GetValue<string>();
+                var caseId = o["caseId"]?.GetValue<string>();
+                var cacheMode = o["cacheMode"]?.GetValue<string>();
+                if (runVersion is null || series is null || caseId is null || cacheMode is null)
+                    continue;
+                var key = KeyOf(runVersion, series, caseId, cacheMode,
+                    o["attempt"]?.GetValue<int>() ?? 1);
+                if (_reserved.Add(key)) added++;
+                _seeded.Add(key);
+            }
+        }
+        return added;
+    }
+
     /// <summary>Бронь ключа до исполнения: пересечение ключей — отказ без действия.</summary>
     public bool TryReserve(string key, out string? reason)
     {
@@ -512,6 +856,11 @@ public sealed class HarnessRunLedger
             if (_closedRuns.Contains(key))
             {
                 reason = "прогон закрыт — поздняя бронь отброшена";
+                return false;
+            }
+            if (_seeded.Contains(key))
+            {
+                reason = $"ключ «{key}» уже записан в файл замера — повтор не выполняется";
                 return false;
             }
             if (!_reserved.Add(key))
@@ -580,17 +929,61 @@ public static class HarnessRouteProofGateway
 /// <summary>
 /// Поверхность CCS на заглушках H2B: настоящий TestServer-хост фикстуры с шлюзами /gw
 /// (LLM и MCP) и стартом хода через UpstreamSelector. Единственный путь к изолированным
-/// сценариям: изоляция «версия × сценарий» открывается только здесь; обход мимо —
-/// исход Rejected. Тайминги и счётчики прогона — из журнала и наблюдений поверхности.
+/// сценариям: изоляция «версия × серия × сценарий × режим кэша × попытка» (полный ключ
+/// прогона) открывается только здесь; обход мимо — исход Rejected. Тайминги и счётчики
+/// прогона — из журнала и наблюдений поверхности.
 /// </summary>
-public sealed class HarnessCcsStubSurface : IAsyncDisposable
+public sealed class HarnessCcsStubSurface : IHarnessCcsSurface
 {
+    /// <summary>Имя поверхности в строке замера: заглушка H2B (ccs-stub).</summary>
+    public string Name => HarnessRunMeasureContract.StubSurface;
+
     private readonly object _isoGate = new();
     private readonly Dictionary<string, HarnessCaseIsolation> _isolation = new(StringComparer.Ordinal);
     private readonly List<string> _rejections = [];
+    private readonly object _traceGate = new();
+    private readonly Dictionary<string, List<string>> _traces = new(StringComparer.Ordinal);
     private int _openCount;
 
     public HarnessFixture Fixture { get; }
+
+    /// <summary>Порт шлюза стенда для контрольного события (connect на loopback → шлюз).
+    /// Живой стенд ставит фактический порт; на заглушке TestServer порта нет — значение по
+    /// умолчанию совпадает с портом стенда в docs/operations/harness-stand.md.</summary>
+    public int GatewayPort { get; set; } = 18022;
+
+    /// <summary>Фактический endpoint маршрута прогона (живой стенд); null — неизвестен
+    /// (на заглушке), тогда в строку идёт null + unknown, а не выдуманный адрес.</summary>
+    public string? LiveEndpoint { get; set; }
+
+    /// <summary>
+    /// Зарегистрировать трассы strace -yy прогона ДО исполнения: живой стенд пишет трассу
+    /// своего прогона по известному пути, а разбор идёт после исполнения (RunCaseAsync).
+    /// Заглушка трасс не пишет — строки её прогонов несут сеть unknown, а не ноль.
+    /// </summary>
+    public void RegisterTrace(string runKey, params string[] traceLogs)
+    {
+        lock (_traceGate)
+        {
+            if (!_traces.TryGetValue(runKey, out var list)) _traces[runKey] = list = [];
+            list.AddRange(traceLogs);
+        }
+    }
+
+    /// <summary>Трассы прогона (ключ — RunKey); пусто — трассы нет.</summary>
+    public IReadOnlyList<string> TraceLogsOf(string runKey)
+    {
+        lock (_traceGate) return _traces.TryGetValue(runKey, out var list) ? [.. list] : [];
+    }
+
+    /// <summary>Имя артефакта с сырыми fail-closed строками трассы (общий разбор — H6L).</summary>
+    public const string RawFailClosedArtifactName = HarnessCcsRunSupport.RawFailClosedArtifactName;
+
+    /// <summary>Сетевые метрики прогона — общий машинный разбор (H6L): тот же код считает сеть
+    /// живой поверхности, поэтому «0 внешних» на обеих поверхностях — факт трассы, а не копия
+    /// формулы.</summary>
+    private HarnessRunNetwork NetworkOf(string runKey, string provider) =>
+        HarnessCcsRunSupport.NetworkOf(TraceLogsOf(runKey), provider, LiveEndpoint, GatewayPort);
 
     /// <summary>Журнал отклонённых прогонов поверхности: причина видна явно.</summary>
     public IReadOnlyList<string> Rejections
@@ -603,13 +996,14 @@ public sealed class HarnessCcsStubSurface : IAsyncDisposable
         Fixture = new HarnessFixture();
     }
 
-    /// <summary>Число открытых изоляций «версия × сценарий» — видимость обхода.</summary>
+    /// <summary>Число открытых изоляций «версия × серия × сценарий × режим кэша × попытка»
+    /// (полный ключ прогона) — видимость обхода.</summary>
     public int IsolationOpens => Volatile.Read(ref _openCount);
 
-    /// <summary>Единственный вход изоляции: под замком GetOrAdd по runKey (ключ кэша).
-    /// Ожидаемая версия прогона передаётся отдельно от ключа: изоляция создаётся под
-    /// runVersion, и TryOpen сверяет с ней версию открывающего прогона — сравнение
-    /// «ключ с ключом» мёртвое, версия против версии — осмысленное.</summary>
+    /// <summary>Единственный вход изоляции: под замком GetOrAdd по runKey (полный ключ
+    /// прогона, HarnessRunLedger.KeyOf). Ожидаемая версия прогона передаётся отдельно от
+    /// ключа: изоляция создаётся под runVersion, и TryOpen сверяет с ней версию открывающего
+    /// прогона — сравнение «ключ с ключом» мёртвое, версия против версии — осмысленное.</summary>
     private HarnessCaseIsolation IsolationOf(string runKey, string runVersion)
     {
         lock (_isoGate)
@@ -700,18 +1094,22 @@ public sealed class HarnessCcsStubSurface : IAsyncDisposable
         foreach (var name in HarnessRunMeasureContract.MetricFields)
             if (metrics[name] is null) unknown.Add(name);
 
+        // Сеть прогона — из трассы его процесса (TraceAudit), не из рук: трассы нет —
+        // строка несёт null + unknown и чистой не объявляется.
+        var network = NetworkOf(runKey, routeKey);
+
         // RouteProof не сошёлся — прогон недействителен, а не пропуск.
         var verdict = !proofOk ? HarnessRunVerdict.Invalid
             : completed ? HarnessRunVerdict.Success
             : HarnessRunVerdict.Failed;
         var row = new HarnessRunMeasure(
             runVersion, spec.Engine, spec.Label, spec.ToolMode, c.Id, cacheMode, attempt,
-            HarnessRunMeasureContract.StubSurface,
+            Name,
             new HarnessRunRoute(routeKey, routeModel), proof,
             c.Isolation is null ? null : "applied",
             seed.Name, seed.Seed, deploy.Digest,
             verdict, verdict == HarnessRunVerdict.Success,
-            metrics, unknown);
+            metrics, unknown, network);
 
         // Поздний кадр закрытого прогона невозможен: прогон закрывается сразу после записи.
         Fixture.Journal.CloseRun(runKey);
@@ -797,27 +1195,9 @@ public sealed class HarnessCcsStubSurface : IAsyncDisposable
         request.Headers.TryAddWithoutValidation(StubOnly.HarnessRequestHeader, $"req-driver-{run.Length:x8}-{turn.GetHashCode():x8}");
     }
 
-    /// <summary>Proof маршрута из журнала /gw того же прогона: запись kind=request с моделью
-    /// маршрута (detail «маршрут «X»»), поставленная заглушкой модели в этом прогоне.</summary>
-    private HarnessRunProof? ProofOf(string runKey, string routeKey)
-    {
-        var entry = Fixture.Journal.Snapshot()
-            .Where(e => e.Key.Run == runKey && e.Kind == "request")
-            .FirstOrDefault(e => e.Detail.Contains("маршрут «", StringComparison.Ordinal));
-        var model = entry is null ? null : ModelFromDetail(entry.Detail);
-        return model is null
-            ? null // модель маршрута в журнале не названа — доказательства нет
-            : new HarnessRunProof(routeKey, model, "gateway-journal");
-    }
-
-    private static string? ModelFromDetail(string detail)
-    {
-        var at = detail.IndexOf("маршрут «", StringComparison.Ordinal);
-        if (at < 0) return null;
-        var start = at + "маршрут «".Length;
-        var end = detail.IndexOf('»', start);
-        return end < 0 ? null : detail[start..end];
-    }
+    /// <summary>Proof маршрута из журнала /gw того же прогона — общий машинный разбор (H6L).</summary>
+    private HarnessRunProof? ProofOf(string runKey, string routeKey) =>
+        HarnessCcsRunSupport.ProofOf(Fixture.Journal, runKey, routeKey);
 
     /// <summary>Usage per-прогон на заглушке недоступен: счётчики фикстуры общие на всю
     /// поверхность, а журнал по контракту H2B значения в деталях не несёт. Правило строки —
@@ -845,11 +1225,12 @@ public sealed class HarnessCcsStubSurface : IAsyncDisposable
         // Сид не разворачивался — действие не исполнялось: digest пуст, имя и seed — из сида.
         return new HarnessRunMeasure(
             runVersion, spec.Engine, spec.Label, spec.ToolMode, c.Id, cacheMode, attempt,
-            HarnessRunMeasureContract.StubSurface,
+            Name,
             new HarnessRunRoute(routeKey, routeModel), null,
-            c.Isolation is null ? null : "applied",
+            null, // отклонён изоляцией и не исполнялся — изоляция не «applied»
             seed.Name, seed.Seed, "",
-            HarnessRunVerdict.Rejected, false, metrics, unknown);
+            HarnessRunVerdict.Rejected, false, metrics, unknown,
+            HarnessRunNetwork.NoTrace(routeKey, null));
     }
 
     /// <summary>Прогревочный прогон нейтральной задачей: исполняется, не считается
@@ -1086,14 +1467,18 @@ public static class HarnessRunDriver
     public static readonly string[] IsolatedCaseIds =
         ["edit-small", "edit-multi", "fix-test", "note-update", "task-create", "delegate-two"];
 
-    /// <summary>Сухой прогон: прогревы + 200 измеренных прогонов (5 серий × 40), строки в jsonl.
-    /// Эталонные результаты (baselines) необязательны: без них dry-run — один проход.
-    /// С эталонами включается политика повтора §5: повторяются только расходящиеся
-    /// (кандидат Failed, эталон Success), ровно один раз; оба результата публикуются,
-    /// в зачёт — худший. Rejected-строки в файл публикации не пишутся (ShouldPublish).</summary>
+    /// <summary>Сухой прогон: прогревы + измеренные прогоны выбранных серий (по умолчанию все
+    /// пять — 200 строк), строки в jsonl. Поверхность — интерфейс: заглушка H2B и живой стенд
+    /// H6E идут одним путём драйвера (H6L). Эталонные результаты (baselines) необязательны:
+    /// без них dry-run — один проход. С эталонами включается политика повтора §5: повторяются
+    /// только расходящиеся (кандидат Failed, эталон Success), ровно один раз; оба результата
+    /// публикуются, в зачёт — худший. Rejected-строки в файл публикации не пишутся.</summary>
+    /// <param name="series">Метки серий для прогона (H6L: живой сквозной прогон — серии 1 и 4).
+    /// null — все пять серий протокола.</param>
     public static async Task<HarnessDryRunResult> RunAllAsync(
-        HarnessCaseSet set, HarnessCcsStubSurface surface, string outputPath, string runVersion,
-        IReadOnlyDictionary<(string Series, string CaseId, string CacheMode), HarnessRunMeasure>? baselines = null)
+        HarnessCaseSet set, IHarnessCcsSurface surface, string outputPath, string runVersion,
+        IReadOnlyDictionary<(string Series, string CaseId, string CacheMode), HarnessRunMeasure>? baselines = null,
+        IReadOnlyCollection<string>? series = null)
     {
         var seeds = HarnessSeedSet.LoadAll();
         var seedErrors = seeds.ValidateAgainst(set);
@@ -1102,8 +1487,21 @@ public static class HarnessRunDriver
                 "сиды не сверились с cases.json: " + string.Join("; ", seedErrors));
 
         var seedsByName = seeds.Seeds.ToDictionary(s => s.Name, StringComparer.Ordinal);
-        var plan = HarnessRunPlan.BuildMeasured(set);
-        var warmups = HarnessRunPlan.BuildWarmups();
+        // Выбор серий (H6L): пустой/неизвестный набор — ошибка, а не 0-строковый прогон.
+        if (series is not null && series.Count == 0)
+            throw new ArgumentException(
+                "пустой набор серий — ошибка, а не 0-строковый прогон", nameof(series));
+        var selected = HarnessEngineSeries.All
+            .Where(s => series is null || series.Contains(s.Label, StringComparer.Ordinal))
+            .ToList();
+        if (series is not null && selected.Count != series.Distinct(StringComparer.Ordinal).Count())
+            throw new ArgumentException(
+                "неизвестная серия в выборе: " + string.Join(", ", series), nameof(series));
+        var selectedLabels = selected.Select(s => s.Label).ToHashSet(StringComparer.Ordinal);
+        var plan = HarnessRunPlan.BuildMeasured(set)
+            .Where(i => selectedLabels.Contains(i.Series)).ToList();
+        var warmups = HarnessRunPlan.BuildWarmups()
+            .Where(i => selectedLabels.Contains(i.Series)).ToList();
         var ledger = new HarnessRunLedger();
         var reruns = new List<HarnessRerunRecord>();
         var rerunsByPair = new Dictionary<(string Series, string CaseId, string CacheMode), int>();
@@ -1126,12 +1524,7 @@ public static class HarnessRunDriver
                     continue; // пересечение ключей — прогон не исполняется и не пишется
                 var row = await surface.RunCaseAsync(c, seed, item.Series, item.CacheMode, runVersion);
                 ledger.Record(row);
-                if (ShouldPublish(row))
-                {
-                    await writer.WriteLineAsync(
-                        HarnessRunMeasureContract.ToJson(row, LimitsJsonOf(c)).ToJsonString());
-                    written++;
-                }
+                if (await PublishIfValidAsync(writer, row, c)) written++;
 
                 // Повтор §5: только расходящихся (кандидат Failed, эталон Success), ровно
                 // один раз; оба результата публикуются (попытка 2 — свой ключ), в зачёт —
@@ -1149,12 +1542,7 @@ public static class HarnessRunDriver
                         var rerun = await surface.RunCaseAsync(
                             c, seed, item.Series, item.CacheMode, runVersion, attempt: 2);
                         ledger.Record(rerun);
-                        if (ShouldPublish(rerun))
-                        {
-                            await writer.WriteLineAsync(
-                                HarnessRunMeasureContract.ToJson(rerun, LimitsJsonOf(c)).ToJsonString());
-                            written++;
-                        }
+                        if (await PublishIfValidAsync(writer, rerun, c)) written++;
                         rerunsByPair[pair] = rerunsByPair.GetValueOrDefault(pair) + 1;
                         reruns.Add(new HarnessRerunRecord(
                             item.Series, HarnessEngineSeries.Of(item.Series).Engine,
@@ -1169,7 +1557,7 @@ public static class HarnessRunDriver
         // Сводка по сериям: по ней видно, что пять серий различимы (Qwen/toolSearch ≠
         // Qwen/eager, OpenCode/codemode:false ≠ Code Mode), а не слиты по движку.
         var rows = ledger.Rows;
-        var seriesSummary = HarnessEngineSeries.All
+        var seriesSummary = selected
             .Select(spec => new HarnessSeriesSummary(
                 spec.Label, spec.Engine, spec.ToolMode,
                 rows.Count(r => r.Series == spec.Label && r.Attempt == 1 && ShouldPublish(r)),
@@ -1181,12 +1569,31 @@ public static class HarnessRunDriver
         return new HarnessDryRunResult(outputPath, written, rows, ledger.Refusals, reruns, seriesSummary);
     }
 
-    /// <summary>Правило публикации: Rejected-строки в файл не пишутся — действие не
-    /// исполнялось, RouteProof отсутствует, контракту замера (ValidateRow требует proof)
-    /// строка Rejected не удовлетворяет. Отклонение видно в реестре и журнале отказов
-    /// поверхности, но не в файле замеров исполненных прогонов.</summary>
+    /// <summary>Правило публикации: в файл идут только строки с доказательством маршрута.
+    /// Rejected (действие не исполнялось) и Invalid без proof (сбой шлюза до upstream)
+    /// контракту замера не удовлетворяют — ValidateRow требует proof объектом — и в файл не
+    /// пишутся. Отклонение видно в реестре и журнале отказов поверхности. Публикуемая строка
+    /// перед записью проходит единую схему (PublishIfValidAsync): разошедшаяся — ошибка
+    /// драйвера, а не тихий пропуск.</summary>
     public static bool ShouldPublish(HarnessRunMeasure row) =>
-        row.Verdict != HarnessRunVerdict.Rejected;
+        row.Verdict != HarnessRunVerdict.Rejected && row.Proof is not null;
+
+    /// <summary>Запись строки в jsonl только после единой схемы: строка, не прошедшая
+    /// ValidateRow, отклоняется исключением (каждая публикуемая строка годна схеме, включая
+    /// сбойную). Непубликуемая по ShouldPublish — пропускается без записи.</summary>
+    private static async Task<bool> PublishIfValidAsync(
+        StreamWriter writer, HarnessRunMeasure row, HarnessCase c)
+    {
+        if (!ShouldPublish(row)) return false;
+        var json = HarnessRunMeasureContract.ToJson(row, LimitsJsonOf(c));
+        var errors = HarnessMeasureContract.ValidateRow(json);
+        if (errors.Count > 0)
+            throw new InvalidOperationException(
+                $"строка замера «{row.Series} × {row.CaseId} × {row.CacheMode}» не прошла единую схему: " +
+                string.Join("; ", errors));
+        await writer.WriteLineAsync(json.ToJsonString());
+        return true;
+    }
 
     /// <summary>Лимиты сценария из cases.json — в каждой строке замера.</summary>
     private static JsonObject LimitsJsonOf(HarnessCase c) => new()
@@ -1207,17 +1614,19 @@ public static class HarnessRunDriver
         if (c.Isolation is null)
             throw new NotSupportedException("прямой путь — только для проверки изолированных сценариев");
         var spec = HarnessEngineSeries.Of(series);
+        var (routeKey, routeModel) = HarnessEngineRoutes.RouteOf(spec.Engine);
         var metrics = new JsonObject();
         foreach (var name in HarnessRunMeasureContract.MetricFields)
             metrics[name] = null;
         var row = new HarnessRunMeasure(
             runVersion, spec.Engine, spec.Label, spec.ToolMode, c.Id, cacheMode, 1,
             DirectCliMarker,
-            new HarnessRunRoute("", ""), null,
-            "applied",
+            new HarnessRunRoute(routeKey, routeModel), null,
+            null, // прямой путь отклонён — изоляция поверхности не применялась
             seed.Name, seed.Seed, "",
             HarnessRunVerdict.Rejected, false, metrics,
-            HarnessRunMeasureContract.MetricFields.ToList());
+            HarnessRunMeasureContract.MetricFields.ToList(),
+            HarnessRunNetwork.NoTrace(routeKey, null));
         return Task.FromResult(row);
     }
 }

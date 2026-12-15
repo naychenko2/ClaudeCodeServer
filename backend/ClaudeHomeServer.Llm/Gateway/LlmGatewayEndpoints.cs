@@ -103,11 +103,19 @@ public static class LlmGatewayEndpoints
         var normalize = selector.NormalizesToolInput(upstream.Route);
         var scrub = selector.ScrubsLateToolBlocks(upstream.Route);
         var scrubThinking = selector.ScrubsHistoryThinking(upstream.Route);
+        var scrubToolRef = selector.ScrubsToolReferenceBlocks(upstream.Route);
         // Вычистка побеждает восстановление: оба флага сразу — ошибка конфига (LlmProviderConfig).
         var restoreThinkingDir = scrubThinking ? null : selector.HistoryThinkingTranscriptsDir(upstream.Route);
-        var (request, requestBody, scrubStats, thinkingBlocks, restoreStats) =
-            await BuildRequestAsync(ctx, path, upstream, selector, normalize, scrub, scrubThinking, restoreThinkingDir);
+        var (request, requestBody, scrubStats, thinkingBlocks, restoreStats, toolRefBlocks) =
+            await BuildRequestAsync(ctx, path, upstream, selector, normalize, scrub, scrubThinking,
+                scrubToolRef, restoreThinkingDir);
         using var _ = request;
+        if (scrubToolRef && IsMessagesPath(path) && toolRefBlocks > 0)
+        {
+            loggers.CreateLogger(LogCategory).LogWarning(
+                "Шлюз LLM заменил блоки tool_reference текстом: провайдер {Provider}, блоков {Blocks}, ход {TurnId}",
+                upstream.Route.ProviderKey, toolRefBlocks, grant.TurnId);
+        }
         if (scrubThinking && IsMessagesPath(path) && thinkingBlocks > 0)
         {
             loggers.CreateLogger(LogCategory).LogWarning(
@@ -428,8 +436,8 @@ public static class LlmGatewayEndpoints
         }
     }
 
-    private static async Task<(HttpRequestMessage Request, byte[]? Body, LateToolScrubStats ScrubStats, int ThinkingBlocks, ThinkingRestoreStats RestoreStats)> BuildRequestAsync(HttpContext ctx, string path,
-        GatewayUpstream upstream, UpstreamSelector selector, bool normalize, bool scrub, bool scrubThinking, string? restoreThinkingDir)
+    private static async Task<(HttpRequestMessage Request, byte[]? Body, LateToolScrubStats ScrubStats, int ThinkingBlocks, ThinkingRestoreStats RestoreStats, int ToolRefBlocks)> BuildRequestAsync(HttpContext ctx, string path,
+        GatewayUpstream upstream, UpstreamSelector selector, bool normalize, bool scrub, bool scrubThinking, bool scrubToolRef, string? restoreThinkingDir)
     {
         var target = upstream.BaseUrl.TrimEnd('/') + "/" + path + ctx.Request.QueryString.Value;
         var request = new HttpRequestMessage(new HttpMethod(ctx.Request.Method), target);
@@ -437,6 +445,7 @@ public static class LlmGatewayEndpoints
         byte[]? bytes = null;
         var scrubStats = default(LateToolScrubStats);
         var thinkingScrubBlocks = 0;
+        var toolRefBlocks = 0;
         var restoreStats = default(ThinkingRestoreStats);
         if (ctx.Request.ContentLength > 0 || ctx.Request.Headers.TransferEncoding.Count > 0)
         {
@@ -454,6 +463,11 @@ public static class LlmGatewayEndpoints
             {
                 bytes = ThinkingHistoryScrubber.Scrub(bytes, out var scrubThinkingStats);
                 thinkingScrubBlocks = scrubThinkingStats.RemovedBlocks;
+            }
+            if (scrubToolRef && IsMessagesPath(path))
+            {
+                bytes = ToolReferenceBlockFilter.Scrub(bytes, out var toolRefStats);
+                toolRefBlocks = toolRefStats.RemovedBlocks;
             }
             request.Content = new ByteArrayContent(bytes);
         }
@@ -495,7 +509,7 @@ public static class LlmGatewayEndpoints
         }
         if (betas.Count > 0)
             request.Headers.TryAddWithoutValidation("anthropic-beta", string.Join(",", betas));
-        return (request, bytes, scrubStats, thinkingScrubBlocks, restoreStats);
+        return (request, bytes, scrubStats, thinkingScrubBlocks, restoreStats, toolRefBlocks);
     }
 
     // /v1/messages — единственный путь с телом messages; чистка thinking касается только его.

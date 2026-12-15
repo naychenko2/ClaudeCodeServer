@@ -570,4 +570,26 @@ public sealed record LlmSessionContext(
     // адаптера создаёт НОВУЮ сессию (тупик «каждый ход падает 404» восстановим).
     // null (тесты без стора) — адаптер ID в привязку не пишет: после рестарта
     // восстановление невозможно (привязка остаётся пустой).
-    Func<string?, int, int, bool>? BindNativeSession = null);
+    Func<string?, int, int, bool>? BindNativeSession = null,
+    // Явный режим инструментов серии H6P (задача H6W, эпик c4946503): часть снимка запуска
+    // адаптера, доходит до движка через фабрику (LlmSessionAdapterFactory.FactoryRoute
+    // проверяет пару «движок ↔ режим», HarnessToolModes) и адаптер (QwenSession/OpenCode
+    // Session валидируют свой допуск конструктором). Значения — константы
+    // HarnessToolModes: null (умолчание — текущее поведение адаптеров, ноль отличий),
+    // "native" (эталон), "tools.toolSearch"/"tools.eager" (qwen-code),
+    // "codemode:false"/"code-mode" (opencode-v2). Режим НЕ расширяет права и НЕ меняет
+    // маршрут: список MCP и ограничение субагентов серий собираются в HarnessSeriesMcp/
+    // адаптере из тех же контекстов, что и продуктовый путь (явные списки вместо умолчаний
+    // движка — изоляция, а не расширение доступа). Снимок неизменяем: два конкурентных
+    // хода разных серий каждого адаптера ведут per-run конфиги, смена контекста живому
+    // ходу серию не подменяет (HarnessSeriesRace).
+    string? HarnessToolMode = null,
+    // Ask-политика прав серии H6P (подзадача 7903df30): имена действий, на которые стенд
+    // обязан спросить разрешение (например "edit" у permission-deny, "notes_create" у
+    // limited-persona). null/пусто — прежнее поведение адаптера (у OpenCode политика
+    // агента Build: allow-all, карточек разрешений нет). Читает только OpenCodeSession:
+    // кладёт `permissions` в тело POST /api/session (PermissionRule{action,resource,effect},
+    // последнее совпавшее правило побеждает). Права НЕ расширяет — наоборот, из allow
+    // делает ask, чтобы стенд измерял отказ, а не молчаливое исполнение. Для Claude/Qwen
+    // параметр не используется: у них спрашивает собственная цепочка разрешений.
+    IReadOnlyList<string>? HarnessPermissionAsk = null);

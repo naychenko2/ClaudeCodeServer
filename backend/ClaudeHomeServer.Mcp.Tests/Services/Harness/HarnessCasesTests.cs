@@ -336,6 +336,77 @@ public sealed class HarnessCasesTests
     }
 
     [Fact]
+    public void ПолСниженРешением15_12_2026_ДоФактическогоЭталона()
+    {
+        // Решение Андрея 15.12.2026 (снятие блокера H6P): пол протокола H6S снижен до
+        // фактического результата эталона Claude Code — 5 из 20 сценариев (0,25). Эталон
+        // не доводим и не перепрогоняем; cases.json/categories.json НЕ менялись, поэтому
+        // поправка живёт отдельным машинным блоком протокола, а замороженный блок H6S
+        // остаётся прежним (0,85) и сверяется с набором отдельным тестом.
+        var set = HarnessCaseSet.Load();
+        var doc = ReadRepoFile("docs/research/harness-protocol.md");
+        var block = ExtractMarkedJson(doc, "<!-- H6P:floor-amendment -->");
+        var node = JsonNode.Parse(block)!.AsObject();
+
+        node["amendedAt"]!.GetValue<string>().Should().Be("2026-12-15");
+        node["decidedBy"]!.GetValue<string>().Should().Contain("Андрей");
+        node["baselineSeries"]!.GetValue<string>().Should().Be("claude-code");
+        node["baselinePassedCases"]!.GetValue<int>().Should().Be(5);
+        node["baselineCaseCount"]!.GetValue<int>().Should().Be(20);
+        node["baselineRuns"]!.GetValue<int>().Should().Be(40,
+            "база эталона — его 40 строк (20 сценариев × 2 режима кэша), перепрогон не нужен");
+        node["baselineFloor"]!.GetValue<double>().Should().Be(0.25);
+
+        var pilot = node["pilotAdmission"]!.AsObject();
+        pilot["floorFactor"]!.GetValue<double>().Should().Be(0.85);
+        pilot["overallCasePassRateMin"]!.GetValue<double>().Should().BeApproximately(0.2125, 1e-9);
+        pilot["overallMaxDropVsBaseline"]!.GetValue<double>().Should().Be(0.1);
+        var dflt = node["defaultSwitch"]!.AsObject();
+        dflt["floorFactor"]!.GetValue<double>().Should().Be(0.90);
+        dflt["overallCasePassRateMin"]!.GetValue<double>().Should().BeApproximately(0.225, 1e-9);
+        dflt["overallMaxDropVsBaseline"]!.GetValue<double>().Should().Be(0.05);
+
+        set.Root["protocol"]!["quality"]!["baselineOwnFloor"]!.GetValue<double>().Should().Be(0.85,
+            "cases.json заморожен (SHA в §7): поправка пола живёт только в протоколе");
+    }
+
+    [Fact]
+    public void КатегорийныйПорог_ОтносительноеЧтение_Решением15_12_2026()
+    {
+        // Решение Андрея 15.12.2026 (через вопрос Софьи): категориальный порог читается
+        // ОТНОСИТЕЛЬНО категориальной базы эталона (≥0,80 от базы категории, падение ≤0,10),
+        // а не как абсолютная доля 0,80 из текста черновика categories.json. Черновик
+        // (status draft, agreedWith null, SHA-256) НЕ правится — решение живёт в протоколе.
+        var doc = ReadRepoFile("docs/research/harness-protocol.md");
+        var block = ExtractMarkedJson(doc, "<!-- H6P:floor-amendment -->");
+        var node = JsonNode.Parse(block)!.AsObject();
+        var cat = node["categoryThreshold"]!.AsObject();
+
+        cat["decidedAt"]!.GetValue<string>().Should().Be("2026-12-15");
+        cat["decidedBy"]!.GetValue<string>().Should().Contain("Андрей");
+        cat["reading"]!.GetValue<string>().Should().Be("relative-to-baseline-category");
+        cat["minShareOfBaselineCategory"]!.GetValue<double>().Should().Be(0.80);
+        cat["maxDropVsBaseline"]!.GetValue<double>().Should().Be(0.10);
+        cat["excludedCategory"]!.GetValue<string>().Should().Be("rights-isolation",
+            "к правам/изоляции категориальный порог не применяется — там нулевая терпимость");
+        cat["draftStatus"]!.GetValue<string>().Should().Be("draft");
+        cat.TryGetPropertyValue("draftAgreedWith", out var agreed).Should().BeTrue(
+            "фиксация того, что черновик не согласован (null)");
+        agreed.Should().BeNull();
+
+        var shaFile = File.ReadAllText(HarnessCaseSet.RepoFile(
+                "backend/ClaudeHomeServer.Mcp.Tests/Services/Harness/categories.sha256"))
+            .Trim();
+        cat["draftSha256"]!.GetValue<string>().Should().Be(shaFile,
+            "черновик категорий не правился решением — SHA-256 прежний");
+
+        doc.Should().Contain("Решение Андрея 15.12.2026",
+            "решение зафиксировано в прозе §3 с датой и формулировкой");
+        doc.Should().NotContain("согласованы с Софьей 14.12.2026",
+            "ссылка на несогласованный черновик как на согласование снята");
+    }
+
+    [Fact]
     public void SHAНабора_СовпадаетСЗафиксированнымВПротоколе()
     {
         var set = HarnessCaseSet.Load();

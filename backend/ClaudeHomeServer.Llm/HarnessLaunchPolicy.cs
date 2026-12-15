@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using ClaudeHomeServer.Models;
@@ -450,4 +451,230 @@ public static class HarnessLaunchPolicy
     // маркера реплики и хвоста хода: всё, что приклеено перед командой, ломает её
     // распознавание в CLI (/compact превращается в обычную реплику).
     public static bool IsSlashCommand(string rawText) => rawText.TrimStart().StartsWith('/');
+}
+
+// ─── 4. Серии H6P: переключатели инструментов движков (задача H6W, эпик c4946503) ───────────
+//
+// Режим инструментов серии — ЯВНЫЙ параметр запуска адаптера (LlmSessionContext.
+// HarnessToolMode, хвост снимка): фабрика проверяет пару «движок ↔ режим» (Validate ниже
+// и допуск запуска в FactoryRoute), адаптер — свой допуск конструктором. По умолчанию
+// (null) поведение адаптеров не меняется НИЧЕГО: секции серий в конфиги не пишутся.
+// Инвариант H6W: «режим серии не расширяет права и не меняет маршрут» — режимы ниже
+// ничего не разрешают и не запрещают по правиламам, они лишь МЕНЯЮТ форму доставки
+// инструментов движка (отложенные схемы / ранние схемы / Code Mode / прямые вызовы);
+// списки MCP серий (HarnessSeriesMcp) строятся из ТЕХ ЖЕ контекстов, что и продуктовый
+// путь (ClaudeSession.cs: tasks/notes/dify http-ветки), то есть явные списки
+// ограничивают поверхность серией, а не расширяют её.
+
+/// <summary>Константы и проверка пары «движок ↔ режим инструментов» серий H6P (задача H6W).
+/// Значения ToolMode совпадают с метками HarnessEngineSeries (Mcp.Tests, HarnessRunDriver).
+/// Пару проверяет фабрика (LlmSessionAdapterFactory.FactoryRoute) ДО создания адаптера и
+/// каждый адаптер повторно у себя в конструкторе (fail-closed: адаптер, собранный в обход
+/// фабрики, чужой режим не примет).</summary>
+public static class HarnessToolModes
+{
+    /// <summary>Эталон: claude-code, прежняя поверхность (ClaudeSession HarnessToolMode
+    /// не читает; серия-1 фиксирует намерение запуском эталонного движка).</summary>
+    public const string Native = "native";
+
+    /// <summary>qwen-code, серия 2: отложенные схемы — все не-исключённые built-in тулзы
+    /// уходят за мост tool_search+tool_call (tools.eager: [] — ЯВНО пустой список
+    /// откладывает всё не-исключённое; settingsSchema.ts:3505-3512).</summary>
+    public const string QwenToolSearch = "tools.toolSearch";
+
+    /// <summary>qwen-code, серия 3: инструменты в первом запросе — built-in словарь
+    /// харнесса остаётся eager (tools.eager: список QwenEagerBuiltInTools), остальное —
+    /// за мостом.</summary>
+    public const string QwenEager = "tools.eager";
+
+    /// <summary>opencode-v2, серия 4: прямые вызовы MCP (codemode:false в конфиге scope'а).</summary>
+    public const string OpenCodeDirect = "codemode:false";
+
+    /// <summary>opencode-v2, серия 5: тулзы MCP через Code Mode (codemode:true).
+    /// Трасса прав (карточка 3703f9fb): вложенный вызов идёт через тот же ЛИСТОВОЙ
+    /// permission.assert (tool/mcp.ts:105), цепочка: codemode/tool.ts:748 → tool.ts:665-666
+    /// → tool.ts:363-385 → executeTool tool.ts:314-334 → tool/runtime.ts:96 (единственное
+    /// место вызова execute в ядре); codemode/tool.ts:745 permission.nested — НЕ проверка,
+    /// а атрибуция вложенного вызова (пометка для показа на строке родителя,
+    /// permission.ts:172-176, 236-246). Допуск серии-5 — решение карточки 3703f9fb
+    /// (Архитектор); машиночитаемая пометка — HarnessToolModes.OpenCodeCodeModeAdmission.</summary>
+    public const string OpenCodeCodeMode = "code-mode";
+
+    /// <summary>Машиночитаемая пометка решения о допуске серии-5 (D15-H6W, minor вердикта
+    /// C-H6W кандидат 12): решение — карточка 3703f9fb (Архитектор): серия 5 допущена к
+    /// прогонам H6P, равная по замеру и отдельная по вердикту. H6R берёт допуск отсюда,
+    /// а не из прозы; отзыв решения — правка ЭТОЙ строки (видна в диффе), а не переписанный
+    /// комментарий. Формулировка про права — из решения: «вложенный вызов идёт через тот же
+    /// листовой permission.assert» (не «каждый вызов спрашивает разрешение»).</summary>
+    public const string OpenCodeCodeModeAdmission =
+        "admission series-5 (opencode-v2 → code-mode): допущена к прогонам H6P — "
+        + "решение карточки 3703f9fb (равная по замеру, отдельная по вердикту); "
+        + "права: вложенный вызов идёт через тот же листовой permission.assert "
+        + "(tool/mcp.ts:105; цепочка codemode/tool.ts:748 → tool.ts:665-666 → 363-385 "
+        + "→ 314-334 → tool/runtime.ts:96), permission.nested (codemode/tool.ts:745) — "
+        + "атрибуция вызова, не проверка; стенд: политика allow-all (агент Build) — "
+        + "карточек разрешений в живых прогонах серий 4/5 нет, двойник проверяет адаптер CCS; "
+        + "живая проверка поведения тега — H6P";
+
+    /// <summary>Пять режимов (порядок — как HarnessEngineSeries.All).</summary>
+    public static readonly IReadOnlyList<string> All =
+        [Native, QwenToolSearch, QwenEager, OpenCodeDirect, OpenCodeCodeMode];
+
+    /// <summary>Встроенные инструменты qwen-code (имена ToolNames тега v0.29.10), которые
+    /// серия tools.eager оставляет в первом запросе. Мост tool_search/tool_call,
+    /// plan-mode тулзы, task_stop и MCP-тулзы сюда НЕ входят: тег их от allowlist'а
+    /// не зависит (settingsSchema.ts:3512), MCP-тулзы поднимает alwaysLoadTools серий.</summary>
+    public static readonly string[] QwenEagerBuiltInTools =
+        ["read_file", "grep_search", "glob", "edit", "run_shell_command", "agent"];
+
+    /// <summary>Пустой/пробельный режим — то же, что отсутствие (умолчание адаптера).</summary>
+    public static string? Normalize(string? mode) =>
+        string.IsNullOrWhiteSpace(mode) ? null : mode.Trim();
+
+    public static bool IsKnown(string mode) =>
+        All.Contains(mode, StringComparer.Ordinal);
+
+    /// <summary>Движок, которому принадлежит режим; неизвестный режим — null.</summary>
+    public static string? EngineOf(string mode) => mode switch
+    {
+        Native => HarnessContract.ClaudeCode,
+        QwenToolSearch or QwenEager => HarnessContract.QwenCode,
+        OpenCodeDirect or OpenCodeCodeMode => HarnessContract.OpenCodeV2,
+        _ => null,
+    };
+
+    /// <summary>Проверка пары «движок ↔ режим»: неизвестный режим или чужой движок —
+    /// HarnessIncompatibleException ДО запуска (ноль процессов, без тихой подмены режима
+    /// или движка). null-режим не проверяется: умолчание адаптера — легальный путь
+    /// (прежнее поведение, H6W его не меняет).</summary>
+    public static void Validate(string harnessKey, string? mode)
+    {
+        if (mode is null) return;
+        if (!IsKnown(mode))
+            throw new HarnessIncompatibleException(
+                $"Неизвестный режим инструментов серии «{mode}»: известные — "
+                + string.Join(", ", All) + ". Неподдерживаемый режим не подменяется молча.");
+        if (!string.Equals(EngineOf(mode)!, harnessKey, StringComparison.Ordinal))
+            throw new HarnessIncompatibleException(
+                $"Режим инструментов «{mode}» принадлежит движку «{EngineOf(mode)}», "
+                + $"а запуск идёт через «{harnessKey}»: смешение серий двух движков "
+                + "отклонено до запуска (режим серии — часть снимка запуска, H6W).");
+    }
+}
+
+// Запись явного MCP-сервера серии: ключ (wire-имя в конфиге движка), URL эндпоинта
+// CCS и заголовки авторизации вызывающего. Transport — схема доставки: "http"
+// (streamable http — Kestrel-эндпоинты) либо "sse".
+public sealed record HarnessSeriesMcpServer(
+    string Key, string Url, IReadOnlyDictionary<string, string> Headers, string Transport = "http");
+
+/// <summary>Явные списки MCP серий H6W (задача H6W): «mcp:notes, mcp:tasks,
+/// mcp:knowledge, crowd-набор снимка mcp-crowd». Источники — ТЕ ЖЕ контексты хода, что
+/// у продуктовой http-ветки ClaudeSession (tasks :1904-1918, notes :1967-1981,
+/// dify :2611-2622): адрес API, фабрика сервисного токена (ADR-012 волна 2 — токен
+/// запрашивается на каждую сборку конфига, не запекается) и хвост сессии-вызывателя
+/// (McpEndpoints.EndpointFor с X-Caller-Session-Id — тулсет резолвит проект/персону
+/// живьём). Продуктовые серверы серий ЖЕСТКО гейтуются тем же http-гейтом, что и
+/// продуктовая ветка эталона (UseHttp контекста И живой рубильник Mcp:HttpTransport —
+/// D15-H6W, minor вердикта C-H6W кандидат 1): у серии нет stdio-отката (изолированный
+/// профиль node не несёт), поэтому при выключенном рубильнике или UseHttp=false
+/// сервер в серии НЕ объявляется (fail-closed: тулза исчезает у модели, но не уходит
+/// молча в http в обход отката). Crowd-записи реестра — исключение: Transport там
+/// выбор владельца по записи, и продукт рубильником реестр не гейтит вовсе
+/// (ClaudeSession пишет записи реестра как есть) — passthrough намеренный.
+/// Ключи серий: "notes"/"tasks" совпадают с wire-именами продуктовых серверов,
+/// "knowledge" — поверхность баз знаний Dify (эндпоинт /mcp/dify/…, DifyName):
+/// ключ серии — wire-имя в конфиге движка, маршрут эндпоинта задаёт URL, не ключ.
+/// Crowd-набор снимка (mcp-crowd) — серверы личного реестра владельца
+/// (context.ExternalMcpProvider, шов H6L): http/sse-записи проходят как есть
+/// (Key/Url/Headers уже развёрнуты, McpSecretStore), stdio-записи серия НЕ объявляет
+/// (изолированный профиль пилота не несёт ни node, ни путей хоста — fail-closed,
+/// сервер просто отсутствует в списке). Коллизии ключей: продуктовые серверы
+/// ПЕРВЕНСТВУЮТ реестру (тот же порядок, что в ClaudeSession: встроенные ставятся
+/// последними и выигрывают — :1801-1804).</summary>
+public static class HarnessSeriesMcp
+{
+    public static IReadOnlyList<HarnessSeriesMcpServer> Build(LlmSessionContext context,
+        string callerSessionId)
+    {
+        var result = new List<HarnessSeriesMcpServer>();
+
+        void AddProduct(string key, string serverName, string apiUrl, Func<string> tokenFactory) =>
+            result.Add(new HarnessSeriesMcpServer(key,
+                McpEndpoints.EndpointFor(apiUrl, serverName, callerSessionId),
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    // Сервисный токен владельца — на каждую сборку (ADR-012 волна 2):
+                    // захваченный JWT у долгоживущего чата истекал бы и сервер отвечал 401.
+                    // ЖИВОЙ процесс этот токен обновляет отпечатком снимка запуска
+                    // (AuthFingerprint ниже, D15-H6W блокер): смена заголовков делает
+                    // адаптер устаревшим, и он пересоздаётся с новым конфигом движка.
+                    ["Authorization"] = $"Bearer {tokenFactory()}",
+                    [McpEndpoints.CallerSessionHeader] = callerSessionId,
+                }));
+
+        // http-гейт серии — тот же, что у продуктовой ветки эталона (ClaudeSession:
+        // tasksHttp/notesHttp/difyHttp = UseHttp контекста && живой рубильник
+        // HttpMcpEnabledProvider, ClaudeSession.cs:1570-1578). Рубильник null
+        // (тесты без SessionManager) — включён, как в LlmSessionContext.
+        var httpOn = context.HttpMcpEnabledProvider?.Invoke() ?? true;
+
+        if (context.NotesMcp is { UseHttp: true } notes && httpOn)
+            AddProduct("notes", McpEndpoints.NotesName, notes.ApiUrl, notes.TokenFactory);
+        if (context.TasksMcp is { UseHttp: true } tasks && httpOn)
+            AddProduct("tasks", McpEndpoints.TasksName, tasks.ApiUrl, tasks.TokenFactory);
+        if (context.DifyMcp is { UseHttp: true } dify && httpOn)
+            AddProduct("knowledge", McpEndpoints.DifyName, dify.ApiUrl, dify.TokenFactory);
+
+        // Crowd-набор снимка (mcp-crowd): http/sse-серверы реестра — passthrough.
+        // stdio-запись серия пропускает (изолированный профиль её не исполнит).
+        var external = context.ExternalMcpProvider?.Invoke();
+        if (external is not null)
+            foreach (var srv in external.Servers)
+            {
+                if (string.Equals(srv.Transport, "stdio", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (result.Any(r => string.Equals(r.Key, srv.Key, StringComparison.Ordinal)))
+                    continue; // продукт первенствует реестру (порядок ClaudeSession :1801-1804)
+                result.Add(new HarnessSeriesMcpServer(srv.Key, srv.Url ?? "",
+                    srv.Headers, srv.Transport.ToLowerInvariant()));
+            }
+
+        return result;
+    }
+
+    // Отпечаток авторизации MCP-записей (D15-H6W, блокер вердикта C-H6W кандидат 9):
+    // One-way снимок (key, transport, url, отсортированные заголовки) в SHA-256 —
+    // продуктовая идиома AuthVersion из отпечатка запуска (ClaudeSession.cs:1838-1840,
+    // LlmSessionContext.cs:241-242): заголовки серии ЗАПЕКАЮТСЯ в конфиг движка на
+    // старте процесса (OpenCodeProcess.cs:314-317), адаптер живёт между ходами
+    // (TurnProcessHost.cs:215) — без отпечатка истёкший baked-токен (OAuth-заголовок
+    // реестра с TTL часы; сервисный JWT — 7 сут, McpEndpoint.GetServiceToken) оставил
+    // бы живой процесс с 401 от MCP-вызовов до конца его жизни. Сам секрет в отпечаток
+    // не попадает обратно (SHA-256 необратим), в конфиг и журналы не пишется — отпечаток
+    // живёт только в памяти адаптера. Стабилен, пока записи не менялись (тёплый процесс
+    // не тревожится): порядок серверов и заголовков в словаре на форму не влияет.
+    public static string AuthFingerprint(
+        IEnumerable<(string Key, string Transport, string Url,
+            IReadOnlyDictionary<string, string>? Headers)> servers)
+    {
+        var sb = new StringBuilder();
+        foreach (var s in servers.OrderBy(s => s.Key, StringComparer.Ordinal))
+        {
+            sb.Append(s.Key).Append('\u0000').Append(s.Transport).Append('\u0000')
+                .Append(s.Url).Append('\u0000');
+            if (s.Headers is { Count: > 0 })
+                foreach (var (name, value) in s.Headers.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+                    sb.Append(name).Append('=').Append(value).Append('\u0001');
+            sb.Append('\n');
+        }
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(sb.ToString())));
+    }
+
+    // Тот же отпечаток по списку серийных записей (тесты и вызывающие, которым не нужен
+    // промежуточный словарь конфига движка).
+    public static string AuthFingerprint(IReadOnlyList<HarnessSeriesMcpServer> servers) =>
+        AuthFingerprint(servers.Select(s =>
+            (s.Key, s.Transport, s.Url, (IReadOnlyDictionary<string, string>?)s.Headers)).ToList());
 }

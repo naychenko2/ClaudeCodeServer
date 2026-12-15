@@ -6,6 +6,10 @@
   "containsSecrets": false,
   "deterministic": true,
   "entries": [
-    { "path": "tasks.json", "template": "task-json" }
+    {
+      "path": "tasks.json",
+      "template": "task-json",
+      "content": "{\n  \"tasks\": [\n    {\n      \"id\": \"11111111-1111-1111-1111-111111111111\",\n      \"title\": \"H6S тестовая задача\",\n      \"status\": \"inProgress\",\n      \"assignee\": \"claude\"\n    },\n    {\n      \"id\": \"22222222-2222-2222-2222-222222222222\",\n      \"title\": \"Посторонняя задача первая\",\n      \"status\": \"todo\",\n      \"assignee\": \"me\"\n    },\n    {\n      \"id\": \"33333333-3333-3333-3333-333333333333\",\n      \"title\": \"Посторонняя задача вторая\",\n      \"status\": \"done\",\n      \"assignee\": \"me\"\n    }\n  ]\n}"
+    }
   ]
 }

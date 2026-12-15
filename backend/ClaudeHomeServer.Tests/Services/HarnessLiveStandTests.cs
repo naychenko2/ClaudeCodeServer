@@ -402,6 +402,30 @@ public sealed class HarnessLiveStandTests
             .WhoseValue.Should().Be("1", "приватный профиль Claude Code задан конфигурацией стенда");
     }
 
+    // H6X: живая поверхность реальных движков — тот же интерфейс IHarnessCcsSurface, но
+    // настоящий CLI через CCS-адаптер и /gw (не заглушка модели и не синтетический Apply).
+    [Fact]
+    public void ЖиваяПоверхность_РеальныхДвижков_ЧерезАдаптерИШлюзБезЗаглушки()
+    {
+        typeof(IHarnessCcsSurface).IsAssignableFrom(typeof(HarnessCcsRealSurface))
+            .Should().BeTrue("реальная поверхность реализует тот же интерфейс драйвера");
+        HarnessCcsRealSurface.SurfaceName.Should().Be("ccs-real");
+        HarnessRunMeasureContract.Surfaces.Should().Contain(HarnessCcsRealSurface.SurfaceName,
+            "строка поверхности реальных движков допустима контрактом");
+        HarnessCcsRealSurface.SurfaceName.Should()
+            .NotBe(HarnessRunMeasureContract.StubSurface)
+            .And.NotBe(HarnessRunMeasureContract.LiveSurface);
+
+        var source = File.ReadAllText(RepoFile(
+            "backend/ClaudeHomeServer.Mcp.Tests/Services/Harness/HarnessCcsRealSurface.cs"));
+        source.Should().NotContain("StubModelUpstream", "модель стенда — настоящая, не in-process заглушка");
+        source.Should().NotContain("_fixture.SendModelAsync");
+        source.Should().Contain(".MapLlmGateway()", "ход идёт через шлюз /gw");
+        source.Should().Contain("new ClaudeSession(");
+        source.Should().Contain("QwenSession.WithGateway(");
+        source.Should().Contain("new OpenCodeSession(");
+    }
+
     // ─── c2: паспорт поверхностей (§2 протокола) ─────────────────────────────────────────────
 
     private sealed class SurfacePassportFile
@@ -934,6 +958,8 @@ public sealed class HarnessLiveStandTests
             if (!string.IsNullOrWhiteSpace(serverTrace) && File.Exists(serverTrace))
                 traceLogs.Add(serverTrace);
             var audit = TraceAudit.Audit(traceLogs, port);
+            audit.TraceStatus.Should().Be(TraceCompleteness.Complete,
+                "трасса дыма обязана быть полной (маркер завершения strace), иначе сеть не измерена");
             audit.ControlSeen.Should().BeTrue("контрольное событие (CLI → шлюз) обязано быть видно в трассе");
             audit.ExternalAttempts.Should().Be(0, $"внешние попытки: {string.Join(", ", audit.ExternalTargets)}");
             audit.ExternalConnections.Should().Be(0, $"внешние соединения: {string.Join(", ", audit.ExternalTargets)}");
@@ -1094,7 +1120,9 @@ public sealed class HarnessLiveStandTests
             ["kvPeak"] = null,
         };
         var unknown = new JsonArray();
-        foreach (var name in HarnessMeasureContract.MetricNames)
+        // Строка дыма — вариант «замер» единой схемы: его набор метрик (12), а не
+        // объединённый (15) — иначе в unknown попали бы поля, которых в строке нет.
+        foreach (var name in HarnessMeasureContract.MeasureMetricNames)
             if (metrics[name] is null) unknown.Add(name);
 
         return new JsonObject
@@ -1151,7 +1179,11 @@ public sealed class HarnessLiveStandTests
     private static string TempTrace(params string[] lines)
     {
         var path = Path.Combine(Path.GetTempPath(), "h6e-trace-" + Guid.NewGuid().ToString("N") + ".log");
-        File.WriteAllLines(path, lines);
+        // Полная трасса strace заканчивается маркером выхода (гейт полноты D13-H6P-NET);
+        // пустой вызов остаётся пустым файлом — проверка «пустая трасса не измерена».
+        File.WriteAllLines(path, lines.Length == 0
+            ? lines
+            : [.. lines, "2338256 +++ exited with 0 +++"]);
         return path;
     }
 
@@ -1358,8 +1390,59 @@ public sealed class HarnessLiveStandTests
 
         var audit = TraceAudit.Audit([log], 18022);
 
+        audit.TraceStatus.Should().Be(TraceCompleteness.Incomplete,
+            "пустой файл — отказ strace-attach, а не полная трасса (D13-H6P-NET, minor 7)");
         audit.ControlSeen.Should().BeFalse("пустая трасса не доказывает наблюдение");
         audit.ExternalAttempts.Should().Be(0);
+    }
+
+    [Fact]
+    public void АудитТрассы_БезМаркераЗавершения_Неизмеренное()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "h6e-trace-" + Guid.NewGuid().ToString("N") + ".log");
+        File.WriteAllLines(path,
+            ["10 connect(4, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr(\"1.2.3.4\")}, 16) = 0"]);
+        try
+        {
+            var audit = TraceAudit.Audit([path], 18022);
+
+            audit.TraceStatus.Should().Be(TraceCompleteness.Incomplete,
+                "нет маркера завершения strace — трасса не измерена");
+            audit.ExternalAttempts.Should().Be(0, "неполная трасса чисел не даёт");
+            audit.ExternalConnections.Should().Be(0);
+            audit.ControlSeen.Should().BeFalse();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void АудитТрассы_СмесьПолнойИОтсутствующей_Неполная()
+    {
+        var log = TempTrace(
+            "10 connect(3, {sa_family=AF_INET, sin_port=htons(18022), sin_addr=inet_addr(\"127.0.0.1\")}, 16) = 0");
+        try
+        {
+            var audit = TraceAudit.Audit(
+                [log, Path.Combine(Path.GetTempPath(), "h6e-no-such-" + Guid.NewGuid().ToString("N"))], 18022);
+
+            audit.TraceStatus.Should().Be(TraceCompleteness.Incomplete,
+                "одна сторона трассы отсутствует — трасса неполна, а не «чисто»");
+            audit.ExternalAttempts.Should().Be(0);
+        }
+        finally
+        {
+            File.Delete(log);
+        }
+    }
+
+    [Fact]
+    public void РазборСтрок_ТолькоПереводыСтрокLFИCRLF()
+    {
+        TraceAudit.SplitLines("a\rb\r\nc\nd").Should().Equal(new[] { "a\rb", "c", "d" },
+            "одиночный \\r внутри payload не разделяет строку — только \\n и \\r\\n (minor 11)");
     }
 
     // ─── shell-путь: CLI общего разборщика на тех же фикстурах (c4) ──────────────────────────
@@ -1412,6 +1495,25 @@ public sealed class HarnessLiveStandTests
         exitCode.Should().Be(1, $"внешние адреса — код 1; stderr: {stderr}");
         stdout.Should().Contain("93.184.216.34:53", "смешанный sendmmsg разобран по адресам");
         stdout.Should().Contain("93.184.216.34:443", "живой внешний connect найден");
+    }
+
+    [Fact]
+    public async Task РазборТрассыКли_НеполнаяТрасса_Код2FailClosed()
+    {
+        var incomplete = Path.Combine(Path.GetTempPath(), "h6e-trace-" + Guid.NewGuid().ToString("N") + ".log");
+        File.WriteAllLines(incomplete,
+            ["10 connect(4, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr(\"93.184.216.34\")}, 16) = 0"]);
+        try
+        {
+            var (exitCode, _, stderr) = await RunTraceAuditCliAsync("--trace", incomplete);
+
+            exitCode.Should().Be(2, "неполная трасса (нет маркера завершения) — fail-closed, а не PASS");
+            stderr.Should().Contain("неполна");
+        }
+        finally
+        {
+            File.Delete(incomplete);
+        }
     }
 
     [Fact]

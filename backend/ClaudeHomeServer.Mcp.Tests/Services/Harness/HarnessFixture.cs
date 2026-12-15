@@ -685,8 +685,14 @@ public sealed class StubMcpHandler(HarnessRoutes routes, HarnessJournal journal,
         if (method == "tools/call")
         {
             counters.ToolResult();
+            // Отказ инструмента (result.isError=true, напр. tasks_broken) — исход Rejected,
+            // а не Success: одинаковые события дают одинаковый toolSuccessRate на обеих
+            // поверхностях (StandStateMcpBackend пишет исход по фактическому isError).
+            var outcome = isError || IsToolErrorPayload(payload)
+                ? HarnessOutcome.Rejected
+                : HarnessOutcome.Success;
             if (key is not null) journal.Append(key, "tool-result", id, $"инструмент «{tool}»",
-                HarnessSource.Mcp, HarnessOutcome.Success, HarnessTransport.Tcp);
+                HarnessSource.Mcp, outcome, HarnessTransport.Tcp);
         }
 
         return new HttpResponseMessage(HttpStatusCode.OK)
@@ -718,6 +724,21 @@ public sealed class StubMcpHandler(HarnessRoutes routes, HarnessJournal journal,
         // /mcp/{name}/{tail…}
         var parts = absolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
         return parts.Length >= 2 && parts[0] == "mcp" ? parts[1] : "";
+    }
+
+    /// <summary>Конверт result с isError=true — отказ инструмента, а не успех.</summary>
+    private static bool IsToolErrorPayload(string payload)
+    {
+        try
+        {
+            return JsonNode.Parse(payload) is JsonObject obj
+                && obj["isError"] is JsonValue flag
+                && flag.TryGetValue<bool>(out var value) && value;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 }
 
@@ -900,7 +921,7 @@ public sealed class HarnessFixture : IAsyncDisposable
     private int _requestSeq;
 
     public HarnessRoutes Routes { get; }
-    public HarnessJournal Journal { get; } = new();
+    public HarnessJournal Journal { get; }
     public HarnessCounters Counters { get; } = new();
     public HarnessBarriers Barriers { get; } = new();
     public StubModelUpstream Upstream { get; }
@@ -910,9 +931,23 @@ public sealed class HarnessFixture : IAsyncDisposable
     public WebApplication App { get; }
     public HttpClient Client { get; }
 
-    public HarnessFixture()
+    /// <param name="mcpBackend">MCP-бэкенд хоста. null — сценарная заглушка routes.json (H2B);
+    /// живая поверхность H6L подаёт сюда состояние стенда, чтобы ответы инструментов читались
+    /// из фактических заметок/задач/знаний, а не из фиксированного сценария.</param>
+    /// <param name="mcpHandler">HTTP-обработчик бэкенда. null — сценарная заглушка H2B;
+    /// живая поверхность подаёт обработчик своего StandStateMcpBackend (у интерфейса шва
+    /// обработчика нет — это деталь транспорта теста).</param>
+    /// <param name="journal">Общий журнал прогонов: живая поверхность подаёт сюда тот же
+    /// журнал, в который пишет её StandStateMcpBackend, — иначе tool-use/tool-result живой
+    /// строки не видны. null — свой журнал фикстуры.</param>
+    /// <param name="failModelGateway">Сбой шлюза LLM ДО upstream: middleware отвечает 503
+    /// раньше фильтра токена и заглушки модели — журнал прогона пуст (requests=0, proof=null).
+    /// Токен хода при этом стартует штатно: проба честного нуля и строки Invalid без proof.</param>
+    public HarnessFixture(IMcpBackendAccess? mcpBackend = null, HttpMessageHandler? mcpHandler = null,
+        HarnessJournal? journal = null, bool failModelGateway = false)
     {
         Routes = HarnessRoutes.Load();
+        Journal = journal ?? new HarnessJournal();
         // Пустой временный DataPath: фикстура ничего не пишет в боевые data/.
         _tempDir = Path.Combine(Path.GetTempPath(), "harness_" + Guid.NewGuid().ToString("N"));
         var dict = new Dictionary<string, string?>
@@ -956,13 +991,33 @@ public sealed class HarnessFixture : IAsyncDisposable
         builder.Services.AddSingleton(_tokens);
         builder.Services.AddSingleton(_selector);
         builder.Services.AddSingleton(new SubscriptionLimitRecorder(usage, pool));
-        builder.Services.AddSingleton<IMcpBackendAccess>(Mcp);
+        // Живая поверхность (H6L) подставляет состояние стенда; без аргумента — заглушка H2B.
+        builder.Services.AddSingleton(mcpBackend ?? (IMcpBackendAccess)Mcp);
         builder.Services.AddHttpClient(LlmGatewayEndpoints.HttpClientName)
             .ConfigurePrimaryHttpMessageHandler(() => Upstream);
         builder.Services.AddHttpClient(McpGatewayEndpoints.HttpClientName)
-            .ConfigurePrimaryHttpMessageHandler(() => Mcp.CreateHandler());
+            .ConfigurePrimaryHttpMessageHandler(() => mcpHandler ?? Mcp.CreateHandler());
         Device.AddTo(builder.Services);
         App = builder.Build();
+        if (failModelGateway)
+        {
+            // Сбой шлюза ДО upstream: ответ 503 раньше фильтра токена и заглушки модели —
+            // записи kind=request в журнале нет, proof=null, requests=0.
+            App.Use(async (ctx, next) =>
+            {
+                var path = ctx.Request.Path.Value ?? "";
+                if (path.StartsWith("/gw/t/", StringComparison.Ordinal)
+                    && path.Contains("/llm", StringComparison.Ordinal))
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    ctx.Response.ContentType = "application/json";
+                    await ctx.Response.WriteAsync(
+                        """{"type":"error","error":{"type":"gateway_unavailable","message":"сбой шлюза до upstream"}}""");
+                    return;
+                }
+                await next();
+            });
+        }
         App.MapLlmGateway();
         App.MapMcpGateway();
         App.StartAsync().GetAwaiter().GetResult();

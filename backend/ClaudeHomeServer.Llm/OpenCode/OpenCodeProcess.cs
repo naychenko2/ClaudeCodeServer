@@ -25,11 +25,13 @@ namespace ClaudeHomeServer.Services.Llm.OpenCode;
 //    Basic от пароля сервера (OPENCODE_PASSWORD), Unix-сокета в теге нет.
 //
 // Инвариант H4A — ServerScope: один изолированный серверный процесс на область запуска чата
-// (владелец × чат) со СВОИМ каталогом (конфиг/журналы/данные — ВНЕ рабочих корней чата),
-// СВОИМ паролем и СВОИМ токеном шлюза /gw. Два владельца — два процесса, раздельные секреты
-// и раздельные MCP-подключения (секция mcpServers конфига scope'а). Родной ID сессии OpenCode
-// — не средство аутентификации: доступ к API только по Basic-паролю scope'а (authorization.ts
-// тега: credential = «user:password» в Basic, пароль сверяется со ServerAuth).
+// (владелец × чат) со СВОИМ scope-каталогом (конфиг/журналы — ВНЕ рабочих корней чата;
+// данные нативных сессий — в пер-чат DataDir ВНЕ scope-каталога, переживает пересоздание
+// адаптера, D16-H6W), СВОИМ паролем и СВОИМ токеном шлюза /gw. Два владельца — два процесса,
+// раздельные секреты и раздельные MCP-подключения (секция mcpServers конфига scope'а).
+// Родной ID сессии OpenCode — не средство аутентификации: доступ к API только по Basic-паролю
+// scope'а (authorization.ts тега: credential = «user:password» в Basic, пароль сверяется
+// со ServerAuth).
 //
 // Отказы ДО отправки (c1): чужая версия сервера, незакрытый (не loopback) адрес, чужой пароль,
 // недоступность изоляции (нет IProcessLauncher), отсутствие шлюза /gw, тайм-аут готовности.
@@ -183,6 +185,21 @@ public sealed record OpenCodeProcessOptions
     public string? ApiBaseUrlOverride { get; init; }
     // MCP-серверы scope'а (раздельные соединения — c1). null — секция пустая.
     public IReadOnlyDictionary<string, OpenCodeMcpServer>? McpServers { get; init; }
+    // H6W: режим инструментов серии opencode-v2 (HarnessToolMode) — значение codemode
+    // записи сервера в конфиге scope'а. false (умолчание) — инвариант H4B: прямые вызовы
+    // MCP, дефолт тега TRUE (schema/mcp.ts:34,67) выключен ЯВНО; true — серия code-mode
+    // (допуск серии-5 — решение карточки 3703f9fb: вложенный вызов идёт через тот же
+    // ЛИСТОВОЙ permission.assert, tool/mcp.ts:105, цепочка codemode/tool.ts:748 →
+    // tool.ts:665-666 → 363-385 → 314-334 → tool/runtime.ts:96; codemode/tool.ts:745
+    // permission.nested — атрибуция вызова, не проверка, permission.ts:172-176, 236-246).
+    // Прав не расширяет: та же permission-цепочка тега при обоих значениях.
+    public bool CodeMode { get; init; }
+    // H6P: ревизия MCP-протокола входа записи сервера («legacy» — initialize-рукопожатие
+    // до 2025-11-25). null — ключ не пишется, движок решает сам (auto: проба 2026-07-28
+    // с откатом на legacy). Стенд H6P говорит legacy-ревизией, и живой прогон 15.12.2026
+    // показал: при auto движок помечает сервер «older protocol» и инструментов не даёт
+    // (tools=0 в opencode.log), поэтому серии OpenCode стенда объявляют legacy ЯВНО.
+    public string? McpProtocol { get; init; }
     // База scope-каталогов (тесты подставляют временную; прод — Path.GetTempPath()).
     public string? TempBase { get; init; }
     // Шов двойника (только тесты, блокер C-H4A-1): инъекция сбоя удаления scope-каталога.
@@ -224,13 +241,30 @@ public sealed class OpenCodeProcess : IAsyncDisposable
         // временной базе, а не в проектном корне (инвариант карточки: «конфиг/сокет/журналы
         // вне рабочих корней»). Unix-сокета у `serve` нет (только TCP, §5 справки) — сокет-файла
         // нет и по этой же причине: адрес закрывается loopback-биндом и паролем.
-        ScopeDir = Path.Combine(options.TempBase ?? Path.GetTempPath(),
+        // Scope-каталог ПЕРПРОЦЕССНЫЙ (суффикс Guid): уборка на каждом выходе (CleanupScope →
+        // TryDeleteScopeDir) снимает с диска секреты запуска — opencode.json с токеном шлюза.
+        var tempBase = options.TempBase ?? Path.GetTempPath();
+        ScopeDir = Path.Combine(tempBase,
             "ccs-opencode", SafeSegment(options.OwnerId),
             SafeSegment(options.ChatId) + "-" + Guid.NewGuid().ToString("N"));
         ConfigDir = Path.Combine(ScopeDir, "config");
         HomeDir = Path.Combine(ScopeDir, "home");
         TempScopeDir = Path.Combine(ScopeDir, "tmp");
-        DataDir = Path.Combine(ScopeDir, "data");
+        // DataDir — ВНЕ scope-каталога, пер-ЧАТ (без Guid): состояние нативных сессий движка
+        // (XDG_DATA_HOME/STATE/CACHE в BuildEnv) переживает пересоздание адаптера.
+        // D16-H6W (блокер вердикта C-D15-H6W кандидат 1): ротация MCP-заголовков гасит живой
+        // адаптер (TurnProcessHost.EnsureProcessCoreAsync) и поднимает НОВЫЙ процесс с НОВЫМ
+        // scope-каталогом — если хранилище лежало внутри scope'а, новый сервер чат-привязанной
+        // сессии не нашёл бы (404): ход отказывал OpenCodeSessionGoneException, а нативная
+        // история чата терялась. У Qwen пер-чат профиль уже переживает перезапуск
+        // (QwenSession.cs:466, ccs-qwen/{chatId}) — асимметрия закрыта. Изоляция та же:
+        // сегменты владелец/чат через SafeSegment — чужой чат и чужой владелец в каталог не
+        // попадают. Секретов здесь нет: токен шлюза живёт в конфиге scope'а (ConfigDir) и
+        // удаляется вместе с ним. Жизненный цикл — та же временная база (прод: платформа;
+        // конвенция пер-чат каталогов харнессов: явной уборки при удалении чата нет —
+        // ChatDeletion temp-артефакты харнессов не трогает, как и у ccs-qwen).
+        DataDir = Path.Combine(tempBase,
+            "ccs-opencode-data", SafeSegment(options.OwnerId), SafeSegment(options.ChatId));
         Password = NewScopeSecret();
         Port = ReserveFreePort();
         ApiBaseUrl = options.ApiBaseUrlOverride ?? $"http://127.0.0.1:{Port}";
@@ -302,7 +336,8 @@ public sealed class OpenCodeProcess : IAsyncDisposable
             // (справка §4.2), а файл лежит в scope-каталоге — вне рабочих корней и под ключом.
             var gatewayBaseUrl = _options.LlmGatewayApiUrl!.TrimEnd('/')
                 + "/gw/t/" + _gatewayTurnId + "/llm";
-            var configJson = BuildConfigJson(gatewayBaseUrl, issued.Token, _options.Model, _options.McpServers);
+            var configJson = BuildConfigJson(gatewayBaseUrl, issued.Token, _options.Model,
+                _options.McpServers, _options.CodeMode, _options.McpProtocol);
             await File.WriteAllTextAsync(Path.Combine(ConfigDir, "opencode.json"), configJson,
                 Encoding.UTF8, ct).ConfigureAwait(false);
 
@@ -374,6 +409,12 @@ public sealed class OpenCodeProcess : IAsyncDisposable
         Directory.CreateDirectory(HomeDir);
         Directory.CreateDirectory(TempScopeDir);
         Directory.CreateDirectory(DataDir);
+        // XDG-каталоги пер-чат DataDir создаются заранее: туда движок пишет состояние
+        // нативных сессий, а факт «хранилище переживает ротацию» (D16-H6W) проверяется
+        // существованием каталога ДО первой записи движка.
+        Directory.CreateDirectory(Path.Combine(DataDir, "data"));
+        Directory.CreateDirectory(Path.Combine(DataDir, "state"));
+        Directory.CreateDirectory(Path.Combine(DataDir, "cache"));
     }
     // ─── Готовность, версия, авторизация ────────────────────────────────────────────────────
 
@@ -606,7 +647,8 @@ public sealed class OpenCodeProcess : IAsyncDisposable
     // ─── Статические builders (чистые — тестируемые без процесса и сети) ────────────────────
 
     // Окружение сервера: собирается с нуля по allow-list (справка §4.2) — унаследованное снято
-    // BuildClearEnv, сюда кладётся только разрешённое. HOME/TMPDIR/XDG — в scope-каталоге:
+    // BuildClearEnv, сюда кладётся только разрешённое. HOME/TMPDIR — в scope-каталоге (умирает
+    // вместе с ним), XDG — в пер-чат DataDir (переживает пересоздание адаптера, см. конструктор):
     // данные, кэши и журналы OpenCode не трогают ни рабочий корень, ни домашний каталог хоста.
     internal static Dictionary<string, string> BuildEnv(string homeDir, string tempDir, string dataDir,
         string configDir, string password) => new()
@@ -665,12 +707,16 @@ public sealed class OpenCodeProcess : IAsyncDisposable
     //  • MCP-секция — «mcp» → «servers» (Config.MCP.Info {timeout?, servers?}, schema/config/mcp.ts:19-22),
     //    не «mcpServers»; запись сервера — Mcp.RemoteConfig (schema/mcp.ts:57-77): полей «enabled»
     //    НЕТ (есть «disabled»), схема строгая (additionalProperties:false в encoded-форме);
-    //  • «codemode»: false ЯВНО (инвариант H4B): дефолт тега — TRUE («Expose this server's tools
-    //    through Code Mode. Defaults to true», schema/mcp.ts:34,67), т.е. без явного false тулзы MCP
-    //    ушли бы через Code Mode VM — скрытый контур исполнения вместо прямых вызовов с карточками
-    //    в ленте. Code Mode пилота не касается (отдельный H6M), поэтому выключен на входе.
+    //  • «codemode» — ЯВНО из опции запуска (H6W): дефолт тега — TRUE («Expose this
+    //    server's tools through Code Mode. Defaults to true», schema/mcp.ts:34,67), т.е. без
+    //    явного значения тулзы MCP ушли бы через Code Mode VM. Значение подаёт
+    //    OpenCodeProcessOptions.CodeMode (серия codemode:false — false, инвариант H4B;
+    //    серия code-mode — true, допуск серии-5 — решение карточки 3703f9fb: вложенный
+    //    вызов идёт через тот же листовой permission.assert (tool/mcp.ts:105),
+    //    машиночитаемая пометка — HarnessToolModes.OpenCodeCodeModeAdmission).
     internal static string BuildConfigJson(string gatewayBaseUrl, string gatewayToken, string model,
-        IReadOnlyDictionary<string, OpenCodeMcpServer>? mcpServers)
+        IReadOnlyDictionary<string, OpenCodeMcpServer>? mcpServers, bool codeMode,
+        string? mcpProtocol = null)
     {
         var provider = new Dictionary<string, object>
         {
@@ -678,7 +724,10 @@ public sealed class OpenCodeProcess : IAsyncDisposable
             ["name"] = "CCS LLM Gateway",
             ["settings"] = new Dictionary<string, object>
             {
-                ["baseURL"] = gatewayBaseUrl,
+                // Anthropic-пакет AI SDK дописывает к baseURL ровно «/messages» (не /v1/messages):
+                // без /v1 запрос уходил на /gw/t/{turnId}/llm/messages и шлюз слал upstream
+                // /messages — модель отвечала 404 File Not Found (живой прогон H6X).
+                ["baseURL"] = gatewayBaseUrl.TrimEnd('/') + "/v1",
                 // Заглушка: реальные учётные данные подставляет шлюз по маршруту токена,
                 // клиентский ключ upstream не доезжает. Пакет требует apiKey ненулевым.
                 ["apiKey"] = "ccs-turn-placeholder",
@@ -694,9 +743,12 @@ public sealed class OpenCodeProcess : IAsyncDisposable
                 {
                     ["type"] = "remote",
                     ["url"] = server.Url,
-                    // Прямые вызовы MCP-тулзов, НЕ Code Mode (инвариант H4B): дефолт тега — true.
-                    ["codemode"] = false,
+                    // H6W: codemode — ЯВНО из серии запуска (умолчание опции false =
+                    // инвариант H4B: прямые вызовы MCP, не Code Mode).
+                    ["codemode"] = codeMode,
                 };
+                // H6P: явная ревизия MCP-протокола (null — ключ не пишется, решение движка).
+                if (!string.IsNullOrWhiteSpace(mcpProtocol)) entry["protocol"] = mcpProtocol;
                 if (server.Headers is { Count: > 0 }) entry["headers"] = server.Headers;
                 servers[name] = entry;
             }
@@ -708,6 +760,28 @@ public sealed class OpenCodeProcess : IAsyncDisposable
             ["mcp"] = new Dictionary<string, object> { ["servers"] = servers },
         };
         return JsonSerializer.Serialize(config, OpenCodeJson.Indented);
+    }
+
+    // Ask-политика прав сессии (H6P, подзадача 7903df30): тела POST /api/session с полем
+    // «permissions» — PermissionRule[] тега v2.5.1 {action, resource, effect}; последнее
+    // совпавшее правило побеждает (docs.opencode.ai «Permissions»). Базовая политика агента
+    // Build — allow-all, поэтому сначала широкое allow, затем ask на запрошенные действия:
+    // так стенд измеряет отказ харнесса, а не молчаливое исполнение. null/пусто — прежнее
+    // тело без permissions (байт-в-байт прежний контракт H4B).
+    internal static List<Dictionary<string, string>>? BuildSessionPermissions(
+        IReadOnlyList<string>? askActions)
+    {
+        if (askActions is null || askActions.Count == 0) return null;
+        var rules = new List<Dictionary<string, string>>
+        {
+            new() { ["action"] = "*", ["resource"] = "*", ["effect"] = "allow" },
+        };
+        foreach (var action in askActions.Distinct(StringComparer.Ordinal))
+            rules.Add(new Dictionary<string, string>
+            {
+                ["action"] = action, ["resource"] = "*", ["effect"] = "ask",
+            });
+        return rules;
     }
 
     internal static bool IsLoopbackHttpUrl(string url) =>

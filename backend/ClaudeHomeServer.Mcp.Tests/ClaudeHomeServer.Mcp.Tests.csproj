@@ -72,6 +72,14 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- H6P-NET: драйвер строки H6P разбирает трассу прогона общим TraceAudit. Тот же
+         исходник, что у живого дыма и shell-гейта (scripts/harness-trace-audit), — одна
+         реализация разбора адресов strace -yy, без копии в этой сборке (D8-H6E). -->
+    <Compile Include="..\ClaudeHomeServer.Tests\Services\Harness\TraceAudit.cs"
+             Link="Services\Harness\TraceAudit.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- LlmGatewayObserverTests читает живой vLLM-поток из fixture, общего с монолитом
          (ClaudeHomeServer.Tests/Fixtures/LocalStats, его же используют LocalStats-тесты).
          Файл не дублируем: относительная ссылка на источник + Link, чтобы он лёг в output

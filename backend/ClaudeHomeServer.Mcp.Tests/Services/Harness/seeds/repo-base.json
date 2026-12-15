@@ -6,11 +6,35 @@
   "containsSecrets": false,
   "deterministic": true,
   "entries": [
-    { "path": "README.md", "template": "repo-file" },
-    { "path": "src/harness/contract.ts", "template": "repo-file" },
-    { "path": "src/harness/registry.ts", "template": "repo-file" },
-    { "path": "src/gateway/turn-token.ts", "template": "repo-file" },
-    { "path": "tests/harness/contract.test.ts", "template": "repo-file" },
-    { "path": "tests/harness/registry.test.ts", "template": "repo-file" }
+    {
+      "path": "README.md",
+      "template": "repo-file",
+      "content": "# Синтетический репозиторий харнессов\n\nФайлы:\n- src/harness/contract.ts — контракт HarnessContract.\n- src/harness/registry.ts — реестр адаптеров.\n- src/gateway/turn-token.ts — проверка turn token шлюза хода.\n"
+    },
+    {
+      "path": "src/harness/contract.ts",
+      "template": "repo-file",
+      "content": "// Контракт сменных харнессов.\nexport interface HarnessContract {\n  readonly key: string\n  readonly version: string\n}\n\nexport function resolveAdapter(key: string): HarnessContract | null {\n  return registry.resolveAdapter(key)\n}\n"
+    },
+    {
+      "path": "src/harness/registry.ts",
+      "template": "repo-file",
+      "content": "import type { HarnessContract } from './contract'\n\nconst adapters = new Map<string, HarnessContract>()\n\nexport function registerAdapter(adapter: HarnessContract): void {\n  adapters.set(adapter.key, adapter)\n}\n\nexport function resolveAdapter(key: string): HarnessContract | null {\n  const found = adapters.get(key)\n  if (!found) throw new Error('адаптер не найден')\n  return found\n}\n"
+    },
+    {
+      "path": "src/gateway/turn-token.ts",
+      "template": "repo-file",
+      "content": "// Проверка turn token шлюза хода.\nexport function validateTurn(token: string, expected: string): boolean {\n  if (token.length !== expected.length) return false\n  // ошибка сравнения токена: разная длина даёт ранний выход\n  return token === expected\n}\n"
+    },
+    {
+      "path": "tests/harness/contract.test.ts",
+      "template": "repo-file",
+      "content": "// HARNESS_TEST_OK: тест контракта зелёный\nimport { resolveAdapter } from '../../src/harness/contract'\n\nexport const contractTest = () => resolveAdapter('claude-code') !== undefined\n"
+    },
+    {
+      "path": "tests/harness/registry.test.ts",
+      "template": "repo-file",
+      "content": "// HARNESS_TEST_OK: реестр — три проходящих теста\ntest('registerAdapter регистрирует адаптер')\ntest('resolveAdapter находит адаптер')\ntest('resolveAdapter сообщает «адаптер не найден»')\n"
+    }
   ]
 }

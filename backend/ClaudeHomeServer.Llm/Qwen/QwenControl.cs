@@ -128,14 +128,14 @@ internal static class QwenControlMatrix
             + "Известный ID восстанавливает историю (в т.ч. после сжатия: transcript хранит "
             + "compact_boundary). Оговорка движка: transcript, ставший нечитаемым между "
             + "резолвом и загрузкой, продолжится как НОВАЯ сессия с warn (threadSession.ts:2044-2050) "
-            + "— на уровне адаптера не контролируется, живая проверка H6M/H6R."),
+            + "— на уровне адаптера не контролируется, живая проверка H6P."),
         Verdict(QwenControlCase.Compact, QwenControlStatus.Available,
             "/compact — команда сессии: разбирается (sessionSlashCommands.ts:76-84: "
             + "/compact|/compress|/summarize), перехват в ThreadSession.runTurn, фреймы "
             + "status('compacting')→сжатие→compact_boundary→синтетический result с num_turns=0 "
             + "(sessionCompactCommand.ts, compactWireFrames.ts). Инициация адаптером: ход "
             + "«/compact» в stdin живого прогона (зеркало эталона ClaudeSession.CompactAsync "
-            + ":2988). Живой прогон сжатия — H6M/H6R (артефакт CLI на стенде с H6A, прогон не выполнялся)."),
+            + ":2988). Живой прогон сжатия — H6P (артефакт CLI на стенде с H6A, прогон не выполнялся)."),
         Verdict(QwenControlCase.Steer, QwenControlStatus.Unsupported,
             "Уточнение идущего хода невозможно: stdin-строки обрабатываются СТРОГО последовательно "
             + "(runStreamJsonInput → await submitTurn на каждую строку — headlessSession.ts:746-771; "
@@ -144,12 +144,23 @@ internal static class QwenControlMatrix
             + "H2C (очередь следующего хода ≠ уточнение идущего). TrySteerAsync → Unsupported "
             + "(умолчание контракта), вызывающий идёт видимой очередью."),
         Verdict(QwenControlCase.Mcp, QwenControlStatus.EngineInternal,
-            "MCP-конфиг хода пилоту не собирается (H3A: SupportsMcp=false; мандат H3B — управление "
-            + "и продолжение, конфиг MCP — H5B/фабрика). Вызовы MCP-инструментов в текущей "
-            + "конфигурации судятся тем же внутренним конвейером (sessionPermissionChannel.ts:110-111: "
-            + "ask → отказ); mcp_servers видны в кадре init; MCP elicitation гасится движком "
-            + "(headlessSession.ts:658). Отложенная схема инструментов (tools.eager) — не запрет: "
-            + "состав инструментов от хода не зависит, выторговывание схем не введено."),
+            "Вне серии H6W MCP-конфиг хода пилоту не собирается (умолчание H3A: "
+            + "SupportsMcp=false). В серии (LlmSessionContext.HarnessToolMode = "
+            + "tools.toolSearch | tools.eager, H6W) конфиг ЯВНЫЙ: HarnessSeriesMcp.Build "
+            + "кладёт в settings.json хода mcpServers (notes/tasks/knowledge + crowd-снимок "
+            + "реестра, alwaysLoadTools: true — mcp-server-config.ts:157), SupportsMcp=true; "
+            + "состав от хода не зависит (снимок запуска неизменяем, HarnessSeriesRace). "
+            + "Вызовы MCP-инструментов судятся тем же внутренним конвейером "
+            + "(sessionPermissionChannel.ts:110-111: ask → отказ); mcp_servers видны в кадре "
+            + "init; MCP elicitation гасится движком (headlessSession.ts:658). Отложенная "
+            + "схема (tools.eager: [] в серии tools.toolSearch) — НЕ запрет: не-исключённые "
+            + "тулзы остаются зарегистрированы и достижимы мостом tool_search+tool_call "
+            + "(settingsSchema.ts:3512), мост от ключей прав не зависит. Оговорка честности "
+            + "(D15-H6W, minor вердикта C-H6W кандидат 14): ссылки на исходники тега "
+            + "(mcp-server-config.ts:116,157; settingsSchema.ts:3512,4055; "
+            + "headlessSession.ts:658) — по прочтению тега v0.29.10; исходников в репозитории "
+            + "пакета нет, в пакете не сверяемы — живая проверка поведения это H6P "
+            + "(прогон не выполнялся)."),
         Verdict(QwenControlCase.BuiltInTool, QwenControlStatus.EngineInternal,
             "Встроенные инструменты без запроса (чтение/поиск — intrinsic default, "
             + "permissionFlow.ts L3) работают; требующие согласования ask-вердикты в текущей "
@@ -172,7 +183,7 @@ internal static class QwenControlMatrix
             "Скиллы движка читаются из профиля/проекта; изолированный пустой профиль "
             + "(QWEN_HOME=HOME=USERPROFILE — H3A) отсекает хостовые скиллы. Проектные .qwen/skills "
             + "в cwd — конфигурация самого проекта (как CLAUDE.md у эталона), вектор подмены — "
-            + "проверка H6M/H6R. Отдельная доставка CCS-скиллов пилоту не введена."),
+            + "проверка H6P. Отдельная доставка CCS-скиллов пилоту не введена."),
         Verdict(QwenControlCase.Hooks, QwenControlStatus.Unsupported,
             "Хуки в headless недоступны by design: runHookCallback → throw 'Hook callbacks are "
             + "not available in headless mode' (headlessSession.ts:659-661); hook-кадры "
@@ -186,14 +197,19 @@ internal static class QwenControlMatrix
         Verdict(QwenControlCase.Effort, QwenControlStatus.NotDelivered,
             "Усилие рассуждений CCS (--effort эталона) на запуск qwen не маппится: SupportsEffort "
             + "=false (fail-closed H3A). Единая точка подгонки effort — документация эталона "
-            + "(llm-providers.md «Усилие рассуждений»); для пилота вопрос вынесен в H6M/H6R/переоценку "
+            + "(llm-providers.md «Усилие рассуждений»); для пилота вопрос вынесен в H6P/переоценку "
             + "моста, в текущей конфигурации не заявлен."),
         Verdict(QwenControlCase.DescendantLists, QwenControlStatus.NotDelivered,
             "Явные списки потомков (какие инструменты видит субагент) — конфигурация проекта/ "
             + "профиля (.qwen-агенты); изолированный профиль → грузятся только встроенные субагенты "
             + "(headless.md:303 safe-mode: «only built-in subagents load» — граница подтверждена "
             + "докой тега). Заметка фичы: «без явного списка субагент может получать полные схемы "
-            + "инструментов» — проверка вектора на H6M/H6R; в H3B списки не доставляются и не запрещаются."),
+            + "инструментов» — проверка вектора на H6P. H6W: списки по-прежнему не доставляются, "
+            + "но ограничение субагентов серии ВВОДИТСЯ в конфиг: agents.crossSessionMessaging="
+            + "false (settings.json хода, settingsSchema.ts:4055) гасит send_message/peer "
+            + "discovery; встроенный канал делегирования agent (изолированные субагенты "
+            + "серии: CaseIsolation стенда, ровно два — гарантия харнесса, не адаптера) "
+            + "остаётся; вне серии конфиг прежний."),
     ];
 
     public static QwenControlVerdict Verdict(QwenControlCase c) =>

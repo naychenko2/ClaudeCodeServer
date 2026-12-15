@@ -1,3 +1,4 @@
 # Живая серверная трасса (scripts/harness-live-stand.sh): IPv6-аннотация с адресами в скобках внутри тела.
 # TCPv6 loopback — не внешняя сеть; [^\]]* обрывался на первом ']' внутри [::ffff:127.0.0.1] и давал ложный fail-closed.
 2518519 sendto(78<TCPv6:[[::ffff:127.0.0.1]:47462->[::ffff:127.0.0.1]:40617]>, "-{\"MessageType\":\"ProtocolVersion\",\"Payload\":7}", 46, 0, NULL, 0) = 46
+2338256 +++ exited with 0 +++

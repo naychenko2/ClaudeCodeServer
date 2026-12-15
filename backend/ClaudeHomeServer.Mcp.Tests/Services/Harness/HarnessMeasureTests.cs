@@ -186,103 +186,86 @@ public sealed class HarnessMeasureTests
             errors.Should().BeEmpty($"строка {line} файла замеров: {{0}}", string.Join("; ", errors));
         }
 
-        rows.Select(r => r.Json["runId"]!.GetValue<string>()).Should().OnlyHaveUniqueItems();
+        // H6P: файл несёт строки двух вариантов — H6M (runId) и драйвера (runVersion).
+        // Уникальность runId и состав движков проверяются по measure-строкам; строки
+        // драйвера те же поля несут в своём варианте и уже прошли ValidateRow выше.
+        var measureRows = rows.Where(r => r.Json["runId"] is not null).ToArray();
+        measureRows.Should().NotBeEmpty("строки аудита/пробы H6M в файле остаются");
+        measureRows.Select(r => r.Json["runId"]!.GetValue<string>()).Should().OnlyHaveUniqueItems();
         rows.Select(r => r.Json["engine"]!.GetValue<string>())
             .Should().BeSubsetOf(new[] { "claude-code", "qwen-code", "opencode-v2" });
+    }
+
+    // H6L (c4, пункт 5 хвоста 67721031): pair и mode — обязательные поля строки H6M.
+    [Fact]
+    public void ЕдиныйКонтракт_PairИModeОбязательны_СтрокаБезНихОтклоняется()
+    {
+        HarnessMeasureContract.RequiredTop.Should().Contain(["pair", "mode"],
+            "pair и mode входят в обязательные поля единой схемы");
+
+        var row = JsonNode.Parse(File.ReadAllLines(
+            HarnessCaseSet.RepoFile("docs/research/harness-runs.jsonl"))
+            .First(l => !string.IsNullOrWhiteSpace(l)))!.AsObject();
+
+        HarnessMeasureContract.ValidateRow(row).Should().BeEmpty("строка H6M годна единой схемой");
+
+        var noPair = (JsonObject)row.DeepClone();
+        noPair.Remove("pair");
+        HarnessMeasureContract.ValidateRow(noPair).Should()
+            .Contain(e => e.Contains("pair"), "строка без pair отклоняется");
+
+        var noMode = (JsonObject)row.DeepClone();
+        noMode.Remove("mode");
+        HarnessMeasureContract.ValidateRow(noMode).Should()
+            .Contain(e => e.Contains("mode"), "строка без mode отклоняется");
+    }
+
+    // H6L (c4): одна схема валидирует и строку драйвера (runVersion/..., 15 метрик), и
+    // строку H6M (runId/pair/mode, 12 метрик). Метка поверхности живого стенда допустима.
+    [Fact]
+    public async Task ЕдиныйКонтракт_СтрокаДрайвераВалидируетсяТойЖеСхемой()
+    {
+        var set = HarnessCaseSet.Load();
+        var seeds = HarnessSeedSet.LoadAll();
+        var c = set.Cases.Single(x => x.Id == "definition");
+        var seed = seeds.Seeds.Single(s => s.Name == c.StartSnapshot);
+
+        await using var surface = new HarnessCcsStubSurface();
+        var measure = await surface.RunCaseAsync(c, seed, "qwen-code/tools.eager", "cold", "h6l-contract");
+        var row = HarnessRunMeasureContract.ToJson(measure, new JsonObject
+        {
+            ["turns"] = c.Limit.Turns, ["inputTokens"] = c.Limit.InputTokens,
+            ["outputTokens"] = c.Limit.OutputTokens, ["toolCalls"] = c.Limit.ToolCalls,
+            ["seconds"] = c.Limit.Seconds,
+        });
+
+        HarnessMeasureContract.ValidateRow(row).Should().BeEmpty(
+            "строка драйвера (runVersion) валидируется единой схемой");
+
+        row["surface"] = HarnessRunMeasureContract.LiveSurface;
+        HarnessMeasureContract.ValidateRow(row).Should().BeEmpty(
+            "метка поверхности живого стенда допустима (c4)");
+    }
+
+    // D14-H6L: гибридная строка (runVersion и runId вместе) — отказ, а не тихий выбор
+    // одного варианта: иначе measure-поля (pair/mode/runId) уходят от проверки.
+    [Fact]
+    public void ЕдиныйКонтракт_ГибриднаяСтрока_RunVersionИRunIdВместе_Отказ()
+    {
+        var row = JsonNode.Parse(File.ReadAllLines(
+            HarnessCaseSet.RepoFile("docs/research/harness-runs.jsonl"))
+            .First(l => !string.IsNullOrWhiteSpace(l)))!.AsObject();
+
+        HarnessMeasureContract.ValidateRow(row).Should().BeEmpty("исходная строка H6M годна");
+        row["runVersion"] = "h6l-2026-12-14";
+
+        HarnessMeasureContract.ValidateRow(row).Should()
+            .Contain(e => e.Contains("runVersion") && e.Contains("runId"),
+                "строка с обоими ключами вариантов отвергается явно");
     }
 }
 
 // --- Контракт строки замера и учёт попыток ---
-
-public static class HarnessMeasureContract
-{
-    // Одна локальная модель H6M для всех движков (ревизия — в строке route.revision).
-    public const string LocalModel = "qwen3.8-27b-video";
-
-    public static readonly string[] MetricNames =
-    [
-        "firstEntryMs", "ttftMs", "finalMs", "cacheReadShare", "requests", "retries",
-        "toolCalls", "toolSuccessRate", "inputTokens", "outputTokens", "costUsd", "kvPeak",
-    ];
-
-    public static readonly string[] RequiredTop =
-    [
-        "runId", "engine", "engineVersion", "phase", "window", "route", "limits",
-        "contention", "metrics", "network", "verdict",
-    ];
-
-    /// <summary>Ошибки строки замера; пустой список — строка годна.</summary>
-    public static IReadOnlyList<string> ValidateRow(JsonObject row)
-    {
-        var errors = new List<string>();
-        foreach (var key in RequiredTop)
-            if (row[key] is null) errors.Add($"нет поля {key}");
-
-        if (row["runId"] is { } runId && string.IsNullOrWhiteSpace(runId.GetValue<string>()))
-            errors.Add("runId пуст");
-
-        var route = row["route"] as JsonObject;
-        if (route is null) errors.Add("нет route");
-        else
-        {
-            foreach (var key in new[] { "provider", "model", "endpoint", "revision" })
-                if (route[key] is null) errors.Add($"route.{key} отсутствует");
-            if (route["model"] is { } m && m.GetValue<string>() != LocalModel)
-                errors.Add("маршрут не совпадает с зафиксированной локальной моделью H6M");
-        }
-
-        var window = row["window"] as JsonObject;
-        if (window is null || window["from"] is null || window["to"] is null)
-            errors.Add("окно прогона (window.from/to) не задано");
-
-        var limits = row["limits"] as JsonObject;
-        if (limits is null) errors.Add("лимиты прогона не заданы");
-        else
-            foreach (var key in new[] { "turns", "inputTokens", "outputTokens", "seconds" })
-                if (limits[key] is null) errors.Add($"limits.{key} отсутствует");
-
-        var metrics = row["metrics"] as JsonObject;
-        if (metrics is null) errors.Add("метрики не заданы");
-        else
-        {
-            var unknown = (row["unknown"] as JsonArray)?.Select(x => x!.GetValue<string>()).ToHashSet()
-                ?? [];
-            foreach (var name in MetricNames)
-            {
-                if (!metrics.ContainsKey(name))
-                {
-                    errors.Add($"метрика {name} отсутствует (недоступное — null, а не пропуск)");
-                    continue;
-                }
-                // JSON null и отсутствие ключа — разные вещи: null обязан быть объявлен недоступным.
-                var isNull = metrics[name] is null;
-                if (isNull && !unknown.Contains(name))
-                    errors.Add($"метрика {name} = null, но не объявлена недоступной");
-                if (!isNull && unknown.Contains(name))
-                    errors.Add($"метрика {name} объявлена недоступной, но содержит число");
-            }
-            foreach (var name in unknown)
-                if (!MetricNames.Contains(name)) errors.Add($"unknown ссылается на неизвестную метрику {name}");
-        }
-
-        var network = row["network"] as JsonObject;
-        if (network is null) errors.Add("network не задан");
-        else
-        {
-            if (network["externalConnections"] is null) errors.Add("network.externalConnections отсутствует");
-            if (network["destinations"] is not JsonArray) errors.Add("network.destinations не список");
-        }
-
-        // Обезличивание: ни токенов, ни домашних путей, ни адресов почты в строках.
-        var text = row.ToJsonString();
-        if (text.Contains("/home/", StringComparison.Ordinal)) errors.Add("абсолютный домашний путь");
-        if (text.Contains("sk-", StringComparison.Ordinal)) errors.Add("похоже на секрет (sk-)");
-        if (System.Text.RegularExpressions.Regex.IsMatch(text, @"[\w.+-]+@[\w-]+\.[\w.-]+"))
-            errors.Add("похоже на адрес почты");
-
-        return errors;
-    }
-}
 
 public enum MeasureState
 {

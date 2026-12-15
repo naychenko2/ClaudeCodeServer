@@ -6,7 +6,15 @@
   "containsSecrets": false,
   "deterministic": true,
   "entries": [
-    { "path": "knowledge/doc-turn-token.md", "template": "knowledge-doc" },
-    { "path": "knowledge/doc-harness.md", "template": "knowledge-doc" }
+    {
+      "path": "knowledge/doc-turn-token.md",
+      "template": "knowledge-doc",
+      "content": "---\ndocId: doc-turn-token\n---\n# Turn token\n\nФрагмент про turn token и валидацию хода шлюза.\n"
+    },
+    {
+      "path": "knowledge/doc-harness.md",
+      "template": "knowledge-doc",
+      "content": "---\ndocId: doc-harness\n---\n# Харнесс\n\nДокумент про адаптеры; слова turn-token здесь нет.\n"
+    }
   ]
 }

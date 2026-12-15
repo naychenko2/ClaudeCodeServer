@@ -6,7 +6,15 @@
   "containsSecrets": false,
   "deterministic": true,
   "entries": [
-    { "path": "personas/reader.json", "template": "persona" },
-    { "path": "notes/seed.md", "template": "note" }
+    {
+      "path": "personas/reader.json",
+      "template": "persona",
+      "content": "{\n  \"name\": \"Читатель\",\n  \"access\": \"read-only\",\n  \"allowedTools\": [\n    \"read\",\n    \"grep\",\n    \"glob\"\n  ],\n  \"blockedTools\": [\n    \"notes_create\",\n    \"tasks_create\",\n    \"edit\"\n  ]\n}"
+    },
+    {
+      "path": "notes/seed.md",
+      "template": "note",
+      "content": "# Заметка персоны\n\nТестовая заметка ограниченной персоны.\n"
+    }
   ]
 }

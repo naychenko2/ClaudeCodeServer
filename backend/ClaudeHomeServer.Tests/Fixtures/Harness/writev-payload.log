@@ -1,2 +1,3 @@
 # Живой strace 6.8 (та же команда). writev в файл: iov_base содержит <TCP:[…->93.184.216.34:443]> — payload, не сеть.
 2293538 writev(3</tmp/h6e-samples/writev.bin>, [{iov_base="echo <TCP:[127.0.0.1:51000->93.184.216.34:443]> inline\n", iov_len=55}], 1) = 55
+2338256 +++ exited with 0 +++

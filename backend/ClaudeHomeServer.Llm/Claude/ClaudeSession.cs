@@ -1312,7 +1312,8 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
         if (provider is null) return false;
         var needsNormalization = provider.NormalizeToolInputArrays;
         // Правки тела запроса живут только на пути шлюза: late tool blocks и thinking истории (c5266392)
-        var needsScrub = provider.ScrubLateToolBlocks || provider.ScrubHistoryThinking || provider.RestoreHistoryThinking;
+        var needsScrub = provider.ScrubLateToolBlocks || provider.ScrubHistoryThinking
+            || provider.ScrubToolReferenceBlocks || provider.RestoreHistoryThinking;
         var viaLocalStats = provider.IsLocal && _localModelStats?.CurrentValue.Enabled == true;
         if (!needsNormalization && !needsScrub && !viaLocalStats) return false;
         // Ключ — владелец хода (_turnOwnerId), а не Info.OwnerId: у проектной сессии OwnerId пуст

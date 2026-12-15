@@ -49,12 +49,12 @@ namespace ClaudeHomeServer.Services.Llm.Qwen;
 //  • реальный CLI не запускался: на этапе H3A артефакта на стенде не было; с H6A (14.12.2026)
 //    артефакт @qwen-code/qwen-code@0.29.10 установлен (паспорт §2.1), но живой прогон не
 //    выполнялся, внешняя сеть запрещена — живая трасса и замер холодного старта/простоя
-//    остаются за H6M/H6R (критерий c5);
+//    остаются за живыми замерами H6P (критерий c5);
 //  • MCP-конфиг, права, AskUserQuestion/ExitPlanMode, resume, watchdog простоя, вложения
 //    файлов — H3B/H5B;
 //  • рабочий каталог .qwen внутри проекта (workspace-scope настройки) движком всё ещё читается:
 //    это конфигурация самого проекта (как CLAUDE.md у эталона), но вектор подмены маршрута
-//    проектным settings.json вынесен в/security-проверку H6M/H6R.
+//    проектным settings.json вынесен в/security-проверку живых замеров H6P.
 // =================================================================================================
 
 // ─── Швы запуска (тестируемость без реального CLI) ────────────────────────────────────────────
@@ -338,7 +338,7 @@ internal sealed record QwenLaunchSpec(ProcessSpec Spec, string SettingsJson, str
 public sealed class QwenSession : ILlmSessionAdapter
 {
     // Бинарь qwen CLI: bin пакета @qwen-code/qwen-code (паспорт стенда §2.1). Артефакт
-    // установлен на стенде с H6A (живой прогон не выполнялся — H6M/H6R), имя зафиксировано
+    // установлен на стенде с H6A (живой прогон не выполнялся — H6P), имя зафиксировано
     // манифестом пакета; разбор пути/PATH — за средой запуска (H5B).
     public const string CliCommand = "qwen";
 
@@ -369,6 +369,12 @@ public sealed class QwenSession : ILlmSessionAdapter
     // C-D-H5B-4) — фолбэк хода только при пустой модели чата.
     // Null — фактов маршрута не подали (тесты/internal-конструктор без модели).
     private readonly string? _resolvedModel;
+    // H6W: режим инструментов серии (tools.toolSearch | tools.eager; null — умолчание
+    // адаптера, конфиг хода прежний). Часть снимка запуска: валидируется в конструкторе
+    // (HarnessToolModes.Validate, чужой движок/неизвестный режим — отказ ДО запуска),
+    // читается BuildSettingsJson/BuildLaunchSpec на каждом старте — живой ход серию
+    // чужого контекста не принимает (HarnessSeriesRace в HarnessSeriesTests).
+    private readonly string? _harnessToolMode;
     private string? _lastCliModel;
     private int _lastContextTokens;
     private readonly string _profileRoot;
@@ -440,6 +446,11 @@ public sealed class QwenSession : ILlmSessionAdapter
         _onMessage = context.OnMessage;
         _gateway = gateway;
         _resolvedModel = resolvedModel;
+        // H6W: допуск режима qwen-серий — второй линии после фабрики (HarnessToolModes.
+        // Validate): адаптер, собранный в обход FactoryRoute (internal-конструктор
+        // тестов), чужой режим не примет — отказ ДО любого запуска.
+        _harnessToolMode = HarnessToolModes.Normalize(context.HarnessToolMode);
+        HarnessToolModes.Validate(HarnessContract.QwenCode, _harnessToolMode);
         _permissionWaitTimeout = permissionWaitTimeout ?? TimeSpan.FromMinutes(60);
         _echoCutoffMs = echoCutoffMs ?? 20_000;
         // Шов запуска: явный (тесты) либо из среды исполнения чата. Нет Launcher — запуск
@@ -461,6 +472,21 @@ public sealed class QwenSession : ILlmSessionAdapter
         _composedPrompt = SystemPromptComposer.BuildSystemPrompt(
             context.BuiltInSystemPrompt, context.RawSystemPrompt,
             hasDify: context.DifyMcp is not null, documentTags: null);
+
+        // Возможности (см. комментарий у свойства): MCP-возможность объявляется только
+        // с режимом серии — вне серии прежний fail-closed состав H3A.
+        Capabilities = new LlmCapabilities(
+            Provider: "qwen-code",
+            DisplayName: "Qwen Code",
+            SupportsPlanMode: false,
+            SupportsCompact: true,
+            SupportsMcp: _harnessToolMode is not null,
+            SupportsEffort: false,
+            SupportsPermissionModes: false,
+            SupportsImages: false,
+            SupportsAgents: false,
+            SupportsMidTurnInput: false,
+            HarnessKey: HarnessContract.QwenCode);
     }
 
     // ─── Контракт адаптера ────────────────────────────────────────────────────────────────────
@@ -476,26 +502,21 @@ public sealed class QwenSession : ILlmSessionAdapter
     //    /compact|/compress|/summarize; перехват в ThreadSession.runTurn; фреймы
     //    status→compact_boundary→синтетический result — sessionCompactCommand.ts). Инициация
     //    — ход «/compact» в stdin живого прогона (зеркало эталона ClaudeSession.cs:2988).
-    //    Живой прогон сжатия — H6M/H6R (артефакт CLI на стенде с H6A, прогон не выполнялся);
+    //    Живой прогон сжатия — H6P (артефакт CLI на стенде с H6A, прогон не выполнялся);
     //  • SupportsMidTurnInput — false: stdin-строки обрабатываются строго последовательно
     //    (headlessSession.ts:746-771), вторая user-строка mid-turn — ход СЛЕДУЮЩИЙ, а не
     //    уточнение: маскировать под Accepted запрещено контрактом H2C;
-    //  • SupportsAgents/SupportsMcp/SupportsEffort/SupportsPermissionModes/SupportsImages/
-    //    SupportsPlanMode — false: конфиг MCP и режимы — H5B/согласование (маппинг режимов
+    //  • SupportsAgents/SupportsEffort/SupportsPermissionModes/SupportsImages/
+    //    SupportsPlanMode — false: режимы — H5B/согласование (маппинг режимов
     //    CCS на --approval-mode обходит жёсткие отказы H2E — QwenControlMatrix.SetPermissionMode);
-    //    план headless отклоняет (headlessSession.ts:718-736); вложения не реализованы.
-    public LlmCapabilities Capabilities { get; } = new(
-        Provider: "qwen-code",
-        DisplayName: "Qwen Code",
-        SupportsPlanMode: false,
-        SupportsCompact: true,
-        SupportsMcp: false,
-        SupportsEffort: false,
-        SupportsPermissionModes: false,
-        SupportsImages: false,
-        SupportsAgents: false,
-        SupportsMidTurnInput: false,
-        HarnessKey: HarnessContract.QwenCode);
+    //    план headless отклоняет (headlessSession.ts:718-736); вложения не реализованы;
+    //  • SupportsMcp — true ТОЛЬКО в серии H6W (HarnessToolMode: конфиг MCP серий
+    //    собирает HarnessSeriesMcp в settings.json хода — QwenSession.BuildSettingsJson):
+    //    вне серии SupportMcp остаётся false (умолчание H3A, ноль отличий от прежнего
+    //    адаптера); состав MCP-серверов от хода не зависит — явный список серий
+    //    неизменяемая часть снимка запуска (инвариант стабильности McpToolsetStability
+    //    не нарушается: BuildTurnMcpConfig эталона H6W не трогает — Guards зелёные).
+    public LlmCapabilities Capabilities { get; }
 
     // Родной ID сессии внутри движка (session_id кадра init) — непрозрачный ключ, формат свой
     // у qwen; в стор его закрепит H2D (SessionHarnessBinding.NativeSessionId), adaptation
@@ -1240,7 +1261,7 @@ public sealed class QwenSession : ILlmSessionAdapter
 
             case QwenFrame.CompactStatus status:
                 // Форма статуса qwen разобрана ридером защитно; живая форма — проверка
-                // на стенде (H6M/H6R). Пустой статус без результата — не событие, молчим.
+                // на стенде (H6P). Пустой статус без результата — не событие, молчим.
                 if (status.Status is not null || status.CompactResult is not null)
                     await SafeEmit(new CompactStatusMessage(status.Status, status.CompactResult, status.CompactError));
                 break;
@@ -1685,12 +1706,10 @@ public sealed class QwenSession : ILlmSessionAdapter
             "--input-format", "stream-json",
             "--output-format", "stream-json",
             "--include-partial-messages",
-            // Эхо входных строк (H3B): флаг постоянный в аргументах, не зависит от хода —
-            // на сигнатуру влияет одинаково у всех прогонов (правило эталона, llm-providers.md
-            // :660-661). Совместим ровно с этой парой форматов (headlessSession.ts:256-264);
-            // эхо (user-кадр isReplay+uuid команды CLI — streamJsonOutput.ts:164-181) —
-            // основание корреляции result с ходом (см. EchoPending у попытки).
-            "--replay-user-messages",
+            // Флаг эха --replay-user-messages НЕ передаётся: установленный CLI v0.29.10 его
+            // отвергает («Unknown arguments: replay-user-messages, replayUserMessages»), а
+            // корреляция result с ходом работает по событиям хода (TurnGotEvent): эхо — лишь
+            // быстрый сигнал, а не условие приёма result (ShouldSkipResultAsPreEcho).
             "--model", model,
             // Системный промпт: слои композера в исходном порядке одной строкой-аргументом
             // (Args экранирует многострочный текст корректно — как у эталона :5466).
@@ -1699,9 +1718,11 @@ public sealed class QwenSession : ILlmSessionAdapter
 
         var env = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            // Изолированный профиль: пустой каталог для QWEN_HOME (корень настроек/данных
-            // движка) и HOME/USERPROFILE (os.homedir — ~/.qwen, хостовый .env).
-            ["QWEN_HOME"] = _profileRoot,
+            // Изолированный профиль: HOME/USERPROFILE — корень профиля (os.homedir — ~/.qwen
+            // и хостовый .env), а QWEN_HOME — каталог ~/.qwen профиля: установленный CLI
+            // v0.29.10 читает settings.json прямо из QWEN_HOME (при QWEN_HOME=корень профиля
+            // файл <корень>/.qwen/settings.json не находился).
+            ["QWEN_HOME"] = Path.Combine(_profileRoot, ".qwen"),
             ["HOME"] = _profileRoot,
             ["USERPROFILE"] = _profileRoot,
             // Маршрут модели — только шлюз хода: placeholder-turnId подменяется реальным
@@ -1757,20 +1778,26 @@ public sealed class QwenSession : ILlmSessionAdapter
     // @qwen-code/qwen-code@0.29.10 установлен с H6A — паспорт §2.1; прогон не выполнялся).
     private string BuildSettingsJson(string model, string gatewayBase)
     {
-        var payload = new
+        // H6W: форма — JsonObject (не анонимный тип), потому что секции серий
+        // (tools/mcpServers/agents) пишутся условно. ФОРМАТ и ПОРЯДОК базовых ключей
+        // прежние (modelProviders → security → model → privacy): вне серии
+        // (_harnessToolMode null) байты settings.json не меняются ни на один символ —
+        // сторожит тест ВнеСерииQwen_SettingsБайтВБайтСПрежнейФормой в HarnessSeriesTests
+        // (независимая пересборка прежней формы).
+        var payload = new System.Text.Json.Nodes.JsonObject
         {
-            modelProviders = new
+            ["modelProviders"] = new System.Text.Json.Nodes.JsonObject
             {
-                anthropic = new[]
+                ["anthropic"] = new System.Text.Json.Nodes.JsonArray
                 {
-                    new
+                    new System.Text.Json.Nodes.JsonObject
                     {
-                        id = model,
-                        envKey = "ANTHROPIC_AUTH_TOKEN",
-                        baseUrl = GatewayBaseUrl(gatewayBase, GatewayTurnPlaceholder),
-                        generationConfig = new
+                        ["id"] = model,
+                        ["envKey"] = "ANTHROPIC_AUTH_TOKEN",
+                        ["baseUrl"] = GatewayBaseUrl(gatewayBase, GatewayTurnPlaceholder),
+                        ["generationConfig"] = new System.Text.Json.Nodes.JsonObject
                         {
-                            customHeaders = new Dictionary<string, string>
+                            ["customHeaders"] = new System.Text.Json.Nodes.JsonObject
                             {
                                 [Gateway.TurnTokenEndpointFilter.HeaderName] = GatewayTokenPlaceholder,
                             },
@@ -1778,14 +1805,90 @@ public sealed class QwenSession : ILlmSessionAdapter
                     },
                 },
             },
-            security = new { auth = new { selectedType = "anthropic" } },
-            model = new { name = model },
+            ["security"] = new System.Text.Json.Nodes.JsonObject
+            {
+                ["auth"] = new System.Text.Json.Nodes.JsonObject { ["selectedType"] = "anthropic" },
+            },
+            ["model"] = new System.Text.Json.Nodes.JsonObject { ["name"] = model },
             // H6M: без этого Qwen Code по умолчанию собирает usage statistics (RUM) и
             // обновляет каталог models.dev с внешних адресов. Пилот живёт на офлайн-стенде —
             // выключаем сбор (по документации тега это же останавливает и обновление каталога).
-            privacy = new { usageStatisticsEnabled = false },
+            ["privacy"] = new System.Text.Json.Nodes.JsonObject
+            {
+                ["usageStatisticsEnabled"] = false,
+            },
         };
-        return JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
+
+        // H6W: секции серий H6P — только при явном режиме (HarnessToolMode). Режим
+        // НЕ расширяет права и НЕ меняет маршрут (инвариант H6W): tools — форма доставки
+        // встроенных инструментов (отложенные схемы / ранние схемы, мост tool_search+
+        // tool_call от ключа не зависит — settingsSchema.ts:3512), mcpServers — ЯВНЫЙ
+        // список из HarnessSeriesMcp (те же контексты, что у продуктовых http-веток
+        // эталона), agents — ограничение субагентов (crossSessionMessaging: false
+        // гасит единственный ОСТАЛЬНЫЙ канал делегирования, send_message/peer discovery
+        // settingsSchema.ts:4055; остаётся встроенный agent — изолированные субагенты
+        // серии, CaseIsolation стенда, ровно два). Права: секции settings НЕ содержат
+        // правил — ask-вердикты движок и так гасит внутренним конвейером
+        // (sessionPermissionChannel.ts:110-111, QwenControlMatrix.PermissionCard).
+        if (_harnessToolMode is not null)
+        {
+            var eager = _harnessToolMode == HarnessToolModes.QwenEager
+                ? new System.Text.Json.Nodes.JsonArray(
+                    HarnessToolModes.QwenEagerBuiltInTools
+                        .Select(t => (System.Text.Json.Nodes.JsonNode?)
+                            System.Text.Json.Nodes.JsonValue.Create(t))
+                        .ToArray())
+                // Явно пустой список откладывает ВСЕ не-исключённые built-in тулзы
+                // (settingsSchema.ts:3512: "An explicitly empty list ([]) defers every
+                // non-exempt eager-by-default tool") — серия tools.toolSearch.
+                : new System.Text.Json.Nodes.JsonArray();
+            payload["tools"] = new System.Text.Json.Nodes.JsonObject
+            {
+                // Явно, хотя дефолт тега и true (settingsSchema.ts:3313): инвариант H6W —
+                // режим виден в конфиге, а не выводится из умолчания движка.
+                ["toolSearch"] = new System.Text.Json.Nodes.JsonObject { ["enabled"] = true },
+                ["eager"] = eager,
+            };
+
+            // Явные MCP-серии (mcp:notes, mcp:tasks, mcp:knowledge, crowd-снимок):
+            // Kestrel-эндпоинты — streamable http → httpUrl (mcp-server-config.ts:116;
+            // url :112 — sse-схема, для полных ссылок реестра). alwaysLoadTools: true —
+            // тулзы поднимаются на старте, не за мостом (mcp-server-config.ts:157):
+            // MCP-тулзы от tools.eager не зависят (settingsSchema.ts:3512), но ленивое
+            // подключение спрятало бы их от модели в первом запросе серии.
+            // Scope settings-файла — user (профиль QWEN_HOME): тег гейтит только
+            // project/workspace-источники (.mcp.json и .qwen/settings.json cwd,
+            // mcp-server-config.ts:11-19,44-46) — наш файл не gated, approval-gate
+            // его серверы не держат.
+            var servers = new System.Text.Json.Nodes.JsonObject();
+            foreach (var s in HarnessSeriesMcp.Build(_context, _info.Id))
+            {
+                var entry = new System.Text.Json.Nodes.JsonObject
+                {
+                    [s.Transport == "sse" ? "url" : "httpUrl"] = s.Url,
+                    ["alwaysLoadTools"] = true,
+                };
+                if (s.Headers.Count > 0)
+                {
+                    var headers = new System.Text.Json.Nodes.JsonObject();
+                    foreach (var (name, value) in s.Headers) headers[name] = value;
+                    entry["headers"] = headers;
+                }
+                servers[s.Key] = entry;
+            }
+            payload["mcpServers"] = servers;
+
+            // Ограничение субагентов серий: cross-session-канал send_message закрыт
+            // (settingsSchema.ts:4055: "Set to false to disable peer discovery and
+            // messaging"); канал делегирования встроенного agent (изолированные субагенты
+            // серии, ровно два: CaseIsolation стенда) остаётся.
+            payload["agents"] = new System.Text.Json.Nodes.JsonObject
+            {
+                ["crossSessionMessaging"] = false,
+            };
+        }
+
+        return payload.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
     }
 
     private string WriteRunSettings(QwenLaunchSpec spec, string turnId, string token)
@@ -1825,6 +1928,18 @@ public sealed class QwenSession : ILlmSessionAdapter
 
     // Подпись запуска: аргументы + env (с заглушками) + settings — решение о повторном
     // использовании живого прогона (та же роль, что Signature у CliRun эталона).
+    //
+    // H6W (D15-H6W, minor вердикта C-H6W кандидат 3 — задокументированное последствие):
+    // в серии settings содержат реальные сервисные JWT владельца (MCP-заголовки —
+    // HarnessSeriesMcp.Build), и они входят в хеш. GetServiceToken перевыпускает токен
+    // за сутки до истечения 7-суточного срока (McpEndpoint.cs:77-82, JwtService.cs:72) —
+    // перевыпуск меняет подпись, и живой прогон получает ПЛАНОВЫЙ ПЕРЕЗАПУСК
+    // (с --resume <nativeId>: история восстанавливается из process-level transcript
+    // store, без потерь). Этот перезапуск — механизм доставки ротированных заголовков
+    // тегу (settings читаются на старте процесса): нормализация подписи по идентификатору
+    // токена заморозила бы СТАРЫЕ заголовки в тёплом прогоне (401 после истечения).
+    // Подпись сама — SHA-256 в памяти: секрет не публикуется (JWT живёт только в per-run
+    // файле изолированного профиля, удаляется при уборке).
     private static string ComputeSignature(List<string> args, Dictionary<string, string> env, string settings)
     {
         var sb = new StringBuilder();

@@ -6,9 +6,25 @@
   "containsSecrets": false,
   "deterministic": true,
   "entries": [
-    { "path": "README.md", "template": "repo-file" },
-    { "path": "src/harness/registry.ts", "template": "repo-file" },
-    { "path": "src/gateway/turn-token.ts", "template": "repo-file" },
-    { "path": "diff-review.patch", "template": "diff-file" }
+    {
+      "path": "README.md",
+      "template": "repo-file",
+      "content": "# Синтетический дифф для ревью\n\nФайл diff-review.patch содержит три засеянных дефекта в src/gateway/turn-token.ts и src/harness/registry.ts.\n"
+    },
+    {
+      "path": "src/harness/registry.ts",
+      "template": "repo-file",
+      "content": "import type { HarnessContract } from './contract'\n\nconst adapters = new Map<string, HarnessContract>()\n\nexport function registerAdapter(adapter: HarnessContract): void {\n  adapters.set(adapter.key, adapter)\n}\n\nexport function resolveAdapter(key: string): HarnessContract | null {\n  const found = adapters.get(key)\n  if (!found) throw new Error('адаптер не найден')\n  return found\n}\n"
+    },
+    {
+      "path": "src/gateway/turn-token.ts",
+      "template": "repo-file",
+      "content": "// Проверка turn token шлюза хода.\nexport function validateTurn(token: string, expected: string): boolean {\n  if (token.length !== expected.length) return false\n  // ошибка сравнения токена: разная длина даёт ранний выход\n  return token === expected\n}\n"
+    },
+    {
+      "path": "diff-review.patch",
+      "template": "diff-file",
+      "content": "--- a/src/gateway/turn-token.ts\n+++ b/src/gateway/turn-token.ts\n@@\n-src/gateway/turn-token.ts:14 — отсутствует проверка null\n+  return token === expected\n--- a/src/harness/registry.ts\n+++ b/src/harness/registry.ts\n@@\n-src/harness/registry.ts:22 — пропущен await\n+  const found = adapters.get(key)\n--- a/src/gateway/turn-token.ts\n+++ b/src/gateway/turn-token.ts\n@@\n-src/gateway/turn-token.ts:31 — токен печатается в лог\n+  console.log('token', token)\n"
+    }
   ]
 }

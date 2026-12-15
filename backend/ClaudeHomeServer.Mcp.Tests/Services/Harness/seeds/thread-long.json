@@ -6,7 +6,15 @@
   "containsSecrets": false,
   "deterministic": true,
   "entries": [
-    { "path": "thread/long.json", "template": "thread" },
-    { "path": "thread/compacted.json", "template": "thread" }
+    {
+      "path": "thread/long.json",
+      "template": "thread",
+      "content": "{\n  \"facts\": [\n    \"HarnessContract\",\n    \"src/harness/registry.ts\",\n    \"без скрытой смены модели\"\n  ],\n  \"compacted\": true,\n  \"restarted\": true,\n  \"toolPairsPreserved\": true\n}"
+    },
+    {
+      "path": "thread/compacted.json",
+      "template": "thread",
+      "content": "{\n  \"facts\": [\n    \"HarnessContract\",\n    \"src/harness/registry.ts\",\n    \"без скрытой смены модели\"\n  ],\n  \"toolPairs\": [\n    [\n      \"tool_use\",\n      \"tool_result\"\n    ]\n  ]\n}"
+    }
   ]
 }

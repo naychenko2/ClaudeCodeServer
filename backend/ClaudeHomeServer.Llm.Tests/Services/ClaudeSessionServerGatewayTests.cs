@@ -208,6 +208,7 @@ public sealed class ClaudeSessionServerGatewayTests : IDisposable
     [Theory]
     [InlineData("thinkscrub-m1", "thinkscrub")]
     [InlineData("thinkrestore-m1", "thinkrestore")]
+    [InlineData("toolref-m1", "toolref")]
     public async Task ПровайдерСФлагомThinkingИстории_ХодЧерезШлюз(string model, string providerKey)
     {
         var turn = await RunTurnAsync(model);

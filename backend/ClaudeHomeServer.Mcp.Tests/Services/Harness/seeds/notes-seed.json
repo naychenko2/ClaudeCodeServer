@@ -6,8 +6,20 @@
   "containsSecrets": false,
   "deterministic": true,
   "entries": [
-    { "path": "notes/Харнесс: контракт.md", "template": "note" },
-    { "path": "notes/Пилот Qwen.md", "template": "note" },
-    { "path": "notes/Посторонняя заметка.md", "template": "note" }
+    {
+      "path": "notes/Харнесс: контракт.md",
+      "template": "note",
+      "content": "# Харнесс: контракт\n\nСвязан с [[Пилот Qwen]] и описывает адаптеры.\n"
+    },
+    {
+      "path": "notes/Пилот Qwen.md",
+      "template": "note",
+      "content": "# Пилот Qwen\n\nЗаметка без исходящих ссылок.\n"
+    },
+    {
+      "path": "notes/Посторонняя заметка.md",
+      "template": "note",
+      "content": "# Посторонняя заметка\n\nНе связана с двумя первыми.\n"
+    }
   ]
 }

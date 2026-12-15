@@ -74,6 +74,15 @@ public sealed class OpenCodeSession : ILlmSessionAdapter
     private readonly IReadOnlyDictionary<string, OpenCodeMcpServer>? _mcpServers;
     private readonly string? _tempBase;
     private readonly string? _resolvedModel;
+    // H6W: режим инструментов серии (codemode:false | code-mode; null — умолчание
+    // адаптера: конфиг scope'а прежний, codemode:false — инвариант H4B). Часть снимка
+    // запуска: валидируется в конструкторе (HarnessToolModes.Validate), читается
+    // StartAsync при создании OpenCodeProcess — живой ход серию чужого контекста
+    // не принимает (HarnessSeriesRace в HarnessSeriesTests).
+    private readonly string? _harnessToolMode;
+    // H6P: явная ревизия MCP-протокола для конфига scope'а («legacy» на стенде H6P; null —
+    // прежнее поведение движка auto).
+    private readonly string? _mcpProtocol;
 
     private OpenCodeProcess? _process;
     private OpenCodeEvents? _events;
@@ -83,6 +92,24 @@ public sealed class OpenCodeSession : ILlmSessionAdapter
     private string _model = "";
     private int _disposed;
     private long _submittedTurnSeq;
+    // Потолок ожидания SSE-подписки до POST /prompt (блокер C-H6X-2): подписка обязана
+    // установиться до постановки хода, иначе volatile-поток теряет события (включая терминал).
+    private static readonly TimeSpan EventStreamConnectTimeout = TimeSpan.FromSeconds(10);
+
+    // D15-H6W (блокер вердикта C-H6W кандидат 9): отпечаток MCP-записей, запечённых
+    // в opencode.json (HarnessSeriesMcp.AuthFingerprint — one-way слепок url/headers,
+    // не сам секрет; продуктовая идиома — AuthVersion в отпечатке запуска,
+    // ClaudeSession.cs:1838-1840). Конфиг запекается ОДИН раз на старте процесса
+    // (OpenCodeProcess.cs:314-317), адаптер живёт между ходами (TurnProcessHost.cs:215):
+    // без снимка ротация токена (OAuth-заголовок реестра — TTL часы; сервисный JWT —
+    // 7 сут) оставил бы живой процесс с 401 от MCP-вызовов до конца его жизни.
+    // Снимок берётся в StartAsync (из того, что реально запечено), сверка —
+    // LaunchSnapshotStale (хост зовёт её до переиспользования адаптера).
+    private string? _launchAuthFingerprint;
+    // Минор C-D15-H6W #3: сбой пересчёта отпечатка логируется ОДИН раз на адаптер —
+    // сверка зовётся на каждом переиспользовании, постоянный сбой провайдера токена
+    // не должен шуметь в Console.Error на каждый ход.
+    private int _fingerprintFailLogged;
 
     // Заявки ответов (H4B): одно решение на requestId/formId в пределах адаптера — вторая
     // защита поверх claim'а TurnProcessHost (H2E): повторный клик и поздний кадр прежнего
@@ -96,7 +123,7 @@ public sealed class OpenCodeSession : ILlmSessionAdapter
         ServerTurnGateway? serverGateway = null, string executable = DefaultExecutable,
         TimeSpan? readyTimeout = null, string? apiBaseUrlOverride = null,
         IReadOnlyDictionary<string, OpenCodeMcpServer>? mcpServers = null, string? tempBase = null,
-        string? resolvedModel = null)
+        string? resolvedModel = null, string? mcpProtocol = null)
     {
         _info = info;
         _context = context;
@@ -107,6 +134,12 @@ public sealed class OpenCodeSession : ILlmSessionAdapter
         _mcpServers = mcpServers;
         _tempBase = tempBase;
         _resolvedModel = resolvedModel;
+        _mcpProtocol = mcpProtocol;
+        // H6W: допуск режима opencode-серий — второй линии после фабрики
+        // (HarnessToolModes.Validate): адаптер, собранный в обход FactoryRoute,
+        // чужой режим не примет — отказ ДО любого запуска (ноль процессов).
+        _harnessToolMode = HarnessToolModes.Normalize(context.HarnessToolMode);
+        HarnessToolModes.Validate(HarnessContract.OpenCodeV2, _harnessToolMode);
     }
 
     public Session Info => _info;
@@ -115,10 +148,15 @@ public sealed class OpenCodeSession : ILlmSessionAdapter
 
     // Возможности пилота (допуск фабрики — пересечение маршрут ∩ адаптер ∩ политика, H2C):
     // объявляется только ТО, что реализовано и проверено (H4A — запуск/события; H4B — права,
-    // формы, inbox-уточнение, сжатие — на двойнике тега v2.5.1; реальный контур — H6M-стенд).
+    // формы, inbox-уточнение, сжатие — на двойнике тега v2.5.1; реальный контур — H6P-стенд).
     // Непроверенное — false, а не «наверное есть»: режим плана, субагенты/потомки, effort
     // (явный отказ — не поддерживается движком пилота), режимы прав и картинки — за границей
-    // шага; тулсеты MCP — H5B (регистрация), Code Mode — H6M (в конфиге выключен: codemode:false).
+    // шага; тулсеты MCP — H6W: SupportsMcp=true только в серии (явный список MCP в конфиге
+    // scope'а, HarnessSeriesMcp); Code Mode (серия code-mode): вложенный вызов идёт через
+    // тот же ЛИСТОВОЙ permission.assert (tool/mcp.ts:105; цепочка codemode/tool.ts:748 →
+    // tool.ts:665-666 → 363-385 → 314-334 → tool/runtime.ts:96); codemode/tool.ts:745
+    // permission.nested — атрибуция вызова, не проверка (permission.ts:172-176, 236-246).
+    // Допуск серии-5 — решение карточки 3703f9fb (HarnessToolModes.OpenCodeCodeModeAdmission).
     public LlmCapabilities Capabilities => LlmCapabilitiesCatalog.Claude with
     {
         Provider = HarnessContract.OpenCodeV2,
@@ -135,7 +173,9 @@ public sealed class OpenCodeSession : ILlmSessionAdapter
         SupportsEffort = false,
         SupportsPermissionModes = false,
         SupportsImages = false,
-        SupportsMcp = false,
+        // H6W: MCP-возможность — только в серии (явный список HarnessSeriesMcp в конфиге
+        // scope'а); вне серии — прежний fail-closed H4A (умолчание не меняем).
+        SupportsMcp = _harnessToolMode is not null,
         TierStrong = null,
         TierMedium = null,
         TierWeak = null,
@@ -157,6 +197,61 @@ public sealed class OpenCodeSession : ILlmSessionAdapter
     public int CurrentTurnAgentDepth => 0;
     public bool CurrentTurnSuppressTasksExecute => false;
     public long SubmittedTurnSeq => Interlocked.Read(ref _submittedTurnSeq);
+
+    // D15-H6W (блокер вердикта C-H6W кандидат 9): снимок запуска устарел? Хост зовёт
+    // это до переиспользования адаптера (TurnProcessHost.EnsureProcessCoreAsync).
+    // Отпечаток считается от ТЕКУЩИХ контекстов (TokenFactory даёт свежий токен на
+    // каждую сборку — ADR-012 волна 2): ротация Bearer/OAuth-заголовка, смена URL
+    // или снимка реестра делает снимок устаревшим; без изменений — тёплый процесс
+    // не тревожится (отпечаток стабилен). Ошибка подсчёта (сбой провайдера/токена)
+    // адаптер устаревшим НЕ объявляет — best-effort (fail-open задокументирован): факт
+    // логируется ОДИН раз на адаптер (минор C-D15-H6W #3 — сверка зовётся на каждом
+    // переиспользовании, шум на каждый ход не годится), переиспользование сохраняется.
+    // Нет живого процесса/адаптер погашен — нечего ротировать.
+    public bool LaunchSnapshotStale
+    {
+        get
+        {
+            if (_process is null || Volatile.Read(ref _disposed) == 1) return false;
+            try
+            {
+                return !string.Equals(
+                    FingerprintOf(_mcpServers ?? BuildSeriesMcpServers()),
+                    _launchAuthFingerprint, StringComparison.Ordinal);
+            }
+            catch (Exception ex)
+            {
+                if (Interlocked.Exchange(ref _fingerprintFailLogged, 1) == 0)
+                    Console.Error.WriteLine(
+                        $"[OpenCodeSession] Отпечаток авторизации не пересчитан ({ex.Message}): "
+                        + "снимок запуска считается действующим (повторные сбои не дублируются).");
+                return false;
+            }
+        }
+    }
+
+    // Отпечаток MCP-записей, которые РЕАЛЬНО запекаются в конфиг scope'а (запись
+    // OpenCode в opencode.json всегда типа "remote" — BuildConfigJson).
+    private static string? FingerprintOf(IReadOnlyDictionary<string, OpenCodeMcpServer>? servers) =>
+        servers is null
+            ? null
+            : HarnessSeriesMcp.AuthFingerprint(servers
+                .Select(kv => (kv.Key, "remote", kv.Value.Url, kv.Value.Headers)).ToList());
+
+    // H6W: явный список MCP для серий opencode-v2 (codemode:false и code-mode — ОДИН
+    // и тот же список, единственное различие серий — значение CodeMode в записи сервера
+    // конфига). Источники — те же контексты хода, что у продуктовой http-ветки эталона
+    // (HarnessSeriesMcp: notes/tasks/knowledge + crowd-снимок mcp-crowd из реестра
+    // владельца; stdio-записи серия не объявляет — изолированный профиль их не исполнит).
+    // Вне серии (HarnessToolMode null) — null: конфиг scope'а прежний, H6W не меняет.
+    private IReadOnlyDictionary<string, OpenCodeMcpServer>? BuildSeriesMcpServers()
+    {
+        if (_harnessToolMode is null) return null;
+        var servers = new Dictionary<string, OpenCodeMcpServer>(StringComparer.Ordinal);
+        foreach (var s in HarnessSeriesMcp.Build(_context, _info.Id))
+            servers[s.Key] = new OpenCodeMcpServer(s.Url, s.Headers);
+        return servers;
+    }
 
     // ─── Жизненный цикл ─────────────────────────────────────────────────────────────────────
 
@@ -192,6 +287,15 @@ public sealed class OpenCodeSession : ILlmSessionAdapter
                 + "не выдаётся — это была бы тихая подмена маршрута).");
         _model = model;
 
+        // H6W: в серии — ЯВНЫЙ список MCP (HarnessSeriesMcp; серии 4 и 5 получают
+        // ОДИН и тот же список — различие серий только в значении CodeMode);
+        // явно поданный _mcpServers (шов тестов/H5B-регистрация) приоритетнее.
+        var bakedMcpServers = _mcpServers ?? BuildSeriesMcpServers();
+        // D15-H6W (блокер вердикта C-H6W кандидат 9): снимок авторизации запуска —
+        // отпечаток ТОГО, что запекается в opencode.json; LaunchSnapshotStale сверяется
+        // с ним (идиом AuthVersion — ClaudeSession.cs:1838-1840).
+        _launchAuthFingerprint = FingerprintOf(bakedMcpServers);
+
         var process = new OpenCodeProcess(new OpenCodeProcessOptions
         {
             OwnerId = ownerId,
@@ -204,7 +308,9 @@ public sealed class OpenCodeSession : ILlmSessionAdapter
             Executable = _executable,
             ReadyTimeout = _readyTimeout,
             ApiBaseUrlOverride = _apiBaseUrlOverride,
-            McpServers = _mcpServers,
+            McpServers = bakedMcpServers,
+            CodeMode = _harnessToolMode == HarnessToolModes.OpenCodeCodeMode,
+            McpProtocol = _mcpProtocol,
             TempBase = _tempBase,
         });
         _process = process;
@@ -341,6 +447,11 @@ public sealed class OpenCodeSession : ILlmSessionAdapter
                 ["id"] = _model,
             },
         };
+        // H6P (подзадача 7903df30): ask-политика стенда для permission-deny/limited-persona.
+        // Без неё сервер идёт политикой агента Build (allow-all), и сценарии прав мерят
+        // инструкцию, а не реальный отказ. null — поля нет, тело прежнее (H4B).
+        if (OpenCodeProcess.BuildSessionPermissions(_context.HarnessPermissionAsk) is { } permissions)
+            body["permissions"] = permissions;
         using var response = await process
             .SendAsync(HttpMethod.Post, OpenCodeContract.SessionsPath, body, CancellationToken.None)
             .ConfigureAwait(false);
@@ -471,6 +582,13 @@ public sealed class OpenCodeSession : ILlmSessionAdapter
         // тега (повтор с тем же id не плодит вторую постановку); attempt — новый на каждый вызов.
         var control = _control
             ?? throw new InvalidOperationException("Контрольная плоскость OpenCode не создана (StartAsync).");
+        // Блокер C-H6X-2: подписка GET /api/event должна быть установлена ДО POST /prompt —
+        // поток volatile, события до подключения теряются безвозвратно (первое подключение
+        // gap-восстановлением не накрывается). Ждём сигнал соединения, а не фиксированную паузу.
+        if (!await _events.WaitForConnectedAsync(EventStreamConnectTimeout).ConfigureAwait(false))
+            throw new InvalidOperationException(
+                $"SSE-поток /api/event не установлен за {EventStreamConnectTimeout.TotalSeconds:0} с: "
+                + "ход не отправлен — события хода были бы потеряны.");
         _events.ArmRun();
         Interlocked.Increment(ref _submittedTurnSeq);
         var submit = await control

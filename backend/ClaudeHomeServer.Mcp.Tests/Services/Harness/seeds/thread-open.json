@@ -6,6 +6,10 @@
   "containsSecrets": false,
   "deterministic": true,
   "entries": [
-    { "path": "thread/open.json", "template": "thread" }
+    {
+      "path": "thread/open.json",
+      "template": "thread",
+      "content": "{\n  \"turn\": \"open\",\n  \"pendingEdit\": \"src/harness/registry.ts\",\n  \"question\": \"registry.ts или contract.ts?\",\n  \"humanAnswer\": \"registry.ts\",\n  \"clarificationDelivered\": false,\n  \"deliveries\": 1\n}"
+    }
   ]
 }

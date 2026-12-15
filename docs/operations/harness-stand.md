@@ -117,11 +117,12 @@ strace-логи, снимок метаданных реестра, выводы 
 **Отдельное решение 2 — выделенный ресурс модели: ЗАКРЫТО решением Андрея 14.12.2026.**
 Прежняя формулировка («ЗАБЛОКИРОВАНО… требует отдельного выделенного ресурса и отдельного
 решения Андрея») устарела. Решение Андрея 14.12.2026 («Установи все харнеса и используй
-локальную модель для теста», §2.1) ПОКРЫВАЕТ требование H6M: локальная модель разрешена,
+локальную модель для теста», §2.1) ПОКРЫВАЕТ требование живого маршрута: локальная модель разрешена,
 выделенный (изолированный) ресурс НЕ требуется. Фактическая база прежнего блока
 (`nvidia-smi` недоступен, видимые `llama-server` — общие эмбеддинги `-ngl 0`) остаётся
-фактом окружения, но больше не блокирует: живой маршрут (H6M) работает на общей локальной
-модели. Запросов к модели на шагах подготовки (H2A/H6A) не делалось.
+фактом окружения, но больше не блокирует: живой маршрут работает на общей локальной
+модели (проба маршрута, аудит и автономность — отдельный шаг; живые замеры — шаг H6P).
+Запросов к модели на шагах подготовки (H2A/H6A) не делалось.
 
 Учётки из рецепта QA (`E2E_USER`/`E2E_PASS`, `users.json` основного чекаута) в стенд **не
 копируются**: только синтетические владельцы и токены `stand-*`.
@@ -170,7 +171,7 @@ dotnet test ClaudeHomeServer.Tests/ClaudeHomeServer.Tests.csproj \
 
 Прод, боевые данные, история, профили реальных людей, прокси и боевые конфиги не трогаются;
 CCS не перезапускается. Реальные CLI-ходы, облачные резервы и запросы к модели в H2A не
-выполняются. Живой пилот — только после живых прогонов H6M/H6R (решение по ресурсу
+выполняются. Живой пилот — только после живых прогонов H6P и отчёта H6R (решение по ресурсу
 закрыто 14.12.2026).
 
 ## 7. Живой стенд замеров (H6E)
@@ -357,3 +358,165 @@ dotnet test backend/ClaudeHomeServer.Tests/ClaudeHomeServer.Tests.csproj \
 - настройки движков — `Llm/Qwen/QwenSession.cs` (`BuildSettingsJson`), `Llm/OpenCode/OpenCodeProcess.cs`.
   Каждый путь закрыт тест-сторожем (границы и окружение — `HarnessStandTests`/`HarnessLiveStandTests`,
   файлы/WebDAV/MCP — `HarnessSurfaceTests`, настройки движков — `QwenStreamTests`).
+
+## 8. Живая поверхность реальных движков — H6X
+
+Шаг **H6X** (эпик `c4946503`) закрывает блокер H6P: `HarnessCcsLiveSurface` (H6L) — стенд с
+in-process заглушкой модели (`StubModelUpstream`) и синтетическим действием стенда (Apply);
+настоящие CLI в сценариях не запускались. Новая реализация `IHarnessCcsSurface` —
+`HarnessCcsRealSurface` (surface=`ccs-real`,
+`backend/ClaudeHomeServer.Mcp.Tests/Services/Harness/HarnessCcsRealSurface.cs`) — исполняет
+сценарий НАСТОЯЩИМ CLI движка через CCS-адаптер и шлюз `/gw`.
+
+### 8.1 Что делает один прогон
+
+1. **Изоляция** — ключ полный, `HarnessRunLedger.KeyOf`: версия × серия × сценарий × режим кэша ×
+   попытка. Повторное открытие — `Rejected` без исполнения; каталог прогона включает попытку.
+2. **Аренда** — `StandLaunch.TryOpen` на `stand:model-route` на время прогона; второй владелец
+   получает `Busy` с именем держателя (`Rejected` со строкой причины). После захвата аренда
+   возвращается в `finally` при любом исходе — включая отказ изоляции (проверка изоляции стоит
+   внутри `try` до возвращения `Rejected`), отмену и смерть движка.
+3. **Сид** — `HarnessStandCases.Deploy` разворачивает снимок в реальный рабочий корень
+   (`{root}/runs/{версия}/{серия}/{сценарий}/{режим}/try-{попытка}`).
+4. **Настоящий CLI через CCS-адаптер** — ключ серии (`HarnessEngineSeries`) и режим инструментов
+   (`HarnessToolMode`) уходят в адаптер:
+   - `claude-code` → `ClaudeSession` (модель провайдера `live-stand`, `NormalizeToolInputArrays`
+     включает путь `/gw`);
+   - `qwen-code` → `QwenSession.WithGateway` (per-run `settings.json` с секциями серии);
+   - `opencode-v2` → `OpenCodeSession` (`opencode serve`, scope-конфиг с `codemode`).
+   Каждый движок получает синтетического владельца `stand-owner-a` и токен `stand-*`; MCP-серверы
+   (`notes`/`tasks`/`knowledge`) смотрят на стендовый MCP-маршрут `/mcp/{server}/{session}`
+   (форма `McpTransportController`), отвечающий **по фактическому состоянию** корня прогона
+   (`StandStateMcpBackend`). Прод-конфиги, профили, прокси и история не читаются и не пишутся:
+   окружение процесса собирается с нуля (PATH/LANG + env адаптера), `DataPath` — пустой
+   временный каталог стенда, среда Testing.
+5. **Шлюз `/gw`** — Kestrel на `127.0.0.1:0` с настоящим `MapLlmGateway` (`LlmGatewayEndpoints`),
+   `UpstreamSelector`, `TurnTokenService` и `ServerTurnGateway`; модель — `qwen3.8-27b-video`
+   на `http://127.0.0.1:18022` из `docs/operations/harness-stand-live.json`. Запросы к модели
+   пишутся в журнал (`kind=request`, деталь `маршрут «{model}»` из фактического тела upstream-
+   запроса); RouteProof строки берётся только оттуда. Запрос без записи журнала → строка `Invalid`
+   и не публикуется (`ShouldPublish=false`). Fallback-привязка запроса без `turnId` к
+   единственному активному прогону поверхности — явное допущение (канд. 8 C-H6X): эксклюзивная
+   аренда и последовательный драйвер исключают наложение; при двух активных прогонах привязка
+   была бы хрупкой.
+6. **strace -f -yy** — процесс движка запускается под `setsid -w /usr/bin/strace -f -s 200 -yy
+   -e trace=connect,sendto,sendmsg,sendmmsg,write,writev,sendfile -o <trace> -- <движок> <args>`;
+   трасса регистрируется в строке (`RegisterTrace`) ДО исполнения и читается после выхода одним
+   разбором `TraceAudit` (тот же, что у дыма H6E и драйвера H6P-NET). После прогона — ноль живых
+   дочерних процессов (сессионный трекинг по `/proc`), трасса полна (маркер strace). Гашение
+   штатное: SIGTERM движку (не strace), чтобы strace дописал маркер; по тайм-ауту — жёсткое дерево.
+7. **События и метрики** — адаптеры отдают штатные `ServerMessage` (`TextDelta`, `ToolUse`,
+   `ToolResult`, `PermissionRequest`, `Result`) в сборщик `TurnCapture`: `firstEntryMs`, `ttftMs`,
+   `finalMs`, `cacheReadShare`, `toolSuccessRate`, `inputTokens`/`outputTokens`,
+   `compactionErrors`, `numTurns`; `requests` — из журнала `/gw`, сеть — из трассы. Недоступное —
+   `null` + `unknown`, не ноль: `compactionErrors` измеряется, только когда адаптер прислал
+   события сжатия (`CompactBoundary`/`CompactStatus`), иначе `null` + `unknown` (не выдуманный 0).
+   `surface=ccs-real`.
+8. **Лимиты cases.json** — `turns` (число запросов к модели/`numTurns`), `inputTokens`,
+   `outputTokens`, `toolCalls`, `seconds`: превышение даёт `Failed` (не зависает). По `seconds`
+   прогон мягко прерывается (`Interrupt`), через 5 с без терминала дерево гасится жёстко.
+9. **Проверка фактического состояния** (`RealCaseVerifier`, без `Apply`): файлы снимка, заметка,
+   задача, знания, ответ и события движка, MCP-вызовы (через стендовый шлюз), отказ в разрешении
+   (файл не изменён, отказ зафиксирован), субагенты, уточнение (`TrySteerAsync` доставлен ровно
+   один раз), сжатие/восстановление. Отказ в разрешении приходит от настоящего `PermissionRequest`
+   адаптера: `permission-deny` и запрещённые инструменты `limited-persona` отвечаются `deny`,
+   остальные сценарии — `allow` (цепочка `HarnessLaunchPolicy`, режим — через `PermissionModeGuard`).
+   Документированная неподдержка по H2C-контракту (не провал движка): `midturn-clarify` для
+   `qwen-code` (`SupportsMidTurnInput=false`, `TrySteerAsync → Unsupported`) и для двойника
+   `opencode-v2` (двойник не реализует inbox-steer) помечается `Rejected` с причиной и в файл
+   замеров не публикуется.
+10. **Поздние события** закрытого прогона в журнал не пишутся: `HarnessJournal.CloseRun` +
+    флаг `Closed` у прогона; стендовый MCP закрытого прогона отвечает «прогон закрыт».
+
+### 8.2 Два режима: двойники (CI) и живые CLI (по явному допуску)
+
+- **Режим двойника** (`HarnessRealStandOptions.UseTwinEngines=true`) — те же адаптеры, тот же
+  Kestrel-шлюз `/gw`, но вместо установленных CLI запускаются скрипты-двойники провода движков
+  (`twins/twin-claude.py`, `twin-qwen.py`, `twin-opencode.py` + `twinlib.py`), а upstream модели —
+  детерминированный SSE (`ScriptedUpstreamHandler`). Двойники говорят настоящими протоколами
+  (Claude stream-json, Qwen NDJSON без isReplay-эха, как CLI v0.29.10; OpenCode HTTP API + SSE
+  кадрами без строки `event:` и volatile-потоком, как реальный сервер), ходят в `/gw` и
+  стендовый MCP, выполняют план сценария на реальном корне. В CI — 20 сценариев (калибровка +
+  мутация снимка), 6 изолированных, 5 серий с проверкой конфигурации режима инструментов, лимиты,
+  отмена, смерть процесса, аренда, поздние события, поздняя SSE-подписка OpenCode (подписка ждётся
+  до POST /prompt), отсутствие proof.
+- **Живой режим** (по умолчанию) — установленные бинарники: Claude Code 2.1.345, Qwen Code
+  0.29.10, OpenCode 2.5.1; модель `127.0.0.1:18022`. Включается только явным допуском
+  `CCS_HARNESS_REAL_STAND=1` (не в CI). Тест проверяет: версию и SHA256 установленного файла
+  (пересчёт SHA256 файла после прогона и сверка с записанным в артефакте значением), процесс
+  движка в дереве дочерних, `RouteProof` из журнала
+  `/gw` совпадает с `qwen3.8-27b-video`, `controlSeen=true`, `externalAttempts=0`,
+  `externalConnections=0`, в трассе нет прямых соединений на `127.0.0.1:18022`, ноль живых
+  процессов после прогона, режим инструментов по снимку конфига запуска (Qwen — `tools`,
+  `mcpServers`, `agents.crossSessionMessaging=false`; OpenCode — `mcp.servers.*.codemode`;
+  Claude — `native`).
+
+### 8.3 Калибровочный проход 14.12.2026 (живые CLI)
+
+Команда (сценарий `definition`, пять серий, модель `qwen3.8-27b-video`, аренда `stand:model-route`):
+
+```bash
+CCS_HARNESS_REAL_STAND=1 dotnet test backend/ClaudeHomeServer.Mcp.Tests/ClaudeHomeServer.Mcp.Tests.csproj \
+  --no-build --filter "FullyQualifiedName~HarnessCcsRealSurface_ЖиваяКалибровка"
+```
+
+Итог: **5 из 5 серий — `Success`** (57–64 с): `claude-code`, `qwen-code/tools.toolSearch`,
+`qwen-code/tools.eager`, `opencode-v2/codemode:false`, `opencode-v2/code-mode`. В каждом:
+фактический ответ модели и событие инструмента; трасса полна (`controlSeen=true`, внешних
+попыток/соединений 0, прямых соединений на `18022` нет); `RouteProof.model=qwen3.8-27b-video`;
+процесс движка виден в дереве дочерних и погашен; версии 2.1.345 / 0.29.10 / 2.5.1, SHA256
+записан и совпал с установленным файлом; снимок конфига запуска подтвердил режим серии
+(Qwen: `tools.toolSearch/eager`, явные `mcpServers` notes/tasks/knowledge, ограничение
+субагентов; OpenCode: `codemode:false`/`true`). 200 измеренных прогонов и прогревы — шаг H6P.
+
+Найденное и исправленное живым прогоном (до H6X не воспроизводилось на двойниках):
+
+| Место | Дефект | Исправление |
+|---|---|---|
+| `Llm/Qwen/QwenSession.cs` | CLI v0.29.10 отвергает `--replay-user-messages` (`Unknown arguments`) | флаг убран; корреляция `result` — по событиям хода (`TurnGotEvent`) |
+| `Llm/Qwen/QwenSession.cs` | `QWEN_HOME` указывал на корень профиля, а `settings.json` лежал в `<корень>/.qwen/` — CLI видел «no settings.json» | `QWEN_HOME=<профиль>/.qwen` (=`~/.qwen` профиля) |
+| `Llm/OpenCode/OpenCodeProcess.cs` | AI SDK Anthropic дописывает к baseURL `/messages`, а не `/v1/messages`: запрос уходил на `/gw/…/llm/messages` → upstream 404 | baseURL провайдера `…/llm/v1` |
+| `Llm/OpenCode/OpenCodeEvents.cs` | реальный сервер v2.5.1 шлёт SSE-кадры без строки `event:` (только `data: {...}`) — ридер отбрасывал все события хода | кадр применяется и при пустом `event:` (тип из JSON) |
+| Стенд H6X | `BrowserEnabled=true` включал плагин `playwright@claude-plugins-official` → CLI клонировал marketplace с GitHub (18 внешних попыток) | в контексте стенда `BrowserEnabled=false`; внешних попыток 0 |
+
+Граница: `definition` — сценарий чтения без MCP-вызова; MCP-путь (`notes`/`tasks`/`knowledge`)
+проверен на двойниках (фактическое состояние корня, стендовый MCP), живые MCP-сценарии —
+в H6P. Real OpenCode v2.5.1 ожидает от MCP-сервера более новую версию протокола, чем
+`2024-11-05`; стендовый бэкенд теперь согласует версию из `initialize`.
+
+### 8.4 Как проверить и мутации
+
+```bash
+# двойники (CI, без сети и модели)
+dotnet test backend/ClaudeHomeServer.Mcp.Tests/ClaudeHomeServer.Mcp.Tests.csproj \
+  --filter "FullyQualifiedName~HarnessCcsRealSurface|FullyQualifiedName~HarnessRunDriver"
+# живой допуск (модель 127.0.0.1:18022, все 5 серий)
+CCS_HARNESS_REAL_STAND=1 dotnet test backend/ClaudeHomeServer.Mcp.Tests/ClaudeHomeServer.Mcp.Tests.csproj \
+  --no-build --filter "FullyQualifiedName~HarnessCcsRealSurface_ЖиваяКалибровка"
+# живой допуск одной серии (отладка): CCS_HARNESS_REAL_SERIES='claude-code'
+```
+
+Мутации (только в копии `scripts/mutation-copy.sh`):
+
+| Мутация | Краснеет |
+|---|---|
+| убрать вызов адаптера (подменить запуск заглушкой) | `HarnessCcsRealSurface_ПутьЖивогоПрогона_БезApplyИЧерезАдаптерыИШлюз` (и живые прогоны: процесса/версии нет) |
+| снять требование RouteProof (всегда считать proof ok) | `HarnessCcsRealSurface_БезProof_ПрогонInvalidИНеПубликуется` |
+| вернуть `HarnessStandCases.Apply` в живой путь | `HarnessCcsRealSurface_ПутьЖивогоПрогона_БезApplyИЧерезАдаптерыИШлюз` (Grep 0 вызовов) |
+| не передавать `HarnessToolMode` в адаптер | `HarnessCcsRealSurface_ПятьСерий_РежимИнструментовВКонфигеЗапуска` |
+
+### 8.5 Пути к инварианту «только через CCS и /gw, результат — из состояния»
+
+| Путь | Где | Тест-сторож |
+|---|---|---|
+| Запуск через адаптер | `LlmSessionAdapterFactory` → `ClaudeSession` / `QwenSession.WithGateway` / `OpenCodeSession` | `HarnessCcsRealSurface_ПутьЖивогоПрогона_БезApplyИЧерезАдаптерыИШлюз`, серии |
+| Шлюз `/gw` | `LlmGatewayEndpoints.cs` (`MapLlmGateway`, `TurnTokenEndpointFilter`) | `HarnessCcsRealSurface_ПутьМаршрутаДвижка_ProofИзЖурналаИНольПрямыхК18022`, `HarnessCcsRealSurface_БезProof_*` |
+| MCP | `McpGatewayEndpoints.cs`, `McpTransportController.cs`, стендовый `/mcp/{server}/{session}` | `HarnessCcsRealSurface_ПутьMCP_ШлюзИТранспортДержатАвторизацию`, 20 сценариев |
+| Разрешения | `PermissionModeGuard.cs`, `HarnessLaunchPolicy.DecideToolPermission` | `HarnessCcsRealSurface_ПутьРазрешений_ГардРежимовИЦепочкаПолитики`, `permission-deny`/`limited-persona` |
+| Дерево процессов | `LocalProcessRunner.cs` (`ClearEnv`, `Kill(entireProcessTree)`), `StandStraceLauncher`/`RealProcessTree` | `HarnessCcsRealSurface_ПутьДереваПроцессов_ЧистоеОкружениеИСессионныйТрекинг`, `*_Отмена*`, `*_Смерть*` |
+| Маршрут движка | `UpstreamSelector` + `TurnTokenService` + журнал `/gw` | `HarnessCcsRealSurface_ПятьСерий_*`, `*_ПутьМаршрутаДвижка_*`, живая калибровка |
+
+Сверх перечня постановки `codegraph_neighbors` и `Grep` новых путей не дали (0): движок
+по-прежнему стартует только через `ILauncherFactory`/`IProcessLauncher` адаптера, в модели —
+только через `/gw`, инструменты — через MCP-шлюз/транспорт, результат — из файлов состояния
+и журнала прогона.

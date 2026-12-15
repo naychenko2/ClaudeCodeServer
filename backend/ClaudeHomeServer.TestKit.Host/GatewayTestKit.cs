@@ -80,6 +80,12 @@ public sealed class GatewayTestKit : IDisposable
             ["LlmProviders:thinkrestore:ApiKey"] = "thinkrestore-key",
             ["LlmProviders:thinkrestore:RestoreHistoryThinking"] = "true",
             ["LlmProviders:thinkrestore:Models:0:Id"] = "thinkrestore-m1",
+            // Провайдер с блоками tool_reference (H6P, стенд 15.12.2026): шлюз заменяет их текстом
+            ["LlmProviders:toolref:DisplayName"] = "ToolRef Scrub",
+            ["LlmProviders:toolref:AnthropicBaseUrl"] = "https://toolref.test/anthropic",
+            ["LlmProviders:toolref:ApiKey"] = "toolref-key",
+            ["LlmProviders:toolref:ScrubToolReferenceBlocks"] = "true",
+            ["LlmProviders:toolref:Models:0:Id"] = "toolref-m1",
             // Локальный провайдер (vLLM): IsLocal=true, без API-ключа. Тесты наблюдателя
             // метрик (LlmGatewayObserverTests) проверяют, что шлюз создаёт наблюдателя
             // только на локальном маршруте. Модели не пересекаются с deepseek/mmx/подписками.

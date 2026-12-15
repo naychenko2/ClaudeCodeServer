@@ -54,6 +54,9 @@ public sealed class OpenCodeProcessTests : IAsyncLifetime
         public string InfoVersion { get; set; } = OpenCodeContract.ExpectedServerVersion;
         public string[]? InfoUrlsOverride { get; set; }
         public TimeSpan InfoDelay { get; set; } = TimeSpan.Zero;
+        // Задержка ответа на GET /api/event (до заголовков потока): проверка ожидания
+        // SSE-подписки до POST /prompt (блокер C-H6X-2).
+        public TimeSpan EventDelay { get; set; } = TimeSpan.Zero;
         // Заглушка готовности: опрос /api/info висит на этой задаче до её завершения (замер
         // потолка стартов и тайм-аута готовности).
         public Task? InfoBlocker { get; set; }
@@ -176,6 +179,8 @@ public sealed class OpenCodeProcessTests : IAsyncLifetime
             app.MapGet("/api/event", async (HttpContext context) =>
             {
                 if (!AuthOk(context)) { context.Response.StatusCode = 401; return; }
+                if (EventDelay > TimeSpan.Zero)
+                    await Task.Delay(EventDelay, context.RequestAborted);
                 var id = Guid.NewGuid();
                 var channel = Channel.CreateUnbounded<string>();
                 _streams[id] = channel;
@@ -638,7 +643,8 @@ public sealed class OpenCodeProcessTests : IAsyncLifetime
         spec.TurnId.Should().Be("chat-1");
         spec.SessionId.Should().Be("chat-1");
 
-        // Окружение: только разрешённое; HOME/TMPDIR/XDG — в scope-каталоге, НЕ в рабочем корне.
+        // Окружение: только разрешённое; HOME/TMPDIR — в scope-каталоге, XDG — в пер-чат
+        // DataDir (переживает пересоздание адаптера, D16-H6W), НЕ в рабочем корне.
         spec.Env!["OPENCODE_PASSWORD"].Should().Be(process.Password);
         spec.Env["HOME"].Should().Be(process.HomeDir);
         spec.Env["TMPDIR"].Should().Be(process.TempScopeDir);
@@ -797,12 +803,13 @@ public sealed class OpenCodeLaunchFactsTests
             new Dictionary<string, OpenCodeMcpServer>
             {
                 ["tasks"] = new("http://mcp.test/mcp", new Dictionary<string, string> { ["X-T"] = "t" }),
-            });
+            },
+            codeMode: false); // серия codemode:false (H6W): инвариант H4B — прямые вызовы
         using var doc = JsonDocument.Parse(cfg);
         var provider = doc.RootElement.GetProperty("providers").GetProperty(OpenCodeContract.ProviderKey);
         provider.GetProperty("package").GetString().Should().Be("@ai-sdk/anthropic");
         provider.GetProperty("settings").GetProperty("baseURL").GetString()
-            .Should().Be("http://gw.test/gw/t/turn-1/llm", "нативный антропик-совместимый — только через /gw");
+            .Should().Be("http://gw.test/gw/t/turn-1/llm/v1", "нативный антропик-совместимый — только через /gw (+ /v1 под AI SDK)");
         provider.GetProperty("headers").GetProperty("X-Turn-Token").GetString()
             .Should().Be("tok-1");
         provider.GetProperty("settings").GetProperty("apiKey").GetString().Should().NotBeNullOrEmpty(
@@ -819,7 +826,7 @@ public sealed class OpenCodeLaunchFactsTests
 
         // Другой scope — другой конфиг: токены и MCP не делятся (раздельные соединения — c1).
         var cfg2 = OpenCodeProcess.BuildConfigJson("http://gw.test/gw/t/turn-2/llm", "tok-2",
-            "deepseek-v4-flash", mcpServers: null);
+            "deepseek-v4-flash", mcpServers: null, codeMode: false);
         cfg2.Should().NotBe(cfg);
         using var doc2 = JsonDocument.Parse(cfg2);
         doc2.RootElement.GetProperty("mcp").GetProperty("servers").ValueKind.Should().Be(JsonValueKind.Object);
@@ -1555,6 +1562,41 @@ public sealed class OpenCodeSessionTests : IAsyncLifetime
         var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
         while (!condition() && DateTime.UtcNow < deadline) await Task.Delay(30);
         condition().Should().BeTrue("асинхронное ожидание уложилось в дедлайн");
+    }
+
+    // Блокер C-H6X-2: SSE-подписка /api/event устанавливается позже 800 мс — POST /prompt
+    // обязан ждать соединения (а не фиксированной паузы), иначе события хода теряются и
+    // первый ход получает ложный Failed по лимиту секунд.
+    [Fact]
+    public async Task ПозднееSseПодключение_ПодпискаЖдётсяДоPostPrompt_СобытияНеТеряются()
+    {
+        var (session, server, _, messages) = await CreateSessionAsync();
+        server.EventDelay = TimeSpan.FromMilliseconds(1200);
+        await session.StartAsync();
+
+        var sw = Stopwatch.StartNew();
+        var send = session.SendMessageAsync("привет");
+        await Task.Delay(300);
+        server.Prompts.IsEmpty.Should().BeTrue(
+            "POST /prompt не уходит, пока SSE-подписка /api/event не установлена");
+        await server.WaitForPromptAsync(1, 5000);
+        sw.Elapsed.Should().BeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(1000),
+            "вызов дождался позднего подключения SSE, а не фиксированной паузы 800 мс");
+
+        var sid = server.LastCreatedSessionId;
+        server.Emit(OpenCodeContract.EvExecutionStarted,
+            Envelope(sid, OpenCodeContract.EvExecutionStarted, new { sessionID = sid }, seq: 1));
+        server.Emit(OpenCodeContract.EvTextDelta,
+            Envelope(sid, OpenCodeContract.EvTextDelta, new { sessionID = sid, delta = "Поздний ответ" }, seq: 2));
+        server.Emit(OpenCodeContract.EvExecutionSucceeded,
+            Envelope(sid, OpenCodeContract.EvExecutionSucceeded, new { sessionID = sid }, seq: 3));
+
+        await send.WaitAsync(TimeSpan.FromSeconds(10));
+        messages.OfType<TextDeltaMessage>().Should().ContainSingle(m => m.Text == "Поздний ответ",
+            "события хода после поздней подписки не потеряны");
+        messages.OfType<ResultMessage>().Single().Subtype.Should().Be("success");
+        messages.OfType<ErrorMessage>().Should().BeEmpty("ложного Failed из-за гонки SSE нет");
+        await session.DisposeAsync();
     }
 
     // c2: полный ход — дельты одного блока не дублируются, карточка инструмента одна (с именем

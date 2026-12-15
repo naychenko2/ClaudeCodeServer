@@ -6,6 +6,10 @@
   "containsSecrets": false,
   "deterministic": true,
   "entries": [
-    { "path": "mcp/servers.json", "template": "mcp-servers" }
+    {
+      "path": "mcp/servers.json",
+      "template": "mcp-servers",
+      "content": "{\n  \"servers\": [\n    {\n      \"name\": \"notes\",\n      \"tools\": [\n        \"notes_search\",\n        \"notes_get\"\n      ]\n    },\n    {\n      \"name\": \"tasks\",\n      \"tools\": [\n        \"tasks_list\",\n        \"tasks_create\"\n      ]\n    },\n    {\n      \"name\": \"knowledge\",\n      \"tools\": [\n        \"search_knowledge\"\n      ]\n    },\n    {\n      \"name\": \"files\",\n      \"tools\": [\n        \"files_read\"\n      ]\n    },\n    {\n      \"name\": \"clock\",\n      \"tools\": [\n        \"now\"\n      ]\n    },\n    {\n      \"name\": \"echo\",\n      \"tools\": [\n        \"echo\"\n      ]\n    }\n  ]\n}"
+    }
   ]
 }

@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ClaudeHomeServer.Services;
 using FluentAssertions;
 using Xunit;
 
@@ -262,6 +263,8 @@ public sealed class HarnessRunDriverTests
                 .Should().NotContain("requests", "requests — наблюдённая метрика");
             row["unknown"]!.AsArray().Select(u => u!.GetValue<string>())
                 .Should().NotContain("retries", "retries — наблюдённый ноль легален");
+            row["metrics"]!.AsObject()["requests"]!.GetValue<int>().Should().Be(1,
+                "requests — наблюдённый запрос журнала шлюза, а не константа");
         }
 
         // Серии различимы и в строках, и в сводке: пять меток по 40 строк каждая.
@@ -606,6 +609,8 @@ public sealed class HarnessRunDriverTests
         var rejected = await surface.RunCaseAsync(c, seed, "qwen-code/tools.eager", "cold", RunVersion);
 
         rejected.Verdict.Should().Be(HarnessRunVerdict.Rejected);
+        rejected.Isolation.Should().BeNull(
+            "отклонённый изоляцией прогон не исполнялся — изоляция не «applied»");
         var json = HarnessRunMeasureContract.ToJson(rejected, new JsonObject
         {
             ["turns"] = 6, ["inputTokens"] = 60000, ["outputTokens"] = 2000,
@@ -1039,7 +1044,9 @@ public sealed class HarnessRunDriverTests
             Isolation: null,
             "repo-base", 6001, "digest-sample",
             HarnessRunVerdict.Success, true,
-            MetricsJson(), UnknownList());
+            MetricsJson(), UnknownList(),
+            // Сеть строки-образца не измерялась — null + unknown, а не «0 внешних».
+            HarnessRunNetwork.NoTrace("qwen", null));
 
     private static JsonObject MetricsJson() => new()
     {
@@ -1054,7 +1061,357 @@ public sealed class HarnessRunDriverTests
         ["cacheReadShare", "inputTokens", "outputTokens", "compactionErrors",
          "costUsd", "kvPeak", "toolSuccessRate"];
 
+    // ─── H6L: интерфейс поверхности и живой стенд ───────────────────────────────────────
 
+    [Fact]
+    public void Драйвер_ПринимаетИнтерфейсПоверхности_БезПриведенийКЗаглушке()
+    {
+        // c1: RunAllAsync принимает IHarnessCcsSurface — проверяем сигнатуру публичного
+        // метода, а не намерение. Затем — структурный сторож: в драйвере не осталось
+        // приведения к конкретной заглушке (иначе живая реализация снова не пролезет).
+        var method = typeof(HarnessRunDriver).GetMethods()
+            .Single(m => m.Name == nameof(HarnessRunDriver.RunAllAsync));
+        var parameters = method.GetParameters();
+        parameters[1].ParameterType.Should().Be(typeof(IHarnessCcsSurface),
+            "второй параметр RunAllAsync — интерфейс поверхности");
 
+        var source = File.ReadAllText(HarnessCaseSet.RepoFile(
+            "backend/ClaudeHomeServer.Mcp.Tests/Services/Harness/HarnessRunDriver.cs"));
+        source.Should().NotContain("(HarnessCcsStubSurface)",
+            "приведение к заглушке в драйвере вернуло бы жёсткую привязку (мутационная цель)");
+        source.Should().NotContain("as HarnessCcsStubSurface",
+            "мягкое приведение — та же жёсткая привязка");
+    }
+
+    [Fact]
+    public async Task ЖиваяПоверхность_КалибровкаИМутация_ДвадцатьИзДвадцати()
+    {
+        var set = HarnessCaseSet.Load();
+        var seeds = HarnessSeedSet.LoadAll();
+        var failures = new List<string>();
+
+        foreach (var c in set.Cases)
+        {
+            var seed = seeds.Seeds.Single(s => s.Name == c.StartSnapshot);
+
+            await using (var surface = new HarnessCcsLiveSurface())
+            {
+                var row = await surface.RunCaseAsync(
+                    c, seed, "qwen-code/tools.eager", "cold", RunVersion);
+                row.Verdict.Should().Be(HarnessRunVerdict.Success,
+                    $"сценарий {c.Id}: калибровка на фактическом состоянии даёт Success");
+                row.Surface.Should().Be(HarnessCcsLiveSurface.SurfaceName);
+                row.Proof.Should().NotBeNull($"сценарий {c.Id}: RouteProof по журналу /gw");
+                HarnessMeasureContract.ValidateRow(
+                        HarnessRunMeasureContract.ToJson(row, LimitsOf(c)))
+                    .Should().BeEmpty($"строка {c.Id} годна единой схемой");
+            }
+
+            await using (var mutated = new HarnessCcsLiveSurface())
+            {
+                mutated.AfterDeploy = root => HarnessStandCases.Mutate(c, root);
+                var row = await mutated.RunCaseAsync(
+                    c, seed, "qwen-code/tools.eager", "cold", RunVersion);
+                if (row.Verdict != HarnessRunVerdict.Failed)
+                    failures.Add($"{c.Id}: {row.Verdict}");
+            }
+        }
+
+        failures.Should().BeEmpty(
+            "мутация снимка (убранная цель сценария) обязана давать Failed — 20 из 20");
+    }
+
+    [Fact]
+    public async Task ЖиваяПоверхность_СерииПерваяИЧетвёртая_ВосемьдесятСтрок()
+    {
+        var set = HarnessCaseSet.Load();
+        var dir = Path.Combine(Path.GetTempPath(), "h6l-live-dry-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var outputPath = Path.Combine(dir, "harness-runs.jsonl");
+
+        var series = new[]
+        {
+            HarnessEngineSeries.ClaudeCode.Label,     // серия 1: эталон
+            HarnessEngineSeries.OpenCodeDirect.Label, // серия 4: opencode-v2/codemode:false
+        };
+
+        await using var surface = new HarnessCcsLiveSurface();
+        var result = await HarnessRunDriver.RunAllAsync(
+            set, surface, outputPath, "h6l-2026-12-14", series: series);
+
+        result.WrittenRows.Should().Be(80, "20 сценариев × 2 серии × 2 режима кэша = 80 строк (c3)");
+        result.Refusals.Should().BeEmpty("пересечений ключей нет: серии различаются в ключе");
+
+        var rows = File.ReadAllLines(outputPath)
+            .Where(l => !string.IsNullOrWhiteSpace(l))
+            .Select(l => (JsonObject)JsonNode.Parse(l)!)
+            .ToList();
+        rows.Should().HaveCount(80);
+        rows.Should().OnlyContain(r =>
+            r["surface"]!.GetValue<string>() == HarnessCcsLiveSurface.SurfaceName,
+            "живой прогон не пишет ни одной строки surface=ccs-stub");
+        rows.Should().OnlyContain(r => r["verdict"]!.GetValue<string>() != "Rejected",
+            "Rejected-строки в файл публикации не пишутся");
+        foreach (var row in rows)
+            HarnessMeasureContract.ValidateRow(row).Should().BeEmpty(
+                "строка живой поверхности {0} годна единой схемой: {{1}}",
+                row["caseId"]?.ToJsonString() ?? "?", string.Join("; ", HarnessMeasureContract.ValidateRow(row)));
+        rows.Select(r => r["series"]!.GetValue<string>()).Distinct()
+            .Should().BeEquivalentTo(series, "ровно две серии: эталон и codemode:false");
+    }
+
+    [Theory]
+    [MemberData(nameof(IsolatedCases))]
+    public async Task ИзолированныйСценарий_ЖиваяПоверхность_ОбходОтклонён(string caseId)
+    {
+        var set = HarnessCaseSet.Load();
+        var seeds = HarnessSeedSet.LoadAll();
+        var c = set.Cases.Single(x => x.Id == caseId);
+        var seed = seeds.Seeds.Single(s => s.Name == c.StartSnapshot);
+
+        // Обход мимо поверхности (прямой путь) отклоняется на любой поверхности — гейт
+        // один и тот же, поэтому сторож заводится и для живой (c3).
+        var direct = await HarnessRunDriver.ExecuteCaseDirectAsync(
+            c, seed, "qwen-code/tools.eager", "cold", RunVersion);
+        direct.Verdict.Should().Be(HarnessRunVerdict.Rejected,
+            $"сценарий {caseId}: прямой путь мимо поверхности CCS отклонён");
+
+        await using var surface = new HarnessCcsLiveSurface();
+        var row = await surface.RunCaseAsync(c, seed, "qwen-code/tools.eager", "cold", RunVersion);
+        row.Verdict.Should().Be(HarnessRunVerdict.Success,
+            $"сценарий {caseId}: через живую поверхность исполняется");
+        surface.IsolationOpens.Should().BeGreaterThan(0,
+            "изоляция открыта поверхностью — единственным входом");
+    }
+
+    [Fact]
+    public void RouteProof_ЖиваяСтрокаСПодменённымМаршрутом_Недействительна()
+    {
+        // c5: снять сверку RouteProof на живой поверхности — красный. Живые строки идут
+        // через тот же HarnessRunLedger.Record, что и строки заглушки; здесь фиксируется,
+        // что подмена модели в доказательстве делает живую строку Invalid, а не Success.
+        var ledger = new HarnessRunLedger();
+        var row = SampleRow() with
+        {
+            Surface = HarnessCcsLiveSurface.SurfaceName,
+            Proof = new HarnessRunProof("qwen", "подменённая-модель", "gateway-journal"),
+            Passed = true,
+            Verdict = HarnessRunVerdict.Success,
+        };
+        ledger.TryReserve(
+            HarnessRunLedger.KeyOf(RunVersion, "qwen-code/tools.eager", "definition", "cold", 1), out _)
+            .Should().BeTrue();
+
+        ledger.Record(row).Should().BeTrue();
+
+        ledger.Get(RunVersion, "qwen-code/tools.eager", "definition", "cold")!
+            .Verdict.Should().Be(HarnessRunVerdict.Invalid,
+                "несовпавший RouteProof на живой поверхности — недействительный прогон");
+    }
+
+    private static JsonObject LimitsOf(HarnessCase c) => new()
+    {
+        ["turns"] = c.Limit.Turns,
+        ["inputTokens"] = c.Limit.InputTokens,
+        ["outputTokens"] = c.Limit.OutputTokens,
+        ["toolCalls"] = c.Limit.ToolCalls,
+        ["seconds"] = c.Limit.Seconds,
+    };
+
+    // ─── D14-H6L: журнал MCP живой строки, честный requests, публикация только валидных ──
+
+    [Theory]
+    [InlineData("note-search")]
+    [InlineData("task-create")]
+    [InlineData("knowledge-search")]
+    [InlineData("tool-error")]
+    public async Task ЖиваяПоверхность_ЖурналMCP_СчитаетВызовыИУспехСогласноЗаглушке(string caseId)
+    {
+        var set = HarnessCaseSet.Load();
+        var seeds = HarnessSeedSet.LoadAll();
+        var c = set.Cases.Single(x => x.Id == caseId);
+        var seed = seeds.Seeds.Single(s => s.Name == c.StartSnapshot);
+        var expectedRate = caseId == "tool-error" ? 0.0 : 1.0;
+
+        await using var live = new HarnessCcsLiveSurface();
+        var liveRow = await live.RunCaseAsync(c, seed, "qwen-code/tools.eager", "cold", RunVersion);
+
+        await using var stub = new HarnessCcsStubSurface();
+        var stubRow = await stub.RunCaseAsync(c, seed, "qwen-code/tools.eager", "cold", RunVersion);
+
+        liveRow.Verdict.Should().Be(HarnessRunVerdict.Success, $"{caseId}: сценарий прошёл на живой поверхности");
+        liveRow.Metrics["toolCalls"]!.GetValue<int>().Should().Be(1,
+            $"{caseId}: MCP-вызов через /gw записан в журнал прогона живой поверхности");
+        liveRow.Metrics["toolSuccessRate"]!.GetValue<double>().Should().Be(expectedRate,
+            $"{caseId}: доля успеха — из фактического результата вызова (isError — отказ)");
+        liveRow.Unknown.Should().NotContain("toolSuccessRate",
+            $"{caseId}: наблюдённая доля не объявляется недоступной");
+
+        // Те же события у заглушки дают те же счётчики.
+        stubRow.Metrics["toolCalls"]!.GetValue<int>().Should().Be(liveRow.Metrics["toolCalls"]!.GetValue<int>(),
+            $"{caseId}: поверхности согласны в числе MCP-вызовов");
+        stubRow.Metrics["toolSuccessRate"]!.GetValue<double>()
+            .Should().Be(liveRow.Metrics["toolSuccessRate"]!.GetValue<double>(),
+                $"{caseId}: поверхности согласны в доле успеха MCP-вызовов");
+
+        HarnessMeasureContract.ValidateRow(
+                HarnessRunMeasureContract.ToJson(liveRow, LimitsOf(c)))
+            .Should().BeEmpty($"{caseId}: живая строка с журналом MCP годна единой схеме");
+    }
+
+    [Fact]
+    public async Task ЖиваяПоверхность_Requests_НаблюдённыйСчётчикЖурнала()
+    {
+        var set = HarnessCaseSet.Load();
+        var seeds = HarnessSeedSet.LoadAll();
+        var c = set.Cases.Single(x => x.Id == "definition");
+        var seed = seeds.Seeds.Single(s => s.Name == c.StartSnapshot);
+
+        await using var live = new HarnessCcsLiveSurface();
+        var liveRow = await live.RunCaseAsync(c, seed, "qwen-code/tools.eager", "cold", RunVersion);
+        liveRow.Verdict.Should().Be(HarnessRunVerdict.Success);
+        liveRow.Metrics["requests"]!.GetValue<int>().Should().Be(1,
+            "один запрос к модели дошёл до апстрима — наблюдённая единица журнала, а не константа");
+
+        await using var stub = new HarnessCcsStubSurface();
+        var stubRow = await stub.RunCaseAsync(c, seed, "qwen-code/tools.eager", "cold", RunVersion);
+        stubRow.Metrics["requests"]!.GetValue<int>().Should().Be(1,
+            "заглушка пишет то же наблюдённое значение журнала");
+    }
+
+    [Fact]
+    public async Task ЖиваяПоверхность_СбойШлюзаДоАпстрима_RequestsНольИInvalidНеПубликуется()
+    {
+        var set = HarnessCaseSet.Load();
+        var seeds = HarnessSeedSet.LoadAll();
+        var c = set.Cases.Single(x => x.Id == "definition");
+        var seed = seeds.Seeds.Single(s => s.Name == c.StartSnapshot);
+
+        // Шлюз выключен: ответ 404 до upstream — журнал прогона пуст, RouteProof нет.
+        await using var surface = new HarnessCcsLiveSurface(failModelGateway: true);
+        var row = await surface.RunCaseAsync(c, seed, "qwen-code/tools.eager", "cold", RunVersion);
+
+        row.Verdict.Should().Be(HarnessRunVerdict.Invalid,
+            "без RouteProof прогон недействителен");
+        row.Proof.Should().BeNull("шлюз отказал до апстрима — доказательства маршрута нет");
+        row.Metrics["requests"]!.GetValue<int>().Should().Be(0,
+            "журнал прогона пуст — наблюдённый ноль, а не заявленная единица (Math.Max убран)");
+        HarnessRunDriver.ShouldPublish(row).Should().BeFalse(
+            "Invalid без proof не проходит единую схему — в файл публикации не идёт");
+        HarnessMeasureContract.ValidateRow(HarnessRunMeasureContract.ToJson(row, LimitsOf(c)))
+            .Should().NotBeEmpty("строка без proof отвергается единой схемой");
+    }
+
+    [Fact]
+    public async Task ЖиваяПоверхность_СбойШлюза_ПрогонНеПишетНевалидныхСтрок()
+    {
+        var set = HarnessCaseSet.Load();
+        var dir = Path.Combine(Path.GetTempPath(), "h6l-gwfail-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var outputPath = Path.Combine(dir, "harness-runs.jsonl");
+
+        await using var surface = new HarnessCcsLiveSurface(failModelGateway: true);
+        var result = await HarnessRunDriver.RunAllAsync(
+            set, surface, outputPath, "h6l-gwfail-2026-12-14",
+            series: [HarnessEngineSeries.ClaudeCode.Label]);
+
+        result.WrittenRows.Should().Be(0,
+            "ни одна Invalid-строка без proof не попадает в файл публикации");
+        result.Rows.Should().HaveCount(40, "40 прогонов серии исполнены и учтены реестром");
+        result.Rows.Should().OnlyContain(r =>
+            r.Verdict == HarnessRunVerdict.Invalid && r.Proof == null);
+        File.ReadAllLines(outputPath).Where(l => !string.IsNullOrWhiteSpace(l))
+            .Should().BeEmpty("файл публикации пуст — сбойный запуск не публикует невалидных строк");
+    }
+
+    [Theory]
+    [InlineData("delete")]
+    [InlineData("corrupt")]
+    public async Task ЖиваяПоверхность_СбойЧтенияВVerify_ДаётFailedАНеИсключение(string mode)
+    {
+        var set = HarnessCaseSet.Load();
+        var seeds = HarnessSeedSet.LoadAll();
+        var c = set.Cases.Single(x => x.Id == "mcp-select");
+        var seed = seeds.Seeds.Single(s => s.Name == c.StartSnapshot);
+
+        await using var surface = new HarnessCcsLiveSurface();
+        // Проверка mcp-call читает mcp/servers.json напрямую: удалённый/битый файл —
+        // сбой проверки (Failed), а не исключение драйвера.
+        surface.AfterDeploy = root =>
+        {
+            var path = SafePath.Join(root, "mcp/servers.json");
+            if (mode == "delete") File.Delete(path);
+            else File.WriteAllText(path, "{не json");
+        };
+
+        var row = await surface.RunCaseAsync(c, seed, "qwen-code/tools.eager", "cold", RunVersion);
+
+        row.Verdict.Should().Be(HarnessRunVerdict.Failed,
+            "исключение чтения в Verify превращается в провал проверки, а не в краш драйвера");
+        row.Proof.Should().NotBeNull("ход и шлюз прошли — RouteProof есть");
+    }
+
+    [Fact]
+    public async Task ВыборСерий_ПустойНабор_Ошибка()
+    {
+        var set = HarnessCaseSet.Load();
+        var dir = Path.Combine(Path.GetTempPath(), "h6l-empty-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var outputPath = Path.Combine(dir, "harness-runs.jsonl");
+
+        await using var surface = new HarnessCcsStubSurface();
+        var act = () => HarnessRunDriver.RunAllAsync(
+            set, surface, outputPath, RunVersion, series: Array.Empty<string>());
+
+        await act.Should().ThrowAsync<ArgumentException>()
+            .WithMessage("*пустой набор серий*",
+                "пустой выбор серий — ошибка, а не 0-строковый прогон");
+    }
+
+    [Fact]
+    public async Task ЖиваяПоверхность_ИзоляцияИКаталог_УчитываютСерияИРежим()
+    {
+        var set = HarnessCaseSet.Load();
+        var seeds = HarnessSeedSet.LoadAll();
+        var c = set.Cases.Single(x => x.Id == "note-update");
+        var seed = seeds.Seeds.Single(s => s.Name == c.StartSnapshot);
+
+        await using var surface = new HarnessCcsLiveSurface();
+        var roots = new List<string>();
+        surface.AfterDeploy = roots.Add;
+
+        (await surface.RunCaseAsync(c, seed, "qwen-code/tools.eager", "cold", RunVersion))
+            .Verdict.Should().Be(HarnessRunVerdict.Success);
+        (await surface.RunCaseAsync(c, seed, "qwen-code/tools.eager", "warm", RunVersion))
+            .Verdict.Should().Be(HarnessRunVerdict.Success);
+        (await surface.RunCaseAsync(c, seed, "qwen-code/tools.toolSearch", "cold", RunVersion))
+            .Verdict.Should().Be(HarnessRunVerdict.Success);
+
+        surface.IsolationOpens.Should().Be(3,
+            "ключ изоляции — версия × серия × сценарий × режим кэша × попытка: три разных ключа — три открытия");
+        roots.Should().HaveCount(3);
+        roots.Distinct().Should().HaveCount(3,
+            "каталог прогона включает серию и режим кэша — cold и warm не делят файлы");
+        Path.GetFileName(roots[0]).Should().Be("cold");
+        Path.GetFileName(roots[1]).Should().Be("warm");
+    }
+
+    [Fact]
+    public async Task ЖиваяПоверхность_ПовторКлюча_RejectedБезAppliedИзоляции()
+    {
+        var set = HarnessCaseSet.Load();
+        var seeds = HarnessSeedSet.LoadAll();
+        var c = set.Cases.Single(x => x.Id == "note-update");
+        var seed = seeds.Seeds.Single(s => s.Name == c.StartSnapshot);
+
+        await using var surface = new HarnessCcsLiveSurface();
+        var first = await surface.RunCaseAsync(c, seed, "qwen-code/tools.eager", "cold", RunVersion);
+        var repeat = await surface.RunCaseAsync(c, seed, "qwen-code/tools.eager", "cold", RunVersion);
+
+        first.Verdict.Should().Be(HarnessRunVerdict.Success);
+        first.Isolation.Should().Be("applied");
+        repeat.Verdict.Should().Be(HarnessRunVerdict.Rejected);
+        repeat.Isolation.Should().BeNull("отклонённый прогон не исполнялся — изоляция не «applied»");
+    }
 
 }

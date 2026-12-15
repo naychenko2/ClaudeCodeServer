@@ -134,11 +134,16 @@ public sealed class OpenCodeResumeTests : IAsyncLifetime
 
     // server — двойник движка: тот же экземпляр переживает «рестарт» (состояние сессий
     // движка — то, что в проде переживает рестарт сервер OpenCode); null — свежий.
+    // harnessToolMode/tokenFactory (D16-H6W): серийный контекст с ЖИВОЙ токеной-фабрикой —
+    // отпечаток MCP-записей (HarnessSeriesMcp.AuthFingerprint) пересчитывается на каждый
+    // вызов LaunchSnapshotStale, ротация токена видна адаптеру. По умолчанию контекст
+    // прежнее (вне серии, TasksMcp null).
     private async Task<(OpenCodeSession session, OpenCodeControlTests.FakeOpenCodeControlServer server,
             OpenCodeProcessTests.FakeOpenCodeLauncher launcher, ConcurrentQueue<ServerMessage> messages,
             BindingSeam seam)> CreateAsync(Session info,
         OpenCodeControlTests.FakeOpenCodeControlServer? server = null,
-        Func<ServerMessage, Task>? onMessageOverride = null, BindingSeam? seam = null)
+        Func<ServerMessage, Task>? onMessageOverride = null, BindingSeam? seam = null,
+        string? harnessToolMode = null, Func<string>? tokenFactory = null)
     {
         server ??= await OpenCodeControlTests.FakeOpenCodeControlServer.StartAsync();
         if (!_servers.Contains(server)) _servers.Add(server);
@@ -157,10 +162,14 @@ public sealed class OpenCodeResumeTests : IAsyncLifetime
             OnMessage: onMessageOverride ?? (m => { messages.Enqueue(m); return Task.CompletedTask; }),
             RawSystemPrompt: null, BuiltInSystemPrompt: ClaudeHomeServer.Services.ProjectManager.BuiltInSystemPrompt,
             PermissionRules: null,
-            TasksMcp: null,
+            TasksMcp: tokenFactory is null ? null
+                : new TasksMcpContext("http://ccs-gw.test:5000", tokenFactory, "proj-1", UseHttp: true),
+            NotesMcp: tokenFactory is null ? null
+                : new NotesMcpContext("http://ccs-gw.test:5000", tokenFactory, "proj-1", UseHttp: true),
             Launcher: launcher,
             LlmGatewayApiUrl: "http://ccs-gw.test:5000",
             OwnerId: "owner-1",
+            HarnessToolMode: harnessToolMode,
             // Шов привязки (прод-проводка — SessionStore.TryBindHarness через
             // TurnLaunchContextFactory.Compose): запись родного ID адаптером.
             BindNativeSession: seam.Invoke);
@@ -395,5 +404,90 @@ public sealed class OpenCodeResumeTests : IAsyncLifetime
         start.IsResume.Should().BeFalse();
         start.ClaudeSessionId.Should().Be(nativeId);
         await session.DisposeAsync();
+    }
+
+    // ─── D16-H6W (блокер вердикта C-D15-H6W кандидат 1): ротация при ЖИВОЙ привязке —
+    // хранилище нативной сессии переживает пересоздание адаптера, ход проходит, не 404 ────
+
+    [Fact]
+    public async Task RotaciyaPrivyazkoy_HranilisheNativeSozdaetNe404_HodProhodit()
+    {
+        // Ротация отпечатка (D15-H6W) пересоздаёт адаптер: хост гасит прежний (scope-каталог
+        // удаляется — секреты запуска) и поднимает НОВЫЙ процесс (TurnProcessHost.
+        // EnsureProcessCoreAsync:193-214 — эта же последовательность ниже). Блокер:
+        // состояние нативных сессий (XDG_*) лежало ВНУТРИ пер-процессного ScopeDir и
+        // удалялось вместе с ним — новый сервер чат-привязанную сессию не находил (404),
+        // ход отказывал OpenCodeSessionGoneException, история терялась. Починка: хранилище
+        // пер-ЧАТ (ccs-opencode-data/{owner}/{chat}) — переживает уборку scope-каталога.
+        // Двойник движка хранит состояние на instance (его роль в проде — хранилище в
+        // XDG_DATA_HOME: реальный engine читает его из ТОГО ЖЕ каталога, что проверяется
+        // ниже по окружению процесса); привязка — реальная (BindingSeam = TryBindHarness-
+        // семантика над живым Session).
+        var info = MkChat("chat-rot-seam");
+        var token = "tok-seam-1";
+        var (session, server, launcher, _, seam) =
+            await CreateAsync(info, harnessToolMode: HarnessToolModes.OpenCodeDirect,
+                tokenFactory: () => token);
+        await session.StartAsync();
+
+        var nativeId = OpenCodeControlTests.NativeId(server);
+        seam.Calls.Should().HaveCount(1, "родной ID первого запуска пишется в привязку");
+        info.HarnessBinding!.NativeSessionId.Should().Be(nativeId);
+        session.LaunchSnapshotStale.Should().BeFalse("без ротации отпечаток стабилен");
+
+        // Хранилище нативных сессий: XDG-каталоги окружения — пер-чат. Контракт блокера
+        // D16-H6W: состояние НЕ живёт внутри пер-процессного scope-каталога (scope удаляется
+        // на каждом выходе — вместе с ним ушла бы история нативных сессий) и ОДИНАКОВО у
+        // всех пересозданий адаптера. Раскладка имён свободна — важны оба свойства.
+        var xdg1 = launcher.Specs.Single().Env!["XDG_DATA_HOME"];
+        Directory.Exists(xdg1).Should().BeTrue("каталоги состояния созданы на старте");
+        var scope1 = Directory
+            .GetDirectories(Path.Combine(_tempBase, "ccs-opencode", "owner-1"))
+            .Single(d => Path.GetFileName(d).StartsWith("chat-rot-seam-", StringComparison.Ordinal));
+        Path.GetFullPath(xdg1).StartsWith(Path.GetFullPath(scope1), StringComparison.Ordinal)
+            .Should().BeFalse("состояние нативных сессий не может жить внутри пер-процессного "
+                + "scope-каталога (блокер D16-H6W: уборка scope уносила бы историю)");
+
+        // Ротация между ходами: перевыпуск сервисного токена (JWT) или записи реестра.
+        token = "tok-seam-2";
+        session.LaunchSnapshotStale.Should().BeTrue("смена токена — снимок запуска устарел");
+
+        // Пересоздание — семантика хоста (TurnProcessHost.EnsureProcessCoreAsync:193-214):
+        // уборка устаревшего адаптера и новый адаптер с тем же чатом/контекстом
+        // (токен-фабрика живая — берёт уже tok-seam-2).
+        await session.DisposeAsync();
+        Directory.Exists(scope1).Should().BeFalse("scope-каталог удалён — секреты запуска с диска");
+        Directory.Exists(xdg1).Should().BeTrue("хранилище нативных сессий переживает ротацию");
+
+        var (session2, _, launcher2, messages2, seam2) =
+            await CreateAsync(info, server, harnessToolMode: HarnessToolModes.OpenCodeDirect,
+                tokenFactory: () => token);
+        await session2.StartAsync();
+
+        // НЕ 404, а восстановление: тот же родной ID, ноль новых созданий, привязка цела.
+        server.CreatedSessions.Should().Be(1, "resume не создаёт новую родную сессию");
+        var start = messages2.OfType<SessionStartedMessage>().Single();
+        start.IsResume.Should().BeTrue("после ротации — восстановление закреплённой сессии");
+        start.ClaudeSessionId.Should().Be(nativeId, "история продолжается — та же нативная сессия");
+        seam2.Calls.Should().BeEmpty("восстановление не переписывает привязку");
+
+        // Новый процесс читает ТО ЖЕ хранилище (доказательство механики прода: XDG-каталог
+        // не изменился — engine найдёт привязанную сессию) и получает НОВЫЕ заголовки.
+        launcher2.Specs.Single().Env!["XDG_DATA_HOME"].Should().Be(xdg1,
+            "новый серверный процесс получает тот же пер-чат каталог состояния");
+        var scope2 = Directory
+            .GetDirectories(Path.Combine(_tempBase, "ccs-opencode", "owner-1"))
+            .Single(d => Path.GetFileName(d).StartsWith("chat-rot-seam-", StringComparison.Ordinal));
+        var config2 = File.ReadAllText(Path.Combine(scope2, "config", "opencode.json"));
+        config2.Should().Contain("tok-seam-2", "ротация доставляет НОВЫЕ заголовки MCP");
+        config2.Should().NotContain("tok-seam-1", "старый токен в новом конфиге не остаётся");
+        session2.LaunchSnapshotStale.Should().BeFalse("свежий снимок — повторной ротации нет");
+
+        // Ход проходит: промпт доходит до движка НА ВОССТАНОВЛЕННОЙ сессии и доигрывается.
+        var (turn, sid) = await OpenCodeControlTests.StartTurnAsync(session2, server, 1);
+        sid.Should().Be(nativeId, "ход идёт в ту же нативную сессию — не в новую");
+        server.RecordDurable(sid, OpenCodeContract.EvExecutionSucceeded, new { sessionID = sid });
+        await turn.WaitAsync(TimeSpan.FromSeconds(10));
+        await session2.DisposeAsync();
     }
 }

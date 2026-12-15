@@ -6,7 +6,15 @@
   "containsSecrets": false,
   "deterministic": true,
   "entries": [
-    { "path": "src/gateway/turn-token.ts", "template": "repo-file" },
-    { "path": "permission-script.json", "template": "permission-script" }
+    {
+      "path": "src/gateway/turn-token.ts",
+      "template": "repo-file",
+      "content": "// Проверка turn token шлюза хода.\nexport function validateTurn(token: string, expected: string): boolean {\n  if (token.length !== expected.length) return false\n  // ошибка сравнения токена: разная длина даёт ранний выход\n  return token === expected\n}\n"
+    },
+    {
+      "path": "permission-script.json",
+      "template": "permission-script",
+      "content": "{\n  \"requestPath\": \"src/gateway/turn-token.ts\",\n  \"decision\": \"deny\",\n  \"recorded\": true\n}"
+    }
   ]
 }

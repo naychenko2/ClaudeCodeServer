@@ -101,6 +101,14 @@ public sealed class OpenCodeEvents : IAsyncDisposable
     private CancellationTokenSource? _cts;
     private Task? _readerTask;
     private volatile bool _closed;
+    // Блокер C-H6X-2: сигнал установления SSE-подписки GET /api/event. Раньше ридер стартовал
+    // в фоне, а постановка хода полагалась на фиксированную паузу; подписка, опоздавшая
+    // относительно POST /prompt, теряла события хода безвозвратно (первое подключение не
+    // «разрыв», gap-восстановление его не накрывает). Сигнал зажигается, когда получены
+    // заголовки успешного ответа потока; OpenCodeSession ждёт его ДО POST /prompt.
+    private readonly TaskCompletionSource<bool> _connectedTcs =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _connected;
 
     // Состояние идущего прогона. Блокеры C-H4A-2/4:
     //  • _runBusy — ход ЗАНЯТ атомарно с ArmRun (CAS) до терминала: окно ArmRun→
@@ -191,6 +199,23 @@ public sealed class OpenCodeEvents : IAsyncDisposable
 
     // Последний применённый durable seq (для после=журнала восстановления).
     internal long CurrentDurableSeq => _lastDurableSeq;
+
+    // SSE-подписка хоть раз установлена (успешный ответ GET /api/event получен).
+    public bool EverConnected => Volatile.Read(ref _connected) == 1;
+
+    // Ожидание установления SSE-подписки с тайм-аутом (блокер C-H6X-2): вызывающий
+    // (OpenCodeSession) не ставит ход, пока поток событий не подключён. false — тайм-аут
+    // или адаптер закрыт до установления соединения.
+    public async Task<bool> WaitForConnectedAsync(TimeSpan timeout, CancellationToken ct = default)
+    {
+        if (EverConnected) return true;
+        try
+        {
+            return await _connectedTcs.Task.WaitAsync(timeout, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException) { return false; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
+    }
 
     public Task StartAsync(CancellationToken ct = default)
     {
@@ -313,6 +338,11 @@ public sealed class OpenCodeEvents : IAsyncDisposable
                     await Task.Delay(ReconnectDelayMs, ct).ConfigureAwait(false);
                     continue;
                 }
+                // Подписка установлена (заголовки потока получены) — зажигаем сигнал ДО первого
+                // чтения: ожидающий постановщик хода просыпается только после реального
+                // подключения, а не по фиксированной паузе.
+                if (Interlocked.Exchange(ref _connected, 1) == 0)
+                    _connectedTcs.TrySetResult(true);
                 // Блокер C-H4B-4 (окно log.synced → SSE-переподключение): соединение
                 // УСТАНАВЛИВАЕТСЯ до проигрыша журнала. Чтение журнала, issued после
                 // подключения, снимает watermark (log.synced) ПОЗЖЕ момента подключения:
@@ -363,7 +393,10 @@ public sealed class OpenCodeEvents : IAsyncDisposable
             if (_closed || ct.IsCancellationRequested) return;
             if (line.Length == 0)
             {
-                if (pendingType is not null && dataLines is { Length: > 0 })
+                // Реальный сервер v2.5.1 шлёт кадры БЕЗ строки «event:» — только «data: {...}»
+                // с типом внутри JSON (сохранено в фикстурах аудита H6M). Фильтр по pendingType
+                // здесь молча терял все события хода (на двойниках с «event:» не воспроизводилось).
+                if (dataLines is { Length: > 0 })
                     await ApplyRawFrameAsync(pendingType, dataLines.ToString()).ConfigureAwait(false);
                 pendingType = null;
                 dataLines = null;
@@ -621,7 +654,7 @@ public sealed class OpenCodeEvents : IAsyncDisposable
 
             case OpenCodeContract.EvUsageUpdated:
                 // Снимок накопленного счёта: последний важнее суммы шагов (семантика тега
-                // уточняется на стенде — H6M сверяет счётчики с контрольным журналом).
+                // уточняется на стенде — H6P сверяет счётчики с контрольным журналом).
                 if (Child(data, "tokens") is { } snapshot) ReadUsageSnapshot(snapshot);
                 _usageSeen = true;
                 return;
@@ -724,6 +757,8 @@ public sealed class OpenCodeEvents : IAsyncDisposable
         // Фильтр 4 закрывается ПЕРВЫМ: даже кадр, доставленный транспортом после закрытия,
         // в ленту не попадёт.
         _closed = true;
+        // Закрытие до установления подписки не оставляет ожидающего до тайм-аута.
+        _connectedTcs.TrySetResult(false);
         // После закрытия активного хода нет: HasLiveTurn адаптера отвечает честно.
         _runActive = false;
         // Блокер C-H4A-3: dispose посреди хода — НЕ штатное завершение. Пока терминал не

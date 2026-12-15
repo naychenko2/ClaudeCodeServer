@@ -141,7 +141,13 @@ describe('FillBar секции оплаты — общий тон и подпи�
   it('остаток исчерпан — подпись «Лимит исчерпан» и чернильная заливка', () => {
     const h = html(spec({ plan: plan({ usageLimit: 50, remaining: 0, remainingSource: 'manual' }) }));
     expect(h).toContain(EXHAUSTED_LABEL);
-    expect(h).toContain('var(--c-exhausted)');
+    // Заливка, а не только подпись: внутренний span прогрессбара (width 100%)
+    // закрашен чернильным тоном
+    expect(h).toContain('width:100%;height:100%;background:var(--c-exhausted)');
+    // Инвариант: исчерпанная полоса не красная. В мутации barTone(clamped) без флага
+    // (ProviderPaymentSection.tsx:97) заливка становится var(--c-danger) → этот
+    // тест краснеет. dangerText сюда не попадает: у него токен --c-danger-text
+    expect(h).not.toContain('var(--c-danger)');
   });
 
   it('почти исчерпан (99.8%) — подписи нет: округление до 100 не выдаёт исчерпание', () => {

@@ -89,7 +89,7 @@ class СэмплингTests(unittest.TestCase):
 
 class ГибридTests(unittest.TestCase):
     def _doc(self, last_content, output_config=True):
-        doc = {"model": "m", "messages": [{"role": "user", "content": "задача"},
+        doc = {"model": "m", "max_tokens": 20000, "messages": [{"role": "user", "content": "задача"},
                                           {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {}}]},
                                           {"role": "user", "content": last_content}]}
         if output_config:
@@ -133,6 +133,7 @@ class ГибридTests(unittest.TestCase):
             self.assertNotIn("output_config", doc)
             self.assertEqual(doc["presence_penalty"], 1.5)
             self.assertNotIn("thinking_token_budget", doc)
+            self.assertNotIn("thinking", doc)
 
     def test_hybrid_шаг_планирования_оставляет_размышления_с_бюджетом(self):
         with unittest.mock.patch.object(proxy, "THINKING_MODE", "hybrid"), \
@@ -141,19 +142,55 @@ class ГибридTests(unittest.TestCase):
             doc = self._doc([{"type": "text", "text": "вопрос"}])
             self.assertEqual(proxy.apply_thinking_mode(doc), (True, "think"))
             self.assertEqual(doc["output_config"], {"effort": "low"})
-            self.assertEqual(doc["thinking_token_budget"], 1024)
+            self.assertEqual(doc["thinking"], {"type": "enabled", "budget_tokens": 1024})
+            self.assertNotIn("thinking_token_budget", doc)
             self.assertNotIn("presence_penalty", doc)
 
     def test_прежние_режимы_не_изменились(self):
         with unittest.mock.patch.object(proxy, "THINKING_MODE", "off"), unittest.mock.patch.object(proxy, "SAMPLING_FAST", {}):
             doc = self._doc([{"type": "text", "text": "x"}])
             self.assertEqual(proxy.apply_thinking_mode(doc), (True, None)); self.assertNotIn("output_config", doc)
-        with unittest.mock.patch.object(proxy, "THINKING_MODE", "budget"), unittest.mock.patch.object(proxy, "THINKING_BUDGET", 1024):
-            doc = self._doc([{"type": "text", "text": "x"}])
-            self.assertEqual(proxy.apply_thinking_mode(doc), (True, None)); self.assertEqual(doc["thinking_token_budget"], 1024); self.assertIn("output_config", doc)
+            self.assertNotIn("thinking", doc)
         with unittest.mock.patch.object(proxy, "THINKING_MODE", "on"):
             doc = self._doc([{"type": "text", "text": "x"}])
             self.assertEqual(proxy.apply_thinking_mode(doc), (False, None)); self.assertIn("output_config", doc)
+            self.assertNotIn("thinking", doc)
+
+    @unittest.mock.patch.multiple(proxy, THINKING_MODE="budget", THINKING_BUDGET=12000)
+    def test_бюджет_границы_и_выбор_клиента(self):
+        for limit, initial, expected in [
+            (20000, {"type": "adaptive", "display": "omitted"},
+             {"type": "enabled", "budget_tokens": 12000}),
+            (20000, {"type": "enabled", "budget_tokens": 16000}, {"type": "enabled", "budget_tokens": 12000}),
+            (20000, {"type": "enabled", "budget_tokens": 2048}, {"type": "enabled", "budget_tokens": 2048}),
+            (20000, {"type": "disabled"}, {"type": "disabled"}),
+            (20000, {"type": "between_tools"}, {"type": "between_tools"}),
+            (20001, None, {"type": "enabled", "budget_tokens": 12000}),
+            (19999, None, {"type": "enabled", "budget_tokens": 11999}),
+            (12000, None, {"type": "enabled", "budget_tokens": 7200}),
+            (8192, None, {"type": "enabled", "budget_tokens": 4915}),
+            (8192, {"type": "enabled", "budget_tokens": 2048}, {"type": "enabled", "budget_tokens": 2048}),
+            (8192, {"type": "enabled", "budget_tokens": 1023}, {"type": "disabled"}),
+            (1707, None, {"type": "enabled", "budget_tokens": 1024}),
+            (1706, None, {"type": "disabled"}),
+            (1025, None, {"type": "disabled"}),
+            (1024, {"type": "enabled", "budget_tokens": 1024}, {"type": "disabled"}),
+            (1, None, {"type": "disabled"}),
+        ]:
+            with self.subTest(limit=limit, initial=initial):
+                doc = {"max_tokens": limit, "thinking": initial}
+                self.assertEqual(proxy.apply_thinking_mode(doc), (initial != expected, None))
+                self.assertEqual(doc, {"max_tokens": limit, "thinking": expected})
+                self.assertEqual(proxy.apply_thinking_mode(doc), (False, None))
+
+    @unittest.mock.patch.multiple(proxy, THINKING_MODE="budget", THINKING_BUDGET=12000)
+    def test_без_целого_лимита_бюджет_не_применяется(self):
+        for fields in ({}, {"max_tokens": None}, {"max_tokens": True},
+                       {"max_tokens": 8192.0}, {"max_tokens": "8192"}):
+            with self.subTest(fields=fields):
+                doc = dict(fields, thinking={"type": "adaptive", "display": "omitted"})
+                self.assertEqual(proxy.apply_thinking_mode(doc), (False, None))
+                self.assertEqual(doc, dict(fields, thinking={"type": "adaptive", "display": "omitted"}))
 
     def test_подмена_усилия_только_при_размышлениях(self):
         with unittest.mock.patch.object(proxy, "THINKING_MODE", "budget"), unittest.mock.patch.object(proxy, "EFFORT_OVERRIDE", "medium"):
@@ -1394,6 +1431,7 @@ class КомпактСквознойTests(unittest.TestCase):
         msgs.append({"role": "user", "content": proxy.COMPACT_SIGNATURE + " Summarize."})
         return msgs
 
+    @unittest.mock.patch.multiple(proxy, THINKING_MODE="budget", THINKING_BUDGET=12000)
     def test_сжатие_уходит_в_облако(self):
         ответ = self.спросить(self.запрос_сжатия())
         self.assertIn("облако".encode(), ответ)
@@ -1402,6 +1440,8 @@ class КомпактСквознойTests(unittest.TestCase):
         путь, тело, _ = self.Облако.принятые[-1]
         self.assertEqual(путь, "/v1/messages")
         self.assertEqual(json.loads(тело)["model"], proxy.COMPACT_MODEL)
+        self.assertNotIn("thinking", json.loads(тело))
+        self.assertNotIn("thinking_token_budget", json.loads(тело))
 
     def test_обычный_ход_идёт_в_локальный_upstream(self):
         msgs = history(120)
@@ -1410,6 +1450,7 @@ class КомпактСквознойTests(unittest.TestCase):
         self.assertEqual(self.Облако.принятые, [], "обычный ход в облако не ходит вовсе")
         self.assertEqual(proxy.stats["compact_routed"], 0)
 
+    @unittest.mock.patch.multiple(proxy, THINKING_MODE="budget", THINKING_BUDGET=12000)
     def test_облако_упало_сжатие_идёт_локально(self):
         """Fail-closed целиком: клиент получает ответ локальной модели и разницы не видит."""
         self.Облако.статус = 401  # неверный ключ
@@ -1418,6 +1459,9 @@ class КомпактСквознойTests(unittest.TestCase):
         self.assertEqual(proxy.stats["compact_fallback"], 1)
         self.assertEqual(proxy.stats["compact_routed"], 0)
         self.assertTrue(self.Локальный.принятые, "фолбэк обязан дойти до локального upstream")
+        локальное = json.loads(self.Локальный.принятые[-1][1])
+        self.assertEqual(локальное["max_tokens"], 8192)
+        self.assertEqual(локальное["thinking"], {"type": "enabled", "budget_tokens": 4915})
 
     def test_облака_нет_вовсе_сжатие_идёт_локально(self):
         self.облако.shutdown()
@@ -4349,11 +4393,22 @@ class ТрубаНеMessagesTests(unittest.TestCase):
         self.assertEqual(принято, тело, "тело OpenAI-пути не тронуто: ни сэмплинга, ни бюджета, ни переноса system")
         self.assertEqual(ответ, b"data: " + Заглушка.метка + b"\n\n", "ответ отдан как есть")
 
+    @unittest.mock.patch.multiple(proxy, THINKING_BUDGET=12000, EFFORT_OVERRIDE="")
     def test_messages_по_прежнему_правится(self):
-        тело = json.dumps({"model": "qwen3.8-flash-500k", "temperature": 0.2,
+        тело = json.dumps({"model": "qwen4-35b-a3b", "temperature": 0.2, "max_tokens": 20000,
+                           "output_config": {"effort": "xhigh"},
                            "messages": [{"role": "user", "content": "привет"}]}).encode()
-        self.послать("/v1/messages", тело)
+        self.послать("/v1/messages?beta=true", тело)
         _, принято, _ = self.Движок.принятые[-1]
         doc = json.loads(принято)
         self.assertEqual((doc["temperature"], doc["top_p"], doc["top_k"]), (1.0, 0.95, 20))
-        self.assertIn("thinking_token_budget", doc)
+        self.assertNotIn("thinking_token_budget", doc)
+        self.assertEqual(doc["thinking"], {"type": "enabled", "budget_tokens": 12000})
+        self.assertEqual((doc["max_tokens"], doc["output_config"]), (20000, {"effort": "xhigh"}))
+
+    def test_счётчик_без_бюджета_даже_с_max_tokens(self):
+        тело = json.dumps({"max_tokens": 20000, "messages": []}).encode()
+        self.послать("/v1/messages/count_tokens?beta=true", тело)
+        doc = json.loads(self.Движок.принятые[-1][1])
+        self.assertNotIn("thinking_token_budget", doc)
+        self.assertNotIn("thinking", doc)

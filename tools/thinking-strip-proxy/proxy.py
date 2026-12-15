@@ -26,15 +26,15 @@ PORT = int(os.environ.get("LISTEN_PORT", "18021"))
 # Режим размышлений (эксперимент 2026-09-19):
 #   off    — вырезаем output_config: vLLM не включает размышления (серверный дефолт false);
 #   on     — пропускаем output_config: размышления включены, длина не ограничена;
-#   budget — как on, плюс thinking_token_budget=THINKING_BUDGET (нужен патч Anthropic-роутера
-#            vLLM, иначе поле молча игнорируется — см. vllm-patch/).
+#   budget — потолок через thinking.type=enabled и thinking.budget_tokens. Роутер vLLM
+#            читает effort отдельно, а верхнеуровневый thinking_token_budget игнорирует.
 #   hybrid — решение на каждый запрос по телу (thinking_decision): шаг планирования (последнее
 #            сообщение — текст человека, или результат инструмента с is_error) идёт как budget,
 #            продолжение после инструмента — как off плюс SAMPLING_FAST. Повод — замеры
 #            2026-10-08: на шагах после инструмента размышления не улучшают вызовы, а токены
 #            удваивают; без размышлений нужна защита от петли presence_penalty (карточка Qwen).
 THINKING_MODE = os.environ.get("THINKING_MODE", "off")
-THINKING_BUDGET = int(os.environ.get("THINKING_BUDGET", "512"))
+THINKING_BUDGET = int(os.environ.get("THINKING_BUDGET", "1024"))
 STRIP_KEYS = ("output_config",) if THINKING_MODE == "off" else ()
 # Сэмплинг локальной модели (замер 2026-10-08, flashnext-logs/sweep/verb-*): CLI шлёт
 # temperature=1 всегда, а у 27B при 1.0 — 4,7% ответов текстом вместо вызова инструмента и
@@ -1341,12 +1341,39 @@ def thinking_decision(doc):
     return "think"
 
 
-def apply_thinking_mode(doc):
+def apply_thinking_budget(doc):
+    """Ограничить размышления локального /v1/messages, не увеличивая бюджет клиента."""
+    limit = doc.get("max_tokens")
+    thinking = doc.get("thinking")
+    if type(limit) is not int:
+        return False
+    if thinking is not None and (not isinstance(thinking, dict)
+                                 or thinking.get("type") not in ("adaptive", "enabled")):
+        return False  # В частности, не включать размышления при disabled и between_tools.
+    # Оставляем не менее 40% на ответ, в том числе на сводку при возврате сжатия на локаль.
+    budget = min(THINKING_BUDGET, limit * 3 // 5)
+    requested = (thinking or {}).get("budget_tokens")
+    if type(requested) is int:
+        budget = min(budget, requested)
+    # При меньшем бюджете vLLM отвергает enabled. Не увеличиваем max_tokens ради него.
+    if budget < 1024:
+        target = {"type": "disabled"}
+    else:
+        target = dict(thinking or {}, type="enabled", budget_tokens=budget)
+        if thinking and thinking["type"] == "adaptive":
+            target.pop("display", None)
+    if thinking == target:
+        return False
+    doc["thinking"] = target
+    return True
+
+
+def apply_thinking_mode(doc, *, generation=True):
     """Применяет THINKING_MODE к телу: (изменилось ли тело, решение гибрида или None).
 
     off — вырезать output_config (серверный дефолт без размышлений) и добавить SAMPLING_FAST;
-    budget — добавить thinking_token_budget; on — ничего; hybrid — budget или off по
-    thinking_decision. Ровно то же, что раньше делали STRIP_KEYS и ветка budget в обработчике.
+    budget — ограничить thinking.budget_tokens только при генерации; on — ничего;
+    hybrid — budget или off по thinking_decision.
     """
     mode, decision = THINKING_MODE, None
     if mode == "hybrid":
@@ -1359,9 +1386,8 @@ def apply_thinking_mode(doc):
             changed = True
         if SAMPLING_FAST and apply_sampling(doc, SAMPLING_FAST):
             changed = True
-    elif mode == "budget" and "thinking_token_budget" not in doc:
-        doc["thinking_token_budget"] = THINKING_BUDGET
-        changed = True
+    elif mode == "budget" and generation:
+        changed = apply_thinking_budget(doc)
     if mode != "off" and EFFORT_OVERRIDE and isinstance(doc.get("output_config"), dict) \
             and doc["output_config"].get("effort") != EFFORT_OVERRIDE:
         doc["output_config"]["effort"] = EFFORT_OVERRIDE
@@ -2709,7 +2735,8 @@ class Handler(BaseHTTPRequestHandler):
         # Все правки тела и ответа написаны под Anthropic Messages, который шлёт CLI. Прочие пути
         # (OpenAI /v1/chat/completions внешнего фасада /ext/llm и т. п.) идут трубой, байт в байт:
         # там другой формат — system там штатная роль, usage другой формы.
-        путь_messages = self.path.split("?")[0].startswith("/v1/messages")
+        путь = self.path.split("?")[0]
+        путь_messages = путь.startswith("/v1/messages")
         if body and self.command == "POST" and путь_messages:
             try:
                 doc = json.loads(body)
@@ -2758,7 +2785,7 @@ class Handler(BaseHTTPRequestHandler):
                                       file=sys.stderr, flush=True)
                     if apply_sampling(doc):
                         stripped = True
-                    изменено, решение = apply_thinking_mode(doc)
+                    изменено, решение = apply_thinking_mode(doc, generation=путь == "/v1/messages")
                     if изменено:
                         stripped = True
                     if решение is not None:

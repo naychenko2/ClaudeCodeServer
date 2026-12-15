@@ -10,6 +10,12 @@ export const START_PHASE_LABEL: Record<StartPhase, string> = {
   waiting: 'Жду ответ модели…',
 };
 
+// Порядок фаз в стеке подписей. Все четыре подписи всегда в разметке (в одной ячейке
+// grid) — ячейка равна самой высокой подписи, и высота строки НЕ меняется при смене
+// фазы (дефект b1b799f7: длинная queued-подпись на узкой ленте переносилась на две
+// строки, остальные — на одну, и лента дёргалась на каждом переходе фазы).
+const PHASES: StartPhase[] = ['queued', 'context', 'launching', 'waiting'];
+
 // Строка статуса старта хода: дышащая точка и подпись фазы, без таймера (секунды ожидание
 // не сократят, а нервничать заставят). Текст переносится — на 360 px не выходит за ленту.
 // Типографика — по строке «Размышление» (case 'thinking' в ChatItemView): 11 px, FONT.sans,
@@ -38,7 +44,18 @@ export function TurnStartStatus({ phase, retired }: { phase: StartPhase; retired
       }}>
         <LiveDot color={C.textMuted} label={label} />
       </span>
-      <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{label}</span>
+      {/* Стек подписей — все фазы в одной ячейке grid: высота ячейки равна
+          высоте САМОЙ высокой подписи при текущей ширине, поэтому смена фазы (queued →
+          context → launching → waiting) не меняет ни высоту, ни раскладку строки.
+          Скрытые подписи невидимы и скринридеру (visibility:hidden), видимая — текущая. */}
+      <span style={{ display: 'grid', minWidth: 0, overflowWrap: 'anywhere' }}>
+        {PHASES.map(p => (
+          <span key={p} data-phase-label={p} aria-hidden={p !== phase ? true : undefined} style={{
+            gridArea: '1 / 1',
+            visibility: p === phase ? 'visible' : 'hidden',
+          }}>{START_PHASE_LABEL[p]}</span>
+        ))}
+      </span>
     </div>
   );
 }

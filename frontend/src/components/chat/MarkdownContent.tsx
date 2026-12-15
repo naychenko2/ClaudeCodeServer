@@ -1,4 +1,4 @@
-import { useState, useEffect, useContext, useMemo, memo, type CSSProperties, type ReactNode } from 'react';
+import { useState, useEffect, useContext, useMemo, useRef, memo, type CSSProperties, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
@@ -14,7 +14,7 @@ import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { ImageLightbox } from '../ui/ImageLightbox';
 import { relPathTree } from '../../lib/paths';
 import {
-  useProjectFileIndex, lookupProjectFile, locateFile, FILE_LIKE_MENTION,
+  useProjectFileIndex, lookupProjectFile, locateFile, peekLocatedFile, FILE_LIKE_MENTION,
   type LocatedFile, type ProjectFileIndex,
 } from '../../lib/projectFileIndex';
 import { withImageLimit } from '../../lib/concurrency';
@@ -202,12 +202,20 @@ export function FileLink({ path, onOpen, mono, title, children }: {
       title={title ?? `Открыть ${path}`}
       style={{
         ...(mono ? INLINE_CODE : null),
-        display: 'inline-flex', alignItems: 'center', gap: SP.xxs,
+        // display:inline — фикс дефекта b1b799f7 (c2): padding INLINE_CODE, как у фолбэка
+        // <code>, остаётся вне строкового бокса, и высота строки/блока не меняется при
+        // разрешении ленивой ссылки. С inline-flex тот же padding входил в строчный бокс:
+        // +1.84 px (1280) и +1.85 px (360) при резолве, соседний контент сдвигался на ~2 px.
+        display: 'inline',
         color: C.accent, cursor: 'pointer',
         textDecoration: hover ? 'underline' : 'none',
       }}
     >
-      <FileText size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />
+      {/* Иконка — inline-block внутри строкового бокса: vertical-align:middle центрирует её
+          по строке, 14 px иконки помещаются в область контента строки и строку не
+          поднимают; marginRight заменяет старый flex-gap. */}
+      <FileText size={ICON_SIZE.xs} strokeWidth={ICON_STROKE}
+        style={{ display: 'inline-block', verticalAlign: 'middle', marginRight: SP.xxs }} />
       {children}
     </span>
   );
@@ -226,7 +234,13 @@ export function DeferredFileLink({ raw, children, mono }: {
   const project = useContext(ChatProjectContext);
   const onOpenFile = useContext(ChatOpenFileContext);
   const sessionId = useContext(ChatSessionContext);
-  const [hit, setHit] = useState<LocatedFile | null>(null);
+  // Seed из кэша locate при монтировании (дефект b1b799f7): ссылка, чей locate уже
+  // отвечал, сразу рисуется FileLink с иконкой — при перемонтировании реплики
+  // (окно ленты, смена ключей) иконка не пропадает на время повторного запроса.
+  // Кэш протух или пути не было — hit null, как раньше: ссылку дорезолвит эффект
+  // ниже (locateFile отвечает из кэша мгновенно, если запрос ещё свежий).
+  const [hit, setHit] = useState<LocatedFile | null>(() =>
+    project?.id ? peekLocatedFile(project.id, raw, sessionId ?? undefined) : null);
   useEffect(() => {
     if (!project?.id || !onOpenFile) return;
     let cancelled = false;
@@ -445,6 +459,28 @@ export const MarkdownContent = memo(function MarkdownContent({ text, compact = f
   const childFeed = useContext(ChildFeedContext);
   const fileIndex = useProjectFileIndex(project?.id ?? null);
 
+  // Снимок «живых» значений для замыканий карты components (дефект b1b799f7 — мигающая
+  // иконка у ссылок на файлы). Индекс файлов перезагружается раз в TTL (60 с), объект
+  // проекта обновляется во время хода — у fileIndex/project/onOpenFile меняется ССЫЛКА.
+  // Пока они в зависимостях useMemo, карта получала новые ссылки функций code/a, а
+  // react-markdown использует эти ссылки как ТИПЫ элементов: каждое такое обновление
+  // размонтировало бы все поддеревья code/a, DeferredFileLink терял результат locate
+  // и иконка файловой ссылки на кадр пропадала — во время хода повторяясь. Замыкания
+  // читают значения из ref в момент вызова, а карта от ссылок не зависит; подписка
+  // useProjectFileIndex по-прежнему перерисовывает компонент при перезагрузке индекса, и
+  // ссылки дорезолвиваются на этом же проходе — без размонтирования.
+  const live = useRef({ project, treePath, onOpenFile, featureLinks, fileIndex });
+  // Запись в теле рендера намеренная (ревью 9e2b3e41, п.3) — в useEffect/useLayoutEffect
+  // не переносим. Замыкания читают снимок в ТОМ ЖЕ проходе: react-markdown рендерит
+  // поддерево code/a только после возврата MarkdownContent, эффект же срабатывает после
+  // commit'а — снимок отстал бы на проход, а ре-рендер никто не звал бы (запись в ref его
+  // не провоцирует): после TTL-перезагрузки индекса (fileIndex — новый Map из
+  // useSyncExternalStore) ссылки резолвились бы по СТАРОМУ индексу до постороннего
+  // перерендера. Запись безопасна: ref локален компоненту, каждый закоммиченный проход
+  // перезаписывает его до чтения замыканиями; concurrent-отброшенный рендер наружу не
+  // выходит — следующий закоммиченный перезапишет значения (стор перерисовку гарантирует).
+  live.current = { project, treePath, onOpenFile, featureLinks, fileIndex };
+
   const urlTransform = useMemo(() => (url: string, key: string) => {
     // Медиа-домены (fal/glif) src — блокируем: медиа уже показаны в MediaBlock из tool_result
     if (key === 'src' && matchesHosts(url, MEDIA_HOSTS)) return null;
@@ -464,9 +500,13 @@ export const MarkdownContent = memo(function MarkdownContent({ text, compact = f
   }, [project, childFeed]);
 
   const components = useMemo<Components>(() => {
-    // Вне проекта и без обработчика открытия фича молчит — текст как раньше.
-    const mentionOf = (raw?: string | null) =>
-      project && onOpenFile ? resolveFileMention(fileIndex, project, treePath, raw ?? '') : null;
+    // Значения — из live.current в момент рендера элементов, не из замыкания рендера
+    // MarkdownContent: см. снимок выше. Вне проекта и без обработчика открытия фича
+    // молчит — текст как раньше.
+    const mentionOf = (raw?: string | null) => {
+      const { project: p, treePath: tp, fileIndex: fi, onOpenFile: of } = live.current;
+      return p && of ? resolveFileMention(fi, p, tp, raw ?? '') : null;
+    };
     return {
         ...STATIC_COMPONENTS,
         ...(compact ? COMPACT_COMPONENTS : null),
@@ -513,7 +553,7 @@ export const MarkdownContent = memo(function MarkdownContent({ text, compact = f
           const mention = mentionOf(text);
           if (mention) {
             if ('lazy' in mention) return <DeferredFileLink raw={mention.lazy} mono>{children}</DeferredFileLink>;
-            return <FileLink path={mention.path} onOpen={onOpenFile!} mono>{mention.label ?? children}</FileLink>;
+            return <FileLink path={mention.path} onOpen={live.current.onOpenFile!} mono>{mention.label ?? children}</FileLink>;
           }
           return (
             <code style={INLINE_CODE} {...props}>
@@ -530,6 +570,7 @@ export const MarkdownContent = memo(function MarkdownContent({ text, compact = f
           // дерева фичи); относительный путь внутри дерева фичи распознаётся здесь.
           // Цель читается через резолв featureId (W4-5B2), существование тут не проверяется:
           // открытие само покажет «не найдено» — тот же приём, что A1 для абсолютных путей.
+          const featureLinks = live.current.featureLinks;
           if (featureLinks && href) {
             if (href.startsWith('featuredoc:')) {
               const id = decodeURIComponent(href.slice('featuredoc:'.length));
@@ -553,17 +594,20 @@ export const MarkdownContent = memo(function MarkdownContent({ text, compact = f
           const mention = mentionOf(href);
           if (mention) {
             if ('lazy' in mention) return <DeferredFileLink raw={mention.lazy}>{children}</DeferredFileLink>;
-            return <FileLink path={mention.path} onOpen={onOpenFile!}>{children}</FileLink>;
+            return <FileLink path={mention.path} onOpen={live.current.onOpenFile!}>{children}</FileLink>;
           }
           // Внешняя ссылка: сам <a>, перехват клика в панель «Чтение» и кнопка-компаньон
           // живут в ReaderLinkWrap (ADR-006 §2/§5)
           return <ReaderLinkWrap href={href}>{children}</ReaderLinkWrap>;
         },
     };
-    // treePath — в зависимостях: от него зависит короткий label абсолютного пути;
-    // featureLinks — от него зависит распознавание ссылок читалки фичи (W4-LINK-F);
-    // childFeed — от него зависит замена ссылок текстом (детская лента, §8 п.5)
-  }, [project, onOpenFile, fileIndex, treePath, featureLinks, childFeed, compact]);
+    // В зависимостях — только примитивы: childFeed — от него зависит замена ссылок
+    // текстом (детская лента, §8 п.5); compact — плотность абзацев. treePath/onOpenFile/
+    // featureLinks/fileIndex/project читаются из live.current в момент вызова — их
+    // ссылки меняются во время хода (перезагрузка индекса, обновление проекта), и
+    // держание их в зависимостях размонтировало бы поддеревья code/a на каждой такой
+    // перезагрузке (мигающая иконка, дефект b1b799f7).
+  }, [childFeed, compact]);
 
   return (
     <ReactMarkdown remarkPlugins={REMARK_PLUGINS} urlTransform={urlTransform} components={components}>

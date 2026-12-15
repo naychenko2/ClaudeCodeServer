@@ -155,6 +155,17 @@ function flushLocate(batchKey: string) {
     });
 }
 
+// Синхронное чтение кэша locate без сети и без долива в пакет (TTL — тот же, что у
+// locateFile). Нужен DeferredFileLink при монтировании: ссылка, чей locate уже
+// отвечал, сразу получает иконку из кэша — при перемонтировании (окно ленты,
+// перерисовка реплики) иконка не пропадает на время повторного запроса
+// (дефект b1b799f7, мигающая иконка).
+export function peekLocatedFile(projectId: string, path: string, sessionId?: string): LocatedFile | null {
+  const cached = _locateCache.get(locateKey(projectId, path, sessionId));
+  if (cached && Date.now() - cached.at < LOCATE_TTL_MS) return cached.hit;
+  return null;
+}
+
 // Резолв одного «ленивого» пути через пакетный кэш (F2a: индекс → абсолютный → это).
 // Из кэша отвечает сразу; иначе путь доливается в пакет и уходит после дебаунса —
 // или сразу, если пакет набрал 50. Ответ — найденная запись или null.

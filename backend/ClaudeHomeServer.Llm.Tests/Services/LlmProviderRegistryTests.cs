@@ -2325,6 +2325,11 @@ public class LlmProviderRegistryTests
     [Fact]
     public void ХостСид_SettingsJsonЗаменяетсяЦеликомНеУсечениемНаМесте()
     {
+        // File.SetUnixFileMode на Windows бросает PlatformNotSupportedException, а сама
+        // семантика «0400-файл выживает при rename» — Unix-специфична (ревью a3ba63f7,
+        // п. 2): на Windows тест пропускается ранним выходом.
+        if (OperatingSystem.IsWindows()) return;
+
         var userDir = CreateHostSeedLayout(out var tmp);
         try
         {
@@ -2349,6 +2354,48 @@ public class LlmProviderRegistryTests
             File.ReadAllText(settingsPath).Should().NotBe(original)
                 .And.Contain("enabledPlugins");
             Directory.GetFiles(userDir, "*.tmp").Should().BeEmpty();
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ХостСид_SettingsJsonСимлинкомОстаётсяСсылкойЦельПолучаетПлагины()
+    {
+        // Создание симлинков на Windows требует повышенных прав (админ или режим
+        // разработчика): сценарий Unix-специфичен, гвард тот же, что у теста 0400
+        if (OperatingSystem.IsWindows()) return;
+
+        var userDir = CreateHostSeedLayout(out var tmp);
+        try
+        {
+            const string original = """{"model":"opus"}""";
+            var settingsPath = Path.Combine(userDir, "settings.json");
+            var realPath = Path.Combine(tmp, "settings-real.json");
+            File.WriteAllText(realPath, original);
+            File.CreateSymbolicLink(settingsPath, realPath);
+            Directory.CreateDirectory(Path.Combine(userDir, "plugins"));
+            File.WriteAllText(Path.Combine(userDir, "plugins", "installed_plugins.json"),
+                """{"plugins":{"oh-my-claudecode@local":{"scope":"user"}}}""");
+
+            CreateHostSeedRegistry(userDir, Path.Combine(tmp, "defaults")).SeedHostClaudeDir();
+
+            // Ссылка выжила: rename ПОВЕРХ пути заменил бы симлинк обычным файлом
+            // (ревью a3ba63f7, п. 1) — settings.json по-прежнему указывает на цель
+            var link = File.ResolveLinkTarget(settingsPath, returnFinalTarget: false);
+            link.Should().NotBeNull("после сида settings.json обязан остаться симлинком");
+            link!.FullName.Should().Be(realPath);
+
+            // Реальная цель получила enabledPlugins; прочие ключи владельца целы
+            var settings = JsonNode.Parse(File.ReadAllText(realPath))!.AsObject();
+            settings["enabledPlugins"]!["oh-my-claudecode@local"]!.GetValue<bool>().Should().BeTrue();
+            settings["model"]!.GetValue<string>().Should().Be("opus");
+
+            // Чтение через ссылку отдаёт новое содержимое; временный файл не оставлен
+            File.ReadAllText(settingsPath).Should().Contain("enabledPlugins");
+            Directory.GetFiles(tmp, "*.tmp").Should().BeEmpty();
         }
         finally
         {

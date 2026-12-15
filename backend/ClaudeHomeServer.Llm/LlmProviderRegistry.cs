@@ -1424,15 +1424,22 @@ public class LlmProviderRegistry
     // в settings.json.bak (только ПЕРЕД ПЕРВОЙ перезаписью — последующие .bak
     // не затирают), затем содержимое пишется в временный файл рядом, и File.Move
     // подменяет целевой файл: rename атомарен в пределах одной файловой системы.
+    //
+    // Если settings.json — симлинк, rename ПОВЕРХ пути заменил бы сам симлинк
+    // обычным файлом и ссылка бы пропала (ревью a3ba63f7, п. 1): цель ссылки
+    // резолвится через ResolveLinkTarget(returnFinalTarget: true), и временный
+    // файл с rename делаются РЯДОМ с реальным файлом — ссылка остаётся ссылкой,
+    // запись атомарна в пределах каталога цели. Обычный файл пишется как прежде.
     private static void WriteSettingsAtomically(string path, string content)
     {
         var backupPath = path + ".bak";
         if (!File.Exists(backupPath) && File.Exists(path))
             File.Copy(path, backupPath);
 
-        var tempPath = path + ".tmp";
+        var targetPath = File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path;
+        var tempPath = targetPath + ".tmp";
         File.WriteAllText(tempPath, content);
-        File.Move(tempPath, path, overwrite: true);
+        File.Move(tempPath, targetPath, overwrite: true);
     }
 
     private static readonly JsonSerializerOptions SettingsJsonOptions = new() { WriteIndented = true };

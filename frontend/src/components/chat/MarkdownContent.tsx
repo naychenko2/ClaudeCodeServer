@@ -202,12 +202,20 @@ export function FileLink({ path, onOpen, mono, title, children }: {
       title={title ?? `Открыть ${path}`}
       style={{
         ...(mono ? INLINE_CODE : null),
-        display: 'inline-flex', alignItems: 'center', gap: SP.xxs,
+        // display:inline — фикс дефекта b1b799f7 (c2): padding INLINE_CODE, как у фолбэка
+        // <code>, остаётся вне строкового бокса, и высота строки/блока не меняется при
+        // разрешении ленивой ссылки. С inline-flex тот же padding входил в строчный бокс:
+        // +1.84 px (1280) и +1.85 px (360) при резолве, соседний контент сдвигался на ~2 px.
+        display: 'inline',
         color: C.accent, cursor: 'pointer',
         textDecoration: hover ? 'underline' : 'none',
       }}
     >
-      <FileText size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />
+      {/* Иконка — inline-block внутри строкового бокса: vertical-align:middle центрирует её
+          по строке, 14 px иконки помещаются в область контента строки и строку не
+          поднимают; marginRight заменяет старый flex-gap. */}
+      <FileText size={ICON_SIZE.xs} strokeWidth={ICON_STROKE}
+        style={{ display: 'inline-block', verticalAlign: 'middle', marginRight: SP.xxs }} />
       {children}
     </span>
   );

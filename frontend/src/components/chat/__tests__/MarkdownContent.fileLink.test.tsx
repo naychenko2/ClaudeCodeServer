@@ -4,8 +4,11 @@
 //    code/a, DeferredFileLink не теряет результат locate, иконка не пропадает;
 // 2) seed из кэша locate (peekLocatedFile): перемонтированная разрешённая ссылка
 //    сразу получает иконку на ПЕРВОМ кадре, без разрыва до ответа сети;
-// 3) высота строки при разрешении не меняется: mono-FileLink несёт ту же типографику,
-//    что и fallback-код (INLINE_CODE), не-mono — не задаёт своих font-size/padding.
+// 3) высота строки при разрешении не меняется: mono-FileLink несёт ту же типографику
+//    И ту же модель строкового бокса, что fallback-код (INLINE_CODE): display:inline —
+//    padding невидим для строкового бокса, иконка inline-block по центру строки и её не
+//    поднимает. Старая геометрия (inline-flex + тот же padding) раздувала строку при
+//    резолве на +1.84 px (b1b799f7, c2). Не-mono — не задаёт своих font-size/padding.
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { act, createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -167,16 +170,69 @@ describe('MarkdownContent: иконка файловой ссылки (b1b799f7,
     expect(html).toContain('title="Открыть docs/new.md"');
   });
 
-  // Мутация: у mono-FileLink убрать INLINE_CODE (свою типографику) — первый кейс
-  // краснеет: высота строки при разрешении lazy-ссылки изменилась бы.
-  it('высота при разрешении не меняется: mono-FileLink = типографика кода-фолбэка', () => {
+  // style="…" ПЕРВОГО элемента разметки (span-ссылка FileLink или code-фолбэк)
+  function styleOfFirst(html: string): string {
+    return /<[a-z]+[^>]*\sstyle="([^"]*)"/.exec(html)?.[1] ?? '';
+  }
+
+  // Раздувает ли style строковый бокс: padding входит в высоту строки только у
+  // атомарного display (inline-flex/inline-block/…), у обычного inline — нет, он лежит
+  // внутри чипа. Это и есть рассогласование двух состояний ленивой ссылки (b1b799f7,
+  // c2): фолбэк <code> (inline) даёт строке типографику INLINE_CODE, а FileLink
+  // (inline-flex) с тем же padding поднимал строку при резолве на +1.84 px.
+  function inflatesLineBox(style: string): boolean {
+    const display = /(?:^|;)display:([^;]+)/.exec(style)?.[1]?.trim() ?? 'inline';
+    const atomic = ['inline-flex', 'inline-block', 'flex', 'block', 'grid', 'inline-grid'].includes(display);
+    if (!atomic) return false;
+    const pad = /(?:^|;)padding:([^;]+)/.exec(style)?.[1]?.trim();
+    if (!pad) return false;
+    const top = pad.trim().split(/\s+/)[0]; // «верх …» или одно значение на все стороны
+    return parseFloat(top) > 0;
+  }
+
+  // Мутации: 1) вернуть mono-FileLink на inline-flex с тем же padding — первый кейс
+  // краснеет (padding снова входит в строчный бокс — строка при резолве выросла бы);
+  // 2) убрать у mono-FileLink INLINE_CODE — краснеет типографика; 3) сделать фолбэк
+  // атомарным — краснеет регресс ниже (строка выросла бы ещё до резолва).
+  it('высота при разрешении не меняется: mono-FileLink = геометрия кода-фолбэка', () => {
     const link = renderToStaticMarkup(
       createElement(FileLink, { path: 'a/b.ts', onOpen: OPEN_FILE, mono: true }, 'a/b.ts'));
     // INLINE_CODE (фолбэк DeferredFileLink, mono): font 0.88em + padding 1px 5px
     expect(link).toContain('font-size:0.88em');
     expect(link).toContain('padding:1px 5px');
-    // Иконка 14px внутри flex-контейнера с центрированием — строку не поднимает
-    expect(link).toContain('align-items:center');
+    // Та же модель строкового бокса, что у фолбэка <code>: обычный inline — padding
+    // невидим для строки; иконка inline-block с центрированием по строке (14 px
+    // помещаются в область контента строки и строку не поднимают)
+    expect(link).toContain('display:inline;');
+    expect(link).toContain('vertical-align:middle');
+  });
+
+  // Регрессия дефекта b1b799f7 (c2): рассогласование геометрии фолбэка и FileLink.
+  // Мутация «вернуть старую геометрию» (FileLink снова inline-flex + padding 1px 5px):
+  // первый ассерт краснеет — атомарный display с вертикальным padding раздувает
+  // строковый бокс, и высота строки при разрешении lazy-ссылки меняется (+1.84 px на
+  // 1280 и +1.85 px на 360 по замерам Веры). Мутация «фолбэк тоже атомарный» — краснеет второй
+  // (строка выросла бы уже до резолва, относительно обычного <code> в той же ленте).
+  // Откат обеих мутаций — зелёный. Живой Δ высоты подтверждает Playwright-замер.
+  it('FileLink и фолбэк-код не раздувают строчный бокс — высота строки при разрешении совпадает', () => {
+    const linkHtml = renderToStaticMarkup(
+      createElement(FileLink, { path: 'a/b.ts', onOpen: OPEN_FILE, mono: true }, 'a/b.ts'));
+    // Холодный кэш locate: SSR-рендер DeferredFileLink (эффекты не выполняются) даёт
+    // фолбэк <code style=INLINE_CODE> — состояние «до ответа locate»
+    const fbHtml = renderToStaticMarkup(
+      createElement(DeferredFileLink, { raw: 'x/y-cold.md', mono: true }, 'x/y-cold.md'));
+    expect(fbHtml, 'фолбэк отрисован не <code> — базовое состояние потеряно').toContain('<code');
+    const linkStyle = styleOfFirst(linkHtml);
+    const fbStyle = styleOfFirst(fbHtml);
+    expect(inflatesLineBox(linkStyle),
+      'FileLink раздувает строчный бокс (атомарный display с вертикальным padding) — ' +
+      'высота строки при резолве lazy-ссылки изменится').toBe(false);
+    expect(inflatesLineBox(fbStyle),
+      'фолбэк раздувает строчный бокс — высота строки изменится ещё до резолва, ' +
+      'относительно обычного кода в ленте').toBe(false);
+    // Типографика чипа при этом одна и та же — INLINE_CODE в обоих состояниях
+    expect(linkStyle).toContain('padding:1px 5px');
+    expect(fbStyle).toContain('padding:1px 5px');
   });
 
   it('не-mono FileLink не задаёт своих font-size/padding — метрики строки наследуются', () => {

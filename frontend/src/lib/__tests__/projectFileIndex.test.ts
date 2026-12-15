@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { api } from '../api';
-import { lookupProjectFile, locateFile, type LocatedFile, type ProjectFileIndex } from '../projectFileIndex';
+import { lookupProjectFile, locateFile, peekLocatedFile, type LocatedFile, type ProjectFileIndex } from '../projectFileIndex';
 
 const ROOT = 'C:\\Sources\\MyProject';
 const INDEX: ProjectFileIndex = new Map([
@@ -194,5 +194,30 @@ describe('locateFile — пакетный кэш', () => {
     const second = await locateFile('proj-pos', 'docs/REAL.md', 'sess-4'); // тот же ключ — из кэша
     expect(second).toEqual(found);
     expect(calls.length).toBe(1);
+  });
+});
+
+// Синхронное чтение кэша (peekLocatedFile, дефект b1b799f7): seed для
+// DeferredFileLink — свежий ответ виден сразу (включая регистр ключа), чужой чат
+// и протухший TTL — null; запрос при этом не ставится.
+describe('peekLocatedFile — синхронное чтение кэша', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('свежий ответ → hit; другой чат и истёкший TTL → null; запрос не ставится', async () => {
+    vi.useFakeTimers();
+    const found: LocatedFile = { path: 'docs/x.md', isAnchor: false };
+    const calls = spyLocate(() => [found]);
+    const p = locateFile('proj-peek', 'docs/x.md', 'sess-peek');
+    vi.advanceTimersByTime(50);
+    await p;
+    expect(peekLocatedFile('proj-peek', 'docs/x.md', 'sess-peek')).toEqual(found);
+    expect(peekLocatedFile('proj-peek', 'docs/X.MD', 'sess-peek')).toEqual(found); // ключ нормализован
+    expect(peekLocatedFile('proj-peek', 'docs/x.md', 'other-sess')).toBeNull();   // другой чат — не виден
+    vi.advanceTimersByTime(60_000); // TTL истёк
+    expect(peekLocatedFile('proj-peek', 'docs/x.md', 'sess-peek')).toBeNull();
+    expect(calls.length, 'peek не должен ставить запрос в сеть').toBe(1);
   });
 });

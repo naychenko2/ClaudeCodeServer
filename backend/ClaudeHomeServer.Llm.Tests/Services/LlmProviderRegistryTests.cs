@@ -2257,6 +2257,36 @@ public class LlmProviderRegistryTests
     }
 
     [Fact]
+    public void ХостСид_СвежийПрофильБезSettingsJson_ПлагиныВключаются()
+    {
+        var userDir = CreateHostSeedLayout(out var tmp);
+        try
+        {
+            // Свежий хостовый профиль: ~/.claude есть, манифест плагинов есть, а
+            // settings.json ещё не создан. Атомарная запись раньше резолвила цель
+            // через ResolveLinkTarget и падала FileNotFoundException на несуществующем
+            // пути — enabledPlugins не сохранялся вовсе (ревью 3587a308, п. 1).
+            Directory.CreateDirectory(Path.Combine(userDir, "plugins"));
+            File.WriteAllText(Path.Combine(userDir, "plugins", "installed_plugins.json"),
+                """{"plugins":{"fresh@local":{"scope":"user"},"another@local":{"scope":"user"}}}""");
+
+            CreateHostSeedRegistry(userDir, Path.Combine(tmp, "defaults")).SeedHostClaudeDir();
+
+            var settingsPath = Path.Combine(userDir, "settings.json");
+            File.Exists(settingsPath).Should().BeTrue();
+            var settings = JsonNode.Parse(File.ReadAllText(settingsPath))!.AsObject();
+            settings["enabledPlugins"]!["fresh@local"]!.GetValue<bool>().Should().BeTrue();
+            settings["enabledPlugins"]!["another@local"]!.GetValue<bool>().Should().BeTrue();
+            // Файл создавался с нуля: бэкап предыдущей версии не нужен
+            File.Exists(settingsPath + ".bak").Should().BeFalse();
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
     public void ХостСид_НечитаемыйSettingsJsonСВисячейЗапятой_ФайлНеИзменяется()
     {
         var userDir = CreateHostSeedLayout(out var tmp);

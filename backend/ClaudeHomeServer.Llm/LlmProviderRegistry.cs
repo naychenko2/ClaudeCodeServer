@@ -1429,14 +1429,20 @@ public class LlmProviderRegistry
     // обычным файлом и ссылка бы пропала (ревью a3ba63f7, п. 1): цель ссылки
     // резолвится через ResolveLinkTarget(returnFinalTarget: true), и временный
     // файл с rename делаются РЯДОМ с реальным файлом — ссылка остаётся ссылкой,
-    // запись атомарна в пределах каталога цели. Обычный файл пишется как прежде.
+    // запись атомарна в пределах каталога цели. Обычный файл пишется как прежде;
+    // если файла ещё нет (свежий профиль), резолвить нечего — пишем прямо по path.
     private static void WriteSettingsAtomically(string path, string content)
     {
         var backupPath = path + ".bak";
         if (!File.Exists(backupPath) && File.Exists(path))
             File.Copy(path, backupPath);
 
-        var targetPath = File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path;
+        // На свежем профиле settings.json ещё нет, а ResolveLinkTarget на несуществующем
+        // пути бросает FileNotFoundException — файл не создавался бы вовсе (ревью 3587a308, п. 1).
+        // Без файла резолвить нечего: пишем прямо по path.
+        var targetPath = File.Exists(path)
+            ? File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path
+            : path;
         var tempPath = targetPath + ".tmp";
         File.WriteAllText(tempPath, content);
         File.Move(tempPath, targetPath, overwrite: true);

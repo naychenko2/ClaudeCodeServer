@@ -1158,4 +1158,161 @@ public class WorkflowTemplateStoreTests : IDisposable
             .BeNullOrEmpty("очистка B — последнее слово, восстановление A после неё не воскресает");
         Directory.GetFiles(_dir, "*.tmp").Should().BeEmpty();
     }
+
+    // ─── Маркер формата словарей вариантов (хвост выпуска №1 финала bef8b898) ───────────
+
+    // Версия формата в файле на диске (не в памяти стора): Commit пишет её при каждой записи.
+    // Опции — как у стора (имя свойства нечувствительно к регистру, enum — строкой), иначе
+    // пресеты с Specialty в файле не десериализуются.
+    private int FileVersion
+    {
+        get
+        {
+            var opts = new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true,
+                Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
+            };
+            return JsonSerializer.Deserialize<WorkflowTemplateFile>(File.ReadAllText(FilePath), opts)!.Version;
+        }
+    }
+
+    // Запись без словаря не поднимает маркер: файл остаётся на v1 — старый бинарник
+    // пишет как прежде (в файле нет защищаемых данных, отказ ему не нужен).
+    [Fact]
+    public void Формат_СохранениеБезСловаря_ВерсияФайлаНеРастёт()
+    {
+        var store = NewStore();
+
+        var saved = store.Save(Custom("без словаря"), WorkflowTemplateScope.Global);
+        store.Save(saved, WorkflowTemplateScope.Global); // повторная запись — правка имени
+
+        FileVersion.Should().Be(WorkflowTemplateStore.FormatVersion);
+    }
+
+    // Сохранение со словарём поднимает файл до VariantFormatVersion ОДИН раз: повторное
+    // сохранение с тем же словарём выше не поднимает (идемпотентность маркера). Файл v2
+    // читается новым кодом, словарь переживает перезапуск стора.
+    [Fact]
+    public void Формат_СохранениеСоСловарём_ПодъёмОдинРазИдемпотентен()
+    {
+        var store = NewStore();
+
+        var v1 = store.Save(OutcomesTemplate(), WorkflowTemplateScope.Global);
+        FileVersion.Should().Be(WorkflowTemplateStore.VariantFormatVersion,
+            "в файле есть словарь вариантов — старый бинарник должен увидеть «формат новее»");
+
+        var again = store.Save(v1, WorkflowTemplateScope.Global); // тот же словарь, правка имени
+        FileVersion.Should().Be(WorkflowTemplateStore.VariantFormatVersion,
+            "повторное сохранение с тем же словарём маркер выше не поднимает");
+
+        NewStore().Get(v1.Id, WorkflowTemplateScope.Global)!.Stages[0]
+            .OnReportPromptsByOutcome!["done"].Should().Be("сдан шаг",
+                "новый код читает файл v2 так же, как v1");
+    }
+
+    // Хвост-минор вердикта: после явной очистки ВСЕХ словарей маркер опускается до v1 —
+    // защищать уже нечего, старому бинарнику можно возвращать запись (комментарий Commit).
+    [Fact]
+    public void Формат_ОчисткаВсеСловари_МаркерОпускаетсяДоV1()
+    {
+        var store = NewStore();
+        var v = store.Save(OutcomesTemplate(), WorkflowTemplateScope.Global);
+        FileVersion.Should().Be(WorkflowTemplateStore.VariantFormatVersion);
+
+        // Явный {} — очистка: тело приоритетно восстановлению, после Normalize пустой словарь
+        // сводится в null — в файле не остаётся ни одного словаря.
+        v.Stages[0].OnReportPromptsByOutcome = new();
+        store.Save(v, WorkflowTemplateScope.Global);
+
+        FileVersion.Should().Be(WorkflowTemplateStore.FormatVersion,
+            "словарей в файле не осталось — запись старому бинарнику возвращена");
+    }
+
+    // Хвост-минор вердикта: подъём маркера работает и из проектной области — HasOutcomeVariants
+    // смотрит и Global, и Projects.
+    [Fact]
+    public void Формат_СловарьВПроектнойОбласти_ПоднимаетМаркер()
+    {
+        var store = NewStore();
+
+        store.Save(OutcomesTemplate(), WorkflowTemplateScope.Project, "p1");
+
+        FileVersion.Should().Be(WorkflowTemplateStore.VariantFormatVersion,
+            "непустой словарь проектной области — файл должен защищаться от старого бинарника");
+    }
+
+    // Файл с версией выше поддерживаемой (v3 при маркере v2): новый код читает на пресетах,
+    // запись отключена (Forbidden) — файл не перезаписывается.
+    [Fact]
+    public void Формат_ВерсияВышеПоддерживаемой_ОтказЗаписиФайлНеТронут()
+    {
+        var file = new WorkflowTemplateFile { Version = WorkflowTemplateStore.VariantFormatVersion + 1 };
+        File.WriteAllText(FilePath, JsonSerializer.Serialize(file));
+        var before = File.ReadAllText(FilePath);
+        var store = NewStore();
+
+        // Чтение не сломано: стор поднят, пресеты кода видны.
+        store.List().Should().HaveCount(WorkflowTemplateStore.BuiltInKeys.Count);
+
+        var ex = Fail(() => store.Save(Custom(), WorkflowTemplateScope.Global));
+
+        ex.Kind.Should().Be(WorkflowTemplateErrorKind.Forbidden);
+        ex.Message.Should().Contain("более новой версией", "отказ понятен: чужой формат новее");
+        File.ReadAllText(FilePath).Should().Be(before, "отказ не перезаписывает файл");
+    }
+
+    // Старый файл (v1, без поля вариантов) новым кодом читается как прежде: копия v1
+    // обновляется до v2, первая запись без словаря оставляет файл на v1.
+    [Fact]
+    public void Формат_СтарыйФайлV1_ЧитаетсяИПишетсяКакРаньше()
+    {
+        WriteV1File();
+
+        var store = NewStore();
+        var upgraded = store.Get("builtin-full-cycle", WorkflowTemplateScope.Global)!;
+        upgraded.Version.Should().Be(2, "нетронутая копия v1 обновляется до v2");
+        upgraded.Stages.Should().Contain(s => s.Role == TaskRoles.Interview);
+        FileVersion.Should().Be(WorkflowTemplateStore.FormatVersion,
+            "само чтение файл не переписывает");
+
+        store.Save(Custom("правка"), WorkflowTemplateScope.Global);
+        FileVersion.Should().Be(WorkflowTemplateStore.FormatVersion,
+            "запись без словаря не поднимает маркер — старый файл остаётся v1");
+    }
+
+    // Рукописный файл с null-элементами внутри stages (блокер b4ca036d): Sanitize фильтрует
+    // null-шаблоны, но элементы списков этапов не чистит — Commit/HasOutcomeVariants не должен
+    // на них падать (инвариант Sanitize «null-элементы не роняют стор»): Save, Delete и
+    // ResetBuiltIn переживают такой файл, рукописная запись перечитывается.
+    [Fact]
+    public void ФайлСNullВStages_ПереживаетSaveDeleteResetBuiltIn()
+    {
+        File.WriteAllText(FilePath, """
+            {
+              "version": 1,
+              "global": [
+                { "id": "hand1", "name": "руки первый", "stages": [null, { "role": "step", "presence": "on" }] },
+                { "id": "hand2", "name": "руки второй", "stages": [null] }
+              ],
+              "projects": {}
+            }
+            """);
+        var store = NewStore();
+
+        // ResetBuiltIn: в файле ещё живёт hand2 с null-элементом — Commit не должен упасть.
+        store.ResetBuiltIn(WorkflowTemplateStore.FullCycleKey).Version.Should().Be(3,
+            "пресет, воткнутый EnsureBuiltIns (v2), сбрасывается с инкрементом версии");
+
+        // Save: добавляет шаблон, null-элементы в файле остаются.
+        store.Save(Custom("правка"), WorkflowTemplateScope.Global).Version.Should().Be(1);
+
+        // Delete: удаляет hand1, но hand2 с null-элементом остаётся — Commit переживает.
+        store.Delete("hand1", WorkflowTemplateScope.Global);
+
+        NewStore().Get("hand2", WorkflowTemplateScope.Global)!.Name.Should().Be("руки второй",
+            "рукописный файл пережил все три записи и перечитался");
+        FileVersion.Should().Be(WorkflowTemplateStore.FormatVersion,
+            "словарей в файле нет — маркер остаётся v1");
+    }
 }

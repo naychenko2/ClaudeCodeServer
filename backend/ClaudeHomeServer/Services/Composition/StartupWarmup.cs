@@ -52,6 +52,22 @@ public static class StartupWarmup
             Console.Error.WriteLine($"[TranscriptRoots] не удалось зарегистрировать корни провайдеров: {ex.Message}");
         }
 
+        // Хостовый сид: поставляемые workflow и enabledPlugins установленных плагинов в
+        // хостовый ~/.claude (Linux-выкатка — Docker-entrypoint, который сеял том, здесь
+        // не было; без сида 4 механики пропали из меню, см. LlmProviderRegistry.SeedHostClaudeDir).
+        // Идемпотентен и best-effort (ошибки внутри реестра логируются, старт не роняют).
+        // В инспекционной копии не запускаем: пишет в РЕАЛЬНЫЙ ~/.claude машины-хоста.
+        if (!inspectionMode)
+            try
+            {
+                app.Services.GetRequiredService<ClaudeHomeServer.Services.Llm.LlmProviderRegistry>()
+                    .SeedHostClaudeDir();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[HostSeed] хостовый сид пропущен: {ex.Message}");
+            }
+
         // Доводка после восстановления из бэкапа: сбросить карты документов баз знаний, чтобы
         // Dify-слой пересобрался с натуры. Строго ДО первого обращения к WorkspaceKnowledgeStore
         // (тот читает файл в конструкторе) — то есть до MigrateFromProjects ниже.

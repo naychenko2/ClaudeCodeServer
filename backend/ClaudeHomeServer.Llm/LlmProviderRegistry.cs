@@ -1260,45 +1260,88 @@ public class LlmProviderRegistry
     // mirror-расчёт (ADR-015 §3) мог бы счесть их «удалил бы»: они же не в ~/.claude.
     private int SeedDefaultWorkflows(string profileDir, ProfileSyncManifest? manifest)
     {
-        var count = 0;
         try
         {
-            var src = Path.Combine(_defaultsRoot, "workflows");
-            if (!Directory.Exists(src)) return 0;
-
-            var target = Path.Combine(profileDir, "workflows");
-            Directory.CreateDirectory(target);
-            foreach (var file in Directory.GetFiles(src, "*.js"))
-            {
-                var name = Path.GetFileName(file);
-                var dst = Path.Combine(target, name);
-                File.Copy(file, dst, overwrite: true);
-                count++;
-                if (manifest != null)
-                {
-                    try
-                    {
-                        var info = new FileInfo(dst);
-                        manifest.Files["workflows/" + name] = new ProfileSyncEntry
-                        {
-                            Zone = "workflows",
-                            Source = "defaults",
-                            Size = info.Length,
-                            Mtime = info.LastWriteTimeUtc,
-                        };
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.Error.WriteLine($"[ProfileSync] Запись defaults в манифест {dst} не удалась: {ex.Message}");
-                    }
-                }
-            }
+            return SeedWorkflowFiles(_defaultsRoot, Path.Combine(profileDir, "workflows"), manifest);
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[LlmProviders] Сидинг встроенных механик в {profileDir} не удался: {ex.Message}");
+            return 0;
+        }
+    }
+
+    // Поставка поставляемых workflow (*.js) в целевой каталог: профиль провайдера
+    // (SeedDefaultWorkflows) или хостовый ~/.claude (SeedHostClaudeDir). Перезаписываются
+    // только одноимённые файлы поставки; прочие файлы целевого каталога не трогаются.
+    // CR снимается: CRLF-копии и перекодированные мимо UTF-8 заставляют CLI отбивать скрипт
+    // («script contains control characters») — текст читается, \r вырезается, пишется чистый
+    // LF без BOM. Если передан манифест, записи заносятся с source="defaults" (ADR-015 §3).
+    // Ошибка отдельного файла логируется и пропускается — остальные доезжают.
+    private static int SeedWorkflowFiles(string defaultsRoot, string targetDir, ProfileSyncManifest? manifest)
+    {
+        var src = Path.Combine(defaultsRoot, "workflows");
+        if (!Directory.Exists(src)) return 0;
+
+        Directory.CreateDirectory(targetDir);
+        var count = 0;
+        foreach (var file in Directory.GetFiles(src, "*.js"))
+        {
+            var name = Path.GetFileName(file);
+            var dst = Path.Combine(targetDir, name);
+            try
+            {
+                File.WriteAllText(dst, File.ReadAllText(file).Replace("\r", ""));
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[SeedWorkflows] Доставка {name} → {dst} не удалась: {ex.Message}");
+                continue;
+            }
+            count++;
+            if (manifest != null)
+            {
+                try
+                {
+                    var info = new FileInfo(dst);
+                    manifest.Files["workflows/" + name] = new ProfileSyncEntry
+                    {
+                        Zone = "workflows",
+                        Source = "defaults",
+                        Size = info.Length,
+                        Mtime = info.LastWriteTimeUtc,
+                    };
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[ProfileSync] Запись defaults в манифест {dst} не удалась: {ex.Message}");
+                }
+            }
         }
         return count;
+    }
+
+    // Хостовый сид при старте сервера (Linux-выкатка, systemd ccs.service): поставляемые
+    // механики (claude-defaults/workflows) и enabledPlugins установленных плагинов кладутся
+    // в хостовый ~/.claude. Docker-entrypoint сеял том сам, а на Linux-хосте сидера не было —
+    // 4 механики пропали из меню и промпт-блока (SkillsService читает ~/.claude/workflows).
+    // Идемпотентен: перезаписывает только одноимённые файлы поставки, личные workflow-скрипты
+    // владельца (другие имена), прочие ключи settings.json и явный false в enabledPlugins
+    // (см. EnsureInstalledPluginsEnabled) не трогает. Каталог берётся из настройки
+    // ClaudeUserProfileDir (той же, что у профилей провайдеров) — HOME не хардкодим.
+    // Best-effort: ошибки логируются, старт не роняют.
+    public void SeedHostClaudeDir()
+    {
+        try
+        {
+            var seeded = SeedWorkflowFiles(_defaultsRoot, Path.Combine(_userProfileDir, "workflows"), manifest: null);
+            EnsureInstalledPluginsEnabled(_userProfileDir);
+            Console.WriteLine($"[HostSeed] ~/.claude: доставлено workflow={seeded}");
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[HostSeed] Сидинг хостового ~/.claude не удался: {ex.Message}");
+        }
     }
 
     // Плагины CLI, установленные владельцем, включаются профилю самим сервером. Раньше

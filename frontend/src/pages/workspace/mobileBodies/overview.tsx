@@ -29,6 +29,7 @@ import { useFeaturesIndex } from '../../../lib/featuresIndex';
 import { useGitState } from '../../../lib/git';
 import { listProjectSessions } from '../../../lib/sessionsList';
 import { isSubsystemEnabled } from '../../../lib/subsystems';
+import { projectPanelKeysAllowed } from '../../../lib/projectCapabilities';
 import { workspaceKeysFor, type PanelKey } from '../panelCatalog';
 import type { Project, Session, Task } from '../../../types';
 import type { FeatureIndexFeature } from '../../../types/featureIndex';
@@ -140,6 +141,13 @@ export function ProjectOverviewBody({ project, nav }: { project: Project; nav?: 
   // панель не рисуется, хуки выше отработали в одном порядке
   if (!nav) return null;
 
+  // Н2 (хвост вердикта 1cf94d0d, фича b2655510): состав карточки «Панели
+  // проекта» — каталог подсистем ∩ матрица возможностей проекта. Тот же
+  // предикат, что у каталога шторки (mobilePanels.projectEntries:
+  // workspaceKeysFor + allowedByMatrix): панель с выключенной возможностью
+  // проекта не даёт строке в обзор
+  const panelKeysAllowed = projectPanelKeysAllowed(project, workspaceKeysFor(isSubsystemEnabled));
+
   const waitingTotal = waitingChats.length + waitingTasks.length + defects.length;
   const featureProgress = (f: FeatureIndexFeature): { done: number; total: number } => {
     const rail = f.rail ?? [];
@@ -219,15 +227,16 @@ export function ProjectOverviewBody({ project, nav }: { project: Project; nav?: 
         </OverviewCard>
       )}
       {/* Панели проекта: строки — Изменения (N), Файлы, Документы, История решений.
-          Выключенная подсистема из карточки пропадает — тот же предикат состава,
-          что у каталога шторки (workspaceKeysFor) */}
+          Из карточки пропадает и выключенная подсистема, и панель, запрещённая
+          матрицей возможностей проекта (panelKeysAllowed — те же правила
+          состава, что у каталога шторки: workspaceKeysFor + матрица) */}
       <OverviewCard title="Панели проекта" more={{ label: 'Все', onClick: nav.openAllPanels }}>
         {([
           { k: 'changes', label: 'Изменения', sub: changesCount > 0 ? `${changesCount} ${plural(changesCount, 'файл', 'файла', 'файлов')}` : null, dot: changesCount > 0 ? C.warning : undefined },
           { k: 'files', label: 'Файлы', sub: null, dot: undefined },
           { k: 'docs', label: 'Документы', sub: null, dot: undefined },
           { k: 'dossiers', label: 'История решений', sub: null, dot: undefined },
-        ]).filter(({ k }) => workspaceKeysFor(isSubsystemEnabled).includes(k as PanelKey)).map(({ k, label, sub, dot }) => (
+        ]).filter(({ k }) => panelKeysAllowed.includes(k as PanelKey)).map(({ k, label, sub, dot }) => (
           <OverviewRow key={k} dot={dot} title={label} subtitle={sub} onClick={() => nav.openPanel(k)} />
         ))}
       </OverviewCard>

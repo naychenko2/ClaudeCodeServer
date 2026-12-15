@@ -1351,6 +1351,8 @@ public class LlmProviderRegistry
     // «Консенсус-план», «Интервью», «QA-цикл», «Трассировка», «Анализ кода») зовёт скиллы
     // oh-my-claudecode и отвечала «Unknown command», хотя карточка механики была активна.
     // Ставим true только отсутствующим ключам — осознанное выключение плагина переживает синк.
+    // Файл может принадлежать владельцу хоста: нечитаемый settings.json не перезаписываем
+    // (лог + выход), запись атомарна и с бэкапом .bak (ревью 532a0c2b).
     private static void EnsureInstalledPluginsEnabled(string profileDir)
     {
         try
@@ -1361,11 +1363,37 @@ public class LlmProviderRegistry
                 root["plugins"] is not JsonObject installed || installed.Count == 0) return;
 
             var settingsPath = Path.Combine(profileDir, "settings.json");
-            JsonObject? settings = null;
+            // settings.json может принадлежать владельцу: для хоста это файл пользователя
+            // нативного Claude. Нечитаемое содержимое (висячая запятая, комментарий, гонка
+            // с записью CLI) — НЕ трогаем файл, только логируем: перезапись подменила бы
+            // его объектом только с enabledPlugins и молча стёрла бы все прочие ключи
+            // владельца (model, permissions, theme, autoMode, env) (ревью 532a0c2b, п. 1).
+            JsonObject settings;
             if (File.Exists(settingsPath))
-                try { settings = JsonNode.Parse(File.ReadAllText(settingsPath)) as JsonObject; }
-                catch (JsonException) { }
-            settings ??= [];
+            {
+                JsonObject? parsed;
+                try
+                {
+                    parsed = JsonNode.Parse(File.ReadAllText(settingsPath)) as JsonObject;
+                }
+                catch (JsonException ex)
+                {
+                    Console.Error.WriteLine(
+                        $"[LlmProviders] settings.json профиля {profileDir} нечитаем ({ex.Message}) — плагины не включаем, файл оставлен как есть");
+                    return;
+                }
+                if (parsed is null)
+                {
+                    Console.Error.WriteLine(
+                        $"[LlmProviders] settings.json профиля {profileDir} — не JSON-объект, плагины не включаем, файл оставлен как есть");
+                    return;
+                }
+                settings = parsed;
+            }
+            else
+            {
+                settings = [];
+            }
 
             if (settings["enabledPlugins"] is not JsonObject enabled)
             {
@@ -1382,12 +1410,29 @@ public class LlmProviderRegistry
             }
             if (!changed) return;
 
-            File.WriteAllText(settingsPath, settings.ToJsonString(SettingsJsonOptions));
+            WriteSettingsAtomically(settingsPath, settings.ToJsonString(SettingsJsonOptions));
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[LlmProviders] Включение плагинов в профиле {profileDir} не удалось: {ex.Message}");
         }
+    }
+
+    // Запись settings.json атомарная и с бэкапом (ревью 532a0c2b, п. 2):
+    // File.WriteAllText усекает файл на месте, и падение процесса посреди записи
+    // оставляет файл владельца обрезанным. Поэтому сначала оригинал сохраняется
+    // в settings.json.bak (только ПЕРЕД ПЕРВОЙ перезаписью — последующие .bak
+    // не затирают), затем содержимое пишется в временный файл рядом, и File.Move
+    // подменяет целевой файл: rename атомарен в пределах одной файловой системы.
+    private static void WriteSettingsAtomically(string path, string content)
+    {
+        var backupPath = path + ".bak";
+        if (!File.Exists(backupPath) && File.Exists(path))
+            File.Copy(path, backupPath);
+
+        var tempPath = path + ".tmp";
+        File.WriteAllText(tempPath, content);
+        File.Move(tempPath, path, overwrite: true);
     }
 
     private static readonly JsonSerializerOptions SettingsJsonOptions = new() { WriteIndented = true };

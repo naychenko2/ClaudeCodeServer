@@ -2068,4 +2068,405 @@ public class LlmProviderRegistryTests
 
         reg.SameProviderKind(a, b).Should().Be(same);
     }
+
+    // ─── Хостовый сид: SeedHostClaudeDir (старт сервера, Linux-выкатка) ────────────
+
+    // Хелпер: реестр для SeedHostClaudeDir. userDir — «хостовый» ~/.claude (в реальных
+    // тестах подставляется настройкой ClaudeUserProfileDir), defaultsDir — корень поставки
+    // claude-defaults. Оба пути параметризуемы temp-каталогами, реальный home не трогаем.
+    private static LlmProviderRegistry CreateHostSeedRegistry(string userDir, string defaultsDir) =>
+        new(TestConfig.Build(new Dictionary<string, string?>
+        {
+            ["ClaudeUserProfileDir"] = userDir,
+            ["Claude:DefaultsRoot"] = defaultsDir,
+        }));
+
+    private static string CreateHostSeedLayout(out string tmp)
+    {
+        tmp = Path.Combine(Path.GetTempPath(), "hostseed_" + Guid.NewGuid().ToString("N"));
+        var userDir = Path.Combine(tmp, "user-claude");
+        var defaultsDir = Path.Combine(tmp, "defaults");
+        Directory.CreateDirectory(userDir);
+        Directory.CreateDirectory(Path.Combine(defaultsDir, "workflows"));
+        return userDir;
+    }
+
+    [Fact]
+    public void ХостСид_СвежийHome_КопируетВсеПоставляемыеWorkflows()
+    {
+        var userDir = CreateHostSeedLayout(out var tmp);
+        try
+        {
+            File.WriteAllText(Path.Combine(tmp, "defaults", "workflows", "panel-of-experts.js"), "// panel");
+            File.WriteAllText(Path.Combine(tmp, "defaults", "workflows", "red-team.js"), "// red");
+
+            CreateHostSeedRegistry(userDir, Path.Combine(tmp, "defaults")).SeedHostClaudeDir();
+
+            File.ReadAllText(Path.Combine(userDir, "workflows", "panel-of-experts.js"))
+                .Should().Be("// panel");
+            File.ReadAllText(Path.Combine(userDir, "workflows", "red-team.js"))
+                .Should().Be("// red");
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ХостСид_ИзменённыйПоставляемыйФайл_Перезаписывается()
+    {
+        var userDir = CreateHostSeedLayout(out var tmp);
+        try
+        {
+            // Хостовая копия «разошлась» (перезаписана человеком или перекодирована)
+            Directory.CreateDirectory(Path.Combine(userDir, "workflows"));
+            File.WriteAllText(Path.Combine(userDir, "workflows", "panel.js"), "// ручная версия");
+            File.WriteAllText(Path.Combine(tmp, "defaults", "workflows", "panel.js"), "// поставка");
+
+            CreateHostSeedRegistry(userDir, Path.Combine(tmp, "defaults")).SeedHostClaudeDir();
+
+            // Источник истины — поставка: файл перезаписан
+            File.ReadAllText(Path.Combine(userDir, "workflows", "panel.js"))
+                .Should().Be("// поставка");
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ХостСид_СнимаетCR_ИзПоставляемыхФайлов()
+    {
+        var userDir = CreateHostSeedLayout(out var tmp);
+        try
+        {
+            // CRLF-поставка (перекодировка при переносе валит CLI: «control characters»)
+            var src = Path.Combine(tmp, "defaults", "workflows", "team-implement.js");
+            File.WriteAllText(src, "const a = 1;\r\nconst b = 2;\r\n");
+
+            CreateHostSeedRegistry(userDir, Path.Combine(tmp, "defaults")).SeedHostClaudeDir();
+
+            var text = File.ReadAllText(Path.Combine(userDir, "workflows", "team-implement.js"));
+            text.Should().NotContain("\r");
+            text.Should().Be("const a = 1;\nconst b = 2;\n");
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ХостСид_ЧужиеФайлыНеТрогаются()
+    {
+        var userDir = CreateHostSeedLayout(out var tmp);
+        try
+        {
+            // Личный workflow владельца (другое имя) и не-.js в поставке
+            Directory.CreateDirectory(Path.Combine(userDir, "workflows"));
+            File.WriteAllText(Path.Combine(userDir, "workflows", "my-own.js"), "// мой скрипт");
+            File.WriteAllText(Path.Combine(tmp, "defaults", "workflows", "panel.js"), "// поставка");
+            File.WriteAllText(Path.Combine(tmp, "defaults", "workflows", "readme.txt"), "не workflow");
+
+            CreateHostSeedRegistry(userDir, Path.Combine(tmp, "defaults")).SeedHostClaudeDir();
+
+            File.ReadAllText(Path.Combine(userDir, "workflows", "my-own.js"))
+                .Should().Be("// мой скрипт");
+            // Не-.js из поставки не копируется
+            File.Exists(Path.Combine(userDir, "workflows", "readme.txt")).Should().BeFalse();
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ХостСид_БезПоставкиИБезКаталогаHome_НеРоняет()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "hostseed_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // defaults-корня нет вовсе, home-каталога нет (создастся сам)
+            var userDir = Path.Combine(tmp, "no-such", "user-claude");
+            var defaultsDir = Path.Combine(tmp, "no-such-defaults");
+
+            var act = () => CreateHostSeedRegistry(userDir, defaultsDir).SeedHostClaudeDir();
+            act.Should().NotThrow();
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ХостСид_БитыйSettingsJson_НеРоняет()
+    {
+        var userDir = CreateHostSeedLayout(out var tmp);
+        try
+        {
+            File.WriteAllText(Path.Combine(userDir, "settings.json"), "{{ это не json");
+            Directory.CreateDirectory(Path.Combine(userDir, "plugins"));
+            File.WriteAllText(Path.Combine(userDir, "plugins", "installed_plugins.json"),
+                """{"plugins":{"oh-my-claudecode@local":{"scope":"user"}}}""");
+
+            var act = () => CreateHostSeedRegistry(userDir, Path.Combine(tmp, "defaults")).SeedHostClaudeDir();
+            act.Should().NotThrow();
+
+            // Битый файл не должен уронить сид И не должен быть перезаписан: подмена
+            // содержимого стёрла бы ключи владельца (ревью 532a0c2b) — файл остаётся как был
+            File.ReadAllText(Path.Combine(userDir, "settings.json"))
+                .Should().Be("{{ это не json");
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ХостСид_EnabledPlugins_ДобавляетОтсутствующиеИНеТрогаетFalse()
+    {
+        var userDir = CreateHostSeedLayout(out var tmp);
+        try
+        {
+            // Хостовый settings с прочими ключами и осознанным false
+            File.WriteAllText(Path.Combine(userDir, "settings.json"),
+                """{"model":"opus","permissions":{"allow":["Bash"]},"enabledPlugins":{"disabled@local":false}}""");
+            Directory.CreateDirectory(Path.Combine(userDir, "plugins"));
+            File.WriteAllText(Path.Combine(userDir, "plugins", "installed_plugins.json"),
+                """{"plugins":{"fresh@local":{"scope":"user"},"disabled@local":{"scope":"user"}}}""");
+
+            CreateHostSeedRegistry(userDir, Path.Combine(tmp, "defaults")).SeedHostClaudeDir();
+
+            var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(userDir, "settings.json")))!.AsObject();
+            // Отсутствующий ключ добавлен true; явный false человека перебит не был
+            settings["enabledPlugins"]!["fresh@local"]!.GetValue<bool>().Should().BeTrue();
+            settings["enabledPlugins"]!["disabled@local"]!.GetValue<bool>().Should().BeFalse();
+            // Прочие ключи settings целы
+            settings["model"]!.GetValue<string>().Should().Be("opus");
+            settings["permissions"]!["allow"]![0]!.GetValue<string>().Should().Be("Bash");
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ХостСид_СвежийПрофильБезSettingsJson_ПлагиныВключаются()
+    {
+        var userDir = CreateHostSeedLayout(out var tmp);
+        try
+        {
+            // Свежий хостовый профиль: ~/.claude есть, манифест плагинов есть, а
+            // settings.json ещё не создан. Атомарная запись раньше резолвила цель
+            // через ResolveLinkTarget и падала FileNotFoundException на несуществующем
+            // пути — enabledPlugins не сохранялся вовсе (ревью 3587a308, п. 1).
+            Directory.CreateDirectory(Path.Combine(userDir, "plugins"));
+            File.WriteAllText(Path.Combine(userDir, "plugins", "installed_plugins.json"),
+                """{"plugins":{"fresh@local":{"scope":"user"},"another@local":{"scope":"user"}}}""");
+
+            CreateHostSeedRegistry(userDir, Path.Combine(tmp, "defaults")).SeedHostClaudeDir();
+
+            var settingsPath = Path.Combine(userDir, "settings.json");
+            File.Exists(settingsPath).Should().BeTrue();
+            var settings = JsonNode.Parse(File.ReadAllText(settingsPath))!.AsObject();
+            settings["enabledPlugins"]!["fresh@local"]!.GetValue<bool>().Should().BeTrue();
+            settings["enabledPlugins"]!["another@local"]!.GetValue<bool>().Should().BeTrue();
+            // Файл создавался с нуля: бэкап предыдущей версии не нужен
+            File.Exists(settingsPath + ".bak").Should().BeFalse();
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ХостСид_НечитаемыйSettingsJsonСВисячейЗапятой_ФайлНеИзменяется()
+    {
+        var userDir = CreateHostSeedLayout(out var tmp);
+        try
+        {
+            // Висячая запятая: JsonNode.Parse по умолчанию её не берёт (AllowTrailingCommas=false).
+            // Сценарий из ревью 532a0c2b: хостовый файл не должен быть подменён объектом
+            // только с enabledPlugins — ключи владельца (model, permissions) терялись бы молча.
+            const string broken = """{"model":"opus","permissions":{"allow":["Bash"]},}""";
+            var settingsPath = Path.Combine(userDir, "settings.json");
+            File.WriteAllText(settingsPath, broken);
+            Directory.CreateDirectory(Path.Combine(userDir, "plugins"));
+            File.WriteAllText(Path.Combine(userDir, "plugins", "installed_plugins.json"),
+                """{"plugins":{"oh-my-claudecode@local":{"scope":"user"}}}""");
+
+            var prev = Console.Error;
+            using var sw = new StringWriter();
+            Console.SetError(sw);
+            try
+            {
+                var act = () => CreateHostSeedRegistry(userDir, Path.Combine(tmp, "defaults")).SeedHostClaudeDir();
+                act.Should().NotThrow();
+            }
+            finally { Console.SetError(prev); }
+
+            // Файл остаётся байт-в-байт прежним; бэкап и временный файл не создавались
+            File.ReadAllText(settingsPath).Should().Be(broken);
+            File.Exists(settingsPath + ".bak").Should().BeFalse();
+            File.Exists(settingsPath + ".tmp").Should().BeFalse();
+            // Ошибка разбора залогирована, а не проглочена молча
+            sw.ToString().Should().Contain("плагины не включаем");
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ХостСид_ПередПервойЗаписьюСоздаётБэкапSettingsJson()
+    {
+        var userDir = CreateHostSeedLayout(out var tmp);
+        try
+        {
+            const string original = """{"model":"opus","enabledPlugins":{"disabled@local":false}}""";
+            File.WriteAllText(Path.Combine(userDir, "settings.json"), original);
+            Directory.CreateDirectory(Path.Combine(userDir, "plugins"));
+            File.WriteAllText(Path.Combine(userDir, "plugins", "installed_plugins.json"),
+                """{"plugins":{"fresh@local":{"scope":"user"},"disabled@local":{"scope":"user"}}}""");
+
+            CreateHostSeedRegistry(userDir, Path.Combine(tmp, "defaults")).SeedHostClaudeDir();
+
+            // Перед первой перезаписью оригинал сохранён в settings.json.bak
+            File.ReadAllText(Path.Combine(userDir, "settings.json.bak")).Should().Be(original);
+            // Основной файл: отсутствующий плагин включён, прочие ключи целы
+            var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(userDir, "settings.json")))!.AsObject();
+            settings["enabledPlugins"]!["fresh@local"]!.GetValue<bool>().Should().BeTrue();
+            settings["model"]!.GetValue<string>().Should().Be("opus");
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ХостСид_SettingsJsonЗаменяетсяЦеликомНеУсечениемНаМесте()
+    {
+        // File.SetUnixFileMode на Windows бросает PlatformNotSupportedException, а сама
+        // семантика «0400-файл выживает при rename» — Unix-специфична (ревью a3ba63f7,
+        // п. 2): на Windows тест пропускается ранним выходом.
+        if (OperatingSystem.IsWindows()) return;
+
+        var userDir = CreateHostSeedLayout(out var tmp);
+        try
+        {
+            const string original = """{"model":"opus"}""";
+            var settingsPath = Path.Combine(userDir, "settings.json");
+            File.WriteAllText(settingsPath, original);
+            Directory.CreateDirectory(Path.Combine(userDir, "plugins"));
+            File.WriteAllText(Path.Combine(userDir, "plugins", "installed_plugins.json"),
+                """{"plugins":{"oh-my-claudecode@local":{"scope":"user"}}}""");
+
+            // Целевой файл помечен «только чтение» (0400). Усечение на месте
+            // (File.WriteAllText(settingsPath)) не смогло бы открыть файл на запись —
+            // EACCES, и не записалось бы ничего. Замена через rename (временный файл +
+            // File.Move) прав на сам файл не требует — достаточно прав на каталог:
+            // ровно та семантика «писать во временный файл и Move поверх» (ревью 532a0c2b, п. 2).
+            File.SetUnixFileMode(settingsPath, UnixFileMode.UserRead);
+
+            CreateHostSeedRegistry(userDir, Path.Combine(tmp, "defaults")).SeedHostClaudeDir();
+
+            // Запись состоялась: файл заменён (rename), а не усечён на месте;
+            // временный файл не оставлен
+            File.ReadAllText(settingsPath).Should().NotBe(original)
+                .And.Contain("enabledPlugins");
+            Directory.GetFiles(userDir, "*.tmp").Should().BeEmpty();
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ХостСид_SettingsJsonСимлинкомОстаётсяСсылкойЦельПолучаетПлагины()
+    {
+        // Создание симлинков на Windows требует повышенных прав (админ или режим
+        // разработчика): сценарий Unix-специфичен, гвард тот же, что у теста 0400
+        if (OperatingSystem.IsWindows()) return;
+
+        var userDir = CreateHostSeedLayout(out var tmp);
+        try
+        {
+            const string original = """{"model":"opus"}""";
+            var settingsPath = Path.Combine(userDir, "settings.json");
+            var realPath = Path.Combine(tmp, "settings-real.json");
+            File.WriteAllText(realPath, original);
+            File.CreateSymbolicLink(settingsPath, realPath);
+            Directory.CreateDirectory(Path.Combine(userDir, "plugins"));
+            File.WriteAllText(Path.Combine(userDir, "plugins", "installed_plugins.json"),
+                """{"plugins":{"oh-my-claudecode@local":{"scope":"user"}}}""");
+
+            CreateHostSeedRegistry(userDir, Path.Combine(tmp, "defaults")).SeedHostClaudeDir();
+
+            // Ссылка выжила: rename ПОВЕРХ пути заменил бы симлинк обычным файлом
+            // (ревью a3ba63f7, п. 1) — settings.json по-прежнему указывает на цель
+            var link = File.ResolveLinkTarget(settingsPath, returnFinalTarget: false);
+            link.Should().NotBeNull("после сида settings.json обязан остаться симлинком");
+            link!.FullName.Should().Be(realPath);
+
+            // Реальная цель получила enabledPlugins; прочие ключи владельца целы
+            var settings = JsonNode.Parse(File.ReadAllText(realPath))!.AsObject();
+            settings["enabledPlugins"]!["oh-my-claudecode@local"]!.GetValue<bool>().Should().BeTrue();
+            settings["model"]!.GetValue<string>().Should().Be("opus");
+
+            // Чтение через ссылку отдаёт новое содержимое; временный файл не оставлен
+            File.ReadAllText(settingsPath).Should().Contain("enabledPlugins");
+            Directory.GetFiles(tmp, "*.tmp").Should().BeEmpty();
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ХостСид_ЗаписьВSettingsJsonИдётЧерезВременныйФайл()
+    {
+        var userDir = CreateHostSeedLayout(out var tmp);
+        try
+        {
+            const string original = """{"model":"opus"}""";
+            var settingsPath = Path.Combine(userDir, "settings.json");
+            File.WriteAllText(settingsPath, original);
+            Directory.CreateDirectory(Path.Combine(userDir, "plugins"));
+            File.WriteAllText(Path.Combine(userDir, "plugins", "installed_plugins.json"),
+                """{"plugins":{"oh-my-claudecode@local":{"scope":"user"}}}""");
+
+            // Путь временного файла занят каталогом: если запись идёт через settings.json.tmp,
+            // она блокируется и оригинал остаётся целым. Прямая запись в settings.json
+            // (File.WriteAllText) этот барьер обошла бы — тест на мутации покраснел бы.
+            Directory.CreateDirectory(settingsPath + ".tmp");
+
+            var prev = Console.Error;
+            using var sw = new StringWriter();
+            Console.SetError(sw);
+            try
+            {
+                CreateHostSeedRegistry(userDir, Path.Combine(tmp, "defaults")).SeedHostClaudeDir();
+            }
+            finally { Console.SetError(prev); }
+
+            File.ReadAllText(settingsPath).Should().Be(original,
+                "запись через занятый временный файл не должна трогать целевой файл");
+            sw.ToString().Should().Contain("не удалось");
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
 }

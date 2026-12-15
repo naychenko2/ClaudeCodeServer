@@ -82,6 +82,13 @@
    (204 + `X-Build` = свежий `build-id.txt`). Лог выкатки в
    `/opt/ccs/deploy-<ts>.log` фиксирует фазы и финальный результат.
 
+> **Хост-сид автоматический.** После успешного старта сервер сам сеет в хостовый
+> `~/.claude`: поставляемые workflow (`claude-defaults/workflows/*.js` →
+> `~/.claude/workflows`, с снятием CR) и `enabledPlugins` установленных плагинов
+> (`LlmProviderRegistry.SeedHostClaudeDir`, вызывается из StartupWarmup) — то, что в
+> docker-варианте делал entrypoint. Ручных действий после выкатки не нужно;
+> идемпотентно, ошибки логируются с меткой `[HostSeed]` и старт не роняют.
+
 ## Правка машинного конфига (`appsettings.Local.json`, `.mcp.json`)
 
 HA-хук `ccs-sync-deploy-hook` держит на синхронном томе копию кода и обоих файлов: по ней

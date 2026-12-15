@@ -1158,4 +1158,95 @@ public class WorkflowTemplateStoreTests : IDisposable
             .BeNullOrEmpty("очистка B — последнее слово, восстановление A после неё не воскресает");
         Directory.GetFiles(_dir, "*.tmp").Should().BeEmpty();
     }
+
+    // ─── Маркер формата словарей вариантов (хвост выпуска №1 финала bef8b898) ───────────
+
+    // Версия формата в файле на диске (не в памяти стора): Commit пишет её при каждой записи.
+    // Опции — как у стора (имя свойства нечувствительно к регистру, enum — строкой), иначе
+    // пресеты с Specialty в файле не десериализуются.
+    private int FileVersion
+    {
+        get
+        {
+            var opts = new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true,
+                Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
+            };
+            return JsonSerializer.Deserialize<WorkflowTemplateFile>(File.ReadAllText(FilePath), opts)!.Version;
+        }
+    }
+
+    // Запись без словаря не поднимает маркер: файл остаётся на v1 — старый бинарник
+    // пишет как прежде (в файле нет защищаемых данных, отказ ему не нужен).
+    [Fact]
+    public void Формат_СохранениеБезСловаря_ВерсияФайлаНеРастёт()
+    {
+        var store = NewStore();
+
+        var saved = store.Save(Custom("без словаря"), WorkflowTemplateScope.Global);
+        store.Save(saved, WorkflowTemplateScope.Global); // повторная запись — правка имени
+
+        FileVersion.Should().Be(WorkflowTemplateStore.FormatVersion);
+    }
+
+    // Сохранение со словарём поднимает файл до VariantFormatVersion ОДИН раз: повторное
+    // сохранение с тем же словарём выше не поднимает (идемпотентность маркера). Файл v2
+    // читается новым кодом, словарь переживает перезапуск стора.
+    [Fact]
+    public void Формат_СохранениеСоСловарём_ПодъёмОдинРазИдемпотентен()
+    {
+        var store = NewStore();
+
+        var v1 = store.Save(OutcomesTemplate(), WorkflowTemplateScope.Global);
+        FileVersion.Should().Be(WorkflowTemplateStore.VariantFormatVersion,
+            "в файле есть словарь вариантов — старый бинарник должен увидеть «формат новее»");
+
+        var again = store.Save(v1, WorkflowTemplateScope.Global); // тот же словарь, правка имени
+        FileVersion.Should().Be(WorkflowTemplateStore.VariantFormatVersion,
+            "повторное сохранение с тем же словарём маркер выше не поднимает");
+
+        NewStore().Get(v1.Id, WorkflowTemplateScope.Global)!.Stages[0]
+            .OnReportPromptsByOutcome!["done"].Should().Be("сдан шаг",
+                "новый код читает файл v2 так же, как v1");
+    }
+
+    // Файл с версией выше поддерживаемой (v3 при маркере v2): новый код читает на пресетах,
+    // запись отключена (Forbidden) — файл не перезаписывается.
+    [Fact]
+    public void Формат_ВерсияВышеПоддерживаемой_ОтказЗаписиФайлНеТронут()
+    {
+        var file = new WorkflowTemplateFile { Version = WorkflowTemplateStore.VariantFormatVersion + 1 };
+        File.WriteAllText(FilePath, JsonSerializer.Serialize(file));
+        var before = File.ReadAllText(FilePath);
+        var store = NewStore();
+
+        // Чтение не сломано: стор поднят, пресеты кода видны.
+        store.List().Should().HaveCount(WorkflowTemplateStore.BuiltInKeys.Count);
+
+        var ex = Fail(() => store.Save(Custom(), WorkflowTemplateScope.Global));
+
+        ex.Kind.Should().Be(WorkflowTemplateErrorKind.Forbidden);
+        ex.Message.Should().Contain("более новой версией", "отказ понятен: чужой формат новее");
+        File.ReadAllText(FilePath).Should().Be(before, "отказ не перезаписывает файл");
+    }
+
+    // Старый файл (v1, без поля вариантов) новым кодом читается как прежде: копия v1
+    // обновляется до v2, первая запись без словаря оставляет файл на v1.
+    [Fact]
+    public void Формат_СтарыйФайлV1_ЧитаетсяИПишетсяКакРаньше()
+    {
+        WriteV1File();
+
+        var store = NewStore();
+        var upgraded = store.Get("builtin-full-cycle", WorkflowTemplateScope.Global)!;
+        upgraded.Version.Should().Be(2, "нетронутая копия v1 обновляется до v2");
+        upgraded.Stages.Should().Contain(s => s.Role == TaskRoles.Interview);
+        FileVersion.Should().Be(WorkflowTemplateStore.FormatVersion,
+            "само чтение файл не переписывает");
+
+        store.Save(Custom("правка"), WorkflowTemplateScope.Global);
+        FileVersion.Should().Be(WorkflowTemplateStore.FormatVersion,
+            "запись без словаря не поднимает маркер — старый файл остаётся v1");
+    }
 }

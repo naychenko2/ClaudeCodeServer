@@ -36,6 +36,12 @@ public sealed class WorkflowTemplateException(
 public sealed class WorkflowTemplateStore
 {
     public const int FormatVersion = 1;
+    // Маркер формата словарей вариантов по исходам (хвост выпуска №1 финала bef8b898): файл,
+    // в котором есть хоть один непустой словарь OnReportPromptsByOutcome, записывается с
+    // Version = FormatVersion + 1. Старый бинарник (знает только v1) видит «формат новее» и
+    // отказывается от записи — файл не трогает, варианты при первом сохранении не теряются.
+    // Новый код читает обе версии (v1 и v2); «формат новее» — только больше VariantFormatVersion.
+    public const int VariantFormatVersion = FormatVersion + 1;
     public const string FullCycleKey = "full-cycle";
     public const string FastTrackKey = "fast-track";
     public const string ParallelCycleKey = "parallel-cycle";
@@ -80,11 +86,11 @@ public sealed class WorkflowTemplateStore
         try
         {
             var loaded = JsonFileStore.Load<WorkflowTemplateFile>(_path, JsonOpts, _log);
-            if (loaded is { Version: > FormatVersion })
+            if (loaded is { Version: > VariantFormatVersion })
             {
                 _futureFormat = true;
                 _log?.LogWarning("{Path}: формат v{V} новее кода (v{Code}) — файл игнорируется, запись отключена",
-                    _path, loaded.Version, FormatVersion);
+                    _path, loaded.Version, VariantFormatVersion);
             }
             else if (loaded is not null)
             {
@@ -379,12 +385,24 @@ public sealed class WorkflowTemplateStore
                 "файл шаблонов записан более новой версией сервера — запись отключена.");
     }
 
+    // Версия формата пересчитывается от содержимого при каждой записи: в файле есть словарь
+    // вариантов — VariantFormatVersion (маркер для старого бинарника), нет — FormatVersion.
+    // Идемпотентно: повторная запись с тем же словарём выше не поднимает. После явной очистки
+    // ВСЕХ словарей маркер опускается до v1 — защищать уже нечего, старому бинарнику можно
+    // возвращать запись.
     private void Commit(WorkflowTemplateFile next)
     {
-        next.Version = FormatVersion;
+        next.Version = HasOutcomeVariants(next) ? VariantFormatVersion : FormatVersion;
         JsonFileStore.Save(_path, next, JsonOpts);
         _file = next;
     }
+
+    // Есть ли в файле хотя бы один непустой словарь вариантов (любой этап, глобальная или
+    // проектная область)? После Normalize пустой словарь сведён в null, но файл мог быть
+    // записан руками — критерий Count > 0 (тот же приём, что в RestoreOutcomeVariants).
+    private static bool HasOutcomeVariants(WorkflowTemplateFile file) =>
+        file.Global.Concat(file.Projects.Values.SelectMany(v => v))
+            .Any(t => t.Stages.Any(s => s.OnReportPromptsByOutcome is { Count: > 0 }));
 
     private static List<WorkflowTemplate>? ListFor(WorkflowTemplateFile file, WorkflowTemplateScope scope,
         string? projectId, bool create)

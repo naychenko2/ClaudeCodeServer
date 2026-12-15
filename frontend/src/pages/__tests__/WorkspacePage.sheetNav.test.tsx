@@ -35,7 +35,7 @@ import { setAllSubsystems, SUBSYSTEMS } from '../../lib/subsystems';
 import { REVEAL_PANEL_EVENT } from '../../lib/subsystems/registry';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../../components/chat/__tests__/fakeDom';
 import { __test as sessionsListTest } from '../../lib/sessionsList';
-import { setPanelSheet } from '../../lib/panelSheetState';
+import { getPanelSheet, setPanelSheet } from '../../lib/panelSheetState';
 // Z-1: сидинг состава контекста чата (чип-ссылка — вход в handleOpenReader на мобиле)
 import { applyContextUpdated } from '../../lib/chatContext';
 import { __test as chatReturnTest, findReturnTicket } from '../../lib/chatReturn';
@@ -441,6 +441,42 @@ function clickByLabel(container: any, label: string): (() => void) | null {
     for (const c of n.childNodes ?? []) walk(c);
   };
   walk(container);
+  return hit;
+}
+
+// Узел строки каталога по подписи (ближайший предок с onClick) — тот же обход,
+// что у clickByLabel, но возвращает узел, а не обработчик: нужен для ассертов
+// ВНУТРИ строки (иконка строки, К2 хвоста e4d15d5b)
+function rowNodeByLabel(container: any, label: string): any {
+  let hit: any = null;
+  const walk = (n: any): void => {
+    if (hit) return;
+    if (n.nodeType === 3 && n.nodeValue === label) {
+      let p = n.parentNode;
+      while (p) {
+        const props = reactProps(p) as { onClick?: unknown } | null;
+        if (props && typeof props.onClick === 'function') { hit = p; return; }
+        p = p.parentNode;
+      }
+      return;
+    }
+    for (const c of n.childNodes ?? []) walk(c);
+  };
+  walk(container);
+  return hit;
+}
+
+// В поддереве есть узел с этим классом (подстрока): у lucide класс «lucide
+// lucide-<имя>», fakeDom атрибуты сохраняет (setAttribute/getAttribute)
+function hasClassDeep(node: any, cls: string): boolean {
+  let hit = false;
+  const walk = (n: any): void => {
+    if (hit) return;
+    const c = n.getAttribute?.('class');
+    if (typeof c === 'string' && c.includes(cls)) { hit = true; return; }
+    for (const ch of n.childNodes ?? []) walk(ch);
+  };
+  walk(node);
   return hit;
 }
 
@@ -1314,7 +1350,22 @@ describe('WorkspacePage: шторка панелей закрывается пр
   it('хвост 02b55948: строка «Настройки проекта» открывает экран настроек, закрытие шторку не возвращает', async () => {
     const { root, container } = await mountAdult();
     try {
-      openPanelViaCatalog(container, 'Настройки проекта');
+      // Каталог открыт ВРУЧНУЮ: openPanelViaCatalog кликает строку сразу, а здесь
+      // нужен узел строки ДО клика — для ассерта иконки (К2 хвоста e4d15d5b)
+      const panelsBtn = findNodeByAttr(container as any, 'aria-label', 'Панели');
+      expect(panelsBtn, 'кнопки «Панели» в шапке телефона нет').not.toBeNull();
+      act(() => { (reactProps(panelsBtn!) as { onClick?: () => void }).onClick!(); });
+      expect(sheetInBody(), 'шторки после «Панелей» нет').not.toBeNull();
+      const all = findNodeByAttr((globalThis as any).document.body as any, 'aria-label', 'Все панели');
+      expect(all, 'кнопки рельсы «Все панели» нет').not.toBeNull();
+      act(() => { (reactProps(all!) as { onClick?: () => void }).onClick!(); });
+      const row = rowNodeByLabel(sheetInBody(), 'Настройки проекта');
+      expect(row, 'строки каталога «Настройки проекта» нет').not.toBeNull();
+      // К2 (хвост e4d15d5b): иконка строки — шестерёнка Settings (iconFor,
+      // MobilePanelSheet.tsx:55), а не фолбэк AppWindow: ветка пинится классом
+      expect(hasClassDeep(row, 'lucide-settings'),
+        'иконка строки — не шестерёнка Settings: ветка iconFor «projectSettings» сломана?').toBe(true);
+      act(() => { (reactProps(row) as { onClick?: () => void }).onClick!(); });
       // Тап по строке каталога закрыл шторку и открыл оверлей настроек
       expect(sheetInBody(), 'шторка не закрылась после тапа по «Настройки проекта»').toBeNull();
       const stub = findNodeByAttr(container as any, 'data-testid', 'settings-screen-stub');
@@ -1324,6 +1375,11 @@ describe('WorkspacePage: шторка панелей закрывается пр
       expect(sheetStubs.reg.settings.project.id).toBe('p1d');
       expect(typeof sheetStubs.reg.settings.onProjectUpdated).toBe('function');
       expect(typeof sheetStubs.reg.settings.onDeleted).toBe('function');
+      // К3 (хвост e4d15d5b): ветка хоста НЕ пишет ключ в стор — панель шторки
+      // остаётся прежней (mountAdult сеет «dossiers»); мутация «ветка ещё и пишет
+      // ключ» краснит этот assert
+      expect(getPanelSheet('p1d').panel,
+        'ветка «Настройки проекта» записала ключ в стор шторки').toBe('dossiers');
       // Закрытие экрана: на страницу проекта, БЕЗ возврата в шторку
       const close = clickByLabel(container, 'Закрыть настройки');
       expect(close, 'кнопки закрытия на экране настроек нет').not.toBeNull();
@@ -1331,6 +1387,29 @@ describe('WorkspacePage: шторка панелей закрывается пр
       expect(findNodeByAttr(container as any, 'data-testid', 'settings-screen-stub'),
         'экран настроек не закрылся по onClose').toBeNull();
       expect(sheetInBody(), 'закрытие настроек переоткрыло шторку — билет возврата не нужен').toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // К1 (хвост e4d15d5b): REVEAL-путь знает псевдоключ «projectSettings» — внешний
+  // показ закрывает шторку и открывает экран настроек (тот же выход, что у строки
+  // каталога, ветка хоста onPanel). До правки ключ падал в setPanelSheet: шторка
+  // открывалась на пустом теле (у псевдоключа нет тела реестра), а ключ залипал
+  // в сторе. Мутация «убрать ветку projectSettings из ensureMobilePanel» красит
+  // кейс: шторка не закрывается, экран не монтируется, ключ пишется в стор
+  it('хвост e4d15d5b К1: REVEAL «projectSettings» закрывает шторку и открывает экран настроек', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      // Шторка открыта (панель «dossiers» — посев mountAdult): REVEAL обязан её
+      // закрыть, а не заменить панелью с сырым ключом
+      const panelsBtn = findNodeByAttr(container as any, 'aria-label', 'Панели');
+      act(() => { (reactProps(panelsBtn!) as { onClick?: () => void }).onClick!(); });
+      expect(sheetInBody(), 'шторка не открылась').not.toBeNull();
+      revealPanel('projectSettings');
+      expect(sheetInBody(), 'REVEAL «projectSettings» не закрыл шторку').toBeNull();
+      const stub = findNodeByAttr(container as any, 'data-testid', 'settings-screen-stub');
+      expect(stub, 'REVEAL «projectSettings» не открыл экран настроек').not.toBeNull();
+      // Ключ не записан в стор: панель шторки остаётся прежней
+      expect(getPanelSheet('p1d').panel, 'REVEAL записал ключ в стор шторки').toBe('dossiers');
     } finally { root.unmount(); }
   });
 

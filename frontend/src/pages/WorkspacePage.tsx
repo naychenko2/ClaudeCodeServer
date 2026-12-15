@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect, useReducer, type ReactNode } from 'react';
 import { anchorFor, nextFileTaskAnchor, type FileTaskAnchor } from '../lib/featureOpenFile';
-import { Plus, MessageCircle, Network, Puzzle, GitCompare, BookOpen, DraftingCompass, ListChecks, Plug, Settings, Lightbulb, TriangleAlert, WifiOff, Search, LayoutGrid, type LucideIcon } from 'lucide-react';
+import { Plus, MessageCircle, Puzzle, GitCompare, BookOpen, ListChecks, Plug, Lightbulb, TriangleAlert, WifiOff, Search, LayoutGrid, type LucideIcon } from 'lucide-react';
 import type { Project, ProjectSubject, Session, SkillsData, SkillInfo, AuthState, Task, ProjectService, SessionContextEntry, ChildSurface, Persona } from '../types';
 import { displayNameOf } from '../types';
 import { DeviceAgentGate } from '../components/DeviceAgentGate';
@@ -1422,6 +1422,11 @@ export function WorkspacePage({ project, onProjectUpdated, onSubjectsChanged, on
     }
     // «История решений» — экран-оверлей, не панель шторки (спека П6)
     if (key === 'dossiers') { openDossierScreen(null); return; }
+    // К1 (хвост e4d15d5b): псевдоключ «projectSettings» — не панель шторки, а экран
+    // настроек: тот же выход, что у строки каталога (ветка хоста onPanel ниже) —
+    // REVEAL закрывает шторку и открывает оверлей editProjectOpen. Ключ в стор не
+    // пишем: у псевдоключа нет тела реестра, шторка на нём была бы пустой
+    if (key === 'projectSettings') { closePanelSheet(); openProjectSettings(); return; }
     setSheetMode('panel');
     setSheetFromChat(true);
     setPanelSheet(project.id, { panel: key, sessionId: SESSION_PANEL_KEYS.includes(key) ? activeSession?.id ?? null : null });
@@ -2203,31 +2208,19 @@ const windowWidth = useWindowWidth();
   const overflowTabItems: OverflowItem[] = leftTabOptions
     .filter(o => !mobileVisibleValues.has(o.value))
     .map(o => ({ key: o.value, icon: o.icon, label: o.label, onClick: () => handleTabSwitch(o.value) }));
-  // Порядок как у групп рельсы (RAIL_GROUPS): содержимое проекта с «Графом» →
-  // инструменты запуска, первой в которых идёт «Архитектура». Поэтому граф встаёт
-  // перед «Инструментами», а архитектура — первой в их группе, не в хвост списка
+  // Панели подсистем встают перед «Инструментами»: инструменты запуска — последняя
+  // группа в порядке рельсы (RAIL_GROUPS)
   const toolsIdx = overflowTabItems.findIndex(i => i.key === 'tools');
   const splitAt = toolsIdx === -1 ? overflowTabItems.length : toolsIdx;
-  // Пункты без своей панели в реестре («Участники», «Настройки проекта», «Модели и
-  // расход») и панели вне снимка («Граф», «Архитектура») — взрослый уход: ребёнку ни
-  // того, ни другого (время и выход — его «Меню»), и ни 403 на экране, ни падения
-  // ErrorBoundary. localModel остаётся своим гейтом (admin + configured).
+  // Меню «⋯» живёт только в детской шапке (ветка isChildScreen): собирает собственные
+  // вкладки ребёнка, не влезшие в ряд, и панели подсистем под своими гейтами
+  // (admin + configured — ребёнку их не видно). Взрослые пункты («Граф»,
+  // «Архитектура», «Настройки проекта», «Модели и расход») удалены как недостижимые
+  // (хвост e4d15d5b, п.4): взрослое меню не рендерится вовсе (у взрослого шапка —
+  // ProjectMobileHeader), а у ребёнка они отсекались childTabKeys и админ-гейтами.
+  // Взрослый вход в настройки — строка «Настройки проекта» в каталоге «Все панели».
   const projectOverflowItems: OverflowItem[] = [
     ...overflowTabItems.slice(0, splitAt),
-    ...(!childTabKeys ? [{
-      key: 'graph', label: 'Граф',
-      icon: <Network size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />,
-      onClick: () => ensureGraphOpen(),
-    }] : []),
-    // «Архитектура» — взрослый уход, как «Граф»: у ребёнка её нет ни в рельсе, ни в
-    // шторке. Без гейта ребёнок на 360 открывал документ и получал 403 child_mode
-    // (в вертикали Architecture нет [ChildAllowed]) — разрыв с десктопом, где
-    // ребёнку «Архитектуру» не дают.
-    ...(!childTabKeys && archEnabled ? [{
-      key: 'arch', label: 'Архитектура',
-      icon: <DraftingCompass size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />,
-      onClick: () => ensureArchOpen(),
-    }] : []),
     // «Локальные модели» — панель подсистемы: пункт есть, только когда гейт (флаг +
     // admin + configured) открыт; клик открывает её шторкой, а не вкладкой.
     // Справа — короткий статус и точка по макету §4 (тот же тон, что у точки рельса).
@@ -2266,22 +2259,6 @@ const windowWidth = useWindowWidth();
       onClick: () => setHygieneOpen(true),
     }] : []),
     ...overflowTabItems.slice(splitAt),
-    ...(!childTabKeys ? [
-      // Шестерёнка из крошки HubHeader на телефоне не рисуется (шапки там нет) — вход в
-      // настройки проекта живёт здесь, тем же колбэком, что и на десктопе.
-      // Пункт «Участники» с мобилы убран: секции участников в экране настроек нет, и вход
-      // вёл в тупик (M1) — вернём вместе с секциями отдельной волной.
-      {
-        key: 'project-settings', label: 'Настройки проекта',
-        icon: <Settings size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />,
-        onClick: openProjectSettings,
-      },
-      {
-        key: 'models-spend', label: 'Модели и расход',
-        icon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2" /></svg>,
-        onClick: () => setShowModelsSpend(true),
-      },
-    ] : []),
   ];
 
   // «Поговорить» из проектной вкладки «Команда»: сессия персоны создаётся в этом

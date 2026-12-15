@@ -159,9 +159,11 @@ export function WorkflowTemplatesEditor({
   const readOnly = !canWrite || (projectMode && sel?.scope === 'global');
   const dirty = !!draft && templateSnapshot(draft) !== baseSnap;
   const canSave = !!draft && !readOnly && dirty && !busy && draft.name.trim() !== '' && canSaveDraft(draft, failure);
-  // Сводка ошибок (F3). Строки про тексты реакции — «исход «НАЗВАНИЕ»…» и «текст
-  // подсказки оркестратору длиннее…» — вынесены из общего списка в свои строки
-  // «Исправьте поле «X», чтобы сохранить шаблон.» (макет stage-texts-v2, #summary):
+  // Сводка ошибок (F3). Строки про тексты реакции — в формате ключа сервера («ключ
+  // исхода «returned»…», «текст исхода «done»…» — WorkflowRules.cs) или в формате
+  // названия валидатора («исход «НАЗВАНИЕ»…» и «текст подсказки оркестратору
+  // длиннее…») — вынесены из общего списка в свои строки «Исправьте поле «X», чтобы
+  // сохранить шаблон.» (макет stage-texts-v2, #summary):
   // клик открывает нужный этап и вариант и ставит фокус в поле, ошибка общего текста —
   // фокус в него. Прочие строки остаются в EditorNotices как были.
   const summary = useMemo((): { reaction: { text: string; stageIndex: number; key: string | null }[]; rest: ErrorItem[] } => {

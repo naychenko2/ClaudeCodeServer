@@ -400,9 +400,12 @@ public sealed class WorkflowTemplateStore
     // Есть ли в файле хотя бы один непустой словарь вариантов (любой этап, глобальная или
     // проектная область)? После Normalize пустой словарь сведён в null, но файл мог быть
     // записан руками — критерий Count > 0 (тот же приём, что в RestoreOutcomeVariants).
+    // Рукописный файл может нести null-элемент внутри stages и null-список Stages — Sanitize
+    // элементы списков этапов не чистит, null-страж здесь: Commit не должен падать на таком
+    // файле (блокер b4ca036d, инвариант Sanitize «null-элементы не роняют стор»).
     private static bool HasOutcomeVariants(WorkflowTemplateFile file) =>
         file.Global.Concat(file.Projects.Values.SelectMany(v => v))
-            .Any(t => t.Stages.Any(s => s.OnReportPromptsByOutcome is { Count: > 0 }));
+            .Any(t => (t.Stages ?? []).Any(s => s is not null && s.OnReportPromptsByOutcome is { Count: > 0 }));
 
     private static List<WorkflowTemplate>? ListFor(WorkflowTemplateFile file, WorkflowTemplateScope scope,
         string? projectId, bool create)

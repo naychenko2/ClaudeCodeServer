@@ -1211,6 +1211,37 @@ public class WorkflowTemplateStoreTests : IDisposable
                 "новый код читает файл v2 так же, как v1");
     }
 
+    // Хвост-минор вердикта: после явной очистки ВСЕХ словарей маркер опускается до v1 —
+    // защищать уже нечего, старому бинарнику можно возвращать запись (комментарий Commit).
+    [Fact]
+    public void Формат_ОчисткаВсеСловари_МаркерОпускаетсяДоV1()
+    {
+        var store = NewStore();
+        var v = store.Save(OutcomesTemplate(), WorkflowTemplateScope.Global);
+        FileVersion.Should().Be(WorkflowTemplateStore.VariantFormatVersion);
+
+        // Явный {} — очистка: тело приоритетно восстановлению, после Normalize пустой словарь
+        // сводится в null — в файле не остаётся ни одного словаря.
+        v.Stages[0].OnReportPromptsByOutcome = new();
+        store.Save(v, WorkflowTemplateScope.Global);
+
+        FileVersion.Should().Be(WorkflowTemplateStore.FormatVersion,
+            "словарей в файле не осталось — запись старому бинарнику возвращена");
+    }
+
+    // Хвост-минор вердикта: подъём маркера работает и из проектной области — HasOutcomeVariants
+    // смотрит и Global, и Projects.
+    [Fact]
+    public void Формат_СловарьВПроектнойОбласти_ПоднимаетМаркер()
+    {
+        var store = NewStore();
+
+        store.Save(OutcomesTemplate(), WorkflowTemplateScope.Project, "p1");
+
+        FileVersion.Should().Be(WorkflowTemplateStore.VariantFormatVersion,
+            "непустой словарь проектной области — файл должен защищаться от старого бинарника");
+    }
+
     // Файл с версией выше поддерживаемой (v3 при маркере v2): новый код читает на пресетах,
     // запись отключена (Forbidden) — файл не перезаписывается.
     [Fact]
@@ -1248,5 +1279,40 @@ public class WorkflowTemplateStoreTests : IDisposable
         store.Save(Custom("правка"), WorkflowTemplateScope.Global);
         FileVersion.Should().Be(WorkflowTemplateStore.FormatVersion,
             "запись без словаря не поднимает маркер — старый файл остаётся v1");
+    }
+
+    // Рукописный файл с null-элементами внутри stages (блокер b4ca036d): Sanitize фильтрует
+    // null-шаблоны, но элементы списков этапов не чистит — Commit/HasOutcomeVariants не должен
+    // на них падать (инвариант Sanitize «null-элементы не роняют стор»): Save, Delete и
+    // ResetBuiltIn переживают такой файл, рукописная запись перечитывается.
+    [Fact]
+    public void ФайлСNullВStages_ПереживаетSaveDeleteResetBuiltIn()
+    {
+        File.WriteAllText(FilePath, """
+            {
+              "version": 1,
+              "global": [
+                { "id": "hand1", "name": "руки первый", "stages": [null, { "role": "step", "presence": "on" }] },
+                { "id": "hand2", "name": "руки второй", "stages": [null] }
+              ],
+              "projects": {}
+            }
+            """);
+        var store = NewStore();
+
+        // ResetBuiltIn: в файле ещё живёт hand2 с null-элементом — Commit не должен упасть.
+        store.ResetBuiltIn(WorkflowTemplateStore.FullCycleKey).Version.Should().Be(3,
+            "пресет, воткнутый EnsureBuiltIns (v2), сбрасывается с инкрементом версии");
+
+        // Save: добавляет шаблон, null-элементы в файле остаются.
+        store.Save(Custom("правка"), WorkflowTemplateScope.Global).Version.Should().Be(1);
+
+        // Delete: удаляет hand1, но hand2 с null-элементом остаётся — Commit переживает.
+        store.Delete("hand1", WorkflowTemplateScope.Global);
+
+        NewStore().Get("hand2", WorkflowTemplateScope.Global)!.Name.Should().Be("руки второй",
+            "рукописный файл пережил все три записи и перечитался");
+        FileVersion.Should().Be(WorkflowTemplateStore.FormatVersion,
+            "словарей в файле нет — маркер остаётся v1");
     }
 }

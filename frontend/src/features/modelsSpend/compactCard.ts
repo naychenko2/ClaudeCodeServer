@@ -24,8 +24,8 @@ export interface CompactBar {
   // aria-label полоски: у лимита с периодом — «Лимит, прошло N% периода»
   ariaLabel?: string;
   // Сброс окна — только у оконных полосок (у лимита плана сброса нет). resetsAt приходит
-  // с сервера; exhausted — признак исчерпанности из разбора серверного значения, НЕ
-  // вычисляется по pct здесь
+  // с сервера; exhausted у окон — признак исчерпанности из разбора серверного значения,
+  // НЕ вычисляется по pct здесь; у полоски лимита — остаток исчерпан (remaining <= 0)
   resetsAt?: string | null;
   exhausted?: boolean;
   // Прогноз окна (П4) — ПЕРЕНОС из окна квоты, не пересчёт: вся арифметика проекции
@@ -121,6 +121,9 @@ function limitBar(payment: PaymentSectionSpec | undefined): CompactBar | null {
     const pct = Math.min(100, Math.max(0, Math.round((used / limit) * 100)));
     return {
       kind: 'limit', label: 'Лимит', pct,
+      // Исчерпание лимита за период — остаток исчерпан (тот же смысл, что у окон):
+      // бегунок чернильный, подпись «Лимит исчерпан» (задача 716c2d2b)
+      exhausted: plan.remaining <= 0,
       valueText: `${formatAmount(used, { unit, currency })} / ${formatAmount(limit, { unit, currency })}`,
       periodElapsedPct: plan.periodElapsedPct ?? null,
       ariaLabel: plan.periodElapsedPct != null
@@ -136,6 +139,8 @@ function limitBar(payment: PaymentSectionSpec | undefined): CompactBar | null {
   const used = Math.max(0, limit - remaining);
   const pct = Math.min(100, Math.max(0, Math.round((used / limit) * 100)));
   return {
+    // Исчерпание режима расхода — остаток исчерпан (тот же смысл, что у окон)
+    exhausted: remaining <= 0,
     kind: 'limit', label: 'Лимит', pct,
     valueText: `${formatAmount(used, { unit: 'money', currency })} / ${formatAmount(limit, { unit: 'money', currency })}`,
     periodElapsedPct: plan.periodElapsedPct ?? null,

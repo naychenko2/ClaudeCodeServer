@@ -106,9 +106,12 @@ describe('paceTone — тон только из level сервера', () => {
     expect(paceTone('xyz')).toBe(C.textMuted);
   });
 
-  it('warn — янтарь, risk и over — красный', () => {
+  it('warn — янтарь, risk — красный; over — чернильный тон исчерпания (не красный)', () => {
     expect(paceTone('warn')).toBe(C.warningText);
     expect(paceTone('risk')).toBe(C.dangerText);
-    expect(paceTone('over')).toBe(C.dangerText);
+    // «Окно исчерпано» — констатация факта, не тревога опережения (задача 716c2d2b):
+    // тон единый с заливкой исчерпанного бегунка
+    expect(paceTone('over')).toBe(C.exhausted);
+    expect(paceTone('over')).not.toBe(C.dangerText);
   });
 });

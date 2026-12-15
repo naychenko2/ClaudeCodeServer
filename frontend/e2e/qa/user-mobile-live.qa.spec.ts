@@ -176,7 +176,7 @@ async function ornamentLayers(page: Page) {
 }
 
 // ── П.1 Вход под user ────────────────────────────────────────────────────────────────
-test('П1 · вход под user через форму — ок', async ({ page, context }) => {
+test('П1 · вход под user через форму — ок', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(String(e)));
   await loginViaUi(page);

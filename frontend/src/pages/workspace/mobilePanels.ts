@@ -191,6 +191,18 @@ function projectEntries(scope: Extract<MobilePanelScope, { kind: 'project' }>, d
   if (!scope.childSurface) {
     out.push({ key: 'overview', group: 'project', onRail: false, presentation: 'sheet', title: 'Обзор проекта' });
   }
+  // Хвост 02b55948 (фича b2655510): «Настройки проекта» — строка каталога
+  // ВЗРОСЛОГО проекта, ведущая в экран настроек (оверлей ProjectSettingsScreen),
+  // а не панелью шторки: тап обрабатывает хост (WorkspacePage.onPanel закрывает
+  // шторку и открывает экран — тот же путь editProjectOpen, что у пункта меню
+  // «⋯ Ещё»). Псевдоключ того же класса, что 'overview': в WORKSPACE_KEYS
+  // (десктопный набор) НЕ входит, матрицу и снимок не проходит — у ребёнка
+  // строки нет (default-deny). Дефект 02b55948: у взрослого проекта вход в
+  // настройки был только через меню «⋯ Ещё», а оно рисуется лишь в детской
+  // ветке шапки — строка «Процессы» экрана настроек была недостижима
+  if (!scope.childSurface) {
+    out.push({ key: 'projectSettings', group: 'project', onRail: false, presentation: 'screen', title: 'Настройки проекта' });
+  }
 
   // Детский снимок (ADR-041, ред. 8): строки plugin:* и псевдоключ «Инструменты»
   // добавляются ПОСЛЕ childWorkspaceKeys, поэтому без проверки снимка обходили бы

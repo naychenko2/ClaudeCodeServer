@@ -69,7 +69,7 @@ const { store, sstore } = vi.hoisted(() => {
 // ── Записывающие заглушки тел панелей шторки: рисуют кнопку, зовущую переданный
 //     обработчик (сами тела панелей — не предмет теста, важна проводка) ──
 const sheetStubs = vi.hoisted(() => ({
-  reg: { dossier: null as any, terminal: null as any, preview: null as any, terminalView: null as any, previewView: null as any, hygieneCtx: null as any, docScreen: null as any },
+  reg: { dossier: null as any, terminal: null as any, preview: null as any, terminalView: null as any, previewView: null as any, hygieneCtx: null as any, docScreen: null as any, settings: null as any },
 }));
 vi.mock('../workspace/DossierHistoryPanel', async () => {
   const React = await import('react');
@@ -138,6 +138,24 @@ vi.mock('../workspace/panels', async () => {
     ]);
   };
   return { __esModule: true, TerminalPanelContent: term, PreviewPanelContent: prev };
+});
+// Хвост 02b55948: экран «Настройки проекта» — записывающий стаб проводки. Само
+// тело экрана (секции, строка «Процессы» → модалка редактора) тестируется в
+// ProjectSettingsMobile.test; здесь важны факты хвоста: тап по строке каталога
+// «Все панели» закрывает шторку и монтирует оверлей с проектом хоста, а закрытие
+// экрана НЕ возвращает шторку (билет возврата не ставится — настройки цель
+// назначения). Пропсы записываются в sheetStubs.reg.settings
+vi.mock('../../features/projects/ProjectSettingsScreen', async () => {
+  const React = await import('react');
+  return {
+    __esModule: true,
+    ProjectSettingsScreen: (p: any) => {
+      sheetStubs.reg.settings = p;
+      return React.createElement('div', { 'data-testid': 'settings-screen-stub' }, [
+        React.createElement('button', { key: 'c', onClick: () => p.onClose() }, 'Закрыть настройки'),
+      ]);
+    },
+  };
 });
 // П7: мобильное тело панели «Сервисы» — ServicesMobileList из модуля PreviewView.
 // Тот же записывающий стаб проводки (onOpen), а не тело: панель больше не рендерит
@@ -564,6 +582,7 @@ describe('WorkspacePage: шторка панелей закрывается пр
     sheetStubs.reg.previewView = null;
     sheetStubs.reg.hygieneCtx = null;
     sheetStubs.reg.docScreen = null;
+    sheetStubs.reg.settings = null;
     svcState.services = [{ id: 'svc1', name: 'Dev-сервер', status: 'running', projectId: 'p1d' } as any];
     setAllSubsystems(SUBSET);
     slotDefs.value = [];
@@ -1280,6 +1299,38 @@ describe('WorkspacePage: шторка панелей закрывается пр
       expect(sheetStubs.reg.hygieneCtx.projectId).toBe('p1d');
       expect(sheetStubs.reg.hygieneCtx.isMobile).toBe(true);
       expect(typeof sheetStubs.reg.hygieneCtx.onClose).toBe('function');
+    } finally { root.unmount(); }
+  });
+
+  // Хвост 02b55948 (фича b2655510): строка «Настройки проекта» в каталоге
+  // «Все панели» ВЗРОСЛОГО проекта — экран-вход (presentation 'screen'), а не
+  // панелью шторки: тап закрывает шторку и открывает оверлей ProjectSettingsScreen
+  // (тот же editProjectOpen-путь, что у пункта меню «⋯ Ещё»). Мутация «убрать
+  // ветку projectSettings из onPanel хоста» красит кейс: строка уходит в обычный
+  // путь панели — шторка не закрывается (setPanelSheet по ключу без тела),
+  // экран не монтируется. Билет возврата НЕ ставится: закрытие экрана не
+  // переоткрывает шторку (настройки — цель назначения, не середина панельного
+  // потока) — последний assert кейса
+  it('хвост 02b55948: строка «Настройки проекта» открывает экран настроек, закрытие шторку не возвращает', async () => {
+    const { root, container } = await mountAdult();
+    try {
+      openPanelViaCatalog(container, 'Настройки проекта');
+      // Тап по строке каталога закрыл шторку и открыл оверлей настроек
+      expect(sheetInBody(), 'шторка не закрылась после тапа по «Настройки проекта»').toBeNull();
+      const stub = findNodeByAttr(container as any, 'data-testid', 'settings-screen-stub');
+      expect(stub, 'экран «Настройки проекта» не открылся из каталога').not.toBeNull();
+      // Экран получил проект и колбэки хоста (те же, что у оверлея editProjectOpen)
+      expect(sheetStubs.reg.settings, 'стаб экрана не записал пропсы').not.toBeNull();
+      expect(sheetStubs.reg.settings.project.id).toBe('p1d');
+      expect(typeof sheetStubs.reg.settings.onProjectUpdated).toBe('function');
+      expect(typeof sheetStubs.reg.settings.onDeleted).toBe('function');
+      // Закрытие экрана: на страницу проекта, БЕЗ возврата в шторку
+      const close = clickByLabel(container, 'Закрыть настройки');
+      expect(close, 'кнопки закрытия на экране настроек нет').not.toBeNull();
+      act(() => { close!(); });
+      expect(findNodeByAttr(container as any, 'data-testid', 'settings-screen-stub'),
+        'экран настроек не закрылся по onClose').toBeNull();
+      expect(sheetInBody(), 'закрытие настроек переоткрыло шторку — билет возврата не нужен').toBeNull();
     } finally { root.unmount(); }
   });
 

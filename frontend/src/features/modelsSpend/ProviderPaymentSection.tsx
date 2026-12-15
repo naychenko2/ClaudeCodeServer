@@ -16,6 +16,7 @@ import {
   remainingSourceLabel, rowVerdictView,
 } from './plans';
 import { NoteLine, VerdictLine } from './paymentBlocks';
+import { barTone, EXHAUSTED_LABEL } from './QuotaWindow';
 import type { PlanForecastDto } from '../spend/types';
 
 export type PaymentMode = 'subscription' | 'usage';
@@ -85,17 +86,25 @@ function Head({ label, pill }: { label: string; pill?: string }) {
   );
 }
 
-// Полоса заполнения: доля израсходованного лимита. Тон — по заполнению; это шкала факта,
-// не диагноз: вердикт приходит с сервера отдельной строкой (plans.ts его не выводит)
+// Полоса заполнения: доля израсходованного лимита. Тон — общим barTone из QuotaWindow
+// (единое место расчёта, копии порогов здесь нет). Это шкала факта, не диагноз:
+// вердикт приходит с сервера отдельной строкой (plans.ts его не выводит).
+// Исчерпание (остаток исчерпан, pct ≥ 100) — отдельное состояние: чернильный тон,
+// НЕ красный, плюс явная подпись — состояние читается без цвета (доступность)
 function FillBar({ pct, label }: { pct: number; label: string }) {
   const clamped = Math.max(0, Math.min(100, Math.round(pct)));
-  const tone = clamped >= 90 ? C.danger : clamped >= 70 ? C.warning : C.success;
+  const exhausted = pct >= 100;
+  const tone = barTone(clamped, exhausted);
   return (
     <div style={{ display: 'grid', gap: SP.xxs }}>
       <span role="progressbar" aria-label={label} aria-valuenow={clamped} aria-valuemin={0} aria-valuemax={100}
+        aria-valuetext={exhausted ? EXHAUSTED_LABEL : undefined}
         style={{ display: 'block', height: 6, borderRadius: 3, background: C.track, overflow: 'hidden' }}>
         <span style={{ display: 'block', width: `${Math.max(2, clamped)}%`, height: '100%', background: tone }} />
       </span>
+      {exhausted && (
+        <span style={{ fontSize: FS.xs, fontWeight: 600, color: C.exhausted }}>{EXHAUSTED_LABEL}</span>
+      )}
     </div>
   );
 }

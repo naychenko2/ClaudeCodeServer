@@ -17,10 +17,18 @@ import { fmtReset, fmtResetShort } from '../../lib/rateLimit';
 // Неразрывный пробел между числом и единицей (тот же, что в plans.ts: «64 %», «2 ч 40 мин»)
 const NBSP = String.fromCharCode(0xA0);
 
-// Тон шкалы по израсходованной доле (тот же порог, что на экране «Использование»)
-export const barTone = (used: number) => (used >= 90 ? C.danger : used >= 70 ? C.warning : C.success);
-export const barTextTone = (used: number) =>
-  used >= 90 ? C.dangerText : used >= 70 ? C.warningText : C.textHeading;
+// Тон шкалы по израсходованной доле (тот же порог, что на экране «Использование»).
+// ЕДИНСТВЕННОЕ место расчёта тона заливки расхода: зовут и окно квоты, и полоса
+// заполнения плана (ProviderPaymentSection.FillBar). exhausted — отдельное состояние
+// (лимит израсходован ЦЕЛИКОМ), не тревога «опережаем сброс»: чернильный тон,
+// красный оставлен только смыслу опережения (задача 716c2d2b)
+export const barTone = (used: number, exhausted = false) =>
+  exhausted ? C.exhausted : used >= 90 ? C.danger : used >= 70 ? C.warning : C.success;
+export const barTextTone = (used: number, exhausted = false) =>
+  exhausted ? C.exhausted : used >= 90 ? C.dangerText : used >= 70 ? C.warningText : C.textHeading;
+
+// Явная подпись исчерпанности: состояние читается без цвета (доступность)
+export const EXHAUSTED_LABEL = 'Лимит исчерпан';
 
 export interface QuotaWindowView {
   label: string;
@@ -185,7 +193,10 @@ export function paceForecastText(f: WindowPaceInfo, resetsAt: string | null, sho
 // незнакомый — нейтральный: пороги на фронте не дублируются
 export function paceTone(level?: string | null): string {
   if (level === 'warn') return C.warningText;
-  if (level === 'risk' || level === 'over') return C.dangerText;
+  // 'over' — «окно исчерпано»: констатация факта, не тревога — чернильный тон,
+  // единый с заливкой исчерпанного бегунка
+  if (level === 'over') return C.exhausted;
+  if (level === 'risk') return C.dangerText;
   return C.textMuted;
 }
 
@@ -201,20 +212,25 @@ const fillRank = (t: string) => (t === C.danger ? 3 : t === C.warning ? 2 : 1);
 
 // Тон заливки окна: тяжелейший из тона расхода (barTone, пороги 70/90) и тона уровня
 // сервера. Окно на 95 % с прогнозом ok остаётся красным; на 40 % с risk — тоже красное.
-// Нет уровня или незнакомый — только тон расхода
-export function windowBarTone(used: number, level?: string | null): string {
+// Нет уровня или незнакомый — только тон расхода. Исчерпание (флаг exhausted или
+// уровень сервера 'over') приоритетнее любого тона: заливка чернильная — исчерпание
+// не красное и не жёлтое
+export function windowBarTone(used: number, level?: string | null, exhausted = false): string {
+  if (exhausted || level === 'over') return C.exhausted;
   const spend = barTone(used);
-  const lvl = level === 'risk' || level === 'over' ? C.danger : level === 'warn' ? C.warning : null;
+  const lvl = level === 'risk' ? C.danger : level === 'warn' ? C.warning : null;
   return lvl && fillRank(lvl) > fillRank(spend) ? lvl : spend;
 }
 
 // Тяжесть тона текста: dangerText > warningText > textHeading
 const textRank = (t: string) => (t === C.dangerText ? 3 : t === C.warningText ? 2 : 1);
 
-// Тон значения окна — то же правило «тяжелейший», что у заливки
-export function windowValueTone(used: number, level?: string | null): string {
+// Тон значения окна — то же правило «тяжелейший», что у заливки; исчерпание —
+// то же исключение, что у windowBarTone
+export function windowValueTone(used: number, level?: string | null, exhausted = false): string {
+  if (exhausted || level === 'over') return C.exhausted;
   const spend = barTextTone(used);
-  const lvl = level === 'risk' || level === 'over' ? C.dangerText : level === 'warn' ? C.warningText : null;
+  const lvl = level === 'risk' ? C.dangerText : level === 'warn' ? C.warningText : null;
   return lvl && textRank(lvl) > textRank(spend) ? lvl : spend;
 }
 
@@ -343,7 +359,7 @@ export function QuotaWindow({ w, dim, labelWidth = 64 }: { w: QuotaWindowView; d
   const resetShort = fmtResetShort(w.resetsAt);
   // Тон окна: значение и заливка — тяжелейший из тона расхода и тона уровня сервера
   const level = w.forecast?.level ?? null;
-  const valueColor = w.usedPct === null ? C.textMuted : windowValueTone(w.usedPct, level);
+  const valueColor = w.usedPct === null ? C.textMuted : windowValueTone(w.usedPct, level, w.exhausted);
   // Строка прогноза (П4, макет spend-window-forecast-alarm-2026-12): СВОЕЙ строкой
   // под шкалой (раньше — у правого края, распирала колонку значения). Полная строка;
   // без прогноза — «Прогноза пока нет» (макет, состояние none). Только у окон расхода:
@@ -369,7 +385,7 @@ export function QuotaWindow({ w, dim, labelWidth = 64 }: { w: QuotaWindowView; d
               display: 'block', height: 6, borderRadius: 3,
               background: C.track, overflow: 'hidden',
             }}>
-              <span style={{ display: 'block', width: `${Math.min(100, Math.max(2, pct))}%`, height: '100%', background: windowBarTone(pct, level) }} />
+              <span style={{ display: 'block', width: `${Math.min(100, Math.max(2, pct))}%`, height: '100%', background: windowBarTone(pct, level, w.exhausted) }} />
             </span>
             {elapsed != null && <ElapsedTick pct={elapsed} tickHeight={12} barHeight={6} />}
           </span>
@@ -386,6 +402,11 @@ export function QuotaWindow({ w, dim, labelWidth = 64 }: { w: QuotaWindowView; d
         )}
       </div>
       {forecastText && <ForecastLine text={forecastText} level={level} />}
+      {/* Исчерпание читается без цвета: явная подпись. При level='over' не дублируем —
+          строка прогноза уже говорит «Окно исчерпано» (тон у неё тот же, C.exhausted) */}
+      {isSpendWindow && w.exhausted && level !== 'over' && (
+        <span style={{ fontSize: FS.xs, fontWeight: 600, color: C.exhausted }}>{EXHAUSTED_LABEL}</span>
+      )}
     </div>
   );
 }

@@ -14,7 +14,7 @@ import { COST_TIER_PILL } from '../../lib/costTiers';
 import { providerKeyOf } from '../../lib/models';
 import {
   QuotaWindow, CountSegments, ElapsedTick, ForecastLine, paceForecastText,
-  windowBarTone, windowValueTone, type QuotaWindowView,
+  windowBarTone, windowValueTone, EXHAUSTED_LABEL, type QuotaWindowView,
 } from './QuotaWindow';
 import { ProviderPaymentSection, type PaymentSectionSpec } from './ProviderPaymentSection';
 import { formatAmount, walletRoleText } from './plans';
@@ -381,13 +381,14 @@ function CompactCard({ data }: { data: ProviderCardData }) {
                   правее черты — расход опережает время */}
               <span style={{ position: 'relative', minWidth: 24 }}>
                 <span role="progressbar" aria-label={b.ariaLabel} aria-valuenow={b.pct} aria-valuemin={0} aria-valuemax={100}
+                  aria-valuetext={b.exhausted ? EXHAUSTED_LABEL : undefined}
                   style={{ display: 'block', height: 8, borderRadius: 4, background: C.track, overflow: 'hidden' }}>
-                  <span style={{ display: 'block', width: `${Math.min(100, Math.max(2, b.pct))}%`, height: '100%', background: windowBarTone(b.pct, b.level) }} />
+                  <span style={{ display: 'block', width: `${Math.min(100, Math.max(2, b.pct))}%`, height: '100%', background: windowBarTone(b.pct, b.level, b.exhausted) }} />
                 </span>
                 {tickPct != null && <ElapsedTick pct={tickPct} tickHeight={14} barHeight={8} />}
               </span>
               <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', whiteSpace: 'nowrap', textAlign: 'right' }}>
-                <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, fontWeight: 700, color: windowValueTone(b.pct, b.level) }}>{b.valueText}</span>
+                <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, fontWeight: 700, color: windowValueTone(b.pct, b.level, b.exhausted) }}>{b.valueText}</span>
                 {resetShort && (
                   <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted }} title={`Сброс ${fmtReset(b.resetsAt ?? undefined)}`}>
                     ↻ {resetShort}
@@ -398,6 +399,14 @@ function CompactCard({ data }: { data: ProviderCardData }) {
                   переносится по словам и не участвует в подборе ширины колонок */}
               {forecastText && (
                 <ForecastLine text={forecastText} level={b.level ?? null} title={forecastTitle ?? undefined} style={{ gridColumn: '2 / -1' }} />
+              )}
+              {/* Исчерпание читается без цвета: явная подпись под шкалой. При
+                  level='over' не дублируем — строка прогноза уже говорит «Окно
+                  исчерпано» (тон у неё тот же, C.exhausted) */}
+              {b.exhausted && b.level !== 'over' && (
+                <span style={{ gridColumn: '2 / -1', fontSize: FS.xs, fontWeight: 600, color: C.exhausted }}>
+                  {EXHAUSTED_LABEL}
+                </span>
               )}
             </Fragment>
             );

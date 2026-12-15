@@ -625,9 +625,11 @@ export function SpecialtiesStudioPage({ initialKey = null, onSelectKey, onEditRo
   // Финал Н1 (вердикт 1cf94d0d): на мобиле заголовок здесь НЕ рисуется —
   // его несёт шапка хаба (MobileToolbarHeader); строка нужна мобиле только
   // админу (кнопка), у не-админа она была бы пустой — не рисуем полосу
-  // с bgCard и рамкой без содержимого.
+  // с bgCard и рамкой без содержимого. Якорь studio-title-row — по нему тест
+  // проверяет отсутствие строки у не-админа: текстовый счётчик пустую полосу
+  // не ловит (минор 1 дельты 1d218b94).
   const titleRow = (isMobile && !isAdmin) ? null : (
-    <div style={{
+    <div data-testid="studio-title-row" style={{
       flexShrink: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: SP.sm,
       padding: isMobile ? `${SP.sm}px ${SP.md}px` : `${SP.sm}px ${SP.lg}px`,
       background: C.bgCard, borderBottom: `1px solid ${C.borderLight}`,

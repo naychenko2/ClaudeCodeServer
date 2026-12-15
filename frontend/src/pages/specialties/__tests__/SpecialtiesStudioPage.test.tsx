@@ -514,7 +514,9 @@ describe('SpecialtiesStudioPage · шапка: «Процессы фичи»', (
   // студии дублировал шапку хаба (MobileToolbarHeader несёт то же слово).
   // Точный текст «Специальности» в мобильном старте — подпись-карман
   // (имя области, дефолт «Специальности»); заголовок titleRow был вторым.
-  // У не-админа строка не рисуется вовсе — счётчик тот же, кнопки нет.
+  // У не-админа строка не рисуется вовсе — счётчик тот же, кнопки нет, и
+  // пустой полосы с фоном и рамкой тоже: её проверяет якорь studio-title-row
+  // (минор 1 дельты 1d218b94 — текстовый счётчик пустую полосу не ловит).
   it('мобильная ветка: заголовок «Специальности» рисуется один раз — без дубля в строке шапки', async () => {
     uiRef.isMobile = true;
     vi.mocked(api.specialties.list).mockResolvedValue(LIST as never);
@@ -522,10 +524,19 @@ describe('SpecialtiesStudioPage · шапка: «Процессы фичи»', (
       textNodes(c as never).filter(t => t.trim() === 'Специальности').length;
     const { container } = await mountPage();
     expect(sheetTitles(container), 'заголовок продублирован в строке шапки (Н1)').toBe(1);
+    // Якорь жив у админа — иначе проверка его отсутствия ниже пустая
+    expect(
+      findNodeByAttr(container as never, 'data-testid', 'studio-title-row'),
+      'у админа на мобиле строка шапки студии пропала',
+    ).toBeTruthy();
 
     uiRef.role = 'user';
     const second = await mountPage();
     expect(sheetTitles(second.container), 'у не-админа строка исчезла, карман на месте').toBe(1);
+    expect(
+      findNodeByAttr(second.container as never, 'data-testid', 'studio-title-row'),
+      'у не-админа на мобиле рисуется пустая полоса шапки — null-гейт не работает',
+    ).toBeNull();
     expect(
       findNodeByAttr(second.container as never, 'data-testid', 'studio-workflows-button'),
       'кнопка видна не-админу',

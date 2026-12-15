@@ -1684,6 +1684,11 @@ const windowWidth = useWindowWidth();
           navReplace({ screen: 'project', project, view: 'sidebar', file: null, task: null, feature: fid });
         },
         openPanel: k => {
+          // Н2 (хвост вердикта 1cf94d0d, фича b2655510): сверка с матрицей
+          // возможностей проекта — тот же предикат, что сужает каталог шторки
+          // (mobilePanels.projectEntries → allowedByMatrix): тап из «Обзора»
+          // не открывает панель с выключенной возможностью
+          if (projectPanelKeysAllowed(project, [k as PanelKey]).length === 0) return;
           // П6: «История решений» — экран, а не панель шторки
           if (k === 'dossiers') { openDossierScreen(null); return; }
           setSheetPanel(k);

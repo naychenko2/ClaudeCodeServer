@@ -399,7 +399,20 @@ vi.mock('../workspace/DesktopWorkspace', () => ({
   pageYieldsCenterToFile: () => false,
 }));
 
+// Н2 (хвост вердикта 1cf94d0d): запись выходов хоста «Обзора проекта» —
+// прозрачная обёртка (тело рисуется оригиналом, кейсы шторки её не видят),
+// чтобы кейс гейта openPanel мог позвать обработчик напрямую
+const overviewNavReg = vi.hoisted(() => ({ nav: null as any }));
+vi.mock('../workspace/mobileBodies/overview', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../workspace/mobileBodies/overview')>();
+  return {
+    ...orig,
+    ProjectOverviewBody: (p: any) => { overviewNavReg.nav = p.nav; return orig.ProjectOverviewBody(p); },
+  };
+});
+
 import { WorkspacePage } from '../WorkspacePage';
+import { childSubjectCapabilities } from '../../lib/projectCapabilities';
 
 // ── Данные ──
 const project: Project = {
@@ -497,7 +510,8 @@ function findCardByTitle(scope: any, title: string): any {
   return card;
 }
 
-async function mountAdult(width = 360, leftTab: 'sessions' | 'tasks' | 'plugins' = 'sessions') {
+// proj — вариант проекта для кейсов с матрицей возможностей (Н2); id тот же
+async function mountAdult(width = 360, leftTab: 'sessions' | 'tasks' | 'plugins' = 'sessions', proj: Project = project) {
   const win = (globalThis as any);
   win.window.innerWidth = width;
   win.window.innerHeight = 800;
@@ -507,7 +521,7 @@ async function mountAdult(width = 360, leftTab: 'sessions' | 'tasks' | 'plugins'
   // Шторка стартует на «Истории решений» (модульный panelSheetState, дефолт — files)
   setPanelSheet('p1d', { panel: 'dossiers', height: 'full', folder: null });
   const props = {
-    project, onGoToProjects: () => {}, onSwitchHub: () => {}, auth, onLogout: () => {},
+    project: proj, onGoToProjects: () => {}, onSwitchHub: () => {}, auth, onLogout: () => {},
     onOpenSubjectProject: () => {}, childSurface: undefined,
   } as any;
   const { root, container } = mount(createElement(WorkspacePage, props));
@@ -619,6 +633,8 @@ describe('WorkspacePage: шторка панелей закрывается пр
     sheetStubs.reg.hygieneCtx = null;
     sheetStubs.reg.docScreen = null;
     sheetStubs.reg.settings = null;
+    // Н2: запись обзорных выходов — между кейсами
+    overviewNavReg.nav = null;
     svcState.services = [{ id: 'svc1', name: 'Dev-сервер', status: 'running', projectId: 'p1d' } as any];
     setAllSubsystems(SUBSET);
     slotDefs.value = [];
@@ -1306,6 +1322,33 @@ describe('WorkspacePage: шторка панелей закрывается пр
       // Чат-охват остался: шторка снова в каталоге, но рельса — чатная
       expect(findNodeByAttr(sheetInBody(), 'aria-label', 'Контекст'),
         'кнопка «Все» сбросила чат-охват шторки: рельса потеряла «Контекст»').not.toBeNull();
+    } finally { root.unmount(); }
+  });
+
+  // Н2 (хвост вердикта 1cf94d0d, фича b2655510): openPanel из тела «Обзор
+  // проекта» сверяется с матрицей возможностей проекта — форма та же, что
+  // сужает каталог (mobilePanels.projectEntries → allowedByMatrix). Матрица
+  // проекта-предмета: serverContent=[Knowledge] — Dossiers/Docs вне группы.
+  // Мутация: убрать сверку в openPanel-обработчике → assert на dossier-stub
+  // краснеет (экран паспортов поднялся бы поверх шторки); проверено.
+  it('Н2: openPanel из «Обзора проекта» не открывает панель, выключенную матрицей', async () => {
+    const { root, container } = await mountAdult(360, 'sessions', { ...project, capabilities: childSubjectCapabilities() });
+    try {
+      // Шторка → каталог «Все панели» → тело «Обзор проекта» (пишет overviewNav)
+      openPanelViaCatalog(container, 'Обзор проекта');
+      const nav = overviewNavReg.nav;
+      expect(nav, 'overviewNav не записан — тело «Обзора» не открылось').not.toBeNull();
+      // Dossiers вне serverContent-группы предмета: гейт не пускает — шторка
+      // остаётся на обзоре, экран паспортов не поднимается
+      act(() => { nav.openPanel('dossiers'); });
+      expect(getPanelSheet('p1d').panel, 'панель шторки сменилась на запрещённую').toBe('overview');
+      expect(findNodeByAttr(container as any, 'data-testid', 'dossier-stub'),
+        'openPanel открыл экран с выключенной матрицей возможностью').toBeNull();
+      // Разрешённая (Files есть в предмете) — открывается как прежде
+      act(() => { nav.openPanel('files'); });
+      expect(getPanelSheet('p1d').panel).toBe('files');
+      expect(findNodeByAttr((globalThis as any).document.body as any, 'data-testid', 'files-stub'),
+        'разрешённая панель не открылась').not.toBeNull();
     } finally { root.unmount(); }
   });
 

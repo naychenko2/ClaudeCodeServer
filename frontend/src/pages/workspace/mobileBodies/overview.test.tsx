@@ -62,6 +62,7 @@ import {
   findNodeByAttr, installFakeDom, mount, reactProps, textNodes, uninstallFakeDom,
 } from '../../../components/chat/__tests__/fakeDom';
 import { ProjectOverviewBody, type OverviewNav } from './overview';
+import { childSubjectCapabilities } from '../../../lib/projectCapabilities';
 import type { Project } from '../../../types';
 
 // ── Фикстуры ───────────────────────────────────────────────────────────────────
@@ -222,5 +223,40 @@ describe('J: тело «Обзор проекта» рендерит «Ждёт 
   it('хост без колбэков (личный набор ключ не выдаёт) — тело не рисуется', () => {
     const { container } = mountBody(undefined);
     expect(textNodes(container).join(' ')).toBe('');
+  });
+});
+
+// ── Н2 (хвост вердикта 1cf94d0d, фича b2655510): карточка «Панели проекта»
+//    фильтруется матрицей возможностей проекта — не только подсистемами ────────
+describe('Н2: «Панели проекта» обзора — по матрице возможностей проекта', () => {
+  it('панель с выключенной возможностью не рендерится и не тапается; разрешённые — как прежде', async () => {
+    // Проект без capabilities — вырожденная матрица «всё доступно»: строки
+    // карточки на месте (у «Документов» гейта подсистемы нет вовсе — видимость
+    // держится только на матрице), тап по «Файлы» зовёт openPanel
+    const ok = mount(createElement(ProjectOverviewBody, { project: PROJECT, nav: NAV }));
+    await flush();
+    expect(textNodes(ok.container).join(' ')).toContain('Документы');
+    const filesRow = clickables(ok.container).find(n => rowText(n).includes('Файлы'));
+    expect(filesRow, 'строка «Файлы» не найдена').toBeTruthy();
+    click(filesRow);
+    expect(h.openPanel).toEqual(['files']);
+    ok.root.unmount();
+    // Матрица проекта-предмета (зеркало для тестов — childSubjectCapabilities):
+    // serverContent=[Knowledge], Docs/Dossiers вне группы — панель «Документы»
+    // не рендерится; тап-цели по ней нет — из обзора она не открывается.
+    // Files в предмете есть — разрешённые строки живут как прежде
+    h.openPanel = [];
+    const off = mount(createElement(ProjectOverviewBody, {
+      project: { ...PROJECT, capabilities: childSubjectCapabilities() }, nav: NAV,
+    }));
+    await flush();
+    const offText = textNodes(off.container).join(' ');
+    expect(offText, 'панель, выключенная матрицей, отрисована в обзоре').not.toContain('Документы');
+    expect(offText).toContain('Файлы');
+    expect(
+      clickables(off.container).find(n => rowText(n).includes('Документы')),
+      'тап-цель выключенной панели найдена — открылась бы из обзора',
+    ).toBeUndefined();
+    off.root.unmount();
   });
 });

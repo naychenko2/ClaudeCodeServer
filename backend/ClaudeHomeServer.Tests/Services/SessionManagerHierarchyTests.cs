@@ -1263,6 +1263,7 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
     [InlineData("/oh-my-claudecode:deep-interview --standard \"формат экспорта\"", "формат экспорта")]
     [InlineData("/oh-my-claudecode:autopilot \"починить флаки-тест\"", "починить флаки-тест")]
     [InlineData("/oh-my-claudecode:trace \"почему падает воркер\"", "почему падает воркер")]
+    [InlineData("/oh-my-claudecode:research \"разобрать утечку памяти\"", "разобрать утечку памяти")]
     [InlineData("/oh-my-claudecode:sciomc \"разобрать утечку памяти\"", "разобрать утечку памяти")]
     public void MakeChatTitle_СтроковыеМеханики_ТемаИзКавычек(string turnText, string expected)
     {
@@ -1290,6 +1291,15 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
     public void MakeChatTitle_Ultraqa_ТемаПослеФлага()
     {
         MakeChatTitle("/oh-my-claudecode:ultraqa --frontend починить регрессию формы")
+            .Should().Be("починить регрессию формы");
+    }
+
+    [Fact]
+    public void MakeChatTitle_Verify_ТемаПослеЦели()
+    {
+        // Новый формат QA-цикла: /oh-my-claudecode:verify <цель словами> <комментарий> —
+        // цель первое слово, тема — комментарий за ней
+        MakeChatTitle("/oh-my-claudecode:verify линт починить регрессию формы")
             .Should().Be("починить регрессию формы");
     }
 

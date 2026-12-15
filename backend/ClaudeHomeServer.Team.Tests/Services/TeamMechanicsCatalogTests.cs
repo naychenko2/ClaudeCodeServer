@@ -87,4 +87,33 @@ public class TeamMechanicsCatalogTests
                 .WhoseValue.Should().Be(mechanic.Name,
                     $"имя механики «{mechanic.Id}» на сервере обязано совпадать с реестром фронта");
     }
+
+    // Перевод на новые скиллы OMC (решение 15.12): ultraqa/sciomc удалены в 5.8.x,
+    // qa едет на verify («доказать, что изменение работает»), sci — на research
+    // («исследование с источниками»). Сторож не даёт каталогу откатиться на старые
+    // скиллы и разойтись с requiredSkill реестра фронта.
+    [Fact]
+    public void КаталогМеханик_QAИSci_ВерификацияИИсследованиеВместоUltraqaSciomc()
+    {
+        var qa = TeamMechanicsPromptCatalog.All.First(m => m.Id == "qa");
+        var sci = TeamMechanicsPromptCatalog.All.First(m => m.Id == "sci");
+        qa.RequiredSkill.Should().Be("oh-my-claudecode:verify");
+        sci.RequiredSkill.Should().Be("oh-my-claudecode:research");
+
+        TeamMechanicsPromptCatalog.All
+            .Should().NotContain(m => m.RequiredSkill == "oh-my-claudecode:ultraqa"
+                                    || m.RequiredSkill == "oh-my-claudecode:sciomc",
+                "ultraqa/sciomc удалены из OMC 5.8.x — запускать новые ходы на них нельзя");
+
+        // Синхрон с реестром фронта: requiredSkill qa/sci обязан совпадать с каталогом
+        var path = FindTeamMechanicsTs();
+        Skip.If(path is null, "teamMechanics.ts не найден (сборка вне дерева репозитория)");
+        var source = File.ReadAllText(path!);
+        source.Should().Contain("requiredSkill: 'oh-my-claudecode:verify'",
+            "requiredSkill механики qa во фронте обязан совпадать с каталогом");
+        source.Should().Contain("requiredSkill: 'oh-my-claudecode:research'",
+            "requiredSkill механики sci во фронте обязан совпадать с каталогом");
+        source.Should().NotContain("requiredSkill: 'oh-my-claudecode:ultraqa'");
+        source.Should().NotContain("requiredSkill: 'oh-my-claudecode:sciomc'");
+    }
 }

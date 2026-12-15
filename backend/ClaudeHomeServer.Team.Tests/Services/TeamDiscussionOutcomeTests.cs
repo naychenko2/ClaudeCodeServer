@@ -198,9 +198,11 @@ public class TeamDiscussionOutcomeTests : IDisposable
     [InlineData("/review-consilium {\"target\":\"x\"}", true)]
     [InlineData("/red-team {\"target\":\"x\"}", true)]
     [InlineData("/oh-my-claudecode:trace \"тема\"", true)]
-    [InlineData("/oh-my-claudecode:sciomc \"тема\"", true)]
+    [InlineData("/oh-my-claudecode:research \"тема\"", true)]     // sci — текущая команда
+    [InlineData("/oh-my-claudecode:sciomc \"тема\"", true)]       // sci — старые ходы в истории
     [InlineData("/oh-my-claudecode:autopilot \"тема\"", false)]   // рабочая механика — не обсуждение
     [InlineData("/oh-my-claudecode:ultraqa x", false)]
+    [InlineData("/oh-my-claudecode:verify тесты x", false)]       // qa — рабочая механика, не обсуждение
     [InlineData("/team-implement {\"task\":\"x\"}", false)]
     [InlineData("обычное сообщение", false)]
     public void IsDiscussionMechanic_ПрефиксыОбсуждающихМеханик(string text, bool expected) =>

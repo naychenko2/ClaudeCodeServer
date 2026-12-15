@@ -516,4 +516,248 @@ public class WorkflowTemplatesControllerTests : IClassFixture<TestWebApplication
         var afterCount = (await GetJsonAsync(Admin(), "/api/workflow-templates")).EnumerateArray().Count();
         afterCount.Should().Be(beforeCount, "предпросмотр — 0 записей: список шаблонов не изменился");
     }
+
+    // ─── Продолжение фичи 446f75cc (контракт v1 §4–5, B2b): предпросмотр v2 — исход,
+    // ─── варианты по исходам, цели, noTurnReason. Старый формат с sample — как прежде.
+
+    [Fact]
+    public async Task ПредпросмотрV2_ТотЖеВыборЧтоВДоставке()
+    {
+        var resp = await PreviewAsync(Admin(), new
+        {
+            role = "review",
+            stageId = "review-1",
+            title = "Проверка",
+            onReportPrompt = "общий текст",
+            onReportPromptsByOutcome = new
+            {
+                accepted = "маркер-А",
+                accepted_with_remarks = "маркер-В",
+                returned = "маркер-Б",
+                no_verdict = "маркер-Г",
+            },
+            outcome = "returned",
+            goals = 6,
+        });
+
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var json = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        var text = json.GetProperty("text").GetString()!;
+        text.Should().NotBeEmpty("пример виден и при выключенной доставке — сборщик включён принудительно");
+        text.Should().Contain("маркер-Б", "взят ровно ключ запрошенного исхода — тот же выбор, что в доставке");
+        text.Should().NotContain("маркер-А").And.NotContain("маркер-В").And.NotContain("общий текст",
+            "точный ключ приоритетнее прочих вариантов и общего текста");
+        json.GetProperty("source").GetString().Should().Be("outcome");
+        json.GetProperty("outcome").GetString().Should().Be("returned");
+        json.GetProperty("deliveryEnabled").GetBoolean().Should().BeFalse(
+            "deliveryEnabled — фактическое значение Tasks:ReportHints:Enabled (тумблер выключен по умолчанию)");
+        json.GetProperty("goalsShown").GetInt32().Should().Be(6);
+        json.GetProperty("goalsTotal").GetInt32().Should().Be(6);
+        json.GetProperty("truncated").GetBoolean().Should().BeFalse("места в блоке хватает — сокращения сводки нет");
+    }
+
+    [Fact]
+    public async Task Предпросмотр_СтарыйФорматЗапросаРаботает()
+    {
+        var resp = await PreviewAsync(User(), PreviewBody("review", "returned", "текст этапа"));
+
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var json = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        var text = json.GetProperty("text").GetString()!;
+        text.Should().Contain(OrchestratorReportHint.Header).And.Contain("текст этапа",
+            "старый запрос с sample — прежний блок и прежний выбор общего текста");
+        json.GetProperty("outcome").GetString().Should().Be("returned");
+        json.GetProperty("source").GetString().Should().Be("stage",
+            "вариантов нет — взята общая текст этапа");
+    }
+
+    // Снимок файлового следа стенда: путь:длина каждого файла TempDir — покрывает задачи
+    // (projects.json), журнал (feature-journal), сессии и ходы. Мутация «предпросмотр пишет»
+    // (шаблон, задача, журнал) делает этот тест красным.
+    private List<string> SnapshotFiles() => Directory
+        .EnumerateFiles(_factory.TempDir, "*", SearchOption.AllDirectories)
+        .Select(p => Path.GetRelativePath(_factory.TempDir, p) + ":" + new FileInfo(p).Length)
+        .Order(StringComparer.Ordinal)
+        .ToList();
+
+    [Fact]
+    public async Task Предпросмотр_НичегоНеПишет()
+    {
+        // Разогрев: первый GET мог бы записать кэш/индекс — снимок берём после разогрева.
+        var tasksBefore = _factory.Services.GetRequiredService<TaskManager>().GetAll().Count;
+        var before = SnapshotFiles();
+
+        var resp = await PreviewAsync(Admin(), new
+        {
+            role = "review",
+            stageId = "review-1",
+            onReportPrompt = "общий текст",
+            onReportPromptsByOutcome = new { returned = "маркер-Б" },
+            outcome = "returned",
+            goals = 3,
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        SnapshotFiles().Should().Equal(before,
+            "предпросмотр ничего не пишет: ни записей журнала, ни задач, ни ходов");
+        _factory.Services.GetRequiredService<TaskManager>().GetAll().Count
+            .Should().Be(tasksBefore, "задач предпросмотр не создаёт");
+    }
+
+    [Theory]
+    [InlineData("step", null, "search", "search у step — не ключ step")]
+    [InlineData("review", true, "accepted", "accepted у этапа поиска — единственный ключ search")]
+    [InlineData("review", null, "search", "search без режима поиска — у review ключи вердикта")]
+    [InlineData("merge", null, "done", "у merge исходов нет — пример невозможен")]
+    [InlineData("qa", null, "done", "done — не ключ qa")]
+    [InlineData("step", null, "банан", "неизвестный исход")]
+    public async Task ПредпросмотрV2_НевозможныйПример_400(string role, bool? noVerdict, string outcome, string note)
+    {
+        (await PreviewAsync(User(), new { role, noVerdict, outcome })).StatusCode
+            .Should().Be(HttpStatusCode.BadRequest, note);
+    }
+
+    [Fact]
+    public async Task ПредпросмотрV2_ВариантНеСтрокой_400ДоСборки()
+    {
+        var content = new StringContent(
+            """{"role":"step","outcome":"done","onReportPromptsByOutcome":{"done":5}}""",
+            System.Text.Encoding.UTF8, "application/json");
+
+        (await Admin().PostAsync("/api/workflow-templates/report-hint-preview", content)).StatusCode
+            .Should().Be(HttpStatusCode.BadRequest,
+                "не-строковое значение варианта отклоняется разбором тела ([ApiController]) — до сборки");
+    }
+
+    [Theory]
+    [InlineData("step", null, "done", "неизвестный", "у step ключей нет, кроме done/rework_done")]
+    [InlineData("review", null, "returned", "done", "ключ step у review не допустим")]
+    [InlineData("design", null, "done", "done", "у design ключей нет вовсе")]
+    public async Task ПредпросмотрV2_КлючВариантаНеДляРоли_400(string role, bool? noVerdict,
+        string outcome, string key, string note)
+    {
+        (await PreviewAsync(User(), new
+        {
+            role,
+            noVerdict,
+            outcome,
+            onReportPromptsByOutcome = new Dictionary<string, string> { [key] = "текст" },
+        })).StatusCode.Should().Be(HttpStatusCode.BadRequest, note);
+    }
+
+    [Fact]
+    public async Task ПредпросмотрV2_ВариантДлиннееЛимита_400()
+    {
+        (await PreviewAsync(Admin(), new
+        {
+            role = "step",
+            outcome = "done",
+            onReportPromptsByOutcome = new Dictionary<string, string> { ["done"] = new string('я', 601) },
+        })).StatusCode.Should().Be(HttpStatusCode.BadRequest,
+            "линия значения варианта — та же, что у общего текста (контракт v1 §1)");
+    }
+
+    [Theory]
+    [InlineData(13)]
+    [InlineData(-1)]
+    public async Task ПредпросмотрV2_ЦелиВнеПотолка_400(int goals)
+    {
+        (await PreviewAsync(Admin(), new { role = "step", outcome = "done", goals })).StatusCode
+            .Should().Be(HttpStatusCode.BadRequest, "goals — 0–12 (контракт v1 §5)");
+    }
+
+    [Theory]
+    [InlineData("plan", null, "result_card", "plan при Show по умолчанию — результат карточкой, нового хода нет")]
+    [InlineData("design", true, "result_card", null)]
+    [InlineData("design", false, null, "Show=off — прежний путь доклада, ход есть")]
+    [InlineData("interview", null, "no_delivery_path", "интервью ведётся в основном чате — пути доставки нет")]
+    [InlineData("step", null, null, null)]
+    public async Task ПредпросмотрV2_NoTurnReason_ПоРолиИShow(string role, bool? show,
+        string? expected, string? note)
+    {
+        var resp = await PreviewAsync(Admin(), new { role, show });
+
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var prop = (await resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("noTurnReason");
+        if (expected is null)
+            prop.ValueKind.Should().Be(JsonValueKind.Null, note);
+        else
+            prop.GetString().Should().Be(expected, note);
+    }
+
+    [Fact]
+    public async Task ПредпросмотрV2_ReworkDone_ЗадачаReworkЭтапStep()
+    {
+        var resp = await PreviewAsync(Admin(), new
+        {
+            role = "step",
+            stageId = "step-1",
+            outcome = "rework_done",
+            onReportPrompt = "общий текст",
+            onReportPromptsByOutcome = new { done = "маркер-А", rework_done = "маркер-Б" },
+        });
+
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var json = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        var text = json.GetProperty("text").GetString()!;
+        // Выбор варианта здесь не проверяется (его сторожит ПредпросмотрV2_ТотЖеВыборЧтоВДоставке):
+        // смысл теста — маппинг «ключ задаёт роль задачи примера», контракт v1 §5.
+        text.Should().Contain("роль: rework", "rework_done — задача примера rework");
+        text.Should().Contain("этап: step-1", "доработку забирает этап step: маршрут и слепок — step");
+        json.GetProperty("outcome").GetString().Should().Be("rework_done",
+            "исход примера — ключ rework_done (ResolveOutcome у роли rework)");
+    }
+
+    // ─── Контракт v1 §4 (B2b, c4): PUT без поля — сохраняет прежде полученные варианты
+    // ─── этапа; явный {} — явная очистка.
+
+    private static object VariantStage() =>
+        new { id = "step-1", role = "step", onReportPromptsByOutcome = new { done = "текст-А", rework_done = "текст-Б" } };
+
+    [Fact]
+    public async Task Варианты_PUTБезПоляСохраняетПреждеПолученные()
+    {
+        var id = NewId();
+        (await Admin().PostAsJsonAsync("/api/workflow-templates",
+            Body(id, "С вариантами", [VariantStage()]))).EnsureSuccessStatusCode();
+
+        // Правка без поля вариантов: тот же id этапа, роль и режим поиска не сменились —
+        // стор восстанавливает прежде полученные варианты и перепроверяет их валидацией.
+        var put = await Admin().PutAsJsonAsync($"/api/workflow-templates/{id}", new
+        {
+            name = "С вариантами",
+            stages = new object[] { new { id = "step-1", role = "step", title = "Шаг" } },
+            expectedVersion = 1,
+        });
+        put.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var got = await GetJsonAsync(Admin(), $"/api/workflow-templates/{id}");
+        var variants = got.GetProperty("stages")[0].GetProperty("onReportPromptsByOutcome");
+        variants.GetProperty("done").GetString().Should().Be("текст-А");
+        variants.GetProperty("rework_done").GetString().Should().Be("текст-Б");
+    }
+
+    [Fact]
+    public async Task Варианты_PUTПустойОбъектОчищает()
+    {
+        var id = NewId();
+        (await Admin().PostAsJsonAsync("/api/workflow-templates",
+            Body(id, "С вариантами", [VariantStage()]))).EnsureSuccessStatusCode();
+
+        // Явный {} — намеренная очистка: тело приоритетно, восстановление варианты не трогает.
+        var put = await Admin().PutAsJsonAsync($"/api/workflow-templates/{id}", new
+        {
+            name = "С вариантами",
+            stages = new object[]
+            {
+                new { id = "step-1", role = "step", onReportPromptsByOutcome = new { } },
+            },
+            expectedVersion = 1,
+        });
+        put.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var got = await GetJsonAsync(Admin(), $"/api/workflow-templates/{id}");
+        got.GetProperty("stages")[0].TryGetProperty("onReportPromptsByOutcome", out _)
+            .Should().BeFalse("очистка записана: пустой словарь в файл не пишется (WhenWritingNull)");
+    }
 }

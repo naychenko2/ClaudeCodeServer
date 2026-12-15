@@ -442,4 +442,47 @@ public class TaskExecutionServiceCompletionRecoveryTests : IDisposable
         _journal.Read(task.OwnerId!, epic.Id).Entries
             .Should().ContainSingle(e => e.Kind == "report_hint", "след пилота пишется и на пути сверки");
     }
+
+    // B2b (контракт v1 §3, §7, c2): сверка доставляет ВЫБОР ВАРИАНТА под исход — ровно
+    // один блок и ровно выбранный маркер; запись report_hint несёт замороженный при
+    // сборке исход и источник доставленного блока. Мутация «всегда брать общий текст»
+    // красит этот тест.
+    [Fact]
+    public async Task Сверка_ТумблерВкл_ВариантПодИсход_ОдинБлокСВыбраннымМаркером()
+    {
+        var (task, parent, epic) = await ArrangeRecoveryFeatureAsync();
+        epic.Workflow = new FeatureWorkflow
+        {
+            TemplateId = "tpl", Scope = "global", ConfirmedVersion = 1, ConfirmedAt = DateTime.UtcNow,
+            Stages = [new RouteStage { Id = "step-1", Role = TaskRoles.Step }],
+        };
+        task.Stage = new StageSnapshot
+        {
+            Role = TaskRoles.Step, StageId = "step-1", OnReportPrompt = "общий текст",
+            OnReportPromptsByOutcome = new Dictionary<string, string>
+            {
+                [WorkflowRules.OutcomeDone] = "маркер-А-прямой",
+                [WorkflowRules.OutcomeReworkDone] = "маркер-Б-доработка",
+            },
+        };
+        _sut.ReportHintsEnabled = true;
+
+        var result = await RecoverAsync(task);
+
+        result.Should().Be(CompletionRecoveryResult.Restored);
+        var history = await _sessions.GetHistoryAsync(parent.Id);
+        var reaction = history.OfType<StoredUserMessage>()
+            .Single(m => m.StaffNote == TaskExecutionService.DelegatorReactionStaffNote);
+        reaction.Text.Split(OrchestratorReportHint.Header).Should().HaveCount(2,
+            "ровно один блок подсказки — второй доставки нет");
+        reaction.Text.Should().Contain("маркер-А-прямой",
+            "задача step — исход done: взят ровно этот вариант");
+        reaction.Text.Should().NotContain("маркер-Б-доработка").And.NotContain("общий текст",
+            "точный ключ приоритетнее прочих вариантов и общего текста");
+        _journal.Read(task.OwnerId!, epic.Id).Entries
+            .Should().ContainSingle(e => e.Kind == "report_hint"
+                && e.Reason == OrchestratorReportHint.SourceOutcome
+                && e.HintOutcome == WorkflowRules.OutcomeDone,
+                "след пилота на пути сверки несёт исход и источник доставленного блока");
+    }
 }

@@ -243,6 +243,49 @@ describe('2F: запоздалый ответ старой формы и 409 —
     expect(buttonByText(m.container, 'По ситуации')!.attributes['aria-pressed']).toBe('true');
   });
 
+  // Фича 446f75cc, F3 (c3): 409 при 409-конфликте черновик с вариантами цел,
+  // автозаписи нет (PUT ровно два: внешняя правка и одна попытка редактора).
+  it('409: черновик с вариантами по исходам цел, автозаписи нет', async () => {
+    installFakeDom();
+    const m = mount(createElement(WorkflowTemplatesEditor, { canWrite: true, isAdmin: true, mcpChoices: [] }));
+    mounted = m;
+    await flush();
+
+    // 1. Открыли g1, выбрали «Ревью», ввели свой текст варианта «Принято».
+    click(buttonByText(m.container, 'Мой процесс')!);
+    click(findNodeByAttr(m.container, 'aria-label', 'Этап «Ревью»')!);
+    await flush();
+    const variant = findNodeByAttr(m.container, 'aria-label', 'Оркестратору после доклада: Принято');
+    expect(variant, 'открытый вариант «Принято»').not.toBeNull();
+    act(() => {
+      (reactProps(variant!)!.onChange as (e: { target: { value: string } }) => void)(
+        { target: { value: 'Моя редакция' } });
+    });
+
+    // 2. Внешняя правка (v1 → v2) — редактор о ней не знает.
+    await request('/workflow-templates/g1', {
+      method: 'PUT',
+      body: JSON.stringify({ ...h.server, name: 'Мой процесс (внешняя правка)', expectedVersion: 1 }),
+    });
+    expect(h.server.version).toBe(2);
+
+    // 3. «Сохранить» → 409.
+    click(buttonByText(m.container, 'Сохранить')!);
+    await flush();
+
+    // 4. Плашка конфликта; черновик цел: настройка открыта, в поле — моя редакция.
+    const t = text(m);
+    expect(t).toContain('Шаблон изменён в другом окне — теперь это v2');
+    const after = findNodeByAttr(m.container, 'aria-label', 'Оркестратору после доклада: Принято');
+    expect(after, 'настройка этапа осталась открытой').not.toBeNull();
+    expect(reactProps(after!)!.value).toBe('Моя редакция');
+
+    // 5. Автозаписи нет: PUT ровно два — внешняя правка и одна попытка редактора.
+    expect(h.puts.length).toBe(2);
+    // Сервер не тронут вариант-словарём клиента: в его теле — внешняя правка.
+    expect(JSON.stringify(h.server)).not.toContain('Моя редакция');
+  });
+
   it('409: отказ не затирает ввод — тумблер остался «Запросить список», показана плашка конфликта', async () => {
     installFakeDom();
     const m = mount(createElement(WorkflowTemplatesEditor, { canWrite: true, isAdmin: true, mcpChoices: [] }));

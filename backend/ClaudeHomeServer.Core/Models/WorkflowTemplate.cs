@@ -122,6 +122,20 @@ public class WorkflowStage
     // BackupSchema.Version не растёт (образец — Show выше).
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? OnReportPrompt { get; set; }
+    // Варианты текста реакции по исходам доклада (продолжение фичи 446f75cc, контракт v1 §1):
+    // словарь «ключ исхода → текст» для ролей с исходами (step: done/rework_done; review,
+    // qa, final: вердикты; поиск-ревью: search). Таблица ключей — WorkflowRules.ReportOutcomeKeys
+    // (единый источник), проверка — WorkflowRules.Validate до записи; значение — не длиннее
+    // OnReportPromptLimit после trim. Нормализация (trim значений, пустые записи убираются,
+    // пустой объект → null) — WorkflowTemplateStore.Normalize; сохранение старым клиентом
+    // (поле отсутствует — прежние варианты этапа, {} — явная очистка) — WorkflowTemplateStore.Save
+    // (контракт v1 §4). Порядок ключей в JSON не значим: сравнение с пресетом — по отсортированным
+    // ключам (WorkflowTemplateMeta.Canonical). В RouteStage не переносится; поле в StageSnapshot
+    // и глубокая копия при создании задачи — контракт v1 §1, отдельный шаг (снимок и откат
+    // маршрута). Аддитивное nullable-поле: WhenWritingNull — формат старых записей и бэкапа
+    // не меняется, BackupSchema.Version не растёт.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? OnReportPromptsByOutcome { get; set; }
     // Ячейки матрицы моделей в той же лексике ADR-007: id модели | "preset:{id}".
     // "tier:*" в ячейке запрещён (ячейка уже адресована уровнем) — та же проверка,
     // что у ячеек специальности (SpecialtySettingsStore.ValidateModelCell).
@@ -483,6 +497,17 @@ public class StageSnapshot
     // старых записей не меняется.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? OnReportPrompt { get; set; }
+    // Варианты текста реакции по исходам доклада (фича 446f75cc, контракт v1 §1/§3, шаг B1b):
+    // ГЛУБОКАЯ копия словаря этапа шаблона при создании задачи (TaskManager.BuildStageSnapshot)
+    // — слепок неизменен: правка словаря шаблона после создания задачу не трогает снимок
+    // (копия, не ссылка). Текст привязан к роли и режиму поиска этапа: если этап шаблона
+    // с этим id расходится с замороженным маршрутом (Role или NoVerdict), снимок не получает
+    // ни словарь, ни общий текст (OnReportPrompt) — они принадлежат другому этапу;
+    // переименование (Title) расхождением не считается. Слепки до шага поля не содержат —
+    // читаются как «не задан» без миграции. Аддитивное nullable-поле: WhenWritingNull —
+    // формат старых записей и бэкапа не меняется, BackupSchema.Version не растёт.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? OnReportPromptsByOutcome { get; set; }
     public string? TierStrong { get; set; }
     public string? TierMedium { get; set; }
     public string? TierWeak { get; set; }

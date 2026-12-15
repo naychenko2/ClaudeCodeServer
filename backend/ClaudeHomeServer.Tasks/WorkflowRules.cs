@@ -47,7 +47,42 @@ public static class WorkflowRules
     // Лимит текста этапа «Оркестратору после доклада» (фича 446f75cc, разрез f7f0b82b §1):
     // жёсткий, проверяется в Validate ДО записи (стор — Save до Normalize/Commit). Рекомендованные
     // 300–500 знаков — подсказка фронта, не отказ; проверка на сервере обязательна.
+    // Тот же лимит — у значения варианта по исходу (контракт v1 §1).
     public const int OnReportPromptLimit = 600;
+
+    // ─── Ключи исходов доклада (продолжение фичи 446f75cc, контракт v1 §2) ───────────
+    // Текст реакции этапа выбирается по исходу задачи. Таблица — единственный источник
+    // ключей: WorkflowRules.Validate сверяет с ней до записи; доставка и предпросмотр
+    // (контракт v1 §2–3, §5) обязаны выбирать исход и текст по той же таблице — второй
+    // реализации ключей не заводим.
+    public const string OutcomeDone = "done";                       // Сдан шаг
+    public const string OutcomeReworkDone = "rework_done";          // Сдана доработка (доработку берёт этап step)
+    public const string OutcomeSearch = "search";                   // Поиск завершён (review, NoVerdict=true)
+    public const string OutcomeAccepted = "accepted";               // Принято
+    public const string OutcomeAcceptedWithRemarks = "accepted_with_remarks"; // Принято с замечаниями
+    public const string OutcomeReturned = "returned";               // Возвращено
+    public const string OutcomeNoVerdict = "no_verdict";            // Закрыто без решения
+
+    // Ключи вердикта: review не поиск, qa (включая qa-plan) и final.
+    public static readonly IReadOnlyList<string> VerdictOutcomeKeys =
+        [OutcomeAccepted, OutcomeAcceptedWithRemarks, OutcomeReturned, OutcomeNoVerdict];
+
+    // Полный словарь ключей — отделяет «неизвестный ключ» от «ключ не для роли или режима».
+    public static readonly IReadOnlyList<string> AllOutcomeKeys =
+        [OutcomeDone, OutcomeReworkDone, OutcomeSearch, .. VerdictOutcomeKeys];
+
+    // Допустимые ключи исходов этапа по роли и режиму поиска (контракт v1 §2):
+    // step (все линии — линия на таблицу не влияет) — done, rework_done;
+    // review с NoVerdict=true (этап поиска) — search;
+    // review без поиска, qa, final — ключи вердикта;
+    // cut, design, plan, interview, merge — ключей нет: непустой объект ошибка валидации.
+    public static IReadOnlyList<string> ReportOutcomeKeys(string role, bool? noVerdict) => role switch
+    {
+        TaskRoles.Step => [OutcomeDone, OutcomeReworkDone],
+        TaskRoles.Review => noVerdict == true ? [OutcomeSearch] : VerdictOutcomeKeys,
+        TaskRoles.Qa or TaskRoles.Final => VerdictOutcomeKeys,
+        _ => [],
+    };
 
     // Лимит имени этапа (G7, решение контракта a5d0c76e): 1..40 после обрезки.
     public const int TitleLimit = 40;
@@ -225,6 +260,29 @@ public static class WorkflowRules
                 // при том, что UI говорит «можно сохранить» (вердикт Ники 7e46dc67).
                 if (stage.OnReportPrompt.Trim().Length > OnReportPromptLimit)
                     errors.Add($"{label}: текст «Оркестратору после доклада» длиннее {OnReportPromptLimit} символов");
+            }
+
+            // Варианты по исходам доклада (продолжение фичи 446f75cc, контракт v1 §1–2, §4):
+            // ключи — по таблице роли и режима (ReportOutcomeKeys); роли без исходов (cut,
+            // design, plan, interview, merge) с непустым объектом — ошибка, ключа у них нет.
+            // Длина текста на ключ — тот же жёсткий лимит, что у общего текста, после Trim
+            // (Normalize обрезает края перед записью). Значение не-строка — ошибка разбора
+            // тела ([ApiController], 400); null-значение и пробельные записи убирает
+            // нормализация стора, валидатор их не отклоняет.
+            if (stage.OnReportPromptsByOutcome is { Count: > 0 } outcomePrompts)
+            {
+                var allowedOutcomes = ReportOutcomeKeys(role, stage.NoVerdict == true);
+                foreach (var (key, value) in outcomePrompts)
+                {
+                    if (!AllOutcomeKeys.Contains(key))
+                        errors.Add($"{label}: неизвестный ключ исхода «{key}».");
+                    else if (!allowedOutcomes.Contains(key))
+                        errors.Add(allowedOutcomes.Count == 0
+                            ? $"{label}: у роли «{role}» исходов нет — варианты по исходам не принимаются (ключ «{key}»)."
+                            : $"{label}: ключ исхода «{key}» не допустим для роли «{role}» — допустимы: {string.Join(", ", allowedOutcomes)}.");
+                    if (value?.Trim().Length > OnReportPromptLimit)
+                        errors.Add($"{label}: текст исхода «{key}» длиннее {OnReportPromptLimit} символов");
+                }
             }
 
             // Имя этапа (G7): длина проверяется по каждому; требования группы (обязательность

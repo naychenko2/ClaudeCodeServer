@@ -1,0 +1,332 @@
+<!doctype html>
+<!-- Макет D. featureId: 446f75cc349646ad9b6dc40e2659b2cf · stepRef: F (по разрезу, до плана). -->
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Тексты этапа — подсказки по исходам доклада</title>
+<style>
+/* Автономная выдержка из theme.css и шкал design.ts */
+:root {
+  --c-bg-main:#F4F0E8; --c-bg-panel:#EDE7DC; --c-bg-white:#FFFFFF;
+  --c-text-heading:#2A251F; --c-text-primary:#39332B; --c-text-secondary:#756B5E;
+  --c-border:#E0D7C8; --c-accent:#D97757; --c-accent-light:#F4ECE1;
+  --c-warning-bg:#FBEFE0; --c-warning-text:#8A6A28;
+  --c-danger-bg:#FBF1EC; --c-danger-text:#B4452F; --c-danger-border:#F5C6BF;
+  --shadow-focus:0 0 0 2px #B0563B,0 0 0 4px rgba(217,119,87,.14);
+  --shadow-focus-danger:0 0 0 3px rgba(180,69,47,.14);
+  --shadow-island:0 1px 2px rgba(60,50,35,.06),0 6px 20px rgba(60,50,35,.10);
+  --shadow-press:inset 0 1px 3px rgba(60,50,35,.12);
+  --sans:'Hanken Grotesk',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+  --mono:'JetBrains Mono','Courier New',monospace;
+  --sm:12px; --base:13px; --md:14px; --lg:16px;
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s6:24px; --s8:32px;
+  --r-lg:10px; --r-xl:12px; --r-modal:20px;
+}
+:root[data-theme=dark] {
+  color-scheme:dark;
+  --c-bg-main:#201C18; --c-bg-panel:#272320; --c-bg-white:#2E2A25;
+  --c-text-heading:#F2ECE1; --c-text-primary:#EDE6DB; --c-text-secondary:#B3A897;
+  --c-border:#3D3830; --c-accent:#E38A6A; --c-accent-light:#3A2E27;
+  --c-warning-bg:#322717; --c-warning-text:#E7B96E;
+  --c-danger-bg:#331F1B; --c-danger-text:#EE8A72; --c-danger-border:#5A302A;
+  --shadow-focus:0 0 0 2px #E38A6A,0 0 0 4px rgba(227,138,106,.24);
+  --shadow-focus-danger:0 0 0 3px rgba(232,120,94,.26);
+  --shadow-island:0 1px 2px rgba(0,0,0,.30),0 8px 24px rgba(0,0,0,.45);
+  --shadow-press:inset 0 1px 3px rgba(0,0,0,.38);
+}
+* { box-sizing:border-box; min-width:0 }
+[hidden], .hint:empty { display:none!important }
+body { margin:0; background:var(--c-bg-main); color:var(--c-text-primary); font:var(--base)/1.45 var(--sans); overflow-wrap:anywhere }
+h1,h2,h3,p,fieldset { margin:0; padding:0; border:0 }
+h1,h2,h3,strong { color:var(--c-text-heading); text-wrap:pretty }
+h1 { font:700 28px/1.15 'PT Serif',Georgia,serif }
+h2 { font-size:var(--lg) }
+h3 { font-size:var(--md) }
+.layout { display:grid; grid-template-columns:320px 540px; gap:var(--s8); justify-content:center; align-items:start; padding:var(--s8) 0 }
+aside { padding:var(--s3); position:sticky; top:var(--s3) }
+.stack { display:grid; gap:var(--s4) }
+.group { display:grid; gap:var(--s2) }
+.field { display:grid; gap:var(--s1) }
+.row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--s2) }
+.pair { display:grid; grid-template-columns:1fr 1fr; gap:var(--s2) }
+main { container-type:inline-size; width:100%; justify-self:center }
+main.phone { max-width:360px }
+article { padding:var(--s3); background:var(--c-bg-white); border-radius:var(--r-modal); box-shadow:var(--shadow-island) }
+.hint,small { font-size:var(--sm) }
+.count { font:var(--sm)/1.5 var(--mono); white-space:nowrap; color:var(--c-text-secondary) }
+label,legend { font-weight:600; color:var(--c-text-heading) }
+legend { margin-bottom:var(--s2) }
+button,select,textarea,.choice { color:var(--c-text-heading); background:var(--c-bg-white); border:1px solid var(--c-border); border-radius:var(--r-xl); padding:var(--s2) var(--s3); font:inherit }
+button,select,.choice { cursor:pointer; min-height:40px; touch-action:manipulation }
+button { font-weight:600 }
+button:disabled { cursor:default; opacity:.55 }
+select,textarea { width:100%; font-size:var(--md) }
+textarea { display:block; min-height:80px; max-height:320px; resize:vertical; field-sizing:content }
+textarea::placeholder { color:var(--c-text-secondary) }
+:focus-visible,.choice:has(:focus-visible) { outline:2px solid transparent; box-shadow:var(--shadow-focus) }
+textarea[aria-invalid=true]:focus-visible { box-shadow:var(--shadow-focus-danger); border-color:var(--c-danger-text) }
+@media (hover:hover) { button:enabled:hover,.choice:hover,select:hover { border-color:var(--c-accent) } }
+button:enabled:active,.choice:active { box-shadow:var(--shadow-press) }
+.choice { display:flex; align-items:center; gap:var(--s2); padding:var(--s2); font-weight:400 }
+.choice input { flex:none; margin:0; accent-color:var(--c-accent) }
+.choice span { flex:1 }
+.choice:has(:checked) { background:var(--c-accent-light); border-color:var(--c-accent); font-weight:600 }
+.choice:only-child { grid-column:1/-1 }
+#reaction { border-top:1px solid var(--c-border); padding-top:var(--s3) }
+#preview,.message { border-radius:var(--r-xl); background:var(--c-bg-main); padding:var(--s3) }
+#request { display:grid; grid-template-columns:1fr auto; gap:var(--s2) }
+#response { white-space:pre-wrap; padding-left:var(--s3); border-left:2px solid var(--c-border) }
+#source { font-weight:600 }
+.message { background:var(--c-warning-bg); border-left:2px solid var(--c-warning-text) }
+.warn { color:var(--c-warning-text) }
+.danger,.danger .count { color:var(--c-danger-text) }
+.message.danger,textarea[aria-invalid=true],.choice.danger { border-color:var(--c-danger-border); background:var(--c-danger-bg) }
+.choice.danger:has(:checked) { border-color:var(--c-danger-text) }
+#summary { text-align:left; color:var(--c-danger-text); background:var(--c-danger-bg) }
+@container (max-width:480px) {
+  article { background:var(--c-bg-main); border-radius:0; box-shadow:none }
+  #preview { background:var(--c-bg-panel) }
+  #request { grid-template-columns:1fr }
+  .choice { display:grid; grid-template-columns:auto 1fr; gap:var(--s1) var(--s2); align-content:start }
+  .choice .count { grid-column:2 }
+  select,textarea { font-size:var(--lg) }
+  button,select,.choice,textarea { min-height:44px; border-radius:var(--r-lg) }
+  textarea { min-height:96px }
+}
+@media(max-width:920px) {
+  .layout { grid-template-columns:min(540px,100%); padding:0; gap:0 }
+  aside { position:static; background:var(--c-bg-panel) }
+  aside.stack { gap:var(--s2) }
+  aside h1 { font-size:18px }
+  aside .guide,#widthLabel { display:none }
+  aside .pair { grid-template-columns:1fr }
+  aside select { min-height:44px; font-size:var(--lg) }
+}
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="stack" aria-label="Управление макетом">
+    <h1>Макет редактора этапа</h1>
+    <div class="pair">
+      <label class="field" id="widthLabel">Экран<select id="width"><option>1280 пкс</option><option>360 пкс</option></select></label>
+      <label class="field">Тема<select id="theme"><option value="light">Светлая</option><option value="dark">Тёмная</option></select></label>
+    </div>
+    <label class="field">Состояние макета<select id="scene">
+      <optgroup label="Проверка изменений">
+        <option value="filled">Два варианта и общий текст</option>
+        <option value="inherit">Только общий для замечаний</option>
+        <option value="empty">Все поля пусты</option>
+        <option value="clear">После очистки возврата</option>
+        <option value="limit">Лишний знак · 601 из 600</option>
+        <option value="conflict">Шаблон изменён в другом окне</option>
+        <option value="off">Доставка выключена</option>
+        <option value="short">Шесть целей · сводка сокращена</option>
+        <option value="loading">Готовим пример</option>
+        <option value="failed">Не удалось получить пример</option>
+      </optgroup>
+      <optgroup label="Другие этапы">
+        <option value="step">Реализация</option><option value="search">Поиск</option>
+        <option value="qa">Проверка качества</option><option value="final">Финальная проверка</option>
+        <option value="merge">Слияние</option><option value="interview">Интервью</option>
+        <option value="cut">Разбор задачи</option><option value="design">Дизайн</option><option value="plan">Планирование</option>
+      </optgroup>
+    </select></label>
+    <div class="guide group">
+      <strong>Попробуйте сравнить</strong>
+      <p>Оставьте открытым «Возвращено». В примере выберите «Принято с замечаниями» и нажмите «Предпросмотр». Сравните подсказку с общим текстом.</p>
+      <p>Смена состояния заново заполняет форму. Тема и ширина не влияют на правки. Все данные вымышлены.</p>
+    </div>
+  </aside>
+  <main>
+    <article class="stack">
+      <div class="row"><h2>Тексты этапа</h2><span id="stage"></span></div>
+      <div id="conflict" class="message danger group" hidden>
+        <strong>Шаблон уже изменили в другом окне</strong>
+        <p>Ваши правки остались в форме. Новую версию мы не перезаписали.</p>
+        <button id="copy">Сохранить мои правки новым шаблоном</button>
+        <button id="reload">Загрузить версию 8 — мои правки пропадут</button>
+      </div>
+      <p id="notice" role="status" hidden></p>
+      <button id="summary" hidden></button>
+      <div class="field">
+        <div class="row"><label for="executor">Исполнителю при постановке</label><span class="count" id="executorCount"></span></div>
+        <textarea id="executor" rows="3" maxlength="4000" placeholder="Что добавить к правилам этапа…"></textarea>
+      </div>
+      <section id="reaction" class="stack">
+        <div class="field">
+          <h3>Оркестратору после доклада</h3>
+          <p>Для каждого исхода используется один текст: свой или общий. Рекомендуем 300–500 знаков.</p>
+        </div>
+        <div class="field">
+          <div class="row"><label for="common">Общий текст</label><span class="count" id="commonCount"></span></div>
+          <textarea id="common" aria-describedby="commonHint" rows="3" placeholder="Что сверить перед следующим действием…"></textarea>
+          <p class="hint" id="commonHint" aria-live="polite"></p>
+        </div>
+        <p id="exception" class="message" hidden></p>
+        <div id="variants" class="group">
+          <fieldset><legend>Редактировать текст для…</legend><div class="pair" id="choices"></div></fieldset>
+          <div class="field">
+            <div class="row"><label id="specificLabel" for="specific"></label><button id="clear">Очистить вариант</button></div>
+            <textarea id="specific" rows="3" aria-describedby="specificHint" placeholder="Что проверить именно в этом случае…"></textarea>
+            <p class="hint" id="specificHint" aria-live="polite"></p>
+          </div>
+        </div>
+        <section id="preview" class="group">
+          <h3><label for="sample">Посмотреть пример для исхода…</label></h3>
+          <div id="request"><select id="sample"></select><button id="show">Предпросмотр</button></div>
+          <p class="hint">Пример, не реальная доставка</p>
+          <div role="status" class="group">
+            <p id="pending" hidden></p>
+            <div id="result" class="group">
+              <div class="row"><strong id="outcome"></strong><span id="source"></span></div>
+              <p class="message" id="off" hidden>Доставка выключена. Оркестратору ничего не будет доставлено.</p>
+              <p class="message" id="short" hidden>Сводка сокращена: показаны 2 из 6 целей. Полный список — в карточке задачи.</p>
+              <div id="response"></div>
+            </div>
+          </div>
+        </section>
+      </section>
+    </article>
+  </main>
+</div>
+<script>
+// Только демонстрация состояний: ни обращения к серверу, ни записи в шаблон.
+const el = id => document.getElementById(id);
+const stages = {
+  step:'Реализация', search:'Поиск', qa:'Проверка качества', final:'Финальная проверка',
+  merge:'Слияние', interview:'Интервью', cut:'Разбор задачи', design:'Дизайн', plan:'Планирование'
+};
+const review = ['Принято','Принято с замечаниями','Возвращено','Закрыто без решения'];
+const examples = {
+  'Принято':'Сверь зависимости всех задач. Убедись, что завершены и остальные обязательные проверки.',
+  'Возвращено':'Сверь обязательные замечания. Если доработки ещё нет, создай одну и укажи, к какой проверке она относится.',
+  'Сдан шаг':'Сверь критерии и результаты проверок. Сдача шага ещё не означает приёмку.',
+  'Сдана доработка':'Проверь, что на повторную проверку передана доработка, а не прежняя версия шага.',
+  'Поиск завершён':'Даже если ничего не найдено, проверь, что назначена проверка тех же задач и той же версии кода.'
+};
+const common = 'Сверь состояние задач и их зависимости. Если нужное действие уже выполнено, укажи существующую задачу.';
+let scene, names, active, drafts, undo;
+const lengthOf = text => text.trim().length;
+function load() {
+  scene = el('scene').value;
+  const simple = ['cut','plan','design','interview','merge'].includes(scene);
+  names = simple ? [] : scene === 'step' ? ['Сдан шаг','Сдана доработка'] : scene === 'search' ? ['Поиск завершён'] : review;
+  el('stage').textContent = stages[scene] || 'Проверка изменений';
+  el('conflict').hidden = scene !== 'conflict';
+  el('notice').hidden = true;
+  el('reaction').hidden = scene === 'merge';
+  el('variants').hidden = el('preview').hidden = simple;
+  el('exception').hidden = !simple;
+  el('exception').textContent = scene === 'interview' ? 'Здесь исходы не настраиваются. Интервью ведётся в основном чате.' : 'Если результат показан только в карточке, оркестратор не получит подсказку.';
+  el('reaction').querySelector('h3 + p').textContent = simple ? 'Рекомендуем 300–500 знаков.' : 'Для каждого исхода используется один текст: свой или общий. Рекомендуем 300–500 знаков.';
+  el('executor').value = scene === 'empty' ? '' : ({
+    step:'Внеси изменения и приложи результаты проверок.', search:'Перечисли возможные проблемы, не вынося решения.',
+    merge:'Сверь состав согласованных изменений.', interview:'Уточни цель и запиши ограничения.',
+    cut:'Назови затронутые части проекта.', design:'Покажи оба состояния формы.', plan:'Опиши шаги и их зависимости.'
+  }[scene] || 'Проверь сохранение фильтров и восстановление списка. Для каждой ошибки опиши, как её повторить.');
+  el('common').value = scene === 'empty' || scene === 'merge' ? '' : common;
+  drafts = names.map(name => scene === 'empty' ? '' : examples[name] || '');
+  undo = {};
+  active = names === review ? 2 : 0;
+  if (scene === 'limit') drafts[active] = (examples['Возвращено'] + ' ').repeat(7).slice(0,600) + '…';
+  if (scene === 'clear') { undo[active] = drafts[active]; drafts[active] = ''; }
+  el('choices').replaceChildren();
+  el('sample').replaceChildren();
+  names.forEach((name,i) => {
+    const label = document.createElement('label');
+    label.className = 'choice';
+    const radio = document.createElement('input');
+    radio.type = 'radio'; radio.name = 'editor'; radio.checked = i === active;
+    radio.onchange = () => { active = i; openVariant(); };
+    const title = document.createElement('span'); title.textContent = name;
+    const count = document.createElement('small'); count.className = 'count';
+    label.append(radio,title,count); el('choices').append(label);
+    el('sample').add(new Option(name));
+  });
+  el('sample').selectedIndex = scene === 'inherit' ? 1 : active;
+  openVariant();
+  if (simple || scene === 'limit') return;
+  if (scene === 'loading') { pending('Готовим пример…'); el('show').disabled = true; }
+  else if (scene === 'failed') pending('Не удалось получить пример. Нажмите «Предпросмотр» ещё раз.');
+  else preview();
+}
+function openVariant() {
+  el('specificLabel').textContent = names[active] || '';
+  el('specific').value = drafts[active] || '';
+  refresh();
+}
+function feedback(id,n,empty) {
+  const hint = el(id+'Hint');
+  el(id).setAttribute('aria-invalid', String(n > 600));
+  hint.className = 'hint ' + (n > 600 ? 'danger' : n > 500 ? 'warn' : '');
+  hint.textContent = n > 600 ? `Сократите текст до 600 знаков. Лишних знаков: ${n-600}.` :
+    n === 600 ? 'Достигнут лимит. Сохранить можно.' : n > 500 ? 'Лучше уложиться в 500 знаков. Сохранить можно.' : n ? '' : empty;
+}
+function refresh() {
+  el('executorCount').textContent = el('executor').value.length + '/4000';
+  const n = lengthOf(el('common').value);
+  el('commonCount').textContent = n + '/600';
+  el('commonCount').className = 'count ' + (n > 600 ? 'danger' : n > 500 ? 'warn' : '');
+  feedback('common',n,'Если нет и своего текста, останутся только стандартные правила.');
+  drafts.forEach((text,i) => {
+    const choice = el('choices').children[i], size = lengthOf(text);
+    choice.classList.toggle('danger', size > 600);
+    choice.lastChild.textContent = (size > 600 ? 'Ошибка · ' : '') + size + '/600';
+  });
+  const size = lengthOf(drafts[active] || '');
+  el('clear').textContent = undo[active] ? 'Отменить очистку' : 'Очистить вариант';
+  el('clear').disabled = !size && !undo[active];
+  feedback('specific',size,(undo[active] ? 'Вариант очищен. ' : '') + 'Не задано — берётся общий текст' + (n ? '' : '. Он тоже пуст.'));
+  const bad = drafts.findIndex(text => lengthOf(text) > 600);
+  const invalid = n > 600 || bad !== -1;
+  el('summary').hidden = !invalid;
+  el('summary').textContent = `Исправьте поле «${n > 600 ? 'Общий текст' : names[bad]}», чтобы сохранить шаблон.`;
+  el('summary').onclick = () => {
+    if (n > 600) return el('common').focus();
+    el('choices').children[bad].querySelector('input').click(); el('specific').focus();
+  };
+  el('copy').disabled = el('show').disabled = invalid;
+  if (invalid) pending('Предпросмотр недоступен, пока текст длиннее 600 знаков.');
+}
+function pending(message = 'Нажмите «Предпросмотр», чтобы увидеть новый пример.') {
+  el('result').hidden = true; el('pending').hidden = false; el('pending').textContent = message;
+}
+function preview() {
+  const i = el('sample').selectedIndex, own = drafts[i].trim(), text = own || el('common').value.trim();
+  el('pending').hidden = true; el('result').hidden = false;
+  el('outcome').textContent = names[i];
+  el('source').textContent = 'Источник: ' + (own ? 'из исхода' : text ? 'из общего' : 'без текста');
+  el('off').hidden = scene !== 'off'; el('short').hidden = scene !== 'short';
+  const facts = scene === 'step' ? 'Задача: сохранение фильтров.' :
+    'Цели проверки: сохранение фильтров, восстановление списка' + (scene === 'short' ? ' и ещё 4.' : '.');
+  const base = scene === 'search' ? 'Возможных проблем не найдено. Это не решение о приёмке.' :
+    names[i] === 'Закрыто без решения' ? 'Решения нет. Не считай задачу принятой.' : 'Сверь текущий маршрут. Не повторяй выполненные действия.';
+  el('response').textContent = [facts,base,text].filter(Boolean).join('\n\n');
+}
+el('theme').onchange = e => document.documentElement.dataset.theme = e.target.value;
+el('width').onchange = e => document.querySelector('main').classList.toggle('phone', e.target.selectedIndex === 1);
+el('scene').onchange = load;
+el('executor').oninput = refresh;
+el('common').oninput = () => { pending(); refresh(); };
+el('specific').oninput = e => { delete undo[active]; drafts[active] = e.target.value; pending(); refresh(); };
+el('clear').onclick = () => {
+  if (undo[active]) { drafts[active] = undo[active]; delete undo[active]; }
+  else { undo[active] = drafts[active]; drafts[active] = ''; }
+  pending(); openVariant();
+};
+el('sample').onchange = () => { pending(); refresh(); };
+el('show').onclick = preview;
+el('copy').onclick = () => {
+  el('notice').hidden = false;
+  el('conflict').hidden = true; el('notice').textContent = 'Пример: правки сохранены в новом шаблоне.';
+};
+el('reload').onclick = () => {
+  el('scene').value = 'filled'; load(); el('common').value = 'Сверь зависимости и укажи, какие проверки ещё не завершены.';
+  refresh(); preview(); el('notice').hidden = false; el('notice').textContent = 'Пример: загружена версия 8.';
+};
+load();
+</script>
+</body>
+</html>

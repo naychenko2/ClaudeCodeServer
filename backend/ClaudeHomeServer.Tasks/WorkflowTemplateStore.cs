@@ -53,6 +53,10 @@ public sealed class WorkflowTemplateStore
     private readonly ILogger<WorkflowTemplateStore>? _log;
     private readonly object _lock = new();
     private WorkflowTemplateFile _file;
+    // Тестовый шов (по образцу TaskExecutionService.ReportHintPostSendHook): ожидается
+    // под локом сразу после чтения current и до восстановления вариантов и Commit —
+    // тест гонки ставит его в паузу, чтобы второе сохранение встало в очередь за лока.
+    internal Func<Task>? PostReadCurrentHook { get; set; }
     // Файл записан более новым кодом: читаем на пресетах, не перезаписываем чужой формат.
     private readonly bool _futureFormat;
 
@@ -250,6 +254,12 @@ public sealed class WorkflowTemplateStore
     // текущей — отказ Conflict («шаблон изменился»). null — без проверки (правка поверх
     // последнего состояния): так два параллельных сохранения дают N+1 и N+2, а не теряют правку.
     // Новый шаблон: Version = 1, встроенным стать не может. Существующий: BuiltInKey сохраняется.
+    // PUT — полная замена, КРОМЕ вариантов по исходам (продолжение фичи 446f75cc, контракт
+    // v1 §4, §8.1): поле отсутствует (null) — сохраняются прежде полученные варианты этапа
+    // (прежний этап ищется по id); после восстановления — валидация с новой ролью и режимом:
+    // несовместимый ключ → 400, не тихая потеря. Явный {} — очистка. Чтение current,
+    // восстановление, повторная валидация и Commit — одна секция под _lock: устаревшее
+    // чтение воскресило бы очищенные варианты (тест Варианты_Гонка_ОчисткаНеВоскресает).
     public WorkflowTemplate Save(WorkflowTemplate template, WorkflowTemplateScope scope,
         string? projectId = null, int? expectedVersion = null)
     {
@@ -260,14 +270,15 @@ public sealed class WorkflowTemplateStore
         if (errors.Count > 0)
             throw new WorkflowTemplateException(WorkflowTemplateErrorKind.Validation,
                 "шаблон не прошёл проверку: " + string.Join(" ", errors), errors);
+        // null-шаблон отклонён Validate выше (R-B1a, п.2) — здесь incoming гарантированно не null.
+        var doc = incoming!;
 
-        incoming = Normalize(incoming!);
         if (scope == WorkflowTemplateScope.Global)
         {
             // Оба признака — только проектные: глобальный шаблон не «форкнут» и ничей вариант
             // по умолчанию не заменяет (иначе пометка глобального молча правила бы всех).
-            incoming.BasedOn = null;
-            incoming.PreferForNewFeatures = false;
+            doc.BasedOn = null;
+            doc.PreferForNewFeatures = false;
         }
 
         lock (_lock)
@@ -275,27 +286,48 @@ public sealed class WorkflowTemplateStore
             EnsureWritable();
             var next = CloneFile(_file);
             var list = ListFor(next, scope, projectId, create: true)!;
-            var existing = list.FindIndex(t => t.Id == incoming.Id);
-            if (existing < 0)
+            var existing = list.FindIndex(t => t.Id == doc.Id);
+            WorkflowTemplate? current = null;
+            if (existing >= 0)
             {
-                if (expectedVersion is > 0)
-                    throw new WorkflowTemplateException(WorkflowTemplateErrorKind.Conflict, "шаблон изменился: его уже нет.");
-                incoming.Version = 1;
-                incoming.BuiltInKey = null;
-                list.Add(incoming);
-            }
-            else
-            {
-                var current = list[existing];
+                current = list[existing];
+                // Тестовый шов: окно «current прочитан, варианты ещё не восстановлены».
+                if (PostReadCurrentHook is { } postReadCurrent) postReadCurrent().GetAwaiter().GetResult();
                 if (expectedVersion is { } expected && expected != current.Version)
                     throw new WorkflowTemplateException(WorkflowTemplateErrorKind.Conflict,
                         $"шаблон изменился: версия {current.Version}, ожидалась {expected}.");
-                incoming.Version = current.Version + 1;
-                incoming.BuiltInKey = current.BuiltInKey;
-                list[existing] = incoming;
+                // Старый клиент (контракт v1 §4): поле вариантов по исходам отсутствует —
+                // восстановить прежние варианты этапа (прежний этап ищется по id). Явный
+                // {} — очистка: тело приоритетно. После восстановления — та же валидация
+                // с новой ролью и режимом: несовместимый ключ (в том числе из ручного
+                // файла) → 400, а не тихая потеря (§8.1).
+                if (RestoreOutcomeVariants(doc, current))
+                {
+                    var restored = WorkflowRules.Validate(doc);
+                    if (restored.Count > 0)
+                        throw new WorkflowTemplateException(WorkflowTemplateErrorKind.Validation,
+                            "шаблон не прошёл проверку: " + string.Join(" ", restored), restored);
+                }
+            }
+            // Normalize — после восстановления: трим значений и чистка словаря видят итоговый
+            // набор полей; пустой объект («{}» — явная очистка) станет null до записи в файл.
+            doc = Normalize(doc);
+            if (current is null)
+            {
+                if (expectedVersion is > 0)
+                    throw new WorkflowTemplateException(WorkflowTemplateErrorKind.Conflict, "шаблон изменился: его уже нет.");
+                doc.Version = 1;
+                doc.BuiltInKey = null;
+                list.Add(doc);
+            }
+            else
+            {
+                doc.Version = current.Version + 1;
+                doc.BuiltInKey = current.BuiltInKey;
+                list[existing] = doc;
             }
             Commit(next);
-            return Clone(incoming);
+            return Clone(doc);
         }
     }
 
@@ -404,6 +436,46 @@ public sealed class WorkflowTemplateStore
         return file;
     }
 
+    // Сохранение старым клиентом (продолжение фичи 446f75cc, контракт v1 §4, §8.1): PUT —
+    // полная замена, КРОМЕ вариантов по исходам. Поле отсутствует (null) — сохраняются прежде
+    // полученные варианты этапа: прежний этап ищется по id (сверка нормализованных,
+    // WorkflowGraph.Normalize: Id ?? Role). Роль и режим поиска могут измениться телом —
+    // поэтому после восстановления ключи сверяются с НОВОЙ ролью и режимом валидацией
+    // (контракт §8.1: «несовместимые ключи при отсутствии поля → 400, а не тихая потеря»):
+    // несовместимые дают 400 до записи, совместимые сохраняются. Явный {} — очистка:
+    // непустой объект телу приоритетен, восстановление его не трогает. Вызывается под тем
+    // же _lock, что Commit: чтение current вне лока воскресило бы очищенные варианты
+    // (тест Варианты_Гонка_ОчисткаНеВоскресает). Возвращает true, если восстановлено
+    // хотя бы одно значение — вызывающий перепроверяет валидацией.
+    private static bool RestoreOutcomeVariants(WorkflowTemplate incoming, WorkflowTemplate current)
+    {
+        var incomingNodes = WorkflowGraph.Normalize(incoming.Stages);
+        var currentNodes = WorkflowGraph.Normalize(current.Stages);
+        var restored = false;
+        for (var i = 0; i < incoming.Stages.Count; i++)
+        {
+            var stage = incoming.Stages[i];
+            // Явный словарь (в том числе {} — очистка) — тело приоритетно.
+            if (stage is null || stage.OnReportPromptsByOutcome is not null) continue;
+            var node = incomingNodes[i];
+            for (var j = 0; j < current.Stages.Count; j++)
+            {
+                var prev = current.Stages[j];
+                if (prev is null) continue;
+                // Прежний этап — по id. Роль и режим не сверяются: если телом они сменились,
+                // несовместимость ключей назовёт повторная валидация (400), а не тихий пропуск.
+                if (currentNodes[j].Id != node.Id) continue;
+                // Пустого словаря в записи не бывает (Normalize сводит его в null), но файл
+                // мог быть записан руками — { Count: > 0 } не восстанавливает пустое.
+                if (prev.OnReportPromptsByOutcome is not { Count: > 0 } prevDict) continue;
+                stage.OnReportPromptsByOutcome = new Dictionary<string, string>(prevDict, StringComparer.Ordinal);
+                restored = true;
+                break;
+            }
+        }
+        return restored;
+    }
+
     // Триммим строки, которые Validate сравнивает после Trim, и клампим порог молчания (И3).
     private static WorkflowTemplate Normalize(WorkflowTemplate t)
     {
@@ -417,6 +489,20 @@ public sealed class WorkflowTemplateStore
             // «Оркестратору после доклада» (фича 446f75cc): обрезка краёв, пустая строка → null
             // (null не записывается — WhenWritingNull на поле; формат старых записей не меняется).
             s.OnReportPrompt = string.IsNullOrWhiteSpace(s.OnReportPrompt) ? null : s.OnReportPrompt.Trim();
+            // Варианты по исходам (продолжение фичи 446f75cc, контракт v1 §1): trim значений,
+            // пустые и пробельные записи убираются, пустой объект → null (null не записывается —
+            // WhenWritingNull; формат старых записей не меняется). Порядок ключей в JSON не
+            // значим: Canonical сравнивает по отсортированным ключам.
+            if (s.OnReportPromptsByOutcome is { } outcomePrompts)
+            {
+                var cleaned = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var (key, value) in outcomePrompts)
+                {
+                    var trimmed = value?.Trim();
+                    if (!string.IsNullOrEmpty(trimmed)) cleaned[key] = trimmed;
+                }
+                s.OnReportPromptsByOutcome = cleaned.Count == 0 ? null : cleaned;
+            }
             s.StallPolicy = string.IsNullOrWhiteSpace(s.StallPolicy) ? null : s.StallPolicy.Trim();
             s.StallMinutes = WorkflowRules.NormalizeStall(s.StallMinutes);
             // Ячейки усилия — trim + нижний регистр, пусто → null (та же нормализация,

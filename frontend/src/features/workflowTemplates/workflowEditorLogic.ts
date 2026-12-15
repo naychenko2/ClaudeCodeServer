@@ -97,8 +97,24 @@ export function forkToProject(global: WorkflowTemplate): WorkflowTemplate {
     version: 0,
     builtInKey: null,
     basedOn: { templateId: global.id, version: global.version },
-    stages: global.stages.map(s => ({ ...s })),
+    stages: global.stages.map(s => ({
+      ...s,
+      // Словарь вариантов (контракт v1 §1) — отдельный объект: правка проектной копии
+      // не трогает словарь оригинала (прочие вложенные поля пока плоские, словарь — первый
+      // вложенный объект этапа, который копия обязана не делить с оригиналом).
+      onReportPromptsByOutcome: s.onReportPromptsByOutcome
+        ? { ...s.onReportPromptsByOutcome }
+        : s.onReportPromptsByOutcome,
+    })),
   };
+}
+
+// Словарь вариантов в снимке: пары по отсортированным ключам (порядок ключей в JSON не
+// значим — контракт §1), null — поле отсутствует. Значения как в черновике: снимок
+// сравнивает черновики между собой, до нормализации перед отправкой.
+function outcomeDictSnapshot(dict: Record<string, string> | null | undefined): [string, string][] | null {
+  if (!dict) return null;
+  return Object.keys(dict).sort().map(k => [k, dict[k] ?? '']);
 }
 
 // Снимок для dirty: тот же шаблон, собранный в одном порядке ключей.
@@ -123,6 +139,13 @@ export function templateSnapshot(t: WorkflowTemplate): string {
       // этого ключа «Сохранить» осталось бы серым. Пустое после обрезки приравнено к «не
       // задано» (null): затирание поля, в котором и так ничего не было, «грязью» не считается.
       onReportPrompt: (s.onReportPrompt ?? '').trim() === '' ? null : s.onReportPrompt,
+      // Варианты по исходам (контракт v1 §1): словарь по ОТСОРТИРОВАННЫМ ключам —
+      // перестановка ключей в JSON не значима и «грязью» не считается, а правка или
+      // очистка варианта делает форму «грязной».
+      onReportPromptsByOutcome: outcomeDictSnapshot(s.onReportPromptsByOutcome),
+      // Режим поиска review-этапа: переключение делает форму «грязной» — без этого
+      // ключа «Сохранить» осталось бы серым.
+      noVerdict: s.noVerdict ?? null,
       prompt: s.prompt ?? '', tierStrong: s.tierStrong ?? null, tierMedium: s.tierMedium ?? null,
       tierWeak: s.tierWeak ?? null, defaultTier: s.defaultTier ?? null, disallowedTools: s.disallowedTools ?? null,
       // Ячейки effort этапа (пара «модель + усилие»): без них правка пикера усилия
@@ -222,8 +245,25 @@ export function normalizeForSave(tpl: WorkflowTemplate): WorkflowTemplate {
       // Та же нормализация подсказки оркестратору, что у стора (WorkflowTemplateStore.Normalize):
       // края обрезаются, пустая строка или строка из одних пробелов → null (поле не пишется).
       onReportPrompt: (s.onReportPrompt ?? '').trim() || null,
+      // Словарь вариантов (контракт v1 §1, §4): trim значений, пустые и пробельные записи
+      // убираются. Поле всегда объектом, хотя бы {} — новый клиент шлёт его всегда
+      // (PUT: {} — явная очистка, отсутствие поля — «сохранить прежде полученные»).
+      onReportPromptsByOutcome: normalizeOutcomeDict(s.onReportPromptsByOutcome),
     })),
   };
+}
+
+// Нормализация словаря вариантов перед отправкой: объект всегда (хотя бы {}), значения
+// триммятся, пустые записи убираются. Ключи не трогаются: их допустимость проверяет
+// stageErrors до отправки, а сервер — при разборе тела.
+function normalizeOutcomeDict(dict: Record<string, string> | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!dict) return out;
+  for (const [k, v] of Object.entries(dict)) {
+    const t = (v ?? '').trim();
+    if (t !== '') out[k] = t;
+  }
+  return out;
 }
 
 // Переключатель присутствия доступен только у съёмных ролей (у step/merge/final — нет).

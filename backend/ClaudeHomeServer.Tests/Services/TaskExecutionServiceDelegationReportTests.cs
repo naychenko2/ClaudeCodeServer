@@ -1170,7 +1170,8 @@ public class TaskExecutionServiceDelegationReportTests : IDisposable
     // (текст этапа актуален). Маршрут — один этап step-1, линия back.
     private async Task<(TaskItem Task, Session Parent, TaskItem Epic)> ArrangeFeatureReportAsync(
         string? stageText = "сверь критерии", string epicTitle = "Фича H",
-        SessionStatus parentStatus = SessionStatus.Active, string role = TaskRoles.Step)
+        SessionStatus parentStatus = SessionStatus.Active, string role = TaskRoles.Step,
+        Dictionary<string, string>? stageVariants = null)
     {
         var (task, parent, _) = await ArrangeDelegatedTaskAsync(parentStatus);
         var epic = _tasks.Create(null, task.OwnerId!, new CreateTaskRequest(epicTitle, Role: TaskRoles.Feature));
@@ -1186,6 +1187,7 @@ public class TaskExecutionServiceDelegationReportTests : IDisposable
         task.Stage = new StageSnapshot
         {
             Role = role, StageId = "step-1", Lane = task.Lane, OnReportPrompt = stageText,
+            OnReportPromptsByOutcome = stageVariants,
         };
         return (task, parent, epic);
     }
@@ -1424,6 +1426,114 @@ public class TaskExecutionServiceDelegationReportTests : IDisposable
             .And.Contain("назови существующую карточку");
         // При выдаче из очереди повторного блока нет: текст один и тот же.
         queued.Text.Split(OrchestratorReportHint.Header).Should().HaveCount(2);
+    }
+
+    // B2b (контракт v1 §3, c2): выбор варианта под исход — прямая сдача и очередь занятого
+    // чата берут РОВНО ОДИН блок и ровно выбранный маркер, второй доставки нет; тумблер
+    // выключен — 0 блоков. Мутация «всегда брать общий текст» или «выдать оба текста»
+    // красит этот тест.
+    [Fact]
+    public async Task Доклад_Вариант_ПрямоВОчередиИПриВосстановлении()
+    {
+        var variants = new Dictionary<string, string>
+        {
+            [WorkflowRules.OutcomeDone] = "маркер-А-прямой",
+            [WorkflowRules.OutcomeReworkDone] = "маркер-Б-доработка",
+        };
+
+        // 1) Прямая сдача: чат свободен — реакция доставлена сразу.
+        var (task, _, _) = await ArrangeFeatureReportAsync("общий текст", stageVariants: variants);
+        _sut.ReportHintsEnabled = true;
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        var reaction = Sent<UserMessageMessage>().Should().ContainSingle().Subject;
+        reaction.Text.Split(OrchestratorReportHint.Header).Should().HaveCount(2,
+            "ровно один блок подсказки — второй доставки нет");
+        reaction.Text.Should().Contain("маркер-А-прямой",
+            "задача step — исход done: взят ровно этот вариант");
+        reaction.Text.Should().NotContain("маркер-Б-доработка").And.NotContain("общий текст",
+            "точный ключ приоритетнее прочих вариантов и общего текста");
+
+        // 2) Очередь занятого чата: тот же выбор, текст заморожен при постановке.
+        var (queuedTask, queuedParent, _) = await ArrangeFeatureReportAsync(
+            "общий текст", parentStatus: SessionStatus.Working, stageVariants: variants);
+
+        await _sut.TryDeliverCompletionAsync(queuedTask);
+
+        var queued = _sessions.GetPending(queuedParent.Id).Should().ContainSingle().Subject;
+        queued.Text.Should().Contain("маркер-А-прямой")
+            .And.NotContain("маркер-Б-доработка").And.NotContain("общий текст");
+        queued.Text.Split(OrchestratorReportHint.Header).Should().HaveCount(2);
+
+        // 3) Тумблер выключен: 0 блоков — реакция прежняя.
+        var (offTask, _, _) = await ArrangeFeatureReportAsync("общий текст", stageVariants: variants);
+        _sut.ReportHintsEnabled = false;
+
+        await _sut.TryDeliverCompletionAsync(offTask);
+
+        Sent<UserMessageMessage>()[^1].Text.Should().NotContain(OrchestratorReportHint.Header,
+            "OFF — 0 блоков доставки (единственная точка проверки тумблера — внутри сборщика)");
+    }
+
+    // B2b (контракт v1 §7, c2): запись report_hint несёт исход и источник доставленного
+    // блока. Пиется только после успешной отправки: при сбое — записи нет. Мутация
+    // состояния в окне отправки (шов ReportHintPostSendHook) — запись та же: исход и
+    // источник заморожены при сборке и из задачи после await не перечитываются.
+    // Мутация «писать журнал до отправки» красит этот тест (при сбое записи нет не будет).
+    [Fact]
+    public async Task Доклад_ЖурналСИсходом_ПослеУспешнойОтправки()
+    {
+        // 1) Успешная отправка: запись несёт исход доставленного блока (done) и его источник.
+        var (task, _, epic) = await ArrangeFeatureReportAsync("общий текст", stageVariants:
+            new Dictionary<string, string> { [WorkflowRules.OutcomeDone] = "маркер-А-прямой" });
+        _sut.ReportHintsEnabled = true;
+
+        await _sut.TryDeliverCompletionAsync(task);
+
+        var hint = _journal.Read(task.OwnerId!, epic.Id).Entries
+            .Should().ContainSingle(e => e.Kind == "report_hint").Subject;
+        hint.Reason.Should().Be(OrchestratorReportHint.SourceOutcome,
+            "доставленный блок собран из варианта под исход");
+        hint.HintOutcome.Should().Be(WorkflowRules.OutcomeDone,
+            "исход доставленного блока — ключ выбранного варианта (заморожен при сборке)");
+
+        // 2) Сбой отправки: записи нет — ложного следа о переданной подсказке не остаётся.
+        var (failingTask, failingParent, failingEpic) = await ArrangeFeatureReportAsync("общий текст",
+            stageVariants: new Dictionary<string, string> { [WorkflowRules.OutcomeDone] = "маркер-А-прямой" });
+        var registry = (System.Collections.IDictionary)typeof(SessionManager)
+            .GetProperty("_sessions", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(_sessions)!;
+        _sut.CompletionCardWrittenHook = () => { registry.Remove(failingParent.Id); return Task.CompletedTask; };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => _sut.TryDeliverCompletionAsync(failingTask));
+
+        _journal.Read(failingTask.OwnerId!, failingEpic.Id).Entries
+            .Should().NotContain(e => e.Kind == "report_hint",
+                "подсказка не передана — записи о доставке нет");
+        _sut.CompletionCardWrittenHook = null;
+
+        // 3) Окно отправки: конкурентный update снимает вердикт ревью — запись та же, что
+        // у доставленного блока: исход и источник заморожены при сборке, не перечитаны.
+        var (mutatedTask, _, mutatedEpic) = await ArrangeFeatureReportAsync("общий текст",
+            role: TaskRoles.Review,
+            stageVariants: new Dictionary<string, string> { [WorkflowRules.OutcomeReturned] = "маркер-Б-возврат" });
+        mutatedTask.Verification = new TaskVerification { VerifiedAt = DateTime.UtcNow, Verdict = TaskVerdicts.Returned };
+        _sut.ReportHintPostSendHook = () =>
+        {
+            mutatedTask.Verification = null; // конкурентный tasks_update снял вердикт в окне отправки
+            return Task.CompletedTask;
+        };
+
+        await _sut.TryDeliverCompletionAsync(mutatedTask);
+
+        var mutatedHint = _journal.Read(mutatedTask.OwnerId!, mutatedEpic.Id).Entries
+            .Should().ContainSingle(e => e.Kind == "report_hint").Subject;
+        mutatedHint.HintOutcome.Should().Be(WorkflowRules.OutcomeReturned,
+            "исход заморожен при сборке блока — перечитывание после await дало бы no_verdict");
+        mutatedHint.Reason.Should().Be(OrchestratorReportHint.SourceOutcome,
+            "перечитывание после await дало бы stage — противоречие доставленному тексту");
     }
 
     // И1: два эпика одного чата разделены по task.FeatureId — в каждой реакции только

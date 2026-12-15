@@ -873,4 +873,289 @@ public class WorkflowTemplateStoreTests : IDisposable
         };
         File.WriteAllText(FilePath, JsonSerializer.Serialize(new WorkflowTemplateFile { Version = 1, Global = [v1] }));
     }
+
+    // ─── Варианты по исходам доклада (продолжение фичи 446f75cc, контракт v1 §1, §4) ───
+
+    // Шаблон с вариантами у этапа step: ЗНАЧЕНИЯ ЧИСТЫЕ — детали нормализации (трим,
+    // пробельные записи, {} → null) закрепляет один Варианты_СохраняютсяИПеречитываются…,
+    // остальные тесты класса на ней не зависят (мутация «пропустить нормализацию словаря»
+    // красит ровно этот тест).
+    private static WorkflowTemplate OutcomesTemplate()
+    {
+        var t = Custom("варианты");
+        t.Stages[0].OnReportPromptsByOutcome = new()
+        {
+            [WorkflowRules.OutcomeDone] = "сдан шаг",
+            [WorkflowRules.OutcomeReworkDone] = "сдана доработка",
+        };
+        return t;
+    }
+
+    // c1 (контракт v1 §1, §4): сохранение и перечитывание. Этап step с done=«А» и
+    // rework_done=«Б» переживает файл новым экземпляром стора; словарь равен при любом
+    // порядке ключей; пробельные значения триммятся, пробельная запись убирается; пустой
+    // объект → null и ключа в файле нет; шаблон без поля сериализуется без следа поля
+    // (WhenWritingNull — байт-в-байт как до правки: свойство просто отсутствует в JSON).
+    // Мутация «пропустить нормализацию словаря в Normalize» красит ровно этот тест.
+    [Fact]
+    public void Варианты_СохраняютсяИПеречитываются_ПорядокКлючейНеВажен()
+    {
+        var store = NewStore();
+
+        // (a) Round-trip и независимость от порядка ключей: два шаблона — один словарь
+        // в разном порядке вставки — перечитываются одинаковыми словарями.
+        var first = Custom("порядок 1");
+        first.Stages[0].OnReportPromptsByOutcome = new()
+        {
+            [WorkflowRules.OutcomeDone] = "А",
+            [WorkflowRules.OutcomeReworkDone] = "Б",
+        };
+        var second = Custom("порядок 2");
+        second.Stages[0].OnReportPromptsByOutcome = new()
+        {
+            [WorkflowRules.OutcomeReworkDone] = "Б",
+            [WorkflowRules.OutcomeDone] = "А",
+        };
+        var id1 = store.Save(first, WorkflowTemplateScope.Global).Id;
+        var id2 = store.Save(second, WorkflowTemplateScope.Global).Id;
+
+        var fresh = NewStore();
+        var dict1 = fresh.Get(id1, WorkflowTemplateScope.Global)!.Stages[0].OnReportPromptsByOutcome;
+        var dict2 = fresh.Get(id2, WorkflowTemplateScope.Global)!.Stages[0].OnReportPromptsByOutcome;
+        dict1.Should().NotBeNull();
+        dict1!["done"].Should().Be("А");
+        dict1["rework_done"].Should().Be("Б", "словарь переживает перезапуск стора");
+        dict2.Should().NotBeNull();
+        dict2!["done"].Should().Be("А");
+        dict2["rework_done"].Should().Be("Б", "порядок ключей в JSON не значим (контракт v1 §1)");
+
+        // (b) Пробельное значение триммитится, пробельная запись убирается.
+        var messy = Custom("краевой мусор");
+        messy.Stages[0].OnReportPromptsByOutcome = new()
+        {
+            [WorkflowRules.OutcomeDone] = "  А  ",
+            [WorkflowRules.OutcomeReworkDone] = "   ",
+        };
+        var savedMessy = store.Save(messy, WorkflowTemplateScope.Global);
+        var messyDict = savedMessy.Stages[0].OnReportPromptsByOutcome;
+        messyDict.Should().NotBeNull().And.HaveCount(1, "пробельная запись убирается (контракт v1 §1)");
+        messyDict!["done"].Should().Be("А", "значение триммитится");
+
+        // (c) Пустой объект → null; ключ в файле отсутствует (отдельный файл — в этом
+        // уже есть записи с заполненным словарём из (a)/(b)).
+        var clearPath = Path.Combine(_dir, "clear.json");
+        var clearStore = new WorkflowTemplateStore(clearPath);
+        var clear = Custom("очистка");
+        clear.Stages[0].OnReportPromptsByOutcome = new Dictionary<string, string>();
+        var clearId = clearStore.Save(clear, WorkflowTemplateScope.Global).Id;
+
+        File.ReadAllText(clearPath).Should().NotContain("ReportPromptsByOutcome",
+            "пустой объект сводится в null, null не пишется (WhenWritingNull) — ключа в файле нет");
+        clearStore.Get(clearId, WorkflowTemplateScope.Global)!.Stages[0]
+            .OnReportPromptsByOutcome.Should().BeNull("пустой объект — явная очистка → null");
+
+        // (d) Шаблон без поля: ни следа поля в файле — сериализация байт-в-байт как до
+        // правки (свойство отсутствует, формат старых записей и бэкапа не меняется).
+        var plainPath = Path.Combine(_dir, "plain.json");
+        var plainStore = new WorkflowTemplateStore(plainPath);
+        var plainId = plainStore.Save(Custom("без поля"), WorkflowTemplateScope.Global).Id;
+
+        File.ReadAllText(plainPath).Should().NotContain("ReportPromptsByOutcome",
+            "шаблон без поля сериализуется без следа нового свойства (WhenWritingNull)");
+        plainStore.Get(plainId, WorkflowTemplateScope.Global)!.Stages[0]
+            .OnReportPromptsByOutcome.Should().BeNull("перечитывается как «поле не задано»");
+    }
+
+    // Явная очистка «{}» — последнее слово: после очистки сохранение старым клиентом
+    // (поле отсутствует) варианты не воскрешает. Точный null после нормализации закреплён
+    // в Варианты_СохраняютсяИПеречитываются_ПорядокКлючейНеВажен.
+    [Fact]
+    public void Save_ВариантыИсходов_ПустойОбъектОчисткаINеВоскресает()
+    {
+        var store = NewStore();
+        var v1 = store.Save(OutcomesTemplate(), WorkflowTemplateScope.Global);
+
+        var clear = store.Get(v1.Id, WorkflowTemplateScope.Global)!;
+        clear.Stages[0].OnReportPromptsByOutcome = new Dictionary<string, string>();
+        var v2 = store.Save(clear, WorkflowTemplateScope.Global, expectedVersion: 1);
+        v2.Stages[0].OnReportPromptsByOutcome.Should().BeNullOrEmpty("пустой объект — явная очистка");
+
+        // После очистки сохранение старым клиентом (поле отсутствует) варианты не воскрешает:
+        // в current их уже нет — восстанавливать нечего.
+        var old = store.Get(v2.Id, WorkflowTemplateScope.Global)!;
+        old.Name = "правка без поля";
+        var v3 = store.Save(old, WorkflowTemplateScope.Global, expectedVersion: 2);
+        v3.Stages[0].OnReportPromptsByOutcome.Should().BeNullOrEmpty("очистка не воскресает после чужого сохранения");
+    }
+
+    // PUT без поля при том же id (роль и режим те же) сохраняет прежние варианты этапа
+    // (контракт v1 §4); значение переживает перезапуск стора.
+    [Fact]
+    public void Save_ВариантыИсходовСтарымКлиентом_ПолеОтсутствует_СохраняетПрежние()
+    {
+        var store = NewStore();
+        var v1 = store.Save(OutcomesTemplate(), WorkflowTemplateScope.Global);
+
+        // Тело старого клиента: поля нет (null), правка только имени.
+        var old = store.Get(v1.Id, WorkflowTemplateScope.Global)!;
+        old.Name = "правка без поля";
+        old.Stages[0].OnReportPromptsByOutcome = null;
+        var v2 = store.Save(old, WorkflowTemplateScope.Global, expectedVersion: 1);
+
+        v2.Version.Should().Be(2);
+        var restored = v2.Stages[0].OnReportPromptsByOutcome;
+        restored.Should().NotBeNull("поле отсутствует — прежние варианты сохраняются (контракт v1 §4)");
+        restored!["done"].Should().Be("сдан шаг");
+        restored["rework_done"].Should().Be("сдана доработка");
+
+        var reread = NewStore().Get(v2.Id, WorkflowTemplateScope.Global)!.Stages[0].OnReportPromptsByOutcome;
+        reread!["done"].Should().Be("сдан шаг", "переживает перезапуск стора");
+    }
+
+    // Смена роли или режима поиска при отсутствии поля: прежние варианты восстанавливаются
+    // по id и проверяются с НОВОЙ ролью/режимом — несовместимый ключ → отказ Validation
+    // до записи, файл не изменён (контракт v1 §4, §8.1: «несовместимые ключи при
+    // отсутствии поля → 400, а не тихая потеря»).
+    [Fact]
+    public void Save_ВариантыИсходовСменаРолиИлиРежима_НесовместимыеКлючиОтказ()
+    {
+        var store = NewStore();
+
+        // Этап: поиск-ревью (NoVerdict=true) с ключом search.
+        var tpl = Custom("поиск-ревью");
+        tpl.Stages[0] = new WorkflowStage
+        {
+            Id = "review", Role = TaskRoles.Review, NoVerdict = true,
+            OnReportPromptsByOutcome = new() { [WorkflowRules.OutcomeSearch] = "нашёл" },
+        };
+        var v1 = store.Save(tpl, WorkflowTemplateScope.Global);
+        var before = File.ReadAllText(FilePath);
+
+        // Смена режима: тело — режим вердиктов (NoVerdict снят), поле отсутствует.
+        // Восстановленный ключ «search» несовместим с режимом вердиктов.
+        var flip = store.Get(v1.Id, WorkflowTemplateScope.Global)!;
+        flip.Stages.Single(s => s.Id == "review").NoVerdict = null;
+        flip.Stages.Single(s => s.Id == "review").OnReportPromptsByOutcome = null;
+
+        var ex = Fail(() => store.Save(flip, WorkflowTemplateScope.Global, expectedVersion: 1));
+
+        ex.Kind.Should().Be(WorkflowTemplateErrorKind.Validation);
+        ex.Message.Should().Contain(WorkflowRules.OutcomeSearch).And.Contain("не допустим",
+            "несовместимый ключ — 400, а не тихая потеря (контракт §8.1)");
+        File.ReadAllText(FilePath).Should().Be(before, "отказ до записи");
+
+        // Смена роли: тот же id переходит в qa — ключ «search» несовместим и с qa.
+        var toQa = store.Get(v1.Id, WorkflowTemplateScope.Global)!;
+        toQa.Stages.Single(s => s.Id == "review").Role = TaskRoles.Qa;
+        toQa.Stages.Single(s => s.Id == "review").NoVerdict = null; // NoVerdict — только у review
+        toQa.Stages.Single(s => s.Id == "review").OnReportPromptsByOutcome = null;
+
+        var ex2 = Fail(() => store.Save(toQa, WorkflowTemplateScope.Global, expectedVersion: 1));
+
+        ex2.Kind.Should().Be(WorkflowTemplateErrorKind.Validation);
+        ex2.Message.Should().Contain(WorkflowRules.OutcomeSearch);
+        File.ReadAllText(FilePath).Should().Be(before, "отказ до записи");
+    }
+
+    // После восстановления — та же валидация (контракт v1 §4): файл, записанный руками,
+    // с ключом не для роли review — 400 с меткой этапа, файл не тронут.
+    [Fact]
+    public void Save_ВариантыИсходовВосстановление_НесовместимыйКлюч_ОтказДоЗаписи()
+    {
+        var file = new WorkflowTemplateFile
+        {
+            Version = 1,
+            Global =
+            [
+                new WorkflowTemplate
+                {
+                    Id = "manual-tpl", Name = "ручной", Version = 1,
+                    Stages =
+                    [
+                        new WorkflowStage
+                        {
+                            Role = TaskRoles.Review,
+                            OnReportPromptsByOutcome = new() { ["done"] = "текст" },
+                        },
+                        new WorkflowStage { Role = TaskRoles.Final },
+                        new WorkflowStage { Role = TaskRoles.Merge },
+                    ],
+                },
+            ],
+        };
+        File.WriteAllText(FilePath, JsonSerializer.Serialize(file));
+        var store = NewStore();
+        var before = File.ReadAllText(FilePath);
+
+        var body = store.Get("manual-tpl", WorkflowTemplateScope.Global)!;
+        body.Stages[0].OnReportPromptsByOutcome = null; // старый клиент: поля нет
+        body.Name = "правка";
+
+        var ex = Fail(() => store.Save(body, WorkflowTemplateScope.Global, expectedVersion: 1));
+
+        ex.Kind.Should().Be(WorkflowTemplateErrorKind.Validation);
+        ex.Message.Should().Contain("не допустим").And.Contain(TaskRoles.Review,
+            "восстановленный ключ несовместим с ролью — 400, а не тихая потеря");
+        File.ReadAllText(FilePath).Should().Be(before, "отказ до записи");
+    }
+
+    // Конкурентность (контракт v1 §4, сценарий c3 карточки): шов после чтения current
+    // (PostReadCurrentHook, по образцу TaskExecutionService.ReportHintPostSendHook). Поток A —
+    // PUT без поля (сохранение вариантов) — остановлен на шве сразу после чтения current;
+    // поток B шлёт явный «{}» (очистку) и встаёт в очередь за лока A: чтение current,
+    // восстановление, Validate и Commit — одна секция под _lock, до освобождения A B ни
+    // current не прочитает, ни запишет. A отпущен: сохраняет варианты (current = v1) и
+    // записывает; затем B читает уже записанное состояние, очищает и записывает — последнее
+    // слово за очисткой, в итоге вариантов нет.
+    // Мутация «читать current до лока» красит ровно этот тест: A читает устаревший current
+    // (с вариантами) вне лока и завершается вторым — варианты оживают после очистки B.
+    [Fact]
+    public async Task Варианты_Гонка_ОчисткаНеВоскресает()
+    {
+        var store = NewStore();
+        var v1 = store.Save(OutcomesTemplate(), WorkflowTemplateScope.Global);
+
+        // Тела готовятся до шва: Get тоже берёт лок.
+        var bodyA = store.Get(v1.Id, WorkflowTemplateScope.Global)!; // поля нет — сохранить варианты
+        bodyA.Name = "A без поля";
+        var bodyB = store.Get(v1.Id, WorkflowTemplateScope.Global)!; // явный {} — очистка
+        bodyB.Name = "B очистка";
+        bodyB.Stages[0].OnReportPromptsByOutcome = new Dictionary<string, string>();
+
+        // Шов: первый вызов (поток A) останавливается; последующие (поток B — после взятия
+        // лока) проходят сразу.
+        var calls = 0;
+        var reachedSeam = new ManualResetEventSlim(false);
+        var releaseSeam = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.PostReadCurrentHook = () =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                reachedSeam.Set();
+                return releaseSeam.Task;
+            }
+            return Task.CompletedTask;
+        };
+
+        var saveA = Task.Run(() => store.Save(bodyA, WorkflowTemplateScope.Global));
+        reachedSeam.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("поток A должен дойти до шва");
+
+        var saveB = Task.Run(() => store.Save(bodyB, WorkflowTemplateScope.Global));
+        // Под мутацией B завершается, не дожидаясь лока A (current прочитан вне лока) —
+        // даём ему это окно и ловим его завершением; при верном коде B стоит на _lock до
+        // освобождения A, и 500 мс просто истекают, ничего не ломая.
+        await Task.WhenAny(saveB, Task.Delay(500));
+
+        releaseSeam.SetResult(); // A отпущен: восстанавливает варианты (current = v1) и записывает
+        var results = await Task.WhenAll(saveA, saveB);
+
+        results.Should().OnlyContain(r => r.Version == 2 || r.Version == 3,
+            "оба сохранения прошли: без expectedVersion — правка поверх последнего состояния");
+        var final = NewStore().Get(v1.Id, WorkflowTemplateScope.Global)!;
+        final.Version.Should().Be(3, "A записал восстановление, B — очистку; очистка последняя");
+        final.Name.Should().Be("B очистка");
+        final.Stages[0].OnReportPromptsByOutcome.Should()
+            .BeNullOrEmpty("очистка B — последнее слово, восстановление A после неё не воскресает");
+        Directory.GetFiles(_dir, "*.tmp").Should().BeEmpty();
+    }
 }

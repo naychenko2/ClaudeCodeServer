@@ -20,6 +20,7 @@ import {
   STAGE_ROLES,
   TITLE_LIMIT,
   isNonSkippable,
+  reportOutcomeKeys,
   setPresence,
   stageErrors,
   titleRequired,
@@ -519,5 +520,60 @@ describe('подсказка оркестратору: лимит 600 (длин�
     const t = (v: string) => tpl([stage({ role: 'step', onReportPrompt: v })]);
     expect(canSave(t('а'.repeat(601)))).toBe(false);
     expect(canSave(t('а'.repeat(600)))).toBe(true);
+  });
+});
+
+// Варианты реакции по исходам доклада (фича 446f75cc, F1): таблица ключей контракта v1 §2
+// и ошибки словаря с названием варианта. Истина при этом — серверный валидатор
+// (WorkflowRules в другом дереве): stageErrors показывает картину ДО отправки.
+describe('варианты по исходам доклада (контракт v1 §2, §4)', () => {
+  // Мутация «переставить accepted и returned в таблице» красит ровно этот тест (c1).
+  it('reportOutcomeKeys — таблица контракта', () => {
+    // step, все линии: сдача и сдача доработки (исправление — не исходная сдача).
+    expect(reportOutcomeKeys('step')).toEqual(['done', 'rework_done']);
+    expect(reportOutcomeKeys(' step ')).toEqual(['done', 'rework_done']); // trim, как на бэке
+    // review-поиск (NoVerdict=true): единственный ключ, даже если список пуст.
+    expect(reportOutcomeKeys('review', true)).toEqual(['search']);
+    // review с вердиктом (NoVerdict false или не задан): четыре ключа вердикта.
+    const verdict = ['accepted', 'accepted_with_remarks', 'returned', 'no_verdict'];
+    expect(reportOutcomeKeys('review')).toEqual(verdict);
+    expect(reportOutcomeKeys('review', null)).toEqual(verdict);
+    expect(reportOutcomeKeys('review', false)).toEqual(verdict);
+    // qa (включая qa-plan — это роль qa) и final: те же четыре.
+    expect(reportOutcomeKeys('qa')).toEqual(verdict);
+    expect(reportOutcomeKeys('final')).toEqual(verdict);
+    // cut, design, plan, interview, merge: ключей нет — любой ключ → 400.
+    for (const role of ['cut', 'design', 'plan', 'interview', 'merge']) {
+      expect(reportOutcomeKeys(role)).toEqual([]);
+    }
+  });
+
+  it('stageErrors — ошибка варианта с названием', () => {
+    const errs = (over: Partial<WorkflowStage>) =>
+      stageErrors(tpl([stage({ role: 'step', ...over })]));
+    // Неизвестный ключ — имя «варианта» сам ключ.
+    expect(errs({ onReportPromptsByOutcome: { foo: 'текст' } }))
+      .toContain('этап «step»: неизвестный исход «foo» в вариантах по исходам.');
+    // Ключ не для роли (accepted — ключ вердикта, не step): ошибка с названием варианта.
+    expect(errs({ onReportPromptsByOutcome: { accepted: 'принято' } }))
+      .toContain('этап «step»: исход «Принято» не настраивается для этапа роли «step».');
+    // 601 после trim — ошибка с названием варианта; 600 — без ошибки.
+    expect(errs({ onReportPromptsByOutcome: { done: `  ${'а'.repeat(601)}  ` } }))
+      .toContain('этап «step»: исход «Сдан шаг» — текст подсказки длиннее 600 символов');
+    expect(errs({ onReportPromptsByOutcome: { done: 'а'.repeat(600) } })).toEqual([]);
+    // NoVerdict у не-review — текст тот же, что у серверного валидатора.
+    expect(stageErrors(tpl([stage({ role: 'qa', presence: 'on', noVerdict: true })])))
+      .toContain('этап «qa»: NoVerdict задаётся только у этапа review.');
+    // Допустимые словари молчат: review с вердиктом, review-поиск, step.
+    expect(stageErrors(tpl([stage({ role: 'review', presence: 'on',
+      onReportPromptsByOutcome: { accepted: 'принято', returned: 'верни' } })]))).toEqual([]);
+    expect(stageErrors(tpl([stage({ role: 'review', presence: 'on', noVerdict: true,
+      onReportPromptsByOutcome: { search: 'поиск завершён' } })]))).toEqual([]);
+    expect(stageErrors(tpl([stage({ role: 'step', presence: 'on',
+      onReportPromptsByOutcome: { done: 'сдан', rework_done: 'доработка' } })]))).toEqual([]);
+    // Ключ вердикта у этапа поиска — не для режима: ошибка с названием варианта.
+    expect(stageErrors(tpl([stage({ role: 'review', presence: 'on', noVerdict: true,
+      onReportPromptsByOutcome: { accepted: 'принято' } })])))
+      .toContain('этап «review»: исход «Принято» не настраивается для этапа роли «review».');
   });
 });

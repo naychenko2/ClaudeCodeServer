@@ -35,8 +35,9 @@ public static class WorkflowTemplateMeta
     }
 
     // Этап как строка с подставленными по умолчанию Id и After — запись «id = роль» и явный id равны.
-    // Поля Show/Approval/Executor (разрез d605d245 §2.1) и RequireRequirements (шаг 2A) входят
-    // в сравнение: правка их админом — отличие от пресета («Доступно обновление»), а не
+    // Поля Show/Approval/Executor (разрез d605d245 §2.1), RequireRequirements (шаг 2A), NoVerdict
+    // (этап поиска, 61b051c8) и варианты по исходам (продолжение фичи 446f75cc, контракт v1 §1)
+    // входят в сравнение: правка их админом — отличие от пресета («Доступно обновление»), а не
     // «как исходный».
     private static List<string> Canonical(WorkflowTemplate t)
     {
@@ -44,11 +45,20 @@ public static class WorkflowTemplateMeta
         return t.Stages.Select((s, i) => JsonSerializer.Serialize(new
         {
             s.Role, nodes[i].Id, nodes[i].After, s.Lane, s.Title, s.Presence, s.Specialty, s.PersonaId,
-            s.Prompt, s.OnReportPrompt, s.TierStrong, s.TierMedium, s.TierWeak, s.DefaultTier,
+            s.Prompt, s.OnReportPrompt, s.NoVerdict, s.TierStrong, s.TierMedium, s.TierWeak, s.DefaultTier,
             s.DisallowedTools, s.McpAllow, s.StallMinutes, s.StallPolicy, s.Show, s.Approval, s.Executor,
             s.EffortStrong, s.EffortMedium, s.EffortWeak, s.RequireRequirements,
+            OnReportPromptsByOutcome = SortedOutcomes(s.OnReportPromptsByOutcome),
         }, Cmp)).ToList();
     }
+
+    // Словари сериализуются в порядке вставки, а сравнение — по СОДЕРЖИМОМУ (контракт v1 §1:
+    // порядок ключей в JSON не значим): один и тот же словарь в разном порядке от клиента
+    // не даёт отличия от пресета.
+    private static Dictionary<string, string>? SortedOutcomes(Dictionary<string, string>? outcomes) =>
+        outcomes is null ? null
+            : outcomes.OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
 
     // Совпадают ли наборы этапов двух шаблонов (канонические записи: Id/After подставлены,
     // все поля этапа сравнены). Строительный блок SameContent; самостоятельно стором не

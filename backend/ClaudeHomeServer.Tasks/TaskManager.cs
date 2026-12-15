@@ -460,15 +460,19 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     }
 
     // След доставки подсказки оркестратору после доклада (фича 446f75cc, пилот A/B): запись
-    // report_hint — TaskId, этап (поле Stage), источник base/stage/stale (поле Reason), длина
-    // текста подсказки (поле HintLength). Kind НЕ входит в DelegatorReactionSubscriber.ActivityKinds:
-    // запись — не действие фичи, след молчания report_silent она не гасит и продвижение не считает.
+    // report_hint — TaskId, этап (поле Stage), источник outcome/stage/base/stale (поле Reason),
+    // ключ исхода (поле HintOutcome), длина текста подсказки (поле HintLength). Kind НЕ входит
+    // в DelegatorReactionSubscriber.ActivityKinds: запись — не действие фичи, след молчания
+    // report_silent она не гасит и продвижение не считает.
     // Доработка 52f0bb64 (вердикт 5f6615c0): featureId/stageId/source передаёт вызывающий —
     // захвачены при сборке блока ДО await отправки. Журнал не перечитывает состояние задачи:
     // конкурентный tasks_update в окне отправки (сброс FeatureId, смена эпика) не должен ни
     // молча терять запись доставленной подсказки (недоучёт A/B), ни писать Reason,
-    // противоречащий доставленному тексту.
-    public void AppendReportHintJournal(TaskItem task, string featureId, string? stageId, string source, int length)
+    // противоречащий доставленному тексту. То же и для исхода (контракт v1 §7): outcome —
+    // Замороженный ключ из ReportHint.Outcome, вычисленный при сборке; из задачи при записи
+    // он не перечитывается.
+    public void AppendReportHintJournal(TaskItem task, string featureId, string? stageId,
+        string source, int length, string? outcome = null)
     {
         if (task.Role == TaskRoles.Feature) return;
         AppendJournal(task.OwnerId ?? "", featureId, new FeatureJournalEntry
@@ -479,6 +483,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             Stage = stageId,
             Reason = source,
             HintLength = length,
+            HintOutcome = outcome,
         });
     }
 
@@ -1297,6 +1302,13 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         return _workflows.Get(proposal.TemplateId, scope, epic.ProjectId);
     }
 
+    // Тестовый шов (образец — ConfirmWorkflowInterleaveHook): подмена источника шаблона в
+    // BuildStageSnapshot. Store при каждом чтении отдаёт ГЛУБОКУЮ копию (WorkflowTemplateStore.Get),
+    // поэтому проверка «тот же экземпляр, не ссылка» (фича 446f75cc, B1b, контракт v1 §1) без
+    // шва ненаблюдаема: тест передаёт снимку свой экземпляр шаблона и правит его словарь
+    // на месте — снимок обязан остаться нетронутым. null — чтение из стора, как обычно.
+    internal WorkflowTemplate? SnapshotTemplateOverride { get; set; }
+
     // Слепок: StageId/Lane/After — из маршрута эпика (замороженный граф), поля этапа (промпт, матрица…) —
     // из ТЕКУЩЕЙ версии шаблона по id этапа. Шаблон удалён/этап убран — слепок без полей этапа (логируем).
     private StageSnapshot BuildStageSnapshot(FeatureWorkflow route, string stageId, string? projectId)
@@ -1304,7 +1316,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         var routeStage = route.Stages.First(s => s.Id == stageId);
         var scope = string.Equals(route.Scope, "project", StringComparison.Ordinal)
             ? WorkflowTemplateScope.Project : WorkflowTemplateScope.Global;
-        var template = _workflows?.Get(route.TemplateId, scope, projectId);
+        var template = SnapshotTemplateOverride ?? _workflows?.Get(route.TemplateId, scope, projectId);
         var stage = template is null ? null : TemplateStageById(template, stageId);
         if (template is null || stage is null)
         {
@@ -1325,6 +1337,18 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 RequireRequirements = routeStage.RequireRequirements,
             };
         }
+        // Контракт v1 §3 (B1b): тексты подсказки принадлежат роли и режиму поиска этапа.
+        // Этап шаблона с этим id разошёлся с замороженным маршрутом (Role или NoVerdict) —
+        // его тексты (и словарь, и общий OnReportPrompt) принадлежат другому этапу: в снимок
+        // не пишутся. «false или не задан» — один режим (таблица контракта v1 §2); Title
+        // (переименование этапа) не сравнивается — переименование расхождением не считается.
+        var sameShape = string.Equals(stage.Role, routeStage.Role, StringComparison.Ordinal)
+            && (stage.NoVerdict == true) == (routeStage.NoVerdict == true);
+        // Глубокая копия (контракт v1 §1): снимок неизменен — правка словаря шаблона после
+        // создания задачу не трогает снимок (копия, не ссылка).
+        Dictionary<string, string>? outcomePrompts = null;
+        if (sameShape && stage.OnReportPromptsByOutcome is { } source)
+            outcomePrompts = new Dictionary<string, string>(source, StringComparer.Ordinal);
         return new StageSnapshot
         {
             TemplateId = template.Id,
@@ -1339,7 +1363,9 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             Prompt = stage.Prompt,
             // «Оркестратору после доклада» (фича 446f75cc): копируется из ТЕКУЩЕЙ версии шаблона
             // по id этапа — как Prompt. Ветка «шаблон или этап не найден» выше остаётся без поля.
-            OnReportPrompt = stage.OnReportPrompt,
+            // При расхождении роли/режима с маршрутом — null (контракт v1 §3, см. sameShape).
+            OnReportPrompt = sameShape ? stage.OnReportPrompt : null,
+            OnReportPromptsByOutcome = outcomePrompts,
             TierStrong = stage.TierStrong,
             TierMedium = stage.TierMedium,
             TierWeak = stage.TierWeak,
@@ -2041,6 +2067,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             Id = s.Id, Role = s.Role, Lane = s.Lane, Title = s.Title,
             After = [.. s.After],
             Presence = s.Presence, Show = s.Show, Approval = s.Approval, Executor = s.Executor,
+            // B1b (фича 446f75cc): NoVerdict раньше не копировался — признак поиска терялся
+            // в журнале (Previous) и при откате маршрута. На отпечаток не влияет:
+            // WorkflowChangeRules.Fingerprint его не содержит, мандаты не инвалидируются.
+            NoVerdict = s.NoVerdict,
             RequireRequirements = s.RequireRequirements,
         }).ToList(),
         Skipped = [.. r.Skipped],

@@ -135,27 +135,41 @@ describe('счётчики и лимит 601', () => {
     expect(h2).not.toContain('Не задано — берётся общий текст');
   });
 
-  it('ошибка сервера с названием варианта показывается у его поля', () => {
-    // Открыт первый вариант («Принято») — его же и называет отказ.
-    const h = html(
-      { role: 'review', presence: 'on', onReportPromptsByOutcome: { accepted: 'принят' } },
-      { serverErrors: ['этап «Проверка»: исход «Принято» — текст подсказки длиннее 600 символов'] },
-    );
-    expect(h).toContain('исход «Принято» — текст подсказки длиннее 600 символов');
-    expect(h).toContain('aria-invalid="true"');
+  it('ошибка по варианту привязывается к полю: формат ключа сервера и название валидатора', () => {
+    // Открыт первый вариант («Принято»). Отказ называет его же в обоих реальных форматах:
+    // сервер — «текст исхода «accepted»…» (WorkflowRules.cs:284), валидатор клиента —
+    // «исход «Принято»…» (workflowTemplateModel.ts:325).
+    for (const line of [
+      'этап «review»: текст исхода «accepted» длиннее 600 символов',
+      'этап «review»: исход «Принято» — текст подсказки длиннее 600 символов',
+    ]) {
+      const h = html(
+        { role: 'review', presence: 'on', onReportPromptsByOutcome: { accepted: 'принят' } },
+        { serverErrors: [line] },
+      );
+      expect(h).toContain(line);
+      expect(h).toContain('aria-invalid="true"');
+    }
     // Отказ про другой вариант у открытого поля не показывается — только метка на его карточке.
     const h2 = html(
       { role: 'review', presence: 'on', onReportPromptsByOutcome: { accepted: 'принят' } },
-      { serverErrors: ['этап «Проверка»: исход «Возвращено» — текст подсказки длиннее 600 символов'] },
+      { serverErrors: ['этап «review»: текст исхода «returned» длиннее 600 символов'] },
     );
-    expect(h2).not.toContain('текст подсказки длиннее 600 символов');
+    expect(h2).not.toContain('текст исхода');
     expect(h2).toContain('var(--c-danger-border)'); // карточка «Возвращено» помечена
   });
 
-  it('serverErrorOutcomeKey: ключ по названию варианта, чужие строки — null', () => {
-    expect(serverErrorOutcomeKey('этап «Ревью»: исход «Возвращено» — текст подсказки длиннее 600 символов')).toBe('returned');
-    expect(serverErrorOutcomeKey('этап «Ревью»: неизвестный исход «foo» в вариантах по исходам.')).toBeNull();
-    expect(serverErrorOutcomeKey('этап «Ревью»: текст подсказки оркестратору длиннее 600 символов')).toBeNull();
+  it('serverErrorOutcomeKey: принимает оба формата — ключ сервера и название валидатора; чужие строки — null', () => {
+    // Формат сервера (WorkflowRules.cs:282,284) — ключ латиницей, дословно.
+    expect(serverErrorOutcomeKey('этап «step»: ключ исхода «returned» не допустим для роли «step» — допустимы: done, rework_done.')).toBe('returned');
+    expect(serverErrorOutcomeKey('этап «review»: текст исхода «done» длиннее 600 символов')).toBe('done');
+    // Формат валидатора клиента (workflowTemplateModel.ts:322,325) — русское название.
+    expect(serverErrorOutcomeKey('этап «review»: исход «Принято» — текст подсказки длиннее 600 символов')).toBe('accepted');
+    expect(serverErrorOutcomeKey('этап «step»: исход «Возвращено» не настраивается для этапа роли «step».')).toBe('returned');
+    // Неизвестный ключ и чужие строки — null.
+    expect(serverErrorOutcomeKey('этап «review»: неизвестный ключ исхода «foo».')).toBeNull();
+    expect(serverErrorOutcomeKey('этап «review»: неизвестный исход «foo» в вариантах по исходам.')).toBeNull();
+    expect(serverErrorOutcomeKey('этап «review»: текст подсказки оркестратору длиннее 600 символов')).toBeNull();
   });
 });
 

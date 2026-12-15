@@ -462,6 +462,15 @@ export const MarkdownContent = memo(function MarkdownContent({ text, compact = f
   // useProjectFileIndex по-прежнему перерисовывает компонент при перезагрузке индекса, и
   // ссылки дорезолвиваются на этом же проходе — без размонтирования.
   const live = useRef({ project, treePath, onOpenFile, featureLinks, fileIndex });
+  // Запись в теле рендера намеренная (ревью 9e2b3e41, п.3) — в useEffect/useLayoutEffect
+  // не переносим. Замыкания читают снимок в ТОМ ЖЕ проходе: react-markdown рендерит
+  // поддерево code/a только после возврата MarkdownContent, эффект же срабатывает после
+  // commit'а — снимок отстал бы на проход, а ре-рендер никто не звал бы (запись в ref его
+  // не провоцирует): после TTL-перезагрузки индекса (fileIndex — новый Map из
+  // useSyncExternalStore) ссылки резолвились бы по СТАРОМУ индексу до постороннего
+  // перерендера. Запись безопасна: ref локален компоненту, каждый закоммиченный проход
+  // перезаписывает его до чтения замыканиями; concurrent-отброшенный рендер наружу не
+  // выходит — следующий закоммиченный перезапишет значения (стор перерисовку гарантирует).
   live.current = { project, treePath, onOpenFile, featureLinks, fileIndex };
 
   const urlTransform = useMemo(() => (url: string, key: string) => {

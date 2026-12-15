@@ -28,7 +28,7 @@ import { api } from '../../../lib/api';
 import { MarkdownContent, DeferredFileLink, FileLink } from '../MarkdownContent';
 import { ChatProjectContext, ChatOpenFileContext, ChatSessionContext } from '../contexts';
 import { locateFile, peekLocatedFile } from '../../../lib/projectFileIndex';
-import { installFakeDom, mount } from './fakeDom';
+import { findNodeByAttr, installFakeDom, mount } from './fakeDom';
 
 const OPEN_FILE = () => {};
 
@@ -111,7 +111,12 @@ describe('MarkdownContent: иконка файловой ссылки (b1b799f7,
 
   // Мутация задания: вернуть в зависимости useMemo объект project (а не примитивы) —
   // перерендер со НОВОЙ ссылкой проекта размонтировал бы поддеревья code/a.
-  it('смена ссылки объекта проекта (то же содержимое) не роняет иконку', async () => {
+  // Важно: наличие иконки и locateCalls не доказывают отсутствие remount — пересозданный
+  // DeferredFileLink берёт seed из peekLocatedFile (кэш locate жив, TTL 60 с): иконка
+  // появляется мгновенно, locateFile отвечает из кэша. Seed маскирует remount, поэтому
+  // инвариант проверяется напрямую: DOM-узел ссылки НЕ пересоздан — тот же объект и он
+  // всё ещё в дереве. При мутации поддерево размонтируется, узлы становятся НОВЫМИ.
+  it('смена ссылки объекта проекта (то же содержимое) не пересоздаёт поддерево ссылки', async () => {
     const pid = `pj-proj-${++seq}`;
     const sess = `sess-proj-${seq}`;
     let locateCalls = 0;
@@ -124,7 +129,8 @@ describe('MarkdownContent: иконка файловой ссылки (b1b799f7,
     const text = 'Смотри `docs/new.md` в ответе.';
     const { root, container } = mount(wrap(createElement(MarkdownContent, { text }), pid, sess));
     await flush(80);
-    expect(hasTitle(container as never, 'Открыть docs/new.md')).toBe(true);
+    const linkNode = findNodeByAttr(container, 'title', 'Открыть docs/new.md');
+    expect(linkNode, 'ссылка не стала ссылкой с иконкой после первого locate').toBeTruthy();
 
     // Родитель перерисовался с НОВЫМ объектом проекта (то же содержимое) — так бывает
     // при обновлении проекта во время хода (события дерева, refreshProject)
@@ -133,8 +139,11 @@ describe('MarkdownContent: иконка файловой ссылки (b1b799f7,
     });
     await flush(10);
 
-    expect(hasTitle(container as never, 'Открыть docs/new.md'),
-      'иконка пропала после смены ссылки объекта проекта').toBe(true);
+    expect(linkNode !== null && container.contains(linkNode),
+      'поддерево ссылки размонтировано при смене ссылки объекта проекта — DOM-узел ' +
+      'пересоздан (иконка от seed не мигает, но remount был)').toBe(true);
+    expect(findNodeByAttr(container, 'title', 'Открыть docs/new.md'),
+      'после перерендера найден другой DOM-узел — поддерево пересоздано').toBe(linkNode);
     expect(locateCalls, 'locate перезапрошен после смены ссылки проекта').toBe(1);
     root.unmount();
   });
